@@ -154,6 +154,22 @@ import com.forgemind.app.llm.ModelScanner
 import com.forgemind.app.mcp.ForgeMcpHostServer
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.components.ForgeActionPill
+import com.forgemind.app.ui.components.ForgeBadge
+import com.forgemind.app.ui.components.ForgeGroup
+import com.forgemind.app.ui.components.ForgeGroupTitle
+import com.forgemind.app.ui.components.ForgeNavRow
+import com.forgemind.app.ui.components.ForgePageHeader
+import com.forgemind.app.ui.components.ForgeRowDivider
+import com.forgemind.app.ui.components.ForgeSearchField
+import com.forgemind.app.ui.components.ForgeSwitchRow
+import com.forgemind.app.ui.theme.ForgeSpace
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import com.forgemind.app.ui.components.ForgeIconButton
 import com.forgemind.app.ui.components.ModelSelectorButton
 import com.forgemind.app.ui.components.copyToClipboard
@@ -174,6 +190,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 import kotlin.math.roundToInt
+import com.forgemind.app.ui.theme.ForgeRadius
 
 private enum class SettingsTab(@StringRes val labelRes: Int) {
     PROVIDERS(R.string.settings_tab_providers),
@@ -182,7 +199,15 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     THEME(R.string.settings_tab_theme),
     VOICE(R.string.settings_tab_voice),
     MCP(R.string.settings_tab_mcp),
-    AGENT_WEB(R.string.settings_tab_agent_web),
+    MCP_HOST(R.string.settings_tab_mcp_host),
+    /** Old name kept for deep links and edge windows; opens the permissions page. */
+    AGENT_WEB(R.string.settings_tab_agent_permissions),
+    AGENT_PERMISSIONS(R.string.settings_tab_agent_permissions),
+    AGENT_CONTEXT(R.string.settings_tab_agent_context),
+    AGENT_PROMPT(R.string.settings_tab_agent_prompt),
+    WEB_SEARCH(R.string.settings_tab_web_search),
+    SCREEN_CONTROL(R.string.settings_tab_screen_control),
+    CHAT_READING(R.string.settings_tab_chat_reading),
     BACKUPS(R.string.settings_tab_backups),
     LICENSE(R.string.settings_tab_license)
 }
@@ -263,7 +288,7 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(ForgeRadius.ShapeS)
                                         .background(if (isSelected) ForgeColors.AccentTint else Color.Transparent)
                                         .clickable {
                                             vm.setAppLanguage(lang.code)
@@ -309,241 +334,28 @@ fun SettingsScreen(
 
         val tab = activeTab
         if (tab == null) {
-            // Root: one grouped list, current values on the right.
-            val enabledMcp = mcpServersState.count { it.enabled }
-            val okMcp = mcpServersState.count { it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null }
-            val activeSsh = sshProfilesState.firstOrNull { it.enabled && it.isDefault } ?: sshProfilesState.firstOrNull { it.enabled }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.nav_settings),
-                    fontSize = ForgeType.Display,
-                    lineHeight = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ForgeColors.TextPrimary,
-                    modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
-                )
-                SettingsGroup {
-                    SettingsRootRow(Icons.Rounded.AutoAwesome, stringResource(R.string.setup_title),
-                        stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() }
-                }
-                SettingsGroupTitle(stringResource(R.string.settings_group_models))
-                SettingsGroup {
-                    SettingsRootRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) {
-                        activeTab = SettingsTab.PROVIDERS
-                    }
-                    SettingsRowDivider()
-                    SettingsRootRow(Icons.Rounded.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) {
-                        activeTab = SettingsTab.VOICE
-                    }
-                }
-                SettingsGroupTitle(stringResource(R.string.settings_group_connections))
-                SettingsGroup {
-                    SettingsRootRow(
-                        Icons.Rounded.Terminal,
-                        stringResource(R.string.settings_tab_envs),
-                        stringResource(R.string.settings_row_env_sub),
-                        trailing = {
-                            if (activeSsh != null) {
-                                val sshOk = connectedSshState.contains(activeSsh.id)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusDot(color = if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
-                                    Text("SSH", fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
-                                }
-                            }
-                        }
-                    ) { activeTab = SettingsTab.ENVIRONMENTS }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.Hub,
-                        stringResource(R.string.settings_tab_mcp),
-                        stringResource(R.string.settings_row_mcp_sub),
-                        trailing = {
-                            if (enabledMcp > 0) {
-                                val tint = if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber
-                                Text(
-                                    text = "$okMcp/$enabledMcp",
-                                    fontSize = ForgeType.Caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tint,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(tint.copy(alpha = 0.14f))
-                                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    ) { activeTab = SettingsTab.MCP }
-                }
-                SettingsGroupTitle(stringResource(R.string.settings_group_workspace))
-                SettingsGroup {
-                    SettingsRootRow(
-                        Icons.Rounded.SmartToy,
-                        stringResource(R.string.chat_menu_assistants),
-                        stringResource(R.string.settings_row_assistants_sub)
-                    ) { showAssistantsDialog = true }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.Psychology,
-                        stringResource(R.string.chat_menu_memory),
-                        stringResource(R.string.settings_row_memory_sub)
-                    ) { showMemoryDialog = true }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.Schedule,
-                        stringResource(R.string.chat_menu_schedules),
-                        stringResource(R.string.settings_row_schedules_sub)
-                    ) { vm.showSchedules.value = true }
-                }
-                SettingsGroupTitle(stringResource(R.string.settings_group_agent))
-                SettingsGroup {
-                    SettingsRootRow(Icons.Rounded.Public, stringResource(R.string.settings_tab_agent_web), stringResource(R.string.settings_row_agent_sub)) {
-                        activeTab = SettingsTab.AGENT_WEB
-                    }
-                }
-                SettingsGroupTitle(stringResource(R.string.settings_group_appearance))
-                SettingsGroup {
-                    SettingsRootRow(
-                        Icons.Rounded.Layers,
-                        stringResource(R.string.settings_tab_edge_workspace),
-                        stringResource(R.string.settings_row_edge_workspace_sub),
-                        trailing = {
-                            val isEdgeMode = edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
-                            val activeCount = edgeWorkspaceConfig.triggers.count { it.enabled }
-                            if (isEdgeWorkspaceRunning || isEdgeMode) {
-                                val tint = if (isEdgeWorkspaceRunning) ForgeColors.AccentEmerald else ForgeColors.AccentBlue
-                                val label = if (isEdgeWorkspaceRunning) "ON · $activeCount" else "EDGE · $activeCount"
-                                Text(
-                                    text = label,
-                                    fontSize = ForgeType.Caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tint,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(tint.copy(alpha = 0.14f))
-                                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    ) { activeTab = SettingsTab.EDGE_WORKSPACE }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.Palette,
-                        stringResource(R.string.settings_tab_theme),
-                        stringResource(R.string.settings_row_theme_sub),
-                        trailing = {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .border(1.dp, ForgeColors.BorderHighlight, CircleShape)
-                                    .padding(2.dp)
-                                    .background(ForgeColors.AccentFill, CircleShape)
-                            )
-                        }
-                    ) { activeTab = SettingsTab.THEME }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.Language,
-                        stringResource(R.string.settings_language),
-                        null,
-                        trailing = {
-                            Text(
-                                text = if (activeLang == AppLanguage.SYSTEM) stringResource(R.string.settings_lang_system) else activeLang.displayName,
-                                fontSize = ForgeType.Meta,
-                                color = ForgeColors.TextSecondary,
-                                maxLines = 1
-                            )
-                        }
-                    ) { showLanguageDialog = true }
-                    SettingsRowDivider()
-                    SettingsRootRow(
-                        Icons.Rounded.FolderZip,
-                        stringResource(R.string.settings_tab_backups),
-                        stringResource(R.string.settings_row_backups_sub)
-                    ) { activeTab = SettingsTab.BACKUPS }
-                    if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
-                        SettingsRowDivider()
-                        SettingsRootRow(
-                            Icons.Rounded.Key,
-                            stringResource(R.string.settings_tab_license),
-                            stringResource(R.string.settings_row_license_sub),
-                            trailing = {
-                                val (badgeText, badgeColor) = when (licenseState.status) {
-                                    com.forgemind.app.license.LicenseStatus.ACTIVE ->
-                                        (licenseState.payload?.sku?.ifBlank { null } ?: stringResource(R.string.license_badge_active)) to ForgeColors.AccentEmerald
-                                    com.forgemind.app.license.LicenseStatus.EXPIRED ->
-                                        stringResource(R.string.license_badge_expired) to ForgeColors.AccentAmber
-                                    com.forgemind.app.license.LicenseStatus.INVALID ->
-                                        stringResource(R.string.license_status_invalid) to ForgeColors.DangerRed
-                                    com.forgemind.app.license.LicenseStatus.NONE ->
-                                        stringResource(R.string.license_badge_none) to ForgeColors.TextSecondary
-                                }
-                                Text(
-                                    text = badgeText,
-                                    fontSize = ForgeType.Caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeColor,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(badgeColor.copy(alpha = 0.14f))
-                                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
-                            }
-                        ) { activeTab = SettingsTab.LICENSE }
-                    }
-                }
-                if (versionName.isNotBlank()) {
-                    Text(
-                        text = "ForgeMind $versionName",
-                        fontSize = ForgeType.Caption,
-                        color = ForgeColors.TextTertiary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp)
-                    )
-                }
-            }
+            SettingsHub(
+                vm = vm,
+                activeLang = activeLang,
+                versionName = versionName,
+                onOpen = { activeTab = it },
+                onLanguage = { showLanguageDialog = true },
+                onAssistants = { showAssistantsDialog = true },
+                onMemory = { showMemoryDialog = true }
+            )
         } else {
-            // Section page: 56 dp header with Back, then the pane exactly as before (all functions kept).
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ForgeIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = { activeTab = null },
-                    size = 48.dp,
-                    iconSize = 22.dp
-                )
-                Text(
-                    text = stringResource(tab.labelRes),
-                    fontSize = ForgeType.Title,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ForgeColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-            }
-            HorizontalDivider(thickness = 1.dp, color = ForgeColors.Divider)
+            ForgePageHeader(
+                title = stringResource(tab.labelRes),
+                onBack = { activeTab = null },
+                backDescription = stringResource(R.string.action_back)
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = ForgeSpace.Gutter, vertical = ForgeSpace.M),
+                verticalArrangement = Arrangement.spacedBy(ForgeSpace.S)
             ) {
                 when (tab) {
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
@@ -552,7 +364,13 @@ fun SettingsScreen(
                     SettingsTab.THEME -> ThemeSettingsPane(vm)
                     SettingsTab.VOICE -> VoiceSettingsPane(vm)
                     SettingsTab.MCP -> McpSettingsPane(vm)
-                    SettingsTab.AGENT_WEB -> AgentAndWebSettingsPane(vm, onExportZip, onImportZip)
+                    SettingsTab.MCP_HOST -> BuiltInMcpHostCard(vm)
+                    SettingsTab.AGENT_WEB, SettingsTab.AGENT_PERMISSIONS -> AgentPermissionsSettingsPane(vm)
+                    SettingsTab.AGENT_CONTEXT -> AgentContextSettingsPane(vm)
+                    SettingsTab.AGENT_PROMPT -> AgentPromptSettingsPane(vm)
+                    SettingsTab.WEB_SEARCH -> WebSearchSettingsPane(vm)
+                    SettingsTab.SCREEN_CONTROL -> ScreenControlSettingsPane(vm)
+                    SettingsTab.CHAT_READING -> ChatReadingSettingsPane(vm)
                     SettingsTab.BACKUPS -> BackupsAndTransferPane(vm, onExportZip, onImportZip)
                     SettingsTab.LICENSE -> LicenseSettingsPane(vm)
                 }
@@ -561,33 +379,192 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-private fun SettingsGroupTitle(text: String) {
-    Text(
-        text = text,
-        fontSize = ForgeType.Meta,
-        lineHeight = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = ForgeColors.TextSecondary,
-        modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 6.dp)
-    )
-}
+/** One entry of the settings hub; also what the search goes through. */
+private class HubRow(
+    @StringRes val group: Int,
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String?,
+    val trailing: @Composable () -> Unit = {},
+    val onClick: () -> Unit
+)
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsHub(
+    vm: MainViewModel,
+    activeLang: AppLanguage,
+    versionName: String,
+    onOpen: (SettingsTab) -> Unit,
+    onLanguage: () -> Unit,
+    onAssistants: () -> Unit,
+    onMemory: () -> Unit
+) {
+    val edgeWorkspaceConfig by vm.edgeWorkspaceConfig.collectAsState()
+    val isEdgeWorkspaceRunning by EdgeWorkspaceService.isRunning.collectAsState()
+    val mcpServers by vm.mcpServers.collectAsState()
+    val sshProfiles by vm.sshProfiles.collectAsState()
+    val connectedSsh by vm.connectedSshProfileIds.collectAsState()
+    val licenseState by vm.licenseState.collectAsState()
+    val a11yConnected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+
+    val enabledMcp = mcpServers.count { it.enabled }
+    val okMcp = mcpServers.count { it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null }
+    val activeSsh = sshProfiles.firstOrNull { it.enabled && it.isDefault } ?: sshProfiles.firstOrNull { it.enabled }
+
+    val rows = buildList {
+        add(HubRow(0, Icons.Rounded.AutoAwesome, stringResource(R.string.setup_title), stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() })
+
+        val models = R.string.settings_group_models_only
+        add(HubRow(models, Icons.Rounded.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
+        add(HubRow(models, Icons.Rounded.SmartToy, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
+
+        val agent = R.string.settings_group_agent
+        add(HubRow(agent, Icons.Rounded.Security, stringResource(R.string.settings_tab_agent_permissions), stringResource(R.string.settings_row_agent_permissions_sub)) { onOpen(SettingsTab.AGENT_PERMISSIONS) })
+        add(HubRow(agent, Icons.Rounded.Compress, stringResource(R.string.settings_tab_agent_context), stringResource(R.string.settings_row_agent_context_sub)) { onOpen(SettingsTab.AGENT_CONTEXT) })
+        add(HubRow(agent, Icons.Rounded.EditNote, stringResource(R.string.settings_tab_agent_prompt), stringResource(R.string.settings_row_agent_prompt_sub)) { onOpen(SettingsTab.AGENT_PROMPT) })
+        add(HubRow(agent, Icons.Rounded.Schedule, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
+
+        val tools = R.string.settings_group_tools
+        add(HubRow(tools, Icons.Rounded.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
+            if (activeSsh != null) {
+                val sshOk = connectedSsh.contains(activeSsh.id)
+                ForgeBadge("SSH", if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
+            }
+        }) { onOpen(SettingsTab.ENVIRONMENTS) })
+        add(HubRow(tools, Icons.Rounded.Hub, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
+            if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
+        }) { onOpen(SettingsTab.MCP) })
+        add(HubRow(tools, Icons.Rounded.Dns, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
+        add(HubRow(tools, Icons.Rounded.TravelExplore, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
+        add(HubRow(tools, Icons.Rounded.TouchApp, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
+            ForgeBadge(
+                if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
+                if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.TextTertiary
+            )
+        }) { onOpen(SettingsTab.SCREEN_CONTROL) })
+
+        add(HubRow(R.string.settings_group_memory, Icons.Rounded.Psychology, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
+        add(HubRow(R.string.settings_group_voice, Icons.Rounded.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) { onOpen(SettingsTab.VOICE) })
+
+        val ui = R.string.settings_group_interface
+        add(HubRow(ui, Icons.Rounded.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
+            val isEdgeMode = edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
+            val activeCount = edgeWorkspaceConfig.triggers.count { it.enabled }
+            if (isEdgeWorkspaceRunning || isEdgeMode) {
+                ForgeBadge(
+                    if (isEdgeWorkspaceRunning) "ON · $activeCount" else "EDGE · $activeCount",
+                    if (isEdgeWorkspaceRunning) ForgeColors.AccentEmerald else ForgeColors.AccentText
+                )
+            }
+        }) { onOpen(SettingsTab.EDGE_WORKSPACE) })
+        add(HubRow(ui, Icons.Rounded.Palette, stringResource(R.string.settings_tab_theme), stringResource(R.string.settings_row_theme_sub), trailing = {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .border(1.dp, ForgeColors.BorderHighlight, CircleShape)
+                    .padding(2.dp)
+                    .background(ForgeColors.AccentFill, CircleShape)
+            )
+        }) { onOpen(SettingsTab.THEME) })
+        add(HubRow(ui, Icons.Rounded.VerticalAlignBottom, stringResource(R.string.settings_tab_chat_reading), stringResource(R.string.settings_row_chat_reading_sub)) { onOpen(SettingsTab.CHAT_READING) })
+        add(HubRow(ui, Icons.Rounded.Language, stringResource(R.string.settings_language),
+            if (activeLang == AppLanguage.SYSTEM) stringResource(R.string.settings_lang_system) else activeLang.displayName,
+            onClick = onLanguage))
+
+        val data = R.string.settings_group_data
+        add(HubRow(data, Icons.Rounded.FolderZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
+        if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
+            val (badgeText, badgeColor) = when (licenseState.status) {
+                com.forgemind.app.license.LicenseStatus.ACTIVE ->
+                    (licenseState.payload?.sku?.ifBlank { null } ?: stringResource(R.string.license_badge_active)) to ForgeColors.AccentEmerald
+                com.forgemind.app.license.LicenseStatus.EXPIRED -> stringResource(R.string.license_badge_expired) to ForgeColors.AccentAmber
+                com.forgemind.app.license.LicenseStatus.INVALID -> stringResource(R.string.license_status_invalid) to ForgeColors.DangerRed
+                com.forgemind.app.license.LicenseStatus.NONE -> stringResource(R.string.license_badge_none) to ForgeColors.TextSecondary
+            }
+            add(HubRow(data, Icons.Rounded.Key, stringResource(R.string.settings_tab_license), stringResource(R.string.settings_row_license_sub),
+                trailing = { ForgeBadge(badgeText, badgeColor) }) { onOpen(SettingsTab.LICENSE) })
+        }
+    }
+    val groupTitles = rows.map { it.group }.distinct().associateWith { if (it == 0) "" else stringResource(it) }
+
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(ForgeColors.SurfaceCard),
-        content = content
-    )
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = ForgeSpace.Gutter)
+            .padding(bottom = ForgeSpace.XL)
+    ) {
+        Text(
+            text = stringResource(R.string.nav_settings),
+            fontSize = ForgeType.Display,
+            lineHeight = 30.sp,
+            fontWeight = FontWeight.Bold,
+            color = ForgeColors.TextPrimary,
+            modifier = Modifier.padding(start = ForgeSpace.XXS, top = ForgeSpace.L, bottom = ForgeSpace.S)
+        )
+        ForgeSearchField(
+            query = query,
+            onQueryChange = { query = it },
+            placeholder = stringResource(R.string.settings_search_hint),
+            clearDescription = stringResource(R.string.action_clear)
+        )
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) {
+            rows.groupBy { it.group }.forEach { (group, groupRows) ->
+                if (group == 0) Spacer(Modifier.height(ForgeSpace.M)) else ForgeGroupTitle(groupTitles.getValue(group))
+                ForgeGroup {
+                    groupRows.forEachIndexed { index, row ->
+                        if (index > 0) ForgeRowDivider()
+                        ForgeNavRow(row.icon, row.title, row.subtitle, row.trailing, row.onClick)
+                    }
+                }
+            }
+        } else {
+            val matches = rows.filter { row ->
+                row.title.lowercase().contains(needle) ||
+                    row.subtitle.orEmpty().lowercase().contains(needle) ||
+                    groupTitles.getValue(row.group).lowercase().contains(needle)
+            }
+            Spacer(Modifier.height(ForgeSpace.M))
+            if (matches.isEmpty()) {
+                Text(
+                    stringResource(R.string.settings_search_empty),
+                    fontSize = ForgeType.Body,
+                    color = ForgeColors.TextSecondary,
+                    modifier = Modifier.padding(ForgeSpace.XS)
+                )
+            } else {
+                ForgeGroup {
+                    matches.forEachIndexed { index, row ->
+                        if (index > 0) ForgeRowDivider()
+                        ForgeNavRow(row.icon, row.title, row.subtitle, row.trailing, row.onClick)
+                    }
+                }
+            }
+        }
+        if (versionName.isNotBlank()) {
+            Text(
+                text = "ForgeMind $versionName",
+                fontSize = ForgeType.Caption,
+                color = ForgeColors.TextTertiary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = ForgeSpace.L)
+            )
+        }
+    }
 }
 
 @Composable
-private fun SettingsRowDivider() {
-    HorizontalDivider(modifier = Modifier.padding(start = 64.dp), thickness = 1.dp, color = ForgeColors.Divider)
-}
+private fun SettingsGroupTitle(text: String) = ForgeGroupTitle(text)
+
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) = ForgeGroup(content = content)
+
+@Composable
+private fun SettingsRowDivider() = ForgeRowDivider()
 
 @Composable
 private fun SettingsRootRow(
@@ -596,39 +573,7 @@ private fun SettingsRootRow(
     subtitle: String?,
     trailing: @Composable () -> Unit = {},
     onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .background(ForgeColors.AccentTint, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = ForgeType.Body, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, fontSize = ForgeType.Meta, lineHeight = 18.sp, color = ForgeColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        trailing()
-        Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = ForgeColors.TextTertiary,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
+) = ForgeNavRow(icon, title, subtitle, trailing, onClick)
 
 private data class NewProviderPreset(
     val chipLabel: String,
@@ -826,7 +771,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 active = sel,
                 accentColor = ForgeColors.AccentBlue,
                 minHeight = 30.dp,
-                fontSize = 11.5.sp,
+                fontSize = ForgeType.Caption,
                 horizontalPadding = 10.dp,
                 verticalPadding = 4.dp,
                 onClick = {
@@ -885,7 +830,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         }
                         Text(
                             text = cfg.resolvedDisplayName(context),
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = if (isSelected || isActiveInChat) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false
@@ -915,7 +860,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
 
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(
             1.dp,
             if (selectedProvId == activeProviderId) selectedStatusColor.copy(alpha = 0.65f)
@@ -935,13 +880,13 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = saved.resolvedDisplayName(context),
-                        fontSize = 14.5.sp,
+                        fontSize = ForgeType.Body,
                         fontWeight = FontWeight.Bold,
                         color = ForgeColors.TextPrimary
                     )
                     Text(
                         text = saved.resolvedSubtitle(context),
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                 }
@@ -951,10 +896,10 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 ) {
                     Surface(
                         color = selectedStatusColor.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = ForgeRadius.ShapeXS,
                         border = BorderStroke(1.dp, selectedStatusColor.copy(alpha = 0.55f)),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(ForgeRadius.ShapeXS)
                             .clickable { vm.probeProvidersHealth(selectedProvId) }
                     ) {
                         Row(
@@ -969,7 +914,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             )
                             Text(
                                 text = stringResource(selectedStatusLabelRes),
-                                fontSize = 10.5.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = selectedStatusColor,
                                 maxLines = 1,
@@ -985,12 +930,12 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     }
                     Surface(
                         color = catAccent.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = ForgeRadius.ShapeXS,
                         border = BorderStroke(1.dp, catAccent.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = effCategory.localizedLabel(context),
-                            fontSize = 10.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = catAccent,
                             maxLines = 1,
@@ -1008,7 +953,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 if (selectedProvId == activeProviderId) {
                     Surface(
                         color = ForgeColors.AccentEmerald.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.6f))
                     ) {
                         Row(
@@ -1024,7 +969,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             )
                             Text(
                                 text = stringResource(R.string.prov_active_badge),
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.AccentEmerald,
                                 maxLines = 1,
@@ -1113,13 +1058,13 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 }) })
             }
         }
-        Text(stringResource(R.string.settings_tool_calling_hint), fontSize = 12.sp)
+        Text(stringResource(R.string.settings_tool_calling_hint), fontSize = ForgeType.Caption)
         OutlinedTextField(value = historyLimit, onValueChange = { if (it.all(Char::isDigit)) historyLimit = it },
             label = { Text(stringResource(R.string.settings_messages_per_request_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
         Text(
             text = stringResource(R.string.prov_wire_protocol_label),
-            fontSize = 12.sp,
+            fontSize = ForgeType.Caption,
             fontWeight = FontWeight.SemiBold,
             color = ForgeColors.TextPrimary
         )
@@ -1141,14 +1086,14 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         borderColor = ForgeColors.BorderHighlight.copy(alpha = 0.65f),
                         selectedBorderColor = ForgeColors.AccentBlue
                     ),
-                    label = { Text(wp.localizedLabel(context), fontSize = 11.sp) }
+                    label = { Text(wp.localizedLabel(context), fontSize = ForgeType.Caption) }
                 )
             }
         }
 
         Text(
             text = stringResource(R.string.prov_auth_mode_label),
-            fontSize = 12.sp,
+            fontSize = ForgeType.Caption,
             fontWeight = FontWeight.SemiBold,
             color = ForgeColors.TextPrimary
         )
@@ -1167,7 +1112,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         borderColor = ForgeColors.BorderHighlight.copy(alpha = 0.65f),
                         selectedBorderColor = ForgeColors.AccentBlue
                     ),
-                    label = { Text(mode.localizedLabel(context), fontSize = 11.sp) }
+                    label = { Text(mode.localizedLabel(context), fontSize = ForgeType.Caption) }
                 )
             }
         }
@@ -1241,7 +1186,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         wireProto = presetProto
                         hasProtoOverride = true
                     },
-                    label = { Text(chipLabel, fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text(chipLabel, fontSize = ForgeType.Caption, maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -1342,7 +1287,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
         Text(
             text = stringResource(R.string.prov_saved_models_label),
-            fontSize = 11.5.sp,
+            fontSize = ForgeType.Caption,
             color = ForgeColors.TextSecondary
         )
         FlowRow(
@@ -1353,13 +1298,13 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 val isCurrent = pinned == modelId.trim()
                 Surface(
                     color = if (isCurrent) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(
                         1.dp,
                         if (isCurrent) ForgeColors.AccentBlue else ForgeColors.BorderHighlight.copy(alpha = 0.7f)
                     ),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable {
                             modelId = pinned
                             val manual = modelCtxOverrides[pinned]
@@ -1384,7 +1329,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         Text(
                             text = pinned,
                             fontFamily = MonoFont,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             color = if (isCurrent) ForgeColors.AccentBlue else ForgeColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1406,7 +1351,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             if (!showAllPinned && savedModelsList.size > visiblePinned.size) {
                 ForgeActionPill(
                     text = "+${savedModelsList.size - visiblePinned.size}",
-                    fontSize = 10.5.sp,
+                    fontSize = ForgeType.Caption,
                     minHeight = 26.dp,
                     horizontalPadding = 8.dp,
                     verticalPadding = 3.dp,
@@ -1420,7 +1365,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         val isErr = msg.startsWith("Ошибка", ignoreCase = true) || msg.startsWith("Error", ignoreCase = true)
         Text(
             msg,
-            fontSize = 11.5.sp,
+            fontSize = ForgeType.Caption,
             color = if (isErr) ForgeColors.DangerRed else ForgeColors.AccentEmerald
         )
     }
@@ -1490,7 +1435,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 )
                 contextWin = inferred.toString()
             },
-            label = { Text(stringResource(R.string.ctx_window_auto), fontSize = 11.sp) }
+            label = { Text(stringResource(R.string.ctx_window_auto), fontSize = ForgeType.Caption) }
         )
         listOf(8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576).forEach { preset ->
             val curVal = contextWin.toIntOrNull()
@@ -1501,7 +1446,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     contextWin = preset.toString()
                     modelCtxOverrides = modelCtxOverrides + (activeCleanModel to preset)
                 },
-                label = { Text(ContextWindowResolver.formatTokensShort(preset), fontSize = 11.sp) }
+                label = { Text(ContextWindowResolver.formatTokensShort(preset), fontSize = ForgeType.Caption) }
             )
         }
     }
@@ -1542,7 +1487,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             FilterChip(
                 selected = curMax == presetVal,
                 onClick = { maxTokensText = presetVal.toString() },
-                label = { Text(presetLabel, fontSize = 11.sp) }
+                label = { Text(presetLabel, fontSize = ForgeType.Caption) }
             )
         }
     }
@@ -1550,11 +1495,11 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     // 11. Advanced Custom External / Protocol / JSON / SSL Section
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(10.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ForgeRadius.ShapeS)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -1577,7 +1522,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     )
                     Text(
                         text = stringResource(R.string.prov_advanced_toggle),
-                        fontSize = 12.5.sp,
+                        fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextPrimary
                     )
@@ -1635,7 +1580,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         extraSnippets.forEach { (label, snippet) ->
                             ForgeActionPill(
                                 text = label,
-                                fontSize = 10.5.sp,
+                                fontSize = ForgeType.Caption,
                                 minHeight = 28.dp,
                                 horizontalPadding = 8.dp,
                                 verticalPadding = 3.dp,
@@ -1674,7 +1619,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
 
     Text(
         stringResource(R.string.settings_temperature_fmt, String.format(java.util.Locale.US, "%.2f", temperature)),
-        fontSize = 12.5.sp,
+        fontSize = ForgeType.Meta,
         color = ForgeColors.TextPrimary
     )
     Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
@@ -1716,7 +1661,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         val accent = if (res.success) ForgeColors.AccentEmerald else ForgeColors.DangerRed
         Surface(
             color = accent.copy(alpha = 0.14f),
-            shape = RoundedCornerShape(10.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1730,7 +1675,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 } else {
                     stringResource(R.string.prov_test_err_fmt, res.errorMessage)
                 },
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 color = ForgeColors.TextPrimary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
@@ -1805,14 +1750,14 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             title = {
                 Text(
                     text = stringResource(R.string.prov_delete_confirm_title),
-                    fontSize = 16.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
                     text = stringResource(R.string.prov_delete_confirm_body_fmt, providerDisplayName),
-                    fontSize = 13.sp,
+                    fontSize = ForgeType.Meta,
                     lineHeight = 18.sp,
                     color = ForgeColors.TextPrimary
                 )
@@ -1851,7 +1796,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             title = {
                 Text(
                     text = stringResource(R.string.prov_reset_confirm_title),
-                    fontSize = 16.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -1859,17 +1804,17 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(R.string.prov_reset_confirm_body),
-                        fontSize = 13.sp,
+                        fontSize = ForgeType.Meta,
                         lineHeight = 18.sp,
                         color = ForgeColors.TextPrimary
                     )
                     Surface(
                         color = ForgeColors.SurfaceCard,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ForgeRadius.ShapeS)
                             .clickable { wipeKeysChecked = !wipeKeysChecked }
                     ) {
                         Row(
@@ -1883,7 +1828,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             )
                             Text(
                                 text = stringResource(R.string.prov_reset_wipe_keys_label),
-                                fontSize = 12.sp,
+                                fontSize = ForgeType.Caption,
                                 lineHeight = 16.sp,
                                 color = if (wipeKeysChecked) ForgeColors.DangerRed else ForgeColors.TextPrimary
                             )
@@ -1982,7 +1927,7 @@ private fun LanAiScannerDialog(
         title = {
             Text(
                 stringResource(R.string.lan_scanner_title),
-                fontSize = 16.sp,
+                fontSize = ForgeType.Title,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -1996,7 +1941,7 @@ private fun LanAiScannerDialog(
             ) {
                 Text(
                     text = stringResource(R.string.lan_scanner_desc),
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     lineHeight = 16.sp,
                     color = ForgeColors.TextSecondary
                 )
@@ -2004,8 +1949,8 @@ private fun LanAiScannerDialog(
                 OutlinedTextField(
                     value = customHost,
                     onValueChange = { customHost = it },
-                    label = { Text(stringResource(R.string.lan_scanner_host_hint), fontSize = 11.5.sp, maxLines = 1) },
-                    placeholder = { Text("192.168.1.50:1234 / 100.64.0.2", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.lan_scanner_host_hint), fontSize = ForgeType.Caption, maxLines = 1) },
+                    placeholder = { Text("192.168.1.50:1234 / 100.64.0.2", fontSize = ForgeType.Caption) },
                     trailingIcon = {
                         if (customHost.isNotEmpty()) {
                             IconButton(onClick = { customHost = "" }, modifier = Modifier.size(28.dp)) {
@@ -2069,20 +2014,20 @@ private fun LanAiScannerDialog(
                             } else {
                                 stringResource(R.string.lan_scanner_scanning)
                             },
-                            fontSize = 12.5.sp,
+                            fontSize = ForgeType.Meta,
                             color = ForgeColors.AccentCyan
                         )
                     }
                 } else if (discovered.isEmpty()) {
                     Surface(
                         color = ForgeColors.SurfaceCard,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = stringResource(R.string.lan_scanner_empty),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             lineHeight = 17.sp,
                             color = ForgeColors.TextSecondary,
                             modifier = Modifier.padding(12.dp)
@@ -2091,14 +2036,14 @@ private fun LanAiScannerDialog(
                 } else {
                     Text(
                         text = stringResource(R.string.lan_scanner_found_fmt, discovered.size),
-                        fontSize = 12.5.sp,
+                        fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.AccentEmerald
                     )
                     discovered.forEach { srv ->
                         Surface(
                             color = ForgeColors.SurfaceCard,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -2114,14 +2059,14 @@ private fun LanAiScannerDialog(
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
                                             text = srv.engineLabel,
-                                            fontSize = 13.5.sp,
+                                            fontSize = ForgeType.Meta,
                                             fontWeight = FontWeight.Bold,
                                             color = ForgeColors.TextPrimary
                                         )
                                         Text(
                                             text = "${srv.baseUrl} • ${srv.latencyMs} ms",
                                             fontFamily = MonoFont,
-                                            fontSize = 11.sp,
+                                            fontSize = ForgeType.Caption,
                                             color = ForgeColors.AccentCyan
                                         )
                                     }
@@ -2147,7 +2092,7 @@ private fun LanAiScannerDialog(
                                                 .orEmpty()
                                             ForgeActionPill(
                                                 text = "$mName$ctxBadge",
-                                                fontSize = 10.5.sp,
+                                                fontSize = ForgeType.Caption,
                                                 minHeight = 26.dp,
                                                 horizontalPadding = 8.dp,
                                                 verticalPadding = 3.dp,
@@ -2346,7 +2291,7 @@ private fun AddCustomOrLanProviderDialog(
         title = {
             Text(
                 stringResource(if (isLan) R.string.add_prov_lan_title else R.string.add_prov_custom_title),
-                fontSize = 16.sp,
+                fontSize = ForgeType.Title,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -2360,7 +2305,7 @@ private fun AddCustomOrLanProviderDialog(
             ) {
                 Text(
                     stringResource(R.string.add_prov_preset_label),
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 FlowRow(
@@ -2375,7 +2320,7 @@ private fun AddCustomOrLanProviderDialog(
                             baseUrl = ""
                             modelId = ""
                         },
-                        label = { Text(stringResource(R.string.add_prov_manual), fontSize = 11.sp) }
+                        label = { Text(stringResource(R.string.add_prov_manual), fontSize = ForgeType.Caption) }
                     )
                     presets.forEach { p ->
                         FilterChip(
@@ -2391,7 +2336,7 @@ private fun AddCustomOrLanProviderDialog(
                                 customHeader = p.customAuthHeader
                                 contextWindow = p.contextWindow.toString(); contextEdited = true
                             },
-                            label = { Text(p.chipLabel, fontSize = 11.sp) }
+                            label = { Text(p.chipLabel, fontSize = ForgeType.Caption) }
                         )
                     }
                 }
@@ -2429,7 +2374,7 @@ private fun AddCustomOrLanProviderDialog(
 
                 Text(
                     stringResource(R.string.prov_wire_protocol_label),
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 FlowRow(
@@ -2440,14 +2385,14 @@ private fun AddCustomOrLanProviderDialog(
                         FilterChip(
                             selected = wireProto == wp,
                             onClick = { wireProto = wp },
-                            label = { Text(wp.localizedLabel(context), fontSize = 10.5.sp) }
+                            label = { Text(wp.localizedLabel(context), fontSize = ForgeType.Caption) }
                         )
                     }
                 }
 
                 Text(
                     stringResource(R.string.prov_auth_mode_label),
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 FlowRow(
@@ -2458,7 +2403,7 @@ private fun AddCustomOrLanProviderDialog(
                         FilterChip(
                             selected = authMode == m,
                             onClick = { authMode = m },
-                            label = { Text(m.localizedLabel(context), fontSize = 10.5.sp) }
+                            label = { Text(m.localizedLabel(context), fontSize = ForgeType.Caption) }
                         )
                     }
                 }
@@ -2596,7 +2541,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         body = stringResource(R.string.guide_voice_body)
     )
 
-    Text(stringResource(R.string.settings_stt_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.AccentBlue)
+    Text(stringResource(R.string.settings_stt_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.AccentBlue)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2609,7 +2554,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     sttProvider = s
                     vm.saveVoiceSettings(currentDraft().copy(sttProvider = s))
                 },
-                label = { Text(s.localizedLabel(context).substringBefore(" ("), fontSize = 11.5.sp) }
+                label = { Text(s.localizedLabel(context).substringBefore(" ("), fontSize = ForgeType.Caption) }
             )
         }
     }
@@ -2660,7 +2605,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
 
     HorizontalDivider(color = ForgeColors.BorderSubtle)
 
-    Text(stringResource(R.string.settings_tts_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.AccentEmerald)
+    Text(stringResource(R.string.settings_tts_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.AccentEmerald)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2674,7 +2619,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     xttsTestStatus = null
                     vm.saveVoiceSettings(currentDraft().copy(ttsProvider = t))
                 },
-                label = { Text(t.localizedLabel(context).substringBefore(" ("), fontSize = 11.5.sp) }
+                label = { Text(t.localizedLabel(context).substringBefore(" ("), fontSize = ForgeType.Caption) }
             )
         }
     }
@@ -2684,13 +2629,13 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     if (ttsProvider == TtsProviderType.MICROSOFT_EDGE) {
         Surface(
             color = ForgeColors.AccentEmerald.copy(alpha = 0.12f),
-            shape = RoundedCornerShape(10.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = stringResource(R.string.edge_tts_free_info),
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 color = ForgeColors.TextPrimary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
             )
@@ -2716,7 +2661,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 FilterChip(
                     selected = edgeTtsVoice.equals(voiceId, ignoreCase = true),
                     onClick = { edgeTtsVoice = voiceId },
-                    label = { Text(chipLabel, fontSize = 11.5.sp) }
+                    label = { Text(chipLabel, fontSize = ForgeType.Caption) }
                 )
             }
         }
@@ -2764,7 +2709,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         edgeVoicesStatus?.let { st ->
             Text(
                 text = st,
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 color = if (st.contains("err", ignoreCase = true) || st.contains("ошиб", ignoreCase = true)) {
                     ForgeColors.DangerRed
                 } else {
@@ -2775,7 +2720,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
 
         Text(
             stringResource(R.string.edge_tts_pitch_fmt, kotlin.math.round(edgeTtsPitchHz).toInt()),
-            fontSize = 12.5.sp,
+            fontSize = ForgeType.Meta,
             color = ForgeColors.TextPrimary
         )
         Slider(
@@ -2820,7 +2765,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                                 val isSelected = v.shortName.equals(edgeTtsVoice, ignoreCase = true)
                                 Surface(
                                     color = if (isSelected) ForgeColors.AccentEmerald.copy(alpha = 0.2f) else ForgeColors.SurfaceCard,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ForgeRadius.ShapeS,
                                     border = if (isSelected) BorderStroke(1.dp, ForgeColors.AccentEmerald) else null,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2838,14 +2783,14 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                                         Text(
                                             text = v.displayLabel(),
                                             color = ForgeColors.TextPrimary,
-                                            fontSize = 13.sp,
+                                            fontSize = ForgeType.Meta,
                                             fontWeight = FontWeight.Medium
                                         )
                                         if (v.shortName != "auto") {
                                             Text(
                                                 text = "${v.locale} • ${v.friendlyName}",
                                                 color = ForgeColors.TextSecondary,
-                                                fontSize = 11.sp
+                                                fontSize = ForgeType.Caption
                                             )
                                         }
                                     }
@@ -2916,7 +2861,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             }
         ) {
             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.action_test), fontSize = 12.sp)
+            Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
         }
     }
 
@@ -2929,7 +2874,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             }
         ) {
             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.action_test), fontSize = 12.sp)
+            Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
         }
     }
 
@@ -3088,7 +3033,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                                 val isDefault = vName.equals(defaultVoice, ignoreCase = true)
                                 Surface(
                                     color = if (isSelected) ForgeColors.AccentBlue.copy(alpha = 0.2f) else ForgeColors.SurfaceCard,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ForgeRadius.ShapeS,
                                     border = if (isSelected) BorderStroke(1.dp, ForgeColors.AccentBlue) else null,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -3113,14 +3058,14 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                                         Text(
                                             text = vName,
                                             color = ForgeColors.TextPrimary,
-                                            fontSize = 13.5.sp,
+                                            fontSize = ForgeType.Meta,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (isDefault) {
                                             Text(
                                                 text = stringResource(R.string.label_default_tag),
                                                 color = ForgeColors.AccentEmerald,
-                                                fontSize = 11.sp,
+                                                fontSize = ForgeType.Caption,
                                                 fontWeight = FontWeight.Medium
                                             )
                                         }
@@ -3138,7 +3083,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         xttsTestStatus?.let { st ->
             Text(
                 st,
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 color = if (st.contains("готов", ignoreCase = true) || st.contains("ready", ignoreCase = true) || !st.contains("err", ignoreCase = true) && !st.contains("ошиб", ignoreCase = true)) {
                     ForgeColors.AccentEmerald
                 } else {
@@ -3147,7 +3092,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             )
         }
 
-        Text(stringResource(R.string.settings_pitch_fmt, xttsPitch.toInt()), fontSize = 12.5.sp, color = ForgeColors.TextPrimary)
+        Text(stringResource(R.string.settings_pitch_fmt, xttsPitch.toInt()), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
         Slider(value = xttsPitch, onValueChange = { xttsPitch = it }, valueRange = -6f..12f)
         SwitchRow(stringResource(R.string.settings_keep_tempo), xttsKeepTempo) { xttsKeepTempo = it }
 
@@ -3178,7 +3123,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
 
     Text(
         stringResource(R.string.settings_speech_rate_fmt, String.format(java.util.Locale.US, "%.2f", ttsSpeed)),
-        fontSize = 12.5.sp,
+        fontSize = ForgeType.Meta,
         color = ForgeColors.TextPrimary
     )
     Slider(
@@ -3209,7 +3154,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     vm.updateLiveTtsSpeed(preset)
                     vm.saveVoiceSettings(currentDraft().copy(ttsSpeed = preset))
                 },
-                label = { Text(label, fontSize = 11.5.sp) }
+                label = { Text(label, fontSize = ForgeType.Caption) }
             )
         }
     }
@@ -3234,14 +3179,14 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                         xttsLanguage = code
                         vm.saveVoiceSettings(currentDraft().copy(xttsLanguage = code))
                     },
-                    label = { Text(code.uppercase(), fontSize = 11.5.sp) }
+                    label = { Text(code.uppercase(), fontSize = ForgeType.Caption) }
                 )
             }
         }
     }
 
     HorizontalDivider(color = ForgeColors.BorderSubtle)
-    Text(stringResource(R.string.tts_mode_title), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+    Text(stringResource(R.string.tts_mode_title), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3259,13 +3204,13 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     if (mode == com.forgemind.app.data.model.AutoSpeakMode.OFF) vm.stopSpeaking()
                     vm.saveVoiceSettings(currentDraft().withAutoSpeakMode(mode))
                 },
-                label = { Text(stringResource(labelRes), fontSize = 12.sp) }
+                label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
             )
         }
     }
     Text(
         stringResource(R.string.tts_mode_hint),
-        fontSize = 11.5.sp,
+        fontSize = ForgeType.Caption,
         color = ForgeColors.TextSecondary
     )
     SwitchRow(stringResource(R.string.settings_skip_code_tts), skipCode) {
@@ -3294,7 +3239,7 @@ private fun McpAuthMode.localizedAuthLabel(): String =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BuiltInMcpHostCard(vm: MainViewModel) {
+internal fun BuiltInMcpHostCard(vm: MainViewModel) {
     val context = LocalContext.current
     val hostCfg by vm.mcpHostSettings.collectAsState()
     val runtime by vm.mcpHostRuntime.collectAsState()
@@ -3307,7 +3252,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
 
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(10.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(
             1.dp,
             when {
@@ -3329,7 +3274,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
             ) {
                 Text(
                     stringResource(R.string.mcp_host_title),
-                    fontSize = 13.5.sp,
+                    fontSize = ForgeType.Meta,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.TextPrimary,
                     modifier = Modifier.weight(1f).padding(end = 10.dp)
@@ -3341,7 +3286,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                 }
                 Surface(
                     color = pillColor.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(6.dp)
+                    shape = ForgeRadius.ShapeXS
                 ) {
                     Text(
                         text = if (isRunning) {
@@ -3349,7 +3294,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                         } else {
                             stringResource(R.string.mcp_host_status_off)
                         },
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Bold,
                         softWrap = false,
                         maxLines = 1,
@@ -3361,7 +3306,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
 
             Text(
                 stringResource(R.string.mcp_host_desc),
-                fontSize = 11.5.sp,
+                fontSize = ForgeType.Caption,
                 lineHeight = 16.sp,
                 color = ForgeColors.TextSecondary
             )
@@ -3395,7 +3340,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                         vm.updateMcpHostSettings(hostCfg.copy(port = parsed), showSavedToast = true)
                     }
                 ) {
-                    Text(stringResource(R.string.action_apply), fontSize = 12.sp)
+                    Text(stringResource(R.string.action_apply), fontSize = ForgeType.Caption)
                 }
             }
 
@@ -3456,14 +3401,14 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
             if (!runtime.lastError.isNullOrBlank() && hostCfg.enabled) {
                 Text(
                     stringResource(R.string.mcp_err_fmt, runtime.lastError.orEmpty()),
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.DangerRed
                 )
             } else if (isRunning) {
                 Text(
                     stringResource(R.string.mcp_host_stats_fmt, runtime.requestsHandled),
                     fontFamily = MonoFont,
-                    fontSize = 11.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.AccentEmerald
                 )
             }
@@ -3490,7 +3435,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.mcp_host_copy_url), fontSize = 11.sp)
+                    Text(stringResource(R.string.mcp_host_copy_url), fontSize = ForgeType.Caption)
                 }
 
                 OutlinedButton(
@@ -3502,7 +3447,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.mcp_host_copy_json), fontSize = 11.sp)
+                    Text(stringResource(R.string.mcp_host_copy_json), fontSize = ForgeType.Caption)
                 }
 
                 OutlinedButton(
@@ -3514,7 +3459,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.mcp_host_copy_adb), fontSize = 11.sp)
+                    Text(stringResource(R.string.mcp_host_copy_adb), fontSize = ForgeType.Caption)
                 }
 
                 OutlinedButton(
@@ -3526,7 +3471,7 @@ private fun BuiltInMcpHostCard(vm: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.mcp_host_copy_cli), fontSize = 11.sp)
+                    Text(stringResource(R.string.mcp_host_copy_cli), fontSize = ForgeType.Caption)
                 }
             }
         }
@@ -3541,29 +3486,31 @@ internal fun McpSettingsPane(vm: MainViewModel) {
     var showEditor by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<McpServerEntity?>(null) }
 
-    BuiltInMcpHostCard(vm)
-
-    HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(stringResource(R.string.settings_mcp_connected_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
+        Text(
+            stringResource(R.string.settings_mcp_connected_title),
+            fontSize = ForgeType.Title,
+            fontWeight = FontWeight.SemiBold,
+            color = ForgeColors.TextPrimary,
+            modifier = Modifier.weight(1f).padding(end = ForgeSpace.XS)
+        )
         Button(onClick = {
             editingServer = null
             showEditor = true
         }) {
             Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text(stringResource(R.string.action_add))
+            Text(stringResource(R.string.action_add), maxLines = 1, softWrap = false)
         }
     }
 
     Text(
         stringResource(R.string.settings_mcp_transports_hint),
-        fontSize = 12.sp,
+        fontSize = ForgeType.Caption,
         color = ForgeColors.TextSecondary
     )
 
@@ -3576,7 +3523,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
 
     Text(
         stringResource(R.string.guide_mcp_templates_label),
-        fontSize = 11.5.sp,
+        fontSize = ForgeType.Caption,
         color = ForgeColors.TextSecondary
     )
     FlowRow(
@@ -3594,7 +3541,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                 )
                 showEditor = true
             },
-            label = { Text(stringResource(R.string.guide_mcp_tpl_fs), fontSize = 11.sp) }
+            label = { Text(stringResource(R.string.guide_mcp_tpl_fs), fontSize = ForgeType.Caption) }
         )
         FilterChip(
             selected = false,
@@ -3607,7 +3554,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                 )
                 showEditor = true
             },
-            label = { Text(stringResource(R.string.guide_mcp_tpl_fetch), fontSize = 11.sp) }
+            label = { Text(stringResource(R.string.guide_mcp_tpl_fetch), fontSize = ForgeType.Caption) }
         )
         FilterChip(
             selected = false,
@@ -3620,7 +3567,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                 )
                 showEditor = true
             },
-            label = { Text(stringResource(R.string.guide_mcp_tpl_http), fontSize = 11.sp) }
+            label = { Text(stringResource(R.string.guide_mcp_tpl_http), fontSize = ForgeType.Caption) }
         )
     }
 
@@ -3640,7 +3587,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(srv.name, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-                        Text("${srv.transport} • ${srv.endpoint}", fontFamily = MonoFont, fontSize = 11.sp, color = ForgeColors.TextSecondary)
+                        Text("${srv.transport} • ${srv.endpoint}", fontFamily = MonoFont, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         val instrNote = if (srv.instructions.isNotBlank()) {
                             stringResource(R.string.mcp_instructions_fmt, srv.instructions.length)
                         } else ""
@@ -3658,16 +3605,16 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                         }
                         Text(
                             statusText,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             color = statusColor
                         )
                     }
                     Switch(checked = srv.enabled, onCheckedChange = { vm.toggleMcpServer(srv, it) })
                 }
                 if (srv.enabled && !srv.lastError.isNullOrBlank()) {
-                    Text(stringResource(R.string.mcp_err_fmt, srv.lastError.orEmpty()), fontSize = 11.5.sp, color = ForgeColors.DangerRed)
+                    Text(stringResource(R.string.mcp_err_fmt, srv.lastError.orEmpty()), fontSize = ForgeType.Caption, color = ForgeColors.DangerRed)
                 } else if (!srv.enabled && !srv.lastError.isNullOrBlank()) {
-                    Text(stringResource(R.string.mcp_prev_err_fmt, srv.lastError.orEmpty()), fontSize = 11.sp, color = ForgeColors.TextSecondary)
+                    Text(stringResource(R.string.mcp_prev_err_fmt, srv.lastError.orEmpty()), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ForgeActionPill(
@@ -3819,7 +3766,7 @@ private fun McpServerEditorDialog(
         title = {
             Text(
                 if (isNewDraft) stringResource(R.string.mcp_add_title) else stringResource(R.string.mcp_edit_title, initial?.name.orEmpty()),
-                fontSize = 16.5.sp,
+                fontSize = ForgeType.Title,
                 fontWeight = FontWeight.SemiBold
             )
         },
@@ -3838,7 +3785,7 @@ private fun McpServerEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text(stringResource(R.string.mcp_transport_label), fontSize = 11.5.sp, color = ForgeColors.TextSecondary)
+                Text(stringResource(R.string.mcp_transport_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3852,7 +3799,7 @@ private fun McpServerEditorDialog(
                         FilterChip(
                             selected = transport == tr,
                             onClick = { transport = tr },
-                            label = { Text(trLabels[tr] ?: tr.name, fontSize = 11.sp) }
+                            label = { Text(trLabels[tr] ?: tr.name, fontSize = ForgeType.Caption) }
                         )
                     }
                 }
@@ -3874,7 +3821,7 @@ private fun McpServerEditorDialog(
                 )
 
                 if (transport == McpTransport.SSH_STDIO) {
-                    Text(stringResource(R.string.mcp_target_ssh), fontSize = 11.5.sp, color = ForgeColors.TextSecondary)
+                    Text(stringResource(R.string.mcp_target_ssh), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3882,19 +3829,19 @@ private fun McpServerEditorDialog(
                         FilterChip(
                             selected = sshServerId.isBlank(),
                             onClick = { sshServerId = "" },
-                            label = { Text(stringResource(R.string.mcp_primary_ssh), fontSize = 11.sp) }
+                            label = { Text(stringResource(R.string.mcp_primary_ssh), fontSize = ForgeType.Caption) }
                         )
                         sshProfiles.forEach { p ->
                             FilterChip(
                                 selected = sshServerId == p.id,
                                 onClick = { sshServerId = p.id },
-                                label = { Text(p.name, fontSize = 11.sp) }
+                                label = { Text(p.name, fontSize = ForgeType.Caption) }
                             )
                         }
                     }
                 } else {
                     HorizontalDivider(color = ForgeColors.BorderSubtle)
-                    Text(stringResource(R.string.mcp_auth_label), fontSize = 11.5.sp, color = ForgeColors.TextSecondary)
+                    Text(stringResource(R.string.mcp_auth_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3903,7 +3850,7 @@ private fun McpServerEditorDialog(
                             FilterChip(
                                 selected = authMode == m,
                                 onClick = { authMode = m },
-                                label = { Text(m.localizedAuthLabel(), fontSize = 11.sp) }
+                                label = { Text(m.localizedAuthLabel(), fontSize = ForgeType.Caption) }
                             )
                         }
                     }
@@ -4076,13 +4023,13 @@ internal fun EnvironmentsSettingsPane(
 
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(10.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
             stringResource(R.string.env_all_active_note),
-            fontSize = 12.sp,
+            fontSize = ForgeType.Caption,
             color = ForgeColors.TextSecondary,
             modifier = Modifier.padding(12.dp)
         )
@@ -4106,7 +4053,7 @@ internal fun EnvironmentsSettingsPane(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
-                Text(stringResource(R.string.saf_card_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.saf_card_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
             }
             Text(
                 if (safTreeUri.isNullOrBlank()) {
@@ -4114,14 +4061,14 @@ internal fun EnvironmentsSettingsPane(
                 } else {
                     stringResource(R.string.saf_current_fmt, formatSafTreeLabelLocalized(context, safTreeUri))
                 },
-                fontSize = 12.5.sp,
+                fontSize = ForgeType.Meta,
                 color = if (safTreeUri.isNullOrBlank()) ForgeColors.TextSecondary else ForgeColors.AccentEmerald
             )
             if (!safTreeUri.isNullOrBlank()) {
                 Text(
                     safTreeUri!!,
                     fontFamily = MonoFont,
-                    fontSize = 10.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
             }
@@ -4133,7 +4080,7 @@ internal fun EnvironmentsSettingsPane(
                 ) {
                     Text(
                         if (safTreeUri.isNullOrBlank()) stringResource(R.string.saf_pick_cta) else stringResource(R.string.saf_change_cta),
-                        fontSize = 12.sp
+                        fontSize = ForgeType.Caption
                     )
                 }
                 if (!safTreeUri.isNullOrBlank()) {
@@ -4141,7 +4088,7 @@ internal fun EnvironmentsSettingsPane(
                         onClick = { vm.clearSafFolderUri() },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text(stringResource(R.string.action_reset), fontSize = 12.sp)
+                        Text(stringResource(R.string.action_reset), fontSize = ForgeType.Caption)
                     }
                 }
             }
@@ -4156,7 +4103,7 @@ internal fun EnvironmentsSettingsPane(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(stringResource(R.string.ssh_section_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
+        Text(stringResource(R.string.ssh_section_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
         Button(
             onClick = {
                 editingId = UUID.randomUUID().toString()
@@ -4167,7 +4114,7 @@ internal fun EnvironmentsSettingsPane(
         ) {
             Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text(stringResource(R.string.ssh_add_server), fontSize = 12.sp)
+            Text(stringResource(R.string.ssh_add_server), fontSize = ForgeType.Caption)
         }
     }
 
@@ -4199,11 +4146,11 @@ internal fun EnvironmentsSettingsPane(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         Column {
-                            Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = ForgeColors.TextPrimary)
+                            Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
                             if (p.isDefault) {
-                                Text(stringResource(R.string.ssh_primary_default), fontSize = 10.5.sp, color = ForgeColors.AccentEmerald)
+                                Text(stringResource(R.string.ssh_primary_default), fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald)
                             } else if (p.enabled) {
-                                Text(stringResource(R.string.ssh_enabled_for_ai), fontSize = 10.5.sp, color = ForgeColors.AccentBlue)
+                                Text(stringResource(R.string.ssh_enabled_for_ai), fontSize = ForgeType.Caption, color = ForgeColors.AccentBlue)
                             }
                         }
                     }
@@ -4214,7 +4161,7 @@ internal fun EnvironmentsSettingsPane(
                 Text(
                     "$userLabel@${p.host.ifBlank { hostUnset }}:${p.port}$wdLabel",
                     fontFamily = MonoFont,
-                    fontSize = 11.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 FlowRow(
@@ -4261,7 +4208,7 @@ internal fun EnvironmentsSettingsPane(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 if (isCreatingNew) stringResource(R.string.ssh_new_title) else stringResource(R.string.ssh_edit_title),
-                fontSize = 14.sp,
+                fontSize = ForgeType.Body,
                 fontWeight = FontWeight.Bold,
                 color = ForgeColors.AccentBlue
             )
@@ -4289,7 +4236,7 @@ internal fun EnvironmentsSettingsPane(
                         if (workDir == "/data/data/com.termux/files/home") workDir = ""
                         fillCfTokensFromMcp(overwrite = false)
                     },
-                    label = { Text("Cloudflare SSH (:443)", fontSize = 11.sp) }
+                    label = { Text("Cloudflare SSH (:443)", fontSize = ForgeType.Caption) }
                 )
                 FilterChip(
                     selected = !useCloudflareAccess && (name.contains("внешн", ignoreCase = true) || name.contains("External", ignoreCase = true) || (!name.contains("termux", true) && port == "2222")),
@@ -4301,7 +4248,7 @@ internal fun EnvironmentsSettingsPane(
                         }
                         if (workDir == "/data/data/com.termux/files/home") workDir = ""
                     },
-                    label = { Text(extPortName, fontSize = 11.sp) }
+                    label = { Text(extPortName, fontSize = ForgeType.Caption) }
                 )
                 FilterChip(
                     selected = !useCloudflareAccess && name.contains("termux", ignoreCase = true) && port == "2222",
@@ -4312,7 +4259,7 @@ internal fun EnvironmentsSettingsPane(
                         if (name.startsWith("SSH") || name.isBlank()) name = localTermuxName
                         if (workDir.isBlank()) workDir = "/data/data/com.termux/files/home"
                     },
-                    label = { Text("Termux :2222", fontSize = 11.sp) }
+                    label = { Text("Termux :2222", fontSize = ForgeType.Caption) }
                 )
                 FilterChip(
                     selected = !useCloudflareAccess && port == "8022",
@@ -4323,7 +4270,7 @@ internal fun EnvironmentsSettingsPane(
                         if (name.startsWith("SSH") || name.isBlank()) name = "Termux (:8022)"
                         if (workDir.isBlank()) workDir = "/data/data/com.termux/files/home"
                     },
-                    label = { Text("Termux :8022", fontSize = 11.sp) }
+                    label = { Text("Termux :8022", fontSize = ForgeType.Caption) }
                 )
             }
 
@@ -4375,7 +4322,7 @@ internal fun EnvironmentsSettingsPane(
                         } else {
                             stringResource(R.string.ssh_no_cf_in_mcp)
                         },
-                        fontSize = 11.sp
+                        fontSize = ForgeType.Caption
                     )
                 }
                 OutlinedTextField(
@@ -4410,7 +4357,7 @@ internal fun EnvironmentsSettingsPane(
                 )
                 Text(
                     stringResource(R.string.ssh_cf_explain),
-                    fontSize = 11.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
             }
@@ -4474,7 +4421,7 @@ internal fun EnvironmentsSettingsPane(
                     },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text(stringResource(R.string.action_save), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    Text(stringResource(R.string.action_save), fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                 }
                 ForgeActionPill(
                     text = stringResource(R.string.ssh_primary_btn),
@@ -4493,7 +4440,7 @@ internal fun EnvironmentsSettingsPane(
                 Text(
                     res,
                     fontFamily = MonoFont,
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = when {
                         res.startsWith("Подключено") || res.startsWith("Connected") -> ForgeColors.AccentEmerald
                         res.startsWith("Ошибка") || res.startsWith("Error") -> ForgeColors.DangerRed
@@ -4506,330 +4453,6 @@ internal fun EnvironmentsSettingsPane(
 }
 
 @Composable
-internal fun AgentAndWebSettingsPane(
-    vm: MainViewModel,
-    onExportZip: () -> Unit,
-    onImportZip: () -> Unit
-) {
-    val context = LocalContext.current
-    val searchSaved by vm.searchSettings.collectAsState()
-    val agentSaved by vm.agentSettings.collectAsState()
-
-    var engine by remember(searchSaved) { mutableStateOf(searchSaved.primaryEngine) }
-    var tavilyKey by remember(searchSaved) { mutableStateOf(searchSaved.tavilyApiKey) }
-    var braveKey by remember(searchSaved) { mutableStateOf(searchSaved.braveApiKey) }
-    var googleKey by remember(searchSaved) { mutableStateOf(searchSaved.googleCseKey) }
-    var googleCx by remember(searchSaved) { mutableStateOf(searchSaved.googleCseCx) }
-    var searxUrl by remember(searchSaved) { mutableStateOf(searchSaved.searxngUrl) }
-    var jsScrape by remember(searchSaved) { mutableStateOf(searchSaved.enableJsScrape) }
-
-    var enableTools by remember(agentSaved) { mutableStateOf(agentSaved.enableTools) }
-    var askBeforeFallback by remember(agentSaved) { mutableStateOf(agentSaved.askBeforeModelFallback) }
-    var autoApproveSafe by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveSafe) }
-    var autoApproveAll by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveAll) }
-    var autoApproveRead by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveRead) }
-    var autoApproveFileWrite by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveFileWrite) }
-    var autoApproveFileDelete by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveFileDelete) }
-    var autoApproveShell by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveShell) }
-    var autoApproveBrowser by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveBrowser) }
-    var autoApproveBrowserJs by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveBrowserJs) }
-    var autoApproveMcp by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveMcp) }
-    var autoApproveChatManage by remember(agentSaved) { mutableStateOf(agentSaved.autoApproveChatManage) }
-    var blockedToolsText by remember(agentSaved) { mutableStateOf(agentSaved.blockedTools.joinToString(", ")) }
-    var allowedToolsText by remember(agentSaved) { mutableStateOf(agentSaved.allowedTools.joinToString(", ")) }
-    var parallelCalls by remember(agentSaved) { mutableStateOf(agentSaved.parallelToolCalls) }
-    val contextProviders by vm.providerConfigs.collectAsState()
-    var contextPolicy by remember(agentSaved) { mutableStateOf(agentSaved) }
-    var autoCompact by remember(agentSaved) { mutableStateOf(agentSaved.autoCompactContext) }
-    var compactPct by remember(agentSaved) { mutableStateOf(agentSaved.compactThresholdPercent.toString()) }
-    var thinkEveryCalls by remember(agentSaved) { mutableStateOf(agentSaved.thinkEveryToolCalls.toString()) }
-    var maxTurnsText by remember(agentSaved) { mutableStateOf(agentSaved.maxTurns.toString()) }
-    var autoSnapshot by remember(agentSaved) { mutableStateOf(agentSaved.autoSnapshotBeforeEdit) }
-    var globalPrompt by remember(agentSaved) { mutableStateOf(agentSaved.globalSystemPrompt) }
-
-    Text(stringResource(R.string.settings_web_search_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.AccentBlue)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        SearchEngineType.entries.forEach { e ->
-            FilterChip(selected = engine == e, onClick = { engine = e }, label = { Text(e.localizedLabel(context), fontSize = 11.5.sp) })
-        }
-    }
-
-    when (engine) {
-        SearchEngineType.TAVILY -> OutlinedTextField(value = tavilyKey, onValueChange = { tavilyKey = it }, label = { Text("Tavily API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        SearchEngineType.BRAVE -> OutlinedTextField(value = braveKey, onValueChange = { braveKey = it }, label = { Text("Brave Search API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        SearchEngineType.GOOGLE_CSE -> {
-            OutlinedTextField(value = googleKey, onValueChange = { googleKey = it }, label = { Text("Google CSE API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = googleCx, onValueChange = { googleCx = it }, label = { Text("Search Engine ID (cx)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        }
-        SearchEngineType.SEARXNG -> OutlinedTextField(value = searxUrl, onValueChange = { searxUrl = it }, label = { Text("SearXNG Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        SearchEngineType.DUCKDUCKGO -> Text(stringResource(R.string.settings_ddg_note), fontSize = 12.sp, color = ForgeColors.TextSecondary)
-    }
-    SwitchRow(stringResource(R.string.settings_headless_js), jsScrape) { jsScrape = it }
-
-    Button(onClick = {
-        vm.saveSearchSettings(
-            SearchSettings(engine, tavilyKey, braveKey, googleKey, googleCx, searxUrl, jsScrape)
-        )
-    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_save_search)) }
-
-    HorizontalDivider(color = ForgeColors.BorderSubtle)
-
-    Text(stringResource(R.string.settings_agent_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ForgeColors.AccentEmerald)
-
-    val a11yConnected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
-    var showA11yDisclosure by remember { mutableStateOf(false) }
-    if (showA11yDisclosure) {
-        com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
-            onAccept = {
-                showA11yDisclosure = false
-                com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
-            },
-            onDecline = { showA11yDisclosure = false }
-        )
-    }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
-        border = BorderStroke(
-            1.dp,
-            if (a11yConnected) ForgeColors.AccentEmerald.copy(alpha = 0.6f) else ForgeColors.BorderSubtle
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    stringResource(R.string.a11y_card_title),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ForgeColors.TextPrimary,
-                    modifier = Modifier.weight(1f).padding(end = 10.dp)
-                )
-                Surface(
-                    color = (if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.AccentAmber).copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Text(
-                        if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        softWrap = false,
-                        maxLines = 1,
-                        color = if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.AccentAmber,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            Text(
-                stringResource(R.string.a11y_card_desc),
-                fontSize = 11.5.sp,
-                color = ForgeColors.TextSecondary
-            )
-            OutlinedButton(
-                onClick = {
-                    if (a11yConnected) {
-                        com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
-                    } else {
-                        showA11yDisclosure = true
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(stringResource(R.string.a11y_open_settings_btn), fontSize = 12.sp)
-            }
-        }
-    }
-
-    SwitchRow(stringResource(R.string.settings_fallback_ask), askBeforeFallback,
-        stringResource(R.string.settings_fallback_sub)) { askBeforeFallback = it }
-    SwitchRow(stringResource(R.string.settings_enable_tools), enableTools) { enableTools = it }
-
-    var showGranularPerms by remember { mutableStateOf(false) }
-    val permPreset = when {
-        autoApproveAll -> 2
-        autoApproveSafe -> 1
-        else -> 0
-    }
-    Spacer(Modifier.height(2.dp))
-    Text(stringResource(R.string.settings_perm_preset_title), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentBlue)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        FilterChip(
-            selected = permPreset == 0,
-            onClick = {
-                autoApproveAll = false
-                autoApproveSafe = false
-                autoApproveRead = false
-                autoApproveFileWrite = false
-                autoApproveFileDelete = false
-                autoApproveShell = false
-                autoApproveBrowser = false
-                autoApproveBrowserJs = false
-                autoApproveMcp = false
-                autoApproveChatManage = false
-            },
-            label = { Text(stringResource(R.string.settings_perm_preset_ask), fontSize = 11.5.sp) }
-        )
-        FilterChip(
-            selected = permPreset == 1,
-            onClick = {
-                autoApproveAll = false
-                autoApproveSafe = true
-                autoApproveRead = true
-                autoApproveFileWrite = true
-                autoApproveFileDelete = false
-                autoApproveShell = false
-                autoApproveBrowser = true
-                autoApproveBrowserJs = false
-                autoApproveMcp = false
-                autoApproveChatManage = true
-            },
-            label = { Text(stringResource(R.string.settings_perm_preset_standard), fontSize = 11.5.sp) }
-        )
-        FilterChip(
-            selected = permPreset == 2,
-            onClick = {
-                autoApproveAll = true
-                autoApproveSafe = true
-            },
-            label = { Text(stringResource(R.string.settings_perm_preset_autopilot), fontSize = 11.5.sp) }
-        )
-    }
-    TextButton(onClick = { showGranularPerms = !showGranularPerms }) {
-        Text(stringResource(R.string.settings_perm_categories_toggle, 8), fontSize = 12.sp)
-        Spacer(Modifier.width(4.dp))
-        Icon(
-            if (showGranularPerms) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp)
-        )
-    }
-    if (showGranularPerms) {
-        SwitchRow(stringResource(R.string.settings_auto_safe), autoApproveSafe, stringResource(R.string.settings_auto_safe_sub)) { autoApproveSafe = it }
-        SwitchRow(stringResource(R.string.settings_auto_all), autoApproveAll, stringResource(R.string.settings_auto_all_sub)) { autoApproveAll = it }
-        SwitchRow(stringResource(R.string.settings_perm_read), autoApproveRead, "file_read, search_files, web_search, git_status, env_info") { autoApproveRead = it }
-        SwitchRow(stringResource(R.string.settings_perm_write), autoApproveFileWrite, "file_write, file_edit, file_move, archive_*") { autoApproveFileWrite = it }
-        SwitchRow(stringResource(R.string.settings_perm_delete), autoApproveFileDelete, stringResource(R.string.settings_perm_delete_sub)) { autoApproveFileDelete = it }
-        SwitchRow(stringResource(R.string.settings_perm_shell), autoApproveShell, stringResource(R.string.settings_perm_shell_sub)) { autoApproveShell = it }
-        SwitchRow(stringResource(R.string.settings_perm_browser), autoApproveBrowser, "browser_agent_navigate, click, type, screenshot") { autoApproveBrowser = it }
-        SwitchRow(stringResource(R.string.settings_perm_browser_js), autoApproveBrowserJs, stringResource(R.string.settings_perm_browser_js_sub)) { autoApproveBrowserJs = it }
-        SwitchRow(stringResource(R.string.settings_perm_mcp), autoApproveMcp, stringResource(R.string.settings_perm_mcp_sub)) { autoApproveMcp = it }
-        SwitchRow(stringResource(R.string.settings_perm_chat), autoApproveChatManage, "chat_manage, export, voice_speak, preview_server") { autoApproveChatManage = it }
-    }
-
-    OutlinedTextField(
-        value = blockedToolsText,
-        onValueChange = { blockedToolsText = it },
-        label = { Text(stringResource(R.string.settings_blocklist_label)) },
-        placeholder = { Text("file_delete, run_command, browser_agent_eval_js") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    OutlinedTextField(
-        value = allowedToolsText,
-        onValueChange = { allowedToolsText = it },
-        label = { Text(stringResource(R.string.settings_allowlist_label)) },
-        placeholder = { Text("git_status, file_info, env_info") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    SwitchRow(stringResource(R.string.settings_parallel_calls), parallelCalls) { parallelCalls = it }
-    SwitchRow(stringResource(R.string.settings_auto_compact), autoCompact) { autoCompact = it }
-    ContextPolicySettings(contextPolicy, contextProviders) { contextPolicy = it }
-    SwitchRow(stringResource(R.string.settings_auto_snapshot), autoSnapshot) { autoSnapshot = it }
-
-    OutlinedTextField(
-        value = thinkEveryCalls,
-        onValueChange = { thinkEveryCalls = it.filter { c -> c.isDigit() } },
-        label = { Text(stringResource(R.string.settings_reflection_interval)) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    OutlinedTextField(
-        value = maxTurnsText,
-        onValueChange = { maxTurnsText = it.filter { c -> c.isDigit() } },
-        label = { Text(stringResource(R.string.settings_max_turns)) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    OutlinedTextField(
-        value = compactPct,
-        onValueChange = { compactPct = it.filter { c -> c.isDigit() } },
-        label = { Text(stringResource(R.string.settings_compact_threshold)) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    OutlinedTextField(
-        value = globalPrompt,
-        onValueChange = { globalPrompt = it },
-        label = { Text(stringResource(R.string.settings_global_sys_prompt)) },
-        minLines = 3,
-        maxLines = 6,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    Button(onClick = {
-        val blockedList = blockedToolsText.split(",")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        val allowedList = allowedToolsText.split(",")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-
-        vm.saveAgentSettings(
-            contextPolicy.copy(
-                enableTools = enableTools,
-                autoApproveSafe = autoApproveSafe,
-                autoApproveAll = autoApproveAll,
-                askBeforeModelFallback = askBeforeFallback,
-                maxTurns = (maxTurnsText.toIntOrNull() ?: 100).coerceIn(1, 500),
-                thinkEveryToolCalls = (thinkEveryCalls.toIntOrNull() ?: 25).coerceIn(0, 200),
-                parallelToolCalls = parallelCalls,
-                autoCompactContext = autoCompact,
-                compactThresholdPercent = (compactPct.toIntOrNull() ?: 78).coerceIn(40, 95),
-                autoSnapshotBeforeEdit = autoSnapshot,
-                globalSystemPrompt = globalPrompt,
-                autoApproveRead = autoApproveRead,
-                autoApproveFileWrite = autoApproveFileWrite,
-                autoApproveFileDelete = autoApproveFileDelete,
-                autoApproveShell = autoApproveShell,
-                autoApproveBrowser = autoApproveBrowser,
-                autoApproveBrowserJs = autoApproveBrowserJs,
-                autoApproveMcp = autoApproveMcp,
-                autoApproveChatManage = autoApproveChatManage,
-                blockedTools = blockedList,
-                allowedTools = allowedList
-            )
-        )
-    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_save_agent)) }
-
-    HorizontalDivider(color = ForgeColors.BorderSubtle)
-    Text(stringResource(R.string.settings_reading_title), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-    SwitchRow(stringResource(R.string.settings_reading_autofollow), agentSaved.chatAutoFollow) {
-        vm.saveAgentSettings(agentSaved.copy(chatAutoFollow = it))
-    }
-    SwitchRow(stringResource(R.string.settings_reading_pin_start), agentSaved.chatPinAnswerStart) {
-        vm.saveAgentSettings(agentSaved.copy(chatPinAnswerStart = it))
-    }
-}
-
-@Composable
 private fun BackupsAndTransferPane(
     vm: MainViewModel,
     onExportZip: () -> Unit,
@@ -4837,12 +4460,12 @@ private fun BackupsAndTransferPane(
 ) {
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(14.dp),
+        shape = ForgeRadius.ShapeM,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.settings_zip_archive_title), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            Text(stringResource(R.string.settings_zip_archive_title), fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onExportZip,
@@ -4864,7 +4487,7 @@ private fun BackupsAndTransferPane(
 
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(14.dp),
+        shape = ForgeRadius.ShapeM,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -4880,24 +4503,7 @@ private fun SwitchRow(
     checked: Boolean,
     subtitle: String? = null,
     onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, fontSize = 13.sp, color = ForgeColors.TextPrimary)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, fontSize = 11.sp, color = ForgeColors.TextSecondary)
-            }
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
+) = ForgeSwitchRow(title, checked, subtitle, onCheckedChange = onCheckedChange)
 
 @Composable
 private fun SectionQuickGuideCard(
@@ -4914,7 +4520,7 @@ private fun SectionQuickGuideCard(
 
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(10.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.AccentBlue.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -4938,8 +4544,8 @@ private fun SectionQuickGuideCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Column {
-                        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-                        Text(subtitle, fontSize = 11.sp, color = ForgeColors.TextSecondary)
+                        Text(title, fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                        Text(subtitle, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     }
                 }
                 Icon(
@@ -4955,7 +4561,7 @@ private fun SectionQuickGuideCard(
                     HorizontalDivider(color = ForgeColors.BorderSubtle)
                     Text(
                         text = body,
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         lineHeight = 16.5.sp,
                         color = ForgeColors.TextPrimary
                     )
@@ -4969,7 +4575,7 @@ private fun SectionQuickGuideCard(
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(copyButtonLabel, fontSize = 11.5.sp)
+                            Text(copyButtonLabel, fontSize = ForgeType.Caption)
                         }
                     }
                 }
@@ -5257,7 +4863,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
     // 1. Quick Interface Themes (1-tap presets)
     Text(
         text = stringResource(R.string.theme_section_presets),
-        fontSize = 13.5.sp,
+        fontSize = ForgeType.Meta,
         fontWeight = FontWeight.Bold,
         color = ForgeColors.TextPrimary
     )
@@ -5334,7 +4940,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                         )
                         Text(
                             text = preset.title,
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false
@@ -5348,7 +4954,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
     // 2. Live Preview Mini-Card (Real-time Background, Header Bar, Card, User Bubble, AI Bubble, Accent Button & Border)
     Surface(
         color = ForgeColors.BgDeep,
-        shape = RoundedCornerShape(14.dp),
+        shape = ForgeRadius.ShapeM,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -5379,21 +4985,21 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                         )
                         Text(
                             text = "ForgeMind Live Preview",
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TextPrimary
                         )
                     }
                     Surface(
                         color = ForgeColors.AccentBlue,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = ForgeRadius.ShapeXS,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(ForgeRadius.ShapeXS)
                             .clickable { selectedUiComp = UiColorComponent.ACCENT }
                     ) {
                         Text(
                             text = "Accent",
-                            fontSize = 10.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = if (ForgeColors.AccentBlue.luminance() > 0.55f) Color(0xFF0B0F17) else Color.White,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -5413,11 +5019,11 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                 // Card preview
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable { selectedUiComp = UiColorComponent.CARDS }
                 ) {
                     Row(
@@ -5429,14 +5035,14 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                     ) {
                         Text(
                             text = stringResource(R.string.theme_comp_cards),
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.Medium,
                             color = ForgeColors.TextPrimary
                         )
                         Text(
                             text = "${theme.surfaceCardHex.uppercase()} · ${(theme.cardAlpha * 100).roundToInt()}%",
                             fontFamily = MonoFont,
-                            fontSize = 10.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextSecondary
                         )
                     }
@@ -5457,7 +5063,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                     ) {
                         Text(
                             text = "${stringResource(R.string.theme_comp_user_msg)} (${theme.userBubbleHex.uppercase()})",
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
@@ -5479,7 +5085,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                     ) {
                         Text(
                             text = "${stringResource(R.string.theme_comp_ai_msg)} (${theme.aiBubbleHex.uppercase()})",
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
@@ -5492,7 +5098,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
     // 3. Component Color & Opacity Designer
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -5502,7 +5108,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         ) {
             Text(
                 text = stringResource(R.string.theme_section_components),
-                fontSize = 13.5.sp,
+                fontSize = ForgeType.Meta,
                 fontWeight = FontWeight.Bold,
                 color = ForgeColors.TextPrimary
             )
@@ -5552,7 +5158,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                                 )
                                 Text(
                                     text = stringResource(comp.labelRes),
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     softWrap = false
@@ -5575,7 +5181,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = stringResource(R.string.theme_opacity_fmt, (currentUiAlpha * 100f).roundToInt()),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Medium,
                         color = ForgeColors.TextPrimary
                     )
@@ -5602,7 +5208,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
     // 4. Terminal Colors Section
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -5612,7 +5218,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         ) {
             Text(
                 text = stringResource(R.string.theme_section_terminal),
-                fontSize = 13.5.sp,
+                fontSize = ForgeType.Meta,
                 fontWeight = FontWeight.Bold,
                 color = ForgeColors.TextPrimary
             )
@@ -5665,7 +5271,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                                 )
                                 Text(
                                     text = preset.title,
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     softWrap = false
@@ -5680,22 +5286,22 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ForgeColors.TerminalOutputBoxBg, RoundedCornerShape(8.dp))
-                    .border(1.dp, ForgeColors.BorderSubtle, RoundedCornerShape(8.dp))
+                    .background(ForgeColors.TerminalOutputBoxBg, ForgeRadius.ShapeS)
+                    .border(1.dp, ForgeColors.BorderSubtle, ForgeRadius.ShapeS)
                     .padding(10.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "$ forgemind --agent-status",
                         fontFamily = MonoFont,
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TerminalPrompt
                     )
                     Text(
                         text = "AI shell ready · PID 4120 · exit=0",
                         fontFamily = MonoFont,
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TerminalText
                     )
                 }
@@ -5743,7 +5349,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                                 )
                                 Text(
                                     text = stringResource(comp.labelRes),
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     softWrap = false
@@ -5766,7 +5372,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = stringResource(R.string.theme_opacity_fmt, (theme.terminalBgAlpha * 100f).roundToInt()),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Medium,
                         color = ForgeColors.TextPrimary
                     )
@@ -5873,8 +5479,8 @@ private fun HexColorInputRow(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .background(previewColor, RoundedCornerShape(8.dp))
-                .border(1.dp, ForgeColors.BorderHighlight, RoundedCornerShape(8.dp))
+                .background(previewColor, ForgeRadius.ShapeS)
+                .border(1.dp, ForgeColors.BorderHighlight, ForgeRadius.ShapeS)
         )
         OutlinedTextField(
             value = hexText,

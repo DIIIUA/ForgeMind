@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 /**
  * Compact top-of-screen notification host that never covers bottom chat controls and can be
@@ -64,7 +66,7 @@ fun ForgeTopDismissibleSnackbarHost(
                 content = {
                     Surface(
                         color = ForgeColors.SurfaceElevated.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ForgeRadius.ShapeM,
                         border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
                         shadowElevation = 8.dp,
                         modifier = Modifier.fillMaxWidth()
@@ -79,7 +81,7 @@ fun ForgeTopDismissibleSnackbarHost(
                             Text(
                                 text = data.visuals.message,
                                 color = ForgeColors.TextPrimary,
-                                fontSize = 12.5.sp,
+                                fontSize = ForgeType.Meta,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)

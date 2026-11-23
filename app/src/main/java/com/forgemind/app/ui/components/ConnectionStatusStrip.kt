@@ -83,6 +83,8 @@ import com.forgemind.app.ui.theme.MonoFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 internal fun buildConnectionStatusColors(
     mcpServers: List<McpServerEntity>,
@@ -380,11 +382,11 @@ fun ConnectionStatusStrip(
                         )
                         Surface(
                             color = ForgeColors.AccentBlue.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.75f)),
                             modifier = Modifier
                                 .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(ForgeRadius.ShapeS)
                                 .clickable { setExpanded(false) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -400,7 +402,7 @@ fun ConnectionStatusStrip(
 
                     Surface(
                         color = ForgeColors.SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -417,7 +419,7 @@ fun ConnectionStatusStrip(
                             ) {
                                 Text(
                                     stringResource(R.string.conn_status_title),
-                                    fontSize = 12.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = FontWeight.SemiBold,
                                     color = ForgeColors.TextPrimary
                                 )
@@ -434,7 +436,7 @@ fun ConnectionStatusStrip(
                             if (mcpServers.isEmpty()) {
                                 Text(
                                     stringResource(R.string.conn_no_mcp),
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = ForgeColors.TextSecondary
                                 )
                             } else {
@@ -455,7 +457,7 @@ fun ConnectionStatusStrip(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 srv.name,
-                                                fontSize = 12.sp,
+                                                fontSize = ForgeType.Caption,
                                                 fontWeight = FontWeight.Medium,
                                                 color = ForgeColors.TextPrimary,
                                                 maxLines = 1,
@@ -463,7 +465,7 @@ fun ConnectionStatusStrip(
                                             )
                                             Text(
                                                 "$badge • ${srv.transport}",
-                                                fontSize = 11.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = color,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -496,12 +498,12 @@ fun ConnectionStatusStrip(
 
                             if (isSharedTermux) {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(sharedTermuxLabel, fontSize = 12.sp,
+                                    Text(sharedTermuxLabel, fontSize = ForgeType.Caption,
                                         fontWeight = FontWeight.Medium, color = sharedTermuxColor)
                                     Text(
                                         stringResource(if (sharedTermuxAvailable == true)
                                             R.string.conn_termux_shared_detail else R.string.conn_termux_shared_setup_detail),
-                                        fontSize = 11.sp, color = ForgeColors.TextSecondary
+                                        fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary
                                     )
                                 }
                             }
@@ -520,8 +522,8 @@ fun ConnectionStatusStrip(
                                         isSshConfigured -> stringResource(R.string.conn_ssh_ready_host, activeSsh.host, activeSsh.port)
                                         else -> stringResource(R.string.conn_ssh_incomplete)
                                     }
-                                    Text(sshTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
-                                    Text(sshDetail, fontSize = 11.sp, fontFamily = MonoFont, color = sshDotColor)
+                                    Text(sshTitle, fontSize = ForgeType.Caption, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
+                                    Text(sshDetail, fontSize = ForgeType.Caption, fontFamily = MonoFont, color = sshDotColor)
                                 }
                                 if (activeSsh != null && isSshConfigured) {
                                     OutlinedButton(
@@ -530,14 +532,14 @@ fun ConnectionStatusStrip(
                                         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ForgeColors.AccentBlue)
                                     ) {
-                                        Text(stringResource(R.string.conn_test_ssh), fontSize = 11.sp)
+                                        Text(stringResource(R.string.conn_test_ssh), fontSize = ForgeType.Caption)
                                     }
                                 }
                             }
 
                             Text(
                                 stringResource(R.string.conn_saf_label, formatSafTreeLabelLocalized(context, safTreeUri)),
-                                fontSize = 11.sp,
+                                fontSize = ForgeType.Caption,
                                 color = if (hasSaf) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
                             )
 
@@ -561,7 +563,7 @@ fun ConnectionStatusStrip(
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     stringResource(if (screenControlOn) R.string.conn_screen_control_on else R.string.conn_screen_control_off),
-                                    fontSize = 11.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = if (screenControlOn) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -576,7 +578,7 @@ fun ConnectionStatusStrip(
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         stringResource(R.string.conn_mcp_host_off),
-                                        fontSize = 11.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = ForgeColors.TextSecondary,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -594,7 +596,7 @@ fun ConnectionStatusStrip(
                                 }
                                 Text(
                                     text = "${stringResource(R.string.mcp_host_title)} • $hostStatusText",
-                                    fontSize = 11.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = if (hostRunning) ForgeColors.AccentEmerald else ForgeColors.DangerRed,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -646,7 +648,7 @@ private fun StatusIndicatorPill(
             )
             Text(
                 text = label,
-                fontSize = 11.sp,
+                fontSize = ForgeType.Caption,
                 color = ForgeColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

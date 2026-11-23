@@ -131,6 +131,8 @@ import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
 import io.github.rosemoe.sora.widget.CodeEditor
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 private fun needsAllFilesAccessPermission(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
@@ -246,13 +248,13 @@ fun FilesScreen(
                         val isExplorerSelected = activeTabId == null
                         Surface(
                             color = if (isExplorerSelected) ForgeColors.AccentBlue.copy(alpha = 0.25f) else ForgeColors.SurfaceDark,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(
                                 1.dp,
                                 if (isExplorerSelected) ForgeColors.AccentBlue else ForgeColors.BorderSubtle
                             ),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(ForgeRadius.ShapeS)
                                 .clickable { vm.selectEditorTab(null) }
                         ) {
                             Row(
@@ -268,7 +270,7 @@ fun FilesScreen(
                                 )
                                 Text(
                                     stringResource(R.string.files_title),
-                                    fontSize = 12.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = if (isExplorerSelected) ForgeColors.AccentBlue else ForgeColors.TextPrimary
                                 )
                             }
@@ -278,13 +280,13 @@ fun FilesScreen(
                             val selected = tab.id == activeTabId
                             Surface(
                                 color = if (selected) ForgeColors.AccentBlue.copy(alpha = 0.25f) else ForgeColors.SurfaceDark,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = ForgeRadius.ShapeS,
                                 border = BorderStroke(
                                     1.dp,
                                     if (selected) ForgeColors.AccentBlue else ForgeColors.BorderSubtle
                                 ),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(ForgeRadius.ShapeS)
                                     .clickable { vm.selectEditorTab(tab.id) }
                             ) {
                                 Row(
@@ -293,7 +295,7 @@ fun FilesScreen(
                                 ) {
                                     Text(
                                         text = if (tab.isDirty) "* ${tab.title}" else tab.title,
-                                        fontSize = 12.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = if (tab.isDirty) ForgeColors.AccentAmber else if (selected) ForgeColors.AccentBlue else ForgeColors.TextPrimary
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -558,7 +560,7 @@ fun FilesScreen(
             title = {
                 Text(
                     text = if (isSaf) stringResource(R.string.files_saf_info_title) else WorkspaceEnvType.INTERNAL.localizedLabel(context),
-                    fontSize = 16.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -569,7 +571,7 @@ fun FilesScreen(
                     } else {
                         stringResource(R.string.files_internal_info_body, internalPath)
                     },
-                    fontSize = 13.sp,
+                    fontSize = ForgeType.Meta,
                     lineHeight = 19.sp,
                     color = ForgeColors.TextSecondary
                 )
@@ -705,12 +707,12 @@ private fun ExplorerPane(
                         if (paneBadge != null) {
                             Surface(
                                 color = paneBadgeColor.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(7.dp),
+                                shape = ForgeRadius.ShapeXS,
                                 border = BorderStroke(1.dp, paneBadgeColor.copy(alpha = 0.65f))
                             ) {
                                 Text(
                                     text = paneBadge,
-                                    fontSize = 11.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = FontWeight.SemiBold,
                                     color = paneBadgeColor,
                                     maxLines = 1,
@@ -723,7 +725,7 @@ private fun ExplorerPane(
                             FilterChip(
                                 selected = env == e,
                                 onClick = { onSelectEnv(e) },
-                                label = { Text(e.localizedLabel(context), fontSize = 12.sp) }
+                                label = { Text(e.localizedLabel(context), fontSize = ForgeType.Caption) }
                             )
                         }
 
@@ -739,7 +741,7 @@ private fun ExplorerPane(
                             ) {
                                 Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(safLabel, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(safLabel, fontSize = ForgeType.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -784,7 +786,7 @@ private fun ExplorerPane(
                                 label = {
                                     Text(
                                         "${prof.name} (${prof.host}:${prof.port})",
-                                        fontSize = 11.5.sp,
+                                        fontSize = ForgeType.Caption,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -826,7 +828,7 @@ private fun ExplorerPane(
                         Text(
                             text = if (path.isBlank()) rootDisplay else path,
                             fontFamily = MonoFont,
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -922,7 +924,7 @@ private fun ExplorerPane(
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(error, color = ForgeColors.DangerRed, fontSize = 13.sp)
+                    Text(error, color = ForgeColors.DangerRed, fontSize = ForgeType.Meta)
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(onClick = onRefresh) { Text(stringResource(R.string.action_retry)) }
                 }
@@ -948,7 +950,7 @@ private fun ExplorerPane(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
-                    Text(stringResource(R.string.files_dir_empty), color = ForgeColors.TextSecondary, fontSize = 13.sp)
+                    Text(stringResource(R.string.files_dir_empty), color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta)
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(onClick = onUploadClick) {
                         Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
@@ -965,7 +967,7 @@ private fun ExplorerPane(
                     Text(
                         text = stringResource(R.string.file_filter_empty_match),
                         color = ForgeColors.TextSecondary,
-                        fontSize = 13.sp
+                        fontSize = ForgeType.Meta
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
@@ -1010,7 +1012,7 @@ private fun DeviceStoragePermissionCard(
 ) {
     Surface(
         color = ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -1034,14 +1036,14 @@ private fun DeviceStoragePermissionCard(
                 )
                 Text(
                     text = stringResource(R.string.files_perm_banner_title),
-                    fontSize = 13.5.sp,
+                    fontSize = ForgeType.Meta,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.TextPrimary
                 )
             }
             Text(
                 text = stringResource(R.string.files_perm_banner_desc),
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 lineHeight = 16.5.sp,
                 color = ForgeColors.TextSecondary
             )
@@ -1051,7 +1053,7 @@ private fun DeviceStoragePermissionCard(
             ) {
                 Text(
                     text = stringResource(R.string.files_perm_grant_btn),
-                    fontSize = 12.5.sp,
+                    fontSize = ForgeType.Meta,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1086,7 +1088,7 @@ private fun ClipboardStickyBar(
             )
             Text(
                 text = entry.item.name,
-                fontSize = 12.5.sp,
+                fontSize = ForgeType.Meta,
                 fontWeight = FontWeight.Medium,
                 color = ForgeColors.TextPrimary,
                 maxLines = 1,
@@ -1184,7 +1186,7 @@ private fun FileExplorerRow(
         Box(
             modifier = Modifier
                 .size(if (splitEnabled) 32.dp else 36.dp)
-                .background(rowTint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                .background(rowTint.copy(alpha = 0.12f), ForgeRadius.ShapeS),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1208,7 +1210,7 @@ private fun FileExplorerRow(
             if (metadataLine.isNotEmpty()) {
                 Text(
                     text = metadataLine,
-                    fontSize = 11.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1380,7 +1382,7 @@ private fun SoraEditorPane(
             Text(
                 text = tab.path,
                 fontFamily = MonoFont,
-                fontSize = 11.sp,
+                fontSize = ForgeType.Caption,
                 color = ForgeColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1394,7 +1396,7 @@ private fun SoraEditorPane(
                         label = {
                             Text(
                                 stringResource(if (previewMarkdown) R.string.viewer_tab_code else R.string.viewer_tab_preview),
-                                fontSize = 11.sp
+                                fontSize = ForgeType.Caption
                             )
                         }
                     )
@@ -1417,7 +1419,7 @@ private fun SoraEditorPane(
                     ) {
                         Icon(Icons.Rounded.Save, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_save), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                        Text(stringResource(R.string.action_save), fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                     }
                 } else {
                     ForgeActionPill(
@@ -1463,12 +1465,12 @@ private fun SoraEditorPane(
                             else editorRef?.searcher?.stopSearch()
                         }
                     },
-                    placeholder = { Text(stringResource(R.string.files_find_hint), fontSize = 12.sp) },
+                    placeholder = { Text(stringResource(R.string.files_find_hint), fontSize = ForgeType.Caption) },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { runCatching { editorRef?.searcher?.gotoNext() } }) {
-                    Text(stringResource(R.string.action_next), fontSize = 11.5.sp)
+                    Text(stringResource(R.string.action_next), fontSize = ForgeType.Caption)
                 }
             }
         }
@@ -1489,10 +1491,10 @@ private fun SoraEditorPane(
             listOf("{", "}", "(", ")", "[", "]", ";", "=", ":", "\"", "'", "<", ">", "/", "\\", "$", "Tab").forEach { sym ->
                 Surface(
                     color = ForgeColors.SurfaceElevated,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = ForgeRadius.ShapeXS,
                     border = BorderStroke(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.65f)),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(ForgeRadius.ShapeXS)
                         .clickable {
                             editorRef?.let { ed ->
                                 if (sym == "Tab") ed.insertText("    ", 4)
@@ -1503,7 +1505,7 @@ private fun SoraEditorPane(
                     Text(
                         sym,
                         fontFamily = MonoFont,
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextPrimary,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )

@@ -230,6 +230,7 @@ import kotlinx.coroutines.launch
 import com.forgemind.app.agent.QueuedInputMode
 import androidx.compose.material.icons.rounded.Schedule
 import com.forgemind.app.ui.components.ForgeFilledButton
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -440,7 +441,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
                         .padding(horizontal = 4.dp),
                     verticalArrangement = Arrangement.Center
@@ -475,7 +476,7 @@ fun ChatScreen(
                             run {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .clickable(onClickLabel = turboDesc) { vm.toggleAgentBrowserTurbo() }
                                         .semantics(mergeDescendants = true) { contentDescription = turboDesc },
                                     verticalAlignment = Alignment.CenterVertically,
@@ -510,7 +511,7 @@ fun ChatScreen(
                             val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(ForgeRadius.ShapeXS)
                                     .clickable { vm.toggleAiTicker() },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -568,7 +569,7 @@ fun ChatScreen(
                         expanded = showChatMenu,
                         onDismissRequest = { showChatMenu = false },
                         containerColor = ForgeColors.SurfaceElevated,
-                        shape = RoundedCornerShape(16.dp)
+                        shape = ForgeRadius.ShapeM
                     ) {
                         val speakMode = voiceSettings.autoSpeakMode()
                         val speakModeLabel = when (speakMode) {
@@ -727,7 +728,7 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(52.dp)
-                                        .background(ForgeColors.AccentTint, RoundedCornerShape(16.dp)),
+                                        .background(ForgeColors.AccentTint, ForgeRadius.ShapeM),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -826,7 +827,7 @@ fun ChatScreen(
 
                             CompositionLocalProvider(LocalChatSearchQuery provides (if(showChatSearch) chatQuery else ""),
                                 LocalChatSearchFocus provides (if(showChatSearch && chatTarget?.messageId == msg.id) chatTarget else null)) {
-                            if (msg.excludedFromContext) Text(stringResource(R.string.chat_excluded_badge), color = ForgeColors.AccentAmber, fontSize = 12.sp)
+                            if (msg.excludedFromContext) Text(stringResource(R.string.chat_excluded_badge), color = ForgeColors.AccentAmber, fontSize = ForgeType.Caption)
                             ChatMessageBubble(
                                 message = msg,
                                 isSpeakingThis = isSpeakingTts && speakingMessageId == msg.id,
@@ -897,9 +898,9 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .background(ForgeColors.SurfaceCard)
-                        .border(1.dp, ForgeColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .border(1.dp, ForgeColors.BorderSubtle, ForgeRadius.ShapeS)
                         .clickable { showCompactConfirmDialog = true }
                         .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -970,7 +971,7 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .padding(start = 12.dp, end = 12.dp, top = 4.dp)
                         .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(ForgeRadius.ShapeL)
                         .background(ForgeColors.SurfaceCard)
                         .padding(start = 14.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -993,7 +994,7 @@ fun ChatScreen(
                     Box(
                         modifier = Modifier
                             .height(40.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(ForgeRadius.ShapeL)
                             .background(ForgeColors.SurfaceElevated)
                             .clickable(onClickLabel = speedDesc) { vm.cycleTtsSpeed() }
                             .semantics { contentDescription = speedDesc }
@@ -1024,7 +1025,7 @@ fun ChatScreen(
             }
 
             // Composer: the only bordered element besides code blocks.
-            val composerShape = RoundedCornerShape(24.dp)
+            val composerShape = ForgeRadius.ShapeL
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1046,7 +1047,7 @@ fun ChatScreen(
                             Row(
                                 modifier = Modifier
                                     .height(32.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(ForgeRadius.ShapeM)
                                     .background(ForgeColors.SurfaceElevated)
                                     .padding(start = 10.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1147,7 +1148,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
+                                .clip(ForgeRadius.ShapeXS),
                             color = ForgeColors.TextPrimary,
                             trackColor = ForgeColors.SurfaceElevated
                         )
@@ -1216,7 +1217,7 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .height(32.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(ForgeRadius.ShapeM)
                                 .background(ForgeColors.SurfaceElevated)
                                 .clickable(onClickLabel = chipDesc) { showModelSheet = true }
                                 .semantics(mergeDescendants = true) { contentDescription = chipDesc }
@@ -1288,7 +1289,7 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .height(44.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(ForgeRadius.ShapeL)
                                 .background(ForgeColors.DangerRed.copy(alpha = 0.14f))
                                 .clickable(onClickLabel = stopDesc) { vm.stopAgent() }
                                 .padding(start = 14.dp, end = 16.dp),
@@ -1366,7 +1367,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .padding(vertical = 9.dp)
                         .size(width = 32.dp, height = 4.dp)
-                        .background(ForgeColors.BorderHighlight, RoundedCornerShape(2.dp))
+                        .background(ForgeColors.BorderHighlight, ForgeRadius.ShapeXS)
                 )
             }
         ) {
@@ -1428,7 +1429,7 @@ fun ChatScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(ForgeColors.AccentTint, RoundedCornerShape(10.dp)),
+                            .background(ForgeColors.AccentTint, ForgeRadius.ShapeS),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Bolt, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
@@ -1529,7 +1530,7 @@ fun ChatScreen(
             title = {
                 Text(
                     stringResource(R.string.turbo_info_title),
-                    fontSize = 16.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -1543,7 +1544,7 @@ fun ChatScreen(
                     val statusTint = if (agentBrowserTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary
                     Surface(
                         color = statusTint.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, statusTint.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1551,7 +1552,7 @@ fun ChatScreen(
                             text = stringResource(
                                 if (agentBrowserTurbo) R.string.turbo_info_status_on else R.string.turbo_info_status_off
                             ),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = if (agentBrowserTurbo) ForgeColors.AccentAmber else ForgeColors.TextPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
@@ -1561,7 +1562,7 @@ fun ChatScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = stringResource(R.string.browser_ai_windows_fmt, agentBrowserTabs.size),
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.AccentEmerald
                             )
@@ -1569,7 +1570,7 @@ fun ChatScreen(
                                 val label = tab.title.ifBlank { tab.url.ifBlank { stringResource(R.string.browser_empty_tab_label) } }
                                 Text(
                                     text = "• [${tab.id}${if (tab.isActive) "*" else ""}] $label",
-                                    fontSize = 11.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = ForgeColors.TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1579,7 +1580,7 @@ fun ChatScreen(
                     }
                     Text(
                         text = stringResource(R.string.turbo_info_body),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextPrimary,
                         lineHeight = 17.sp
                     )
@@ -1595,7 +1596,7 @@ fun ChatScreen(
                         vm.setAgentBrowserMode(true)
                         vm.selectSection(AppSection.PREVIEW)
                     }) {
-                        Text(stringResource(R.string.turbo_open_agent_browser), fontSize = 12.sp, maxLines = 1)
+                        Text(stringResource(R.string.turbo_open_agent_browser), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                     Button(
                         onClick = { vm.toggleAgentBrowserTurbo() },
@@ -1607,7 +1608,7 @@ fun ChatScreen(
                             stringResource(
                                 if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on
                             ),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1,
                             color = if (agentBrowserTurbo) ForgeColors.TextPrimary else Color.Black
                         )
@@ -1648,7 +1649,7 @@ fun ChatScreen(
                             FilterChip(
                                 selected = promptDraft.trim() == presetText.trim() && (presetText.isNotEmpty() || promptDraft.isBlank()),
                                 onClick = { promptDraft = presetText },
-                                label = { Text(label, fontSize = 11.5.sp) }
+                                label = { Text(label, fontSize = ForgeType.Caption) }
                             )
                         }
                     }
@@ -1711,7 +1712,7 @@ fun ChatScreen(
                     )
                     Text(
                         text = stringResource(R.string.chat_edit_msg_note),
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                 }
@@ -1724,14 +1725,14 @@ fun ChatScreen(
                             vm.editConversationMessage(targetMsg, draftText, resend = false)
                             editingMessage = null
                         }
-                    ) { Text(stringResource(R.string.action_save), fontSize = 12.sp) }
+                    ) { Text(stringResource(R.string.action_save), fontSize = ForgeType.Caption) }
                     Button(
                         enabled = draftText.isNotBlank() && !isAgentRunning && targetMsg.role == "USER",
                         onClick = {
                             vm.editConversationMessage(targetMsg, draftText, resend = true)
                             editingMessage = null
                         }
-                    ) { Text(stringResource(R.string.chat_and_send), fontSize = 12.sp) }
+                    ) { Text(stringResource(R.string.chat_and_send), fontSize = ForgeType.Caption) }
                 }
             },
             dismissButton = {
@@ -1786,7 +1787,7 @@ private fun AiHomeAttachDialog(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(18.dp),
+            shape = ForgeRadius.ShapeL,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
@@ -1806,7 +1807,7 @@ private fun AiHomeAttachDialog(
                 ) {
                     Text(
                         text = stringResource(R.string.chat_files_dialog_title),
-                        fontSize = 17.sp,
+                        fontSize = ForgeType.Title,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextPrimary
                     )
@@ -1846,7 +1847,7 @@ private fun AiHomeAttachDialog(
                             activeSshId = null
                             currentPath = ""
                         },
-                        label = { Text(stringResource(R.string.env_internal), fontSize = 11.5.sp) }
+                        label = { Text(stringResource(R.string.env_internal), fontSize = ForgeType.Caption) }
                     )
                     FilterChip(
                         selected = activeEnv == WorkspaceEnvType.DEVICE_STORAGE,
@@ -1855,7 +1856,7 @@ private fun AiHomeAttachDialog(
                             activeSshId = null
                             currentPath = ""
                         },
-                        label = { Text(stringResource(R.string.env_device_storage), fontSize = 11.5.sp) }
+                        label = { Text(stringResource(R.string.env_device_storage), fontSize = ForgeType.Caption) }
                     )
                     FilterChip(
                         selected = activeEnv == WorkspaceEnvType.SAF,
@@ -1871,7 +1872,7 @@ private fun AiHomeAttachDialog(
                         label = {
                             Text(
                                 if (hasSaf) stringResource(R.string.env_saf_short) else stringResource(R.string.chat_select_folder),
-                                fontSize = 11.5.sp
+                                fontSize = ForgeType.Caption
                             )
                         }
                     )
@@ -1883,7 +1884,7 @@ private fun AiHomeAttachDialog(
                                 activeSshId = prof.id
                                 currentPath = ""
                             },
-                            label = { Text(prof.name, fontSize = 11.5.sp) }
+                            label = { Text(prof.name, fontSize = ForgeType.Caption) }
                         )
                     }
                 }
@@ -1915,7 +1916,7 @@ private fun AiHomeAttachDialog(
                         Text(
                             currentPath,
                             fontFamily = MonoFont,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1933,11 +1934,11 @@ private fun AiHomeAttachDialog(
                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                     }
                 } else if (errorMsg != null) {
-                    Text(errorMsg.orEmpty(), fontSize = 12.sp, color = ForgeColors.DangerRed)
+                    Text(errorMsg.orEmpty(), fontSize = ForgeType.Caption, color = ForgeColors.DangerRed)
                 } else if (items.isEmpty()) {
                     Text(
                         stringResource(R.string.chat_folder_empty_ai),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary,
                         modifier = Modifier.padding(vertical = 10.dp)
                     )
@@ -1951,12 +1952,12 @@ private fun AiHomeAttachDialog(
                     ) {
                         Text(
                             stringResource(R.string.file_filter_empty_match),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextSecondary,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
-                            Text(stringResource(R.string.file_filter_reset), fontSize = 11.5.sp)
+                            Text(stringResource(R.string.file_filter_reset), fontSize = ForgeType.Caption)
                         }
                     }
                 } else {
@@ -2000,7 +2001,7 @@ private fun AiHomeAttachDialog(
                             }
                             Surface(
                                 color = if (picked) ForgeColors.AccentBlue.copy(alpha = 0.16f) else ForgeColors.SurfaceElevated,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ForgeRadius.ShapeS,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -2020,7 +2021,7 @@ private fun AiHomeAttachDialog(
                                     Box(
                                         modifier = Modifier
                                             .size(28.dp)
-                                            .background(rowTint.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                                            .background(rowTint.copy(alpha = 0.14f), ForgeRadius.ShapeS),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -2033,7 +2034,7 @@ private fun AiHomeAttachDialog(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             item.name,
-                                            fontSize = 12.5.sp,
+                                            fontSize = ForgeType.Meta,
                                             fontWeight = if (item.isDirectory) FontWeight.Medium else FontWeight.Normal,
                                             color = ForgeColors.TextPrimary,
                                             maxLines = 1,
@@ -2042,7 +2043,7 @@ private fun AiHomeAttachDialog(
                                         if (metaLine.isNotEmpty()) {
                                             Text(
                                                 text = metaLine,
-                                                fontSize = 10.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = ForgeColors.TextSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -2085,7 +2086,7 @@ private fun AiHomeAttachDialog(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             stringResource(R.string.chat_from_phone_to_home),
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2094,7 +2095,7 @@ private fun AiHomeAttachDialog(
                         onClick = onDismiss,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {
-                        Text(stringResource(R.string.action_done), fontSize = 12.sp)
+                        Text(stringResource(R.string.action_done), fontSize = ForgeType.Caption)
                     }
                 }
             }
@@ -2189,7 +2190,7 @@ private fun ChatDrawerContent(
                     }
                     Text(
                         text = stringResource(R.string.drawer_selected_count_fmt, selectedIds.size),
-                        fontSize = 15.5.sp,
+                        fontSize = ForgeType.Title,
                         fontWeight = FontWeight.Bold,
                         color = ForgeColors.AccentBlue
                     )
@@ -2251,7 +2252,7 @@ private fun ChatDrawerContent(
                 query = it
                 onSearchQuery(it)
             },
-            placeholder = { Text(stringResource(R.string.drawer_search_chats), fontSize = 13.sp) },
+            placeholder = { Text(stringResource(R.string.drawer_search_chats), fontSize = ForgeType.Meta) },
             leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
@@ -2271,7 +2272,7 @@ private fun ChatDrawerContent(
                     showArchiveTab = false
                     selectedFolderId = null
                 },
-                label = { Text(stringResource(R.string.drawer_tab_all, activeSessions.size), fontSize = 11.5.sp) }
+                label = { Text(stringResource(R.string.drawer_tab_all, activeSessions.size), fontSize = ForgeType.Caption) }
             )
             FilterChip(
                 selected = showArchiveTab,
@@ -2280,7 +2281,7 @@ private fun ChatDrawerContent(
                     selectedFolderId = null
                 },
                 leadingIcon = { Icon(Icons.Rounded.Archive, null, modifier = Modifier.size(14.dp)) },
-                label = { Text(stringResource(R.string.drawer_tab_archive, archivedSessions.size), fontSize = 11.5.sp) }
+                label = { Text(stringResource(R.string.drawer_tab_archive, archivedSessions.size), fontSize = ForgeType.Caption) }
             )
             folders.forEach { folder ->
                 FilterChip(
@@ -2290,7 +2291,7 @@ private fun ChatDrawerContent(
                         selectedFolderId = folder.id
                     },
                     leadingIcon = { Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(14.dp)) },
-                    label = { Text(folder.name, fontSize = 11.5.sp) }
+                    label = { Text(folder.name, fontSize = ForgeType.Caption) }
                 )
             }
         }
@@ -2300,14 +2301,14 @@ private fun ChatDrawerContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ForgeColors.SurfaceCard, RoundedCornerShape(10.dp))
+                    .background(ForgeColors.SurfaceCard, ForgeRadius.ShapeS)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = selectedFolder.name,
-                    fontSize = 12.sp,
+                    fontSize = ForgeType.Caption,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.AccentBlue,
                     maxLines = 1,
@@ -2354,7 +2355,7 @@ private fun ChatDrawerContent(
 
         HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
 
-        if (query.isNotBlank()) Text(if (searchBusy) stringResource(R.string.chat_drawer_searching) else stringResource(R.string.chat_drawer_found_fmt, baseList.size), color = ForgeColors.TextSecondary, fontSize = 12.sp)
+        if (query.isNotBlank()) Text(if (searchBusy) stringResource(R.string.chat_drawer_searching) else stringResource(R.string.chat_drawer_found_fmt, baseList.size), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(baseList, key = { it.id }) { s ->
                 val checked = s.id in selectedIds
@@ -2386,7 +2387,7 @@ private fun ChatDrawerContent(
                 if (query.isNotBlank()) searchHits[s.id]?.let { hit ->
                     CompositionLocalProvider(LocalChatSearchQuery provides query.trim()) {
                         Text(highlightChatText(androidx.compose.ui.text.AnnotatedString(hit.excerpt)), maxLines = 3,
-                            fontSize = 12.sp, color = ForgeColors.TextSecondary,
+                            fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary,
                             modifier = Modifier.fillMaxWidth().clickable { onSelectSession(s.id) }.padding(horizontal = 14.dp, vertical = 6.dp))
                     }
                 }
@@ -2410,7 +2411,7 @@ private fun ChatDrawerContent(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.drawer_batch_to_folder), fontSize = 11.sp, maxLines = 1)
+                        Text(stringResource(R.string.drawer_batch_to_folder), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                     OutlinedButton(
                         enabled = hasSelection,
@@ -2430,7 +2431,7 @@ private fun ChatDrawerContent(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             stringResource(if (showArchiveTab) R.string.drawer_unarchive else R.string.drawer_batch_archive),
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1
                         )
                     }
@@ -2451,7 +2452,7 @@ private fun ChatDrawerContent(
                     ) {
                         Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentEmerald)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.drawer_batch_one_zip), fontSize = 11.sp, maxLines = 1)
+                        Text(stringResource(R.string.drawer_batch_one_zip), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                     OutlinedButton(
                         enabled = hasSelection,
@@ -2462,7 +2463,7 @@ private fun ChatDrawerContent(
                     ) {
                         Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(15.dp), tint = ForgeColors.DangerRed)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_delete), fontSize = 11.sp, maxLines = 1)
+                        Text(stringResource(R.string.action_delete), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                 }
             }
@@ -2573,13 +2574,13 @@ private fun ChatDrawerContent(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(R.string.drawer_folder_delete_chats_kept),
-                        fontSize = 13.sp,
+                        fontSize = ForgeType.Meta,
                         color = ForgeColors.TextSecondary
                     )
                     if (deleteFolderMemoryCount > 0) {
                         Text(
                             text = stringResource(R.string.drawer_folder_delete_memory_count, deleteFolderMemoryCount),
-                            fontSize = 13.sp,
+                            fontSize = ForgeType.Meta,
                             color = ForgeColors.TextPrimary
                         )
                         Row(
@@ -2594,7 +2595,7 @@ private fun ChatDrawerContent(
                             )
                             Text(
                                 text = stringResource(R.string.drawer_folder_delete_keep_memory_global),
-                                fontSize = 13.sp,
+                                fontSize = ForgeType.Meta,
                                 color = ForgeColors.TextPrimary
                             )
                         }
@@ -2635,12 +2636,12 @@ private fun ChatDrawerContent(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.drawer_batch_save_device_folder), fontSize = 12.sp)
+                        Text(stringResource(R.string.drawer_batch_save_device_folder), fontSize = ForgeType.Caption)
                     }
                     HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
                     Text(
                         stringResource(R.string.drawer_batch_app_folder_header),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextSecondary
                     )
@@ -2670,7 +2671,7 @@ private fun ChatDrawerContent(
                         OutlinedTextField(
                             value = inlineFolderName,
                             onValueChange = { inlineFolderName = it },
-                            placeholder = { Text(stringResource(R.string.drawer_new_folder_hint), fontSize = 12.sp) },
+                            placeholder = { Text(stringResource(R.string.drawer_new_folder_hint), fontSize = ForgeType.Caption) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -2741,11 +2742,11 @@ private fun DrawerSessionRow(
 
     Surface(
         color = rowHighlight,
-        shape = RoundedCornerShape(8.dp),
+        shape = ForgeRadius.ShapeS,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ForgeRadius.ShapeS)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongPress
@@ -2782,14 +2783,14 @@ private fun DrawerSessionRow(
                 } else session.title
                 Text(
                     text = localizedTitle,
-                    fontSize = 13.5.sp,
+                    fontSize = ForgeType.Meta,
                     color = ForgeColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = session.modelId.substringAfterLast('/'),
-                    fontSize = 10.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary,
                     maxLines = 1
                 )
@@ -3003,7 +3004,7 @@ private fun ModelPickerBottomSheet(
             ) {
                 Text(
                     stringResource(R.string.chat_provider_modal_title),
-                    fontSize = 16.5.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold,
                     color = ForgeColors.TextPrimary,
                     maxLines = 1,
@@ -3018,8 +3019,8 @@ private fun ModelPickerBottomSheet(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .background(ForgeColors.SurfaceElevated, RoundedCornerShape(10.dp))
-                                .border(1.dp, ForgeColors.BorderHighlight, RoundedCornerShape(10.dp)),
+                                .background(ForgeColors.SurfaceElevated, ForgeRadius.ShapeS)
+                                .border(1.dp, ForgeColors.BorderHighlight, ForgeRadius.ShapeS),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ForgeColors.AccentBlue)
@@ -3078,7 +3079,7 @@ private fun ModelPickerBottomSheet(
                             label = {
                                 Text(
                                     "${favModel.substringAfterLast('/')} · $pShort",
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     maxLines = 1
                                 )
                             }
@@ -3113,7 +3114,7 @@ private fun ModelPickerBottomSheet(
                             }
                         },
                         minHeight = 28.dp,
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         horizontalPadding = 9.dp,
                         verticalPadding = 4.dp
                     )
@@ -3151,7 +3152,7 @@ private fun ModelPickerBottomSheet(
                                 }
                                 Text(
                                     text = provTitle,
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     maxLines = 1
                                 )
                             }
@@ -3165,7 +3166,7 @@ private fun ModelPickerBottomSheet(
                 val activeEffort = cfg.reasoningEffort()
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -3182,7 +3183,7 @@ private fun ModelPickerBottomSheet(
                             modifier = Modifier.padding(top = 3.dp)
                         ) {
                             Icon(Icons.Rounded.Psychology, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(15.dp))
-                            Text(stringResource(R.string.reasoning_effort_label), fontSize = 11.5.sp, color = ForgeColors.TextSecondary)
+                            Text(stringResource(R.string.reasoning_effort_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         }
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -3197,18 +3198,18 @@ private fun ModelPickerBottomSheet(
                                 val sel = activeEffort == eff
                                 Surface(
                                     color = if (sel) ForgeColors.AccentAmber.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                                    shape = RoundedCornerShape(7.dp),
+                                    shape = ForgeRadius.ShapeXS,
                                     border = BorderStroke(
                                         1.dp,
                                         if (sel) ForgeColors.AccentAmber else ForgeColors.BorderHighlight.copy(alpha = 0.6f)
                                     ),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .clickable { onUpdateReasoningEffort(selectedProv, eff) }
                                 ) {
                                     Text(
                                         text = label,
-                                        fontSize = 10.5.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (sel) ForgeColors.AccentAmber else ForgeColors.TextPrimary,
                                         maxLines = 1,
@@ -3239,7 +3240,7 @@ private fun ModelPickerBottomSheet(
 
             Surface(
                 color = ForgeColors.SurfaceCard,
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -3261,7 +3262,7 @@ private fun ModelPickerBottomSheet(
                         }
                         Text(
                             text = ctxSummary,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.AccentCyan,
                             maxLines = 1,
@@ -3276,13 +3277,13 @@ private fun ModelPickerBottomSheet(
                             val autoSel = !isManualCtx && !showCustomCtxInput
                             Surface(
                                 color = if (autoSel) ForgeColors.AccentCyan.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                                shape = RoundedCornerShape(7.dp),
+                                shape = ForgeRadius.ShapeXS,
                                 border = BorderStroke(
                                     1.dp,
                                     if (autoSel) ForgeColors.AccentCyan else ForgeColors.BorderHighlight.copy(alpha = 0.6f)
                                 ),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .clip(ForgeRadius.ShapeXS)
                                     .clickable {
                                         showCustomCtxInput = false
                                         onSetContextAuto(selectedProv, activeModelForProv)
@@ -3290,7 +3291,7 @@ private fun ModelPickerBottomSheet(
                             ) {
                                 Text(
                                     text = stringResource(R.string.ctx_window_auto),
-                                    fontSize = 10.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (autoSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (autoSel) ForgeColors.AccentCyan else ForgeColors.TextPrimary,
                                     maxLines = 1,
@@ -3303,13 +3304,13 @@ private fun ModelPickerBottomSheet(
                                 val sel = isManualCtx && !showCustomCtxInput && effectiveCtxTokens == presetTokens
                                 Surface(
                                     color = if (sel) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                                    shape = RoundedCornerShape(7.dp),
+                                    shape = ForgeRadius.ShapeXS,
                                     border = BorderStroke(
                                         1.dp,
                                         if (sel) ForgeColors.AccentBlue else ForgeColors.BorderHighlight.copy(alpha = 0.6f)
                                     ),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .clickable {
                                             showCustomCtxInput = false
                                             onSetContextManual(selectedProv, activeModelForProv, presetTokens)
@@ -3317,7 +3318,7 @@ private fun ModelPickerBottomSheet(
                                 ) {
                                     Text(
                                         text = ContextWindowResolver.formatTokensShort(presetTokens),
-                                        fontSize = 10.5.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (sel) ForgeColors.AccentBlue else ForgeColors.TextPrimary,
                                         maxLines = 1,
@@ -3329,18 +3330,18 @@ private fun ModelPickerBottomSheet(
 
                             Surface(
                                 color = if (showCustomCtxInput) ForgeColors.AccentAmber.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                                shape = RoundedCornerShape(7.dp),
+                                shape = ForgeRadius.ShapeXS,
                                 border = BorderStroke(
                                     1.dp,
                                     if (showCustomCtxInput) ForgeColors.AccentAmber else ForgeColors.BorderHighlight.copy(alpha = 0.6f)
                                 ),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .clip(ForgeRadius.ShapeXS)
                                     .clickable { showCustomCtxInput = !showCustomCtxInput }
                             ) {
                                 Text(
                                     text = stringResource(R.string.ctx_window_custom_btn),
-                                    fontSize = 10.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (showCustomCtxInput) FontWeight.Bold else FontWeight.Medium,
                                     color = if (showCustomCtxInput) ForgeColors.AccentAmber else ForgeColors.TextPrimary,
                                     maxLines = 1,
@@ -3360,7 +3361,7 @@ private fun ModelPickerBottomSheet(
                             OutlinedTextField(
                                 value = customCtxDigits,
                                 onValueChange = { customCtxDigits = it.filter { ch -> ch.isDigit() }.take(8) },
-                                label = { Text(stringResource(R.string.ctx_window_custom_label), fontSize = 11.sp) },
+                                label = { Text(stringResource(R.string.ctx_window_custom_label), fontSize = ForgeType.Caption) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -3375,7 +3376,7 @@ private fun ModelPickerBottomSheet(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentBlue)
                             ) {
-                                Text(stringResource(R.string.action_apply), fontSize = 12.sp)
+                                Text(stringResource(R.string.action_apply), fontSize = ForgeType.Caption)
                             }
                         }
                     }
@@ -3399,7 +3400,7 @@ private fun ModelPickerBottomSheet(
                             }
                         }
                     },
-                    placeholder = { Text(stringResource(R.string.model_search_hint), fontSize = 12.sp) },
+                    placeholder = { Text(stringResource(R.string.model_search_hint), fontSize = ForgeType.Caption) },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -3409,7 +3410,7 @@ private fun ModelPickerBottomSheet(
                 ) {
                     Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("ID", fontSize = 11.5.sp)
+                    Text("ID", fontSize = ForgeType.Caption)
                 }
             }
 
@@ -3430,7 +3431,7 @@ private fun ModelPickerBottomSheet(
                         onClick = { onSelectModel(selectedProv, customModel.ifBlank { cfg.modelId }) },
                         colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentBlue)
                     ) {
-                        Text(stringResource(R.string.action_apply), fontSize = 12.sp)
+                        Text(stringResource(R.string.action_apply), fontSize = ForgeType.Caption)
                     }
                 }
             }
@@ -3454,7 +3455,7 @@ private fun ModelPickerBottomSheet(
                                 selectedCategory = null
                                 onlyFree = false
                             },
-                            label = { Text("$allFilterLabel ($countSuffix)", fontSize = 11.sp) }
+                            label = { Text("$allFilterLabel ($countSuffix)", fontSize = ForgeType.Caption) }
                         )
                     }
                     if (catalog.hasAnyFree) {
@@ -3462,7 +3463,7 @@ private fun ModelPickerBottomSheet(
                             FilterChip(
                                 selected = onlyFree,
                                 onClick = { onlyFree = !onlyFree },
-                                label = { Text("FREE", fontSize = 11.sp, color = ForgeColors.AccentEmerald) }
+                                label = { Text("FREE", fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald) }
                             )
                         }
                     }
@@ -3470,20 +3471,20 @@ private fun ModelPickerBottomSheet(
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                            label = { Text(cat, fontSize = 11.sp) }
+                            label = { Text(cat, fontSize = ForgeType.Caption) }
                         )
                     }
                 }
             }
 
             scanNote?.let {
-                Text(it, fontSize = 11.sp, color = ForgeColors.AccentEmerald)
+                Text(it, fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald)
             }
 
             // Unified inline model list (no second popup dialog!)
             Surface(
                 color = ForgeColors.SurfaceCard,
-                shape = RoundedCornerShape(12.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3507,7 +3508,7 @@ private fun ModelPickerBottomSheet(
                                 text = if (catalog.isEmpty) cfg.modelId else stringResource(R.string.model_no_matches),
                                 fontFamily = if (catalog.isEmpty) MonoFont else null,
                                 color = ForgeColors.TextSecondary,
-                                fontSize = 12.5.sp
+                                fontSize = ForgeType.Meta
                             )
                             Button(
                                 onClick = {
@@ -3516,7 +3517,7 @@ private fun ModelPickerBottomSheet(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentBlue)
                             ) {
-                                Text(stringResource(R.string.chat_use_model), fontSize = 12.sp)
+                                Text(stringResource(R.string.chat_use_model), fontSize = ForgeType.Caption)
                             }
                         }
                     }
@@ -3548,7 +3549,7 @@ private fun ModelPickerBottomSheet(
                                         ) {
                                             Text(
                                                 text = item.shortTitle,
-                                                fontSize = 13.sp,
+                                                fontSize = ForgeType.Meta,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (item.isFree) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
                                                 maxLines = 1,
@@ -3558,11 +3559,11 @@ private fun ModelPickerBottomSheet(
                                             m.pricingHint?.takeIf { it.isNotBlank() }?.let { hint ->
                                                 Surface(
                                                     color = ForgeColors.SurfaceElevated,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    shape = ForgeRadius.ShapeXS
                                                 ) {
                                                     Text(
                                                         text = hint,
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = ForgeType.Caption,
                                                         color = if (item.isFree) ForgeColors.AccentEmerald else ForgeColors.AccentCyan,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -3570,7 +3571,7 @@ private fun ModelPickerBottomSheet(
                                                     )
                                                 }
                                             }
-                                            Text(m.capabilities.label(), fontSize = 9.sp, color = ForgeColors.TextSecondary)
+                                            Text(m.capabilities.label(), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                                             val manualRowCtx = cfg.modelContextOverrides[m.id]
                                             val rowCtxTokens = manualRowCtx
                                                 ?: m.contextLength?.takeIf { it > 0 }
@@ -3586,7 +3587,7 @@ private fun ModelPickerBottomSheet(
                                             }
                                             Text(
                                                 text = "$rowCtxPrefix${ContextWindowResolver.formatTokensShort(rowCtxTokens)}",
-                                                fontSize = 10.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = if (manualRowCtx != null) ForgeColors.AccentBlue else ForgeColors.TextSecondary
                                             )
                                         }
@@ -3594,7 +3595,7 @@ private fun ModelPickerBottomSheet(
                                             Text(
                                                 text = m.id,
                                                 fontFamily = MonoFont,
-                                                fontSize = 10.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = ForgeColors.TextSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -3667,7 +3668,7 @@ private fun EmptyHintCard(icon: ImageVector, title: String, subtitle: String, on
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -3677,7 +3678,7 @@ private fun EmptyHintCard(icon: ImageVector, title: String, subtitle: String, on
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .background(ForgeColors.AccentTint, RoundedCornerShape(10.dp)),
+                .background(ForgeColors.AccentTint, ForgeRadius.ShapeS),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
@@ -3749,7 +3750,7 @@ private fun ConnectionSheetRow(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .background(ForgeColors.SurfaceElevated, RoundedCornerShape(10.dp)),
+                .background(ForgeColors.SurfaceElevated, ForgeRadius.ShapeS),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(20.dp))
@@ -3776,7 +3777,7 @@ private fun QueuedInputsPanel(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)

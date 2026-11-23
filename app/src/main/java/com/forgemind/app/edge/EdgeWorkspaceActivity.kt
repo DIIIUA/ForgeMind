@@ -120,6 +120,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 /**
  * Transparent, frameless multi-window workspace Activity for Edge mode.
@@ -636,7 +638,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     ) {
                         Surface(
                             color = ForgeColors.SurfaceCard.copy(alpha = 0.96f),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = ForgeRadius.ShapeL,
                             border = BorderStroke(1.2.dp, ForgeColors.AccentEmerald.copy(alpha = 0.7f)),
                             shadowElevation = 10.dp
                         ) {
@@ -655,7 +657,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 )
                                 Text(
                                     text = stringResource(R.string.edge_edit_mode_banner),
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = FontWeight.SemiBold,
                                     color = ForgeColors.TextPrimary,
                                     maxLines = 1
@@ -671,7 +673,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     Icon(Icons.Rounded.GridView, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("Кнопки", fontSize = 11.sp, color = ForgeColors.AccentCyan)
+                                    Text("Кнопки", fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -693,7 +695,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text(stringResource(R.string.action_create), fontSize = 11.sp)
+                                    Text(stringResource(R.string.action_create), fontSize = ForgeType.Caption)
                                 }
                                 Button(
                                     onClick = { vm.setEdgeLayoutLocked(true) },
@@ -706,7 +708,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text(stringResource(R.string.edge_lock_confirm_btn), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.edge_lock_confirm_btn), fontSize = ForgeType.Caption, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -894,9 +896,9 @@ private fun EdgeFloatingWindowCard(
                                     val active = idx == selectedTabIndex.coerceIn(0, trigger.modules.lastIndex)
                                     Surface(
                                         color = if (active) accentColor.copy(alpha = 0.22f) else Color.Transparent,
-                                        shape = RoundedCornerShape(7.dp),
+                                        shape = ForgeRadius.ShapeXS,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .clip(ForgeRadius.ShapeXS)
                                             .clickable { selectedTabIndex = idx }
                                     ) {
                                         Row(
@@ -912,7 +914,7 @@ private fun EdgeFloatingWindowCard(
                                             )
                                             Text(
                                                 text = edgeModuleShortTitle(mod),
-                                                fontSize = 10.5.sp,
+                                                fontSize = ForgeType.Caption,
                                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (active) ForgeColors.TextPrimary else ForgeColors.TextSecondary,
                                                 maxLines = 1
@@ -924,7 +926,7 @@ private fun EdgeFloatingWindowCard(
                         } else {
                             Text(
                                 text = trigger.title,
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.TextPrimary,
                                 maxLines = 1,
@@ -1090,11 +1092,11 @@ private fun EdgeFloatingWindowCard(
                                                 val sel = idx == rightSubIndex.coerceIn(0, rightMods.lastIndex)
                                                 Text(
                                                     text = edgeModuleShortTitle(rm),
-                                                    fontSize = 10.sp,
+                                                    fontSize = ForgeType.Caption,
                                                     fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                                                     color = if (sel) accentColor else ForgeColors.TextSecondary,
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clip(ForgeRadius.ShapeXS)
                                                         .background(if (sel) accentColor.copy(alpha = 0.18f) else Color.Transparent)
                                                         .clickable { rightSubIndex = idx }
                                                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1187,11 +1189,11 @@ private fun EdgeFloatingWindowCard(
                                                 val sel = idx == bottomSubIndex.coerceIn(0, bottomMods.lastIndex)
                                                 Text(
                                                     text = edgeModuleShortTitle(bm),
-                                                    fontSize = 10.sp,
+                                                    fontSize = ForgeType.Caption,
                                                     fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                                                     color = if (sel) accentColor else ForgeColors.TextSecondary,
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clip(ForgeRadius.ShapeXS)
                                                         .background(if (sel) accentColor.copy(alpha = 0.18f) else Color.Transparent)
                                                         .clickable { bottomSubIndex = idx }
                                                         .padding(horizontal = 6.dp, vertical = 2.dp)

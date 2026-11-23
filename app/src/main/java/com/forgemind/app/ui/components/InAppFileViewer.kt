@@ -117,6 +117,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 fun openLocalFileExternally(
     context: Context,
@@ -220,7 +222,7 @@ fun ZoomableImageBox(
         if (scale > 1.05f) {
             Surface(
                 color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(20.dp),
+                shape = ForgeRadius.ShapeL,
                 onClick = {
                     scale = 1f
                     offset = Offset.Zero
@@ -238,7 +240,7 @@ fun ZoomableImageBox(
                     Text(
                         text = "${String.format(Locale.US, "%.1fx", scale)} • ${stringResource(R.string.viewer_zoom_reset)}",
                         color = Color.White,
-                        fontSize = 11.5.sp
+                        fontSize = ForgeType.Caption
                     )
                 }
             }
@@ -287,13 +289,13 @@ fun PdfInAppPane(
                 FilterChip(
                     selected = !showTextMode,
                     onClick = { showTextMode = false },
-                    label = { Text(stringResource(R.string.viewer_tab_pages) + " ($pageCount)", fontSize = 11.5.sp) }
+                    label = { Text(stringResource(R.string.viewer_tab_pages) + " ($pageCount)", fontSize = ForgeType.Caption) }
                 )
             }
             FilterChip(
                 selected = showTextMode || pageCount == 0,
                 onClick = { showTextMode = true },
-                label = { Text(stringResource(R.string.viewer_tab_text), fontSize = 11.5.sp) }
+                label = { Text(stringResource(R.string.viewer_tab_text), fontSize = ForgeType.Caption) }
             )
             Spacer(modifier = Modifier.weight(1f))
             if (showTextMode && extractedText.isNotBlank()) {
@@ -363,13 +365,13 @@ private fun PdfPageCard(
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.viewer_page_fmt, pageIndex + 1, totalPages),
-            fontSize = 11.sp,
+            fontSize = ForgeType.Caption,
             color = ForgeColors.TextSecondary,
             modifier = Modifier.padding(bottom = 4.dp, start = 2.dp)
         )
         Surface(
             color = Color.White,
-            shape = RoundedCornerShape(8.dp),
+            shape = ForgeRadius.ShapeS,
             shadowElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -421,7 +423,7 @@ fun PlainDocumentReader(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text(stringResource(R.string.files_find_hint), fontSize = 12.sp) },
+                        placeholder = { Text(stringResource(R.string.files_find_hint), fontSize = ForgeType.Caption) },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -444,12 +446,12 @@ fun PlainDocumentReader(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Rounded.Description, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(40.dp))
-                    Text(stringResource(R.string.viewer_empty_doc), color = ForgeColors.TextSecondary, fontSize = 13.5.sp)
+                    Text(stringResource(R.string.viewer_empty_doc), color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta)
                     if (onOpenExternal != null) {
                         OutlinedButton(onClick = onOpenExternal) {
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.viewer_open_external), fontSize = 12.5.sp)
+                            Text(stringResource(R.string.viewer_open_external), fontSize = ForgeType.Meta)
                         }
                     }
                 }
@@ -474,7 +476,7 @@ fun PlainDocumentReader(
                     } else {
                         Text(
                             text = filteredText,
-                            fontSize = 13.5.sp,
+                            fontSize = ForgeType.Meta,
                             lineHeight = 20.sp,
                             fontFamily = MonoFont,
                             color = ForgeColors.TextPrimary
@@ -525,7 +527,7 @@ fun InAppFileTabViewer(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = tab.title,
-                        fontSize = 13.sp,
+                        fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextPrimary,
                         maxLines = 1,
@@ -536,7 +538,7 @@ fun InAppFileTabViewer(
                             formatByteCount(tab.sizeBytes),
                             tab.subtitle
                         ).joinToString(" • "),
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -630,28 +632,28 @@ fun InAppFileTabViewer(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(Icons.Rounded.InsertDriveFile, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(48.dp))
-                        Text(stringResource(R.string.viewer_binary_title), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.viewer_binary_title), fontSize = ForgeType.Title, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
                         Text(
                             text = "${tab.title} (${formatByteCount(tab.sizeBytes)} • ${tab.mimeType})",
-                            fontSize = 12.5.sp,
+                            fontSize = ForgeType.Meta,
                             color = ForgeColors.AccentBlue
                         )
                         Text(
                             text = stringResource(R.string.viewer_binary_desc),
-                            fontSize = 12.5.sp,
+                            fontSize = ForgeType.Meta,
                             color = ForgeColors.TextSecondary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = onAttachToChat) {
                                 Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.files_attach_chat), fontSize = 12.sp)
+                                Text(stringResource(R.string.files_attach_chat), fontSize = ForgeType.Caption)
                             }
                             if (cacheFile != null) {
                                 OutlinedButton(onClick = { openExternal() }) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.action_open), fontSize = 12.sp)
+                                    Text(stringResource(R.string.action_open), fontSize = ForgeType.Caption)
                                 }
                             }
                         }
@@ -971,7 +973,7 @@ fun FullscreenChatImageDialog(
                     Text(
                         text = title.ifBlank { "Image" },
                         color = Color.White,
-                        fontSize = 13.5.sp,
+                        fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1007,7 +1009,7 @@ fun FullscreenChatImageDialog(
                     if (scale > 1.05f) {
                         Surface(
                             color = Color.White.copy(alpha = 0.15f),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = ForgeRadius.ShapeM,
                             onClick = {
                                 scale = 1f
                                 offset = Offset.Zero
@@ -1022,7 +1024,7 @@ fun FullscreenChatImageDialog(
                                 Text(
                                     text = "${String.format(Locale.US, "%.1fx", scale)} • ${stringResource(R.string.viewer_zoom_reset)}",
                                     color = Color.White,
-                                    fontSize = 11.5.sp
+                                    fontSize = ForgeType.Caption
                                 )
                             }
                         }
@@ -1047,7 +1049,7 @@ fun FullscreenChatImageDialog(
                                 containerColor = ForgeColors.AccentEmerald,
                                 contentColor = Color(0xFF06130E)
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = ForgeRadius.ShapeS,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
@@ -1055,7 +1057,7 @@ fun FullscreenChatImageDialog(
                             Text(
                                 text = stringResource(R.string.image_download_btn),
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                fontSize = ForgeType.Meta
                             )
                         }
 
@@ -1175,7 +1177,7 @@ fun InAppAttachmentViewerDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = attachment.name,
-                                fontSize = 14.sp,
+                                fontSize = ForgeType.Body,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.TextPrimary,
                                 maxLines = 1,
@@ -1183,7 +1185,7 @@ fun InAppAttachmentViewerDialog(
                             )
                             Text(
                                 text = formatByteCount(attachment.sizeBytes),
-                                fontSize = 11.sp,
+                                fontSize = ForgeType.Caption,
                                 color = ForgeColors.TextSecondary
                             )
                         }

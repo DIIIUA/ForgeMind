@@ -91,6 +91,8 @@ import com.forgemind.app.ui.components.copyToClipboard
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.MonoFont
 import kotlin.math.roundToInt
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @Composable
 fun TerminalScreen(vm: MainViewModel) {
@@ -140,7 +142,7 @@ fun TerminalScreen(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (sharedAgentView) {
-                    Text("Termux", color = ForgeColors.TerminalPrompt, fontSize = 14.sp)
+                    Text("Termux", color = ForgeColors.TerminalPrompt, fontSize = ForgeType.Body)
                 } else {
                 FilterChip(
                     selected = viewMode == TerminalViewMode.WATCH_AGENT,
@@ -151,7 +153,7 @@ fun TerminalScreen(vm: MainViewModel) {
                     label = {
                         Text(
                             stringResource(R.string.term_mode_watch_agent),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1
                         )
                     }
@@ -165,7 +167,7 @@ fun TerminalScreen(vm: MainViewModel) {
                     label = {
                         Text(
                             stringResource(R.string.term_mode_manual),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1
                         )
                     }
@@ -277,7 +279,7 @@ fun TerminalScreen(vm: MainViewModel) {
                 Text(
                     text = stringResource(if (sharedAgentView) R.string.term_help_shared else R.string.term_help_body),
                     fontFamily = MonoFont,
-                    fontSize = 12.sp
+                    fontSize = ForgeType.Caption
                 )
             },
             dismissButton = {
@@ -289,7 +291,7 @@ fun TerminalScreen(vm: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text(stringResource(R.string.guide_copy_termux_cmd), fontSize = 11.5.sp)
+                    Text(stringResource(R.string.guide_copy_termux_cmd), fontSize = ForgeType.Caption)
                 }
             },
             confirmButton = {
@@ -333,7 +335,7 @@ private fun AgentLiveTerminalPane(
                 if (state.isRunningCommand) ForgeColors.AccentEmerald.copy(alpha = 0.6f)
                 else ForgeColors.BorderSubtle
             ),
-            shape = RoundedCornerShape(10.dp),
+            shape = ForgeRadius.ShapeS,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -348,7 +350,7 @@ private fun AgentLiveTerminalPane(
                         Icon(Icons.Rounded.Terminal, null, tint = ForgeColors.AccentEmerald, modifier = Modifier.size(17.dp))
                         Text(
                             stringResource(R.string.term_ai_shell_title),
-                            fontSize = 13.5.sp,
+                            fontSize = ForgeType.Meta,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TextPrimary
                         )
@@ -359,7 +361,7 @@ private fun AgentLiveTerminalPane(
                             state.isAlive -> ForgeColors.AccentBlue.copy(alpha = 0.18f)
                             else -> ForgeColors.SurfaceElevated
                         },
-                        shape = RoundedCornerShape(6.dp)
+                        shape = ForgeRadius.ShapeXS
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -368,11 +370,11 @@ private fun AgentLiveTerminalPane(
                         ) {
                             if (state.isRunningCommand) {
                                 CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp, color = ForgeColors.AccentEmerald)
-                                Text(stringResource(R.string.term_ai_shell_running), fontSize = 10.5.sp, color = ForgeColors.AccentEmerald)
+                                Text(stringResource(R.string.term_ai_shell_running), fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald)
                             } else if (state.isAlive) {
-                                Text(stringResource(R.string.term_ai_shell_active), fontSize = 10.5.sp, color = ForgeColors.AccentBlue)
+                                Text(stringResource(R.string.term_ai_shell_active), fontSize = ForgeType.Caption, color = ForgeColors.AccentBlue)
                             } else {
-                                Text(stringResource(R.string.term_ai_shell_stopped), fontSize = 10.5.sp, color = ForgeColors.TextSecondary)
+                                Text(stringResource(R.string.term_ai_shell_stopped), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                             }
                         }
                     }
@@ -386,13 +388,13 @@ private fun AgentLiveTerminalPane(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     state.pid?.let { pid ->
-                        Text("PID $pid", fontFamily = MonoFont, fontSize = 10.5.sp, color = ForgeColors.TextSecondary)
+                        Text("PID $pid", fontFamily = MonoFont, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     }
                     if (state.workDir.isNotBlank()) {
                         Text(
                             text = state.workDir,
                             fontFamily = MonoFont,
-                            fontSize = 10.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TerminalPrompt,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -402,18 +404,18 @@ private fun AgentLiveTerminalPane(
                         Text(
                             text = "exit=$code",
                             fontFamily = MonoFont,
-                            fontSize = 10.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = if (code == 0) ForgeColors.AccentEmerald else ForgeColors.DangerRed
                         )
                     }
                     if (state.usedSshFallback) {
                         Surface(
                             color = ForgeColors.AccentAmber.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(5.dp)
+                            shape = ForgeRadius.ShapeXS
                         ) {
                             Text(
                                 text = stringResource(R.string.term_ai_shell_fallback),
-                                fontSize = 10.sp,
+                                fontSize = ForgeType.Caption,
                                 color = ForgeColors.AccentAmber,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -425,7 +427,7 @@ private fun AgentLiveTerminalPane(
                     Text(
                         text = "$ ${state.currentCommand}",
                         fontFamily = MonoFont,
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TerminalPrompt,
                         maxLines = 1,
@@ -479,8 +481,8 @@ private fun AgentLiveTerminalPane(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp)
-                .background(ForgeColors.TerminalOutputBoxBg, RoundedCornerShape(8.dp))
-                .border(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                .background(ForgeColors.TerminalOutputBoxBg, ForgeRadius.ShapeS)
+                .border(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.55f), ForgeRadius.ShapeS)
         ) {
             if (state.outputLog.isBlank()) {
                 Box(
@@ -495,7 +497,7 @@ private fun AgentLiveTerminalPane(
                     ) {
                         Text(
                             text = stringResource(R.string.term_ai_shell_empty),
-                            fontSize = 12.5.sp,
+                            fontSize = ForgeType.Meta,
                             lineHeight = 18.sp,
                             color = ForgeColors.TextSecondary
                         )
@@ -525,7 +527,7 @@ private fun AgentLiveTerminalPane(
                         Text(
                             text = styledLog,
                             fontFamily = MonoFont,
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             lineHeight = 17.sp
                         )
                     }
@@ -544,7 +546,7 @@ private fun AgentLiveTerminalPane(
             ) {
                 Text(
                     text = stringResource(R.string.term_watch_footer),
-                    fontSize = 11.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary,
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
@@ -664,13 +666,13 @@ private fun ManualTerminalPane(
                     val displayTitle = terminalTabTitle(tab)
                     Surface(
                         color = if (selected) ForgeColors.AccentBlue.copy(alpha = 0.25f) else ForgeColors.SurfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(
                             1.dp,
                             if (selected) ForgeColors.AccentBlue else ForgeColors.BorderHighlight.copy(alpha = 0.65f)
                         ),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ForgeRadius.ShapeS)
                             .clickable { onSelectTab(tab.id) }
                     ) {
                         Row(
@@ -686,7 +688,7 @@ private fun ManualTerminalPane(
                                     )
                             )
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text(displayTitle + if (tab.managedSession?.keep == true) " ✓" else "", fontSize = 11.5.sp, color = ForgeColors.TextPrimary)
+                            Text(displayTitle + if (tab.managedSession?.keep == true) " ✓" else "", fontSize = ForgeType.Caption, color = ForgeColors.TextPrimary)
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 Icons.Rounded.Close,
@@ -713,7 +715,7 @@ private fun ManualTerminalPane(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Rounded.Terminal, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(44.dp))
-                    Text(stringResource(R.string.term_no_tabs), color = ForgeColors.TextSecondary, fontSize = 14.sp)
+                    Text(stringResource(R.string.term_no_tabs), color = ForgeColors.TextSecondary, fontSize = ForgeType.Body)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (directTermux) {
                             Button(onClick = onOpenTermux, enabled = !terminalBusy) { Text(stringResource(R.string.term_new_session)) }
@@ -757,7 +759,7 @@ private fun ManualTerminalPane(
                     Text(
                         text = styledManualOut,
                         fontFamily = MonoFont,
-                        fontSize = 12.5.sp,
+                        fontSize = ForgeType.Meta,
                         lineHeight = 17.5.sp
                     )
                 }
@@ -813,14 +815,14 @@ private fun ManualTerminalPane(
                         Text(
                             text = "$ ",
                             fontFamily = MonoFont,
-                            fontSize = 13.5.sp,
+                            fontSize = ForgeType.Meta,
                             fontWeight = FontWeight.Bold,
                             color = ForgeColors.TerminalPrompt
                         )
                     },
-                    placeholder = { Text(stringResource(R.string.term_cmd_hint), fontSize = 13.sp, fontFamily = MonoFont) },
+                    placeholder = { Text(stringResource(R.string.term_cmd_hint), fontSize = ForgeType.Meta, fontFamily = MonoFont) },
                     singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = MonoFont, fontSize = 13.5.sp, color = ForgeColors.TerminalText),
+                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = MonoFont, fontSize = ForgeType.Meta, color = ForgeColors.TerminalText),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = {
                         onSendCommand(activeTab.id, commandInput)
@@ -853,17 +855,17 @@ private fun terminalTabTitle(tab: TerminalTabState): String = when {
 private fun QuickKeyChip(label: String, onClick: () -> Unit) {
     Surface(
         color = ForgeColors.SurfaceElevated,
-        shape = RoundedCornerShape(6.dp),
+        shape = ForgeRadius.ShapeXS,
         border = BorderStroke(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.7f)),
         modifier = Modifier
             .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ForgeRadius.ShapeXS)
             .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
             fontFamily = MonoFont,
-            fontSize = 11.5.sp,
+            fontSize = ForgeType.Caption,
             fontWeight = FontWeight.Medium,
             color = ForgeColors.TextPrimary,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp)
@@ -968,7 +970,7 @@ private fun TerminalQuickColorsDialog(
         title = {
             Text(
                 text = stringResource(R.string.theme_section_terminal),
-                fontSize = 16.sp,
+                fontSize = ForgeType.Title,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -984,22 +986,22 @@ private fun TerminalQuickColorsDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(ForgeColors.TerminalOutputBoxBg, RoundedCornerShape(8.dp))
-                        .border(1.dp, ForgeColors.BorderSubtle, RoundedCornerShape(8.dp))
+                        .background(ForgeColors.TerminalOutputBoxBg, ForgeRadius.ShapeS)
+                        .border(1.dp, ForgeColors.BorderSubtle, ForgeRadius.ShapeS)
                         .padding(10.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "$ ls -la ~/workspace",
                             fontFamily = MonoFont,
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TerminalPrompt
                         )
                         Text(
                             text = "drwxr-xr-x  6 agent  staff  192 Nov 14 main.kt",
                             fontFamily = MonoFont,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TerminalText
                         )
                     }
@@ -1045,7 +1047,7 @@ private fun TerminalQuickColorsDialog(
                                             .background(pBg, CircleShape)
                                             .border(1.5.dp, pPrompt, CircleShape)
                                     )
-                                    Text(preset.title, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                    Text(preset.title, fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                                 }
                             }
                         )
@@ -1082,7 +1084,7 @@ private fun TerminalQuickColorsDialog(
                                             .background(dotColor, CircleShape)
                                             .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                                     )
-                                    Text(stringResource(target.labelRes), fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                    Text(stringResource(target.labelRes), fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                                 }
                             }
                         )
@@ -1131,7 +1133,7 @@ private fun TerminalQuickColorsDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = stringResource(R.string.theme_opacity_fmt, (theme.terminalBgAlpha * 100f).roundToInt()),
-                            fontSize = 11.5.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary
                         )
                         Slider(
@@ -1195,7 +1197,7 @@ private fun TerminalQuickColorsDialog(
                     )
                 }
             ) {
-                Text(stringResource(R.string.theme_reset_all_btn), fontSize = 11.5.sp)
+                Text(stringResource(R.string.theme_reset_all_btn), fontSize = ForgeType.Caption)
             }
         },
         confirmButton = {

@@ -96,6 +96,8 @@ import com.forgemind.app.ui.components.ForgeIconButton
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.web.AgentBrowserController
 import kotlinx.coroutines.launch
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -252,7 +254,7 @@ fun PreviewScreen(vm: MainViewModel) {
 
                     Surface(
                         color = ForgeColors.SurfaceCard,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(
                             1.dp,
                             if (isUrlFocused) modeAccent else ForgeColors.BorderHighlight.copy(alpha = 0.75f)
@@ -271,7 +273,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 if (urlInput.isEmpty()) {
                                     Text(
                                         text = stringResource(R.string.browser_address_hint),
-                                        fontSize = 12.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = ForgeColors.TextSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -282,7 +284,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     onValueChange = { urlInput = it },
                                     singleLine = true,
                                     textStyle = TextStyle(
-                                        fontSize = 12.5.sp,
+                                        fontSize = ForgeType.Meta,
                                         color = ForgeColors.TextPrimary
                                     ),
                                     cursorBrush = SolidColor(modeAccent),
@@ -297,7 +299,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .background(modeAccent.copy(alpha = 0.2f))
                                         .clickable { navigateTo(urlInput) },
                                     contentAlignment = Alignment.Center
@@ -334,7 +336,7 @@ fun PreviewScreen(vm: MainViewModel) {
                 ) {
                     Surface(
                         color = ForgeColors.SurfaceCard,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.72f))
                     ) {
                         Row(
@@ -345,7 +347,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             val mySelected = !watchAgent
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(ForgeRadius.ShapeS)
                                     .background(
                                         if (mySelected) ForgeColors.AccentBlue.copy(alpha = 0.22f)
                                         else Color.Transparent
@@ -358,7 +360,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     text = stringResource(R.string.browser_mode_my),
                                     fontFamily = FontFamily.SansSerif,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = if (mySelected) ForgeColors.AccentBlue else ForgeColors.TextSecondary,
                                     maxLines = 1,
                                     softWrap = false
@@ -368,7 +370,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             val agentSelected = watchAgent
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(ForgeRadius.ShapeS)
                                     .background(
                                         if (agentSelected) ForgeColors.AccentEmerald.copy(alpha = 0.22f)
                                         else Color.Transparent
@@ -385,7 +387,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                         text = stringResource(R.string.browser_mode_agent_live),
                                         fontFamily = FontFamily.SansSerif,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = if (agentSelected) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
                                         maxLines = 1,
                                         softWrap = false
@@ -413,7 +415,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         // Compact ⚡ Turbo toggle + info pill
                         Surface(
                             color = if (agentTurbo) ForgeColors.AccentAmber.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(
                                 1.dp,
                                 if (agentTurbo) ForgeColors.AccentAmber.copy(alpha = 0.55f) else ForgeColors.BorderSubtle
@@ -430,7 +432,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 ) {
                                     Text(
                                         text = "⚡",
-                                        fontSize = 12.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontWeight = FontWeight.Bold,
                                         color = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary
                                     )
@@ -462,14 +464,14 @@ fun PreviewScreen(vm: MainViewModel) {
                         val badgeCount = if (watchAgent) actionLog.size else consoleLogs.size
                         Surface(
                             color = if (drawerOpen) modeAccent.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(
                                 1.dp,
                                 if (drawerOpen) modeAccent.copy(alpha = 0.55f) else ForgeColors.BorderSubtle
                             ),
                             modifier = Modifier
                                 .height(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(ForgeRadius.ShapeS)
                                 .clickable {
                                     activeDrawer = if (drawerOpen) {
                                         "none"
@@ -494,7 +496,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                         text = badgeCount.toString(),
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 10.5.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = if (drawerOpen) modeAccent else ForgeColors.TextSecondary,
                                         maxLines = 1,
                                         softWrap = false
@@ -507,14 +509,14 @@ fun PreviewScreen(vm: MainViewModel) {
                         val serverRunning = previewPort > 0
                         Surface(
                             color = if (serverRunning) ForgeColors.AccentCyan.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ForgeRadius.ShapeS,
                             border = BorderStroke(
                                 1.dp,
                                 if (serverRunning) ForgeColors.AccentCyan.copy(alpha = 0.55f) else ForgeColors.BorderSubtle
                             ),
                             modifier = Modifier
                                 .height(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(ForgeRadius.ShapeS)
                                 .clickable { vm.startStaticPreviewServer(openInBrowser = true) }
                         ) {
                             Row(
@@ -532,7 +534,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     text = if (serverRunning) ":$previewPort" else stringResource(R.string.browser_local_server),
                                     fontFamily = if (serverRunning) FontFamily.Monospace else FontFamily.SansSerif,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 10.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextPrimary,
                                     maxLines = 1,
                                     softWrap = false
@@ -558,7 +560,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         shape = if (tabsExpanded) {
                             RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
                         } else {
-                            RoundedCornerShape(9.dp)
+                            ForgeRadius.ShapeS
                         },
                         border = BorderStroke(
                             1.dp,
@@ -566,7 +568,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(ForgeRadius.ShapeS)
                             .clickable {
                                 val next = !tabsExpanded
                                 tabsExpanded = next
@@ -584,7 +586,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 text = stringResource(R.string.browser_tabs_column_fmt, currentTabs.size.coerceAtLeast(1)),
                                 fontFamily = FontFamily.SansSerif,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 color = modeAccent,
                                 maxLines = 1,
                                 softWrap = false
@@ -615,7 +617,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     text = headerTitle,
                                     fontFamily = FontFamily.SansSerif,
                                     fontWeight = FontWeight.Medium,
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = ForgeColors.TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -625,7 +627,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     Text(
                                         text = "· $headerDomain",
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
+                                        fontSize = ForgeType.Caption,
                                         color = ForgeColors.TextSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -637,7 +639,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 Box(
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .background(modeAccent.copy(alpha = 0.16f))
                                         .clickable { openNewTabForCurrentMode() },
                                     contentAlignment = Alignment.Center
@@ -709,14 +711,14 @@ fun PreviewScreen(vm: MainViewModel) {
                                         } else {
                                             ForgeColors.SurfaceCard.copy(alpha = 0.65f)
                                         },
-                                        shape = RoundedCornerShape(7.dp),
+                                        shape = ForgeRadius.ShapeXS,
                                         border = BorderStroke(
                                             1.dp,
                                             if (isSelected) modeAccent.copy(alpha = 0.45f) else Color.Transparent
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .clip(ForgeRadius.ShapeXS)
                                             .clickable {
                                                 if (watchAgent) {
                                                     vm.switchAgentBrowserTab(tab.id)
@@ -737,7 +739,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                                 modifier = Modifier
                                                     .width(3.dp)
                                                     .height(28.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .clip(ForgeRadius.ShapeXS)
                                                     .background(if (isSelected) modeAccent else Color.Transparent)
                                             )
 
@@ -749,7 +751,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                                     text = rowTitle,
                                                     fontFamily = FontFamily.SansSerif,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 12.5.sp,
+                                                    fontSize = ForgeType.Meta,
                                                     color = if (isSelected) {
                                                         ForgeColors.TextPrimary
                                                     } else {
@@ -773,7 +775,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                                     Text(
                                                         text = monoSubtitle,
                                                         fontFamily = FontFamily.Monospace,
-                                                        fontSize = 10.5.sp,
+                                                        fontSize = ForgeType.Caption,
                                                         color = if (tab.isLoading) {
                                                             ForgeColors.AccentAmber
                                                         } else if (isSelected) {
@@ -816,7 +818,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(7.dp))
+                                                .clip(ForgeRadius.ShapeXS)
                                                 .clickable { openNewTabForCurrentMode() }
                                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -832,7 +834,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                                 text = stringResource(R.string.browser_new_tab_btn),
                                                 fontFamily = FontFamily.SansSerif,
                                                 fontWeight = FontWeight.SemiBold,
-                                                fontSize = 12.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = modeAccent
                                             )
                                         }
@@ -869,7 +871,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     )
                     Text(
                         text = lastBanner ?: stringResource(R.string.browser_agent_banner),
-                        fontSize = 11.5.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -902,7 +904,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     val heroTint = modeAccent
                     Surface(
                         color = heroTint.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = ForgeRadius.ShapeL,
                         border = BorderStroke(1.dp, heroTint.copy(alpha = 0.28f)),
                         modifier = Modifier.size(68.dp)
                     ) {
@@ -929,7 +931,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         } else {
                             stringResource(R.string.browser_user_desc)
                         },
-                        fontSize = 13.sp,
+                        fontSize = ForgeType.Meta,
                         color = ForgeColors.TextSecondary,
                         textAlign = TextAlign.Center
                     )
@@ -944,7 +946,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         ) {
                             Icon(Icons.Rounded.Public, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.browser_open_search), fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.browser_open_search), fontSize = ForgeType.Meta, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
@@ -952,7 +954,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         ) {
                             Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.browser_local_ai_files), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.browser_local_ai_files), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
                         }
                     }
                     if (!watchAgent) {
@@ -968,7 +970,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.browser_peek_agent), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.browser_peek_agent), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1004,18 +1006,18 @@ fun PreviewScreen(vm: MainViewModel) {
                             ) {
                                 Surface(
                                     color = if (isAgentLog) ForgeColors.AccentEmerald.copy(alpha = 0.18f) else ForgeColors.SurfaceCard,
-                                    shape = RoundedCornerShape(7.dp),
+                                    shape = ForgeRadius.ShapeXS,
                                     border = BorderStroke(
                                         1.dp,
                                         if (isAgentLog) ForgeColors.AccentEmerald.copy(alpha = 0.5f) else ForgeColors.BorderSubtle
                                     ),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .clickable { activeDrawer = "agent" }
                                 ) {
                                     Text(
                                         text = stringResource(R.string.browser_agent_log_count, actionLog.size),
-                                        fontSize = 11.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isAgentLog) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1023,18 +1025,18 @@ fun PreviewScreen(vm: MainViewModel) {
                                 }
                                 Surface(
                                     color = if (!isAgentLog) ForgeColors.AccentBlue.copy(alpha = 0.18f) else ForgeColors.SurfaceCard,
-                                    shape = RoundedCornerShape(7.dp),
+                                    shape = ForgeRadius.ShapeXS,
                                     border = BorderStroke(
                                         1.dp,
                                         if (!isAgentLog) ForgeColors.AccentBlue.copy(alpha = 0.5f) else ForgeColors.BorderSubtle
                                     ),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(ForgeRadius.ShapeXS)
                                         .clickable { activeDrawer = "console" }
                                 ) {
                                     Text(
                                         text = "${stringResource(R.string.browser_js_console)} (${consoleLogs.size})",
-                                        fontSize = 11.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (!isAgentLog) ForgeColors.AccentBlue else ForgeColors.TextSecondary,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1068,7 +1070,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Text(
                                     if (isAgentLog) stringResource(R.string.browser_no_agent_actions) else stringResource(R.string.browser_no_console_msgs),
-                                    fontSize = 11.5.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = ForgeColors.TextSecondary
                                 )
                             }
@@ -1077,7 +1079,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 items(entries) { log ->
                                     Text(
                                         log,
-                                        fontSize = 11.sp,
+                                        fontSize = ForgeType.Caption,
                                         fontFamily = FontFamily.Monospace,
                                         color = if (log.contains("ERROR", ignoreCase = true) || log.startsWith("ERR:")) {
                                             ForgeColors.DangerRed
@@ -1100,7 +1102,7 @@ fun PreviewScreen(vm: MainViewModel) {
             title = {
                 Text(
                     stringResource(R.string.turbo_info_title),
-                    fontSize = 16.sp,
+                    fontSize = ForgeType.Title,
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -1114,7 +1116,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     val statusTint = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary
                     Surface(
                         color = statusTint.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, statusTint.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1122,7 +1124,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             text = stringResource(
                                 if (agentTurbo) R.string.turbo_info_status_on else R.string.turbo_info_status_off
                             ),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.SemiBold,
                             color = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
@@ -1132,7 +1134,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = stringResource(R.string.browser_ai_windows_fmt, agentTabs.size),
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.AccentEmerald
                             )
@@ -1140,7 +1142,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 val label = tab.title.ifBlank { tab.url.ifBlank { stringResource(R.string.browser_empty_tab_label) } }
                                 Text(
                                     text = "• [${tab.id}${if (tab.isActive) "*" else ""}] $label",
-                                    fontSize = 11.sp,
+                                    fontSize = ForgeType.Caption,
                                     color = ForgeColors.TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1150,7 +1152,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     }
                     Text(
                         text = stringResource(R.string.turbo_info_body),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextPrimary,
                         lineHeight = 17.sp
                     )
@@ -1167,7 +1169,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         stringResource(
                             if (agentTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on
                         ),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         color = if (agentTurbo) ForgeColors.TextPrimary else Color.Black
                     )
                 }

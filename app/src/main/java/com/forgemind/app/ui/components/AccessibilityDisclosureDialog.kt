@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.forgemind.app.R
 import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeType
 
 /**
  * Prominent disclosure and explicit consent dialog shown before launching
@@ -32,7 +33,7 @@ fun AccessibilityDisclosureDialog(
         title = {
             Text(
                 text = stringResource(R.string.a11y_disclosure_title),
-                fontSize = 17.sp,
+                fontSize = ForgeType.Title,
                 fontWeight = FontWeight.Bold,
                 color = ForgeColors.TextPrimary
             )
@@ -40,7 +41,7 @@ fun AccessibilityDisclosureDialog(
         text = {
             Text(
                 text = stringResource(R.string.a11y_disclosure_body),
-                fontSize = 13.5.sp,
+                fontSize = ForgeType.Meta,
                 lineHeight = 19.sp,
                 color = ForgeColors.TextSecondary,
                 modifier = Modifier.verticalScroll(rememberScrollState())

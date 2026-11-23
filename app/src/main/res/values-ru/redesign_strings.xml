@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Структура настроек редизайна 2026-11 -->
+    <string name="settings_search_hint">Поиск по настройкам</string>
+    <string name="settings_search_empty">Ничего не нашлось. Попробуйте другое слово.</string>
+    <string name="settings_group_models_only">Модели</string>
+    <string name="settings_group_tools">Среды и инструменты</string>
+    <string name="settings_group_memory">Память</string>
+    <string name="settings_group_voice">Голос</string>
+    <string name="settings_group_interface">Интерфейс</string>
+    <string name="settings_group_data">Данные</string>
+
+    <string name="settings_tab_agent_permissions">Разрешения и подтверждения</string>
+    <string name="settings_row_agent_permissions_sub">Что агент делает без вопроса, списки и лимиты инструментов</string>
+    <string name="settings_tab_agent_context">Контекст и сжатие</string>
+    <string name="settings_row_agent_context_sub">Когда и как сжимаются длинные чаты</string>
+    <string name="settings_tab_agent_prompt">Общая инструкция</string>
+    <string name="settings_row_agent_prompt_sub">Добавляется ко всем чатам</string>
+    <string name="settings_tab_web_search">Веб-поиск</string>
+    <string name="settings_row_web_search_sub">Поисковик и отрисовка страниц</string>
+    <string name="settings_tab_screen_control">Управление экраном</string>
+    <string name="settings_row_screen_control_sub">Агент видит другие приложения и нажимает в них</string>
+    <string name="settings_tab_mcp_host">Телефон как MCP-сервер</string>
+    <string name="settings_row_mcp_host_sub">Доступ к этому телефону для других агентов</string>
+    <string name="settings_row_mcp_clients_sub">Серверы, инструментами которых пользуется агент</string>
+    <string name="settings_tab_chat_reading">Чтение чата</string>
+    <string name="settings_row_chat_reading_sub">Прокрутка за ответом, пока он печатается</string>
+    <string name="settings_row_language_sub">Язык интерфейса</string>
+
+    <string name="settings_perm_more">Точные права (%1$d)</string>
+    <string name="settings_agent_limits_title">Лимиты</string>
+    <string name="settings_agent_lists_title">Списки инструментов</string>
+    <string name="settings_value_saved">Сохранено</string>
+</resources>

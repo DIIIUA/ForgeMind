@@ -61,6 +61,7 @@ import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.MonoFont
 import java.text.DateFormat
 import java.util.Date
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @Composable
 fun LicenseSettingsPane(vm: MainViewModel) {
@@ -135,9 +136,9 @@ fun LicenseSettingsPane(vm: MainViewModel) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
-            .border(1.dp, ForgeColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .border(1.dp, ForgeColors.BorderSubtle, ForgeRadius.ShapeM)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -148,7 +149,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ForgeRadius.ShapeS)
                     .background(statusTint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -264,7 +265,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                         onClick = { vm.verifyLicenseOnline() },
                         enabled = !state.onlineCheckInProgress,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = ForgeRadius.ShapeS
                     ) {
                         if (state.onlineCheckInProgress) {
                             CircularProgressIndicator(
@@ -291,7 +292,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 OutlinedButton(
                     onClick = { showRemoveDialog = true },
                     modifier = if (state.isActive) Modifier else Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ForgeColors.DangerRed)
                 ) {
                     Icon(
@@ -313,9 +314,9 @@ fun LicenseSettingsPane(vm: MainViewModel) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
-            .border(1.dp, ForgeColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .border(1.dp, ForgeColors.BorderSubtle, ForgeRadius.ShapeM)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -343,13 +344,13 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 Text(
                     text = "SF1.eyJ2IjoxLCJraWQiOiJzZi0yMDI2LTExIi4uLn0.signature",
                     fontFamily = MonoFont,
-                    fontSize = 12.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextTertiary
                 )
             },
             textStyle = androidx.compose.ui.text.TextStyle(
                 fontFamily = MonoFont,
-                fontSize = 12.sp,
+                fontSize = ForgeType.Caption,
                 color = ForgeColors.TextPrimary
             ),
             colors = OutlinedTextFieldDefaults.colors(
@@ -358,7 +359,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 focusedContainerColor = ForgeColors.BgDeep,
                 unfocusedContainerColor = ForgeColors.BgDeep
             ),
-            shape = RoundedCornerShape(10.dp)
+            shape = ForgeRadius.ShapeS
         )
 
         lastErrorReason?.let { reason ->
@@ -382,7 +383,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                         lastErrorReason = null
                     }
                 },
-                shape = RoundedCornerShape(10.dp)
+                shape = ForgeRadius.ShapeS
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ContentPaste,
@@ -407,7 +408,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 },
                 enabled = tokenInput.isNotBlank(),
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ForgeColors.AccentFill,
                     contentColor = Color.White

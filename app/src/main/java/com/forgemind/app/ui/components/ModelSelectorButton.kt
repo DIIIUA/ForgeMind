@@ -55,6 +55,8 @@ import com.forgemind.app.data.model.ModelInfo
 import com.forgemind.app.llm.ModelScanner
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.MonoFont
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 internal class PreparedModelItem(
     val model: ModelInfo,
@@ -225,10 +227,10 @@ fun ModelSelectorButton(
     Box(modifier = modifier) {
         Surface(
             color = ForgeColors.SurfaceElevated,
-            shape = RoundedCornerShape(10.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ForgeRadius.ShapeS)
                 .clickable {
                     if (catalog.isEmpty && !isScanning) onScanIfNeeded()
                     expanded = true
@@ -249,7 +251,7 @@ fun ModelSelectorButton(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = activeLabel,
-                    fontSize = 12.sp,
+                    fontSize = ForgeType.Caption,
                     fontWeight = FontWeight.Medium,
                     color = ForgeColors.TextPrimary,
                     maxLines = 1,
@@ -315,7 +317,7 @@ private fun ModelPickerDialog(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = ForgeRadius.ShapeM,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier
                 .fillMaxWidth(0.94f)
@@ -343,7 +345,7 @@ private fun ModelPickerDialog(
                     }
                     Text(
                         text = fullTitle,
-                        fontSize = 14.5.sp,
+                        fontSize = ForgeType.Body,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextPrimary,
                         maxLines = 1,
@@ -372,7 +374,7 @@ private fun ModelPickerDialog(
                             }
                         }
                     },
-                    placeholder = { Text(stringResource(R.string.model_search_hint), fontSize = 12.5.sp) },
+                    placeholder = { Text(stringResource(R.string.model_search_hint), fontSize = ForgeType.Meta) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -396,7 +398,7 @@ private fun ModelPickerDialog(
                                     selectedCategory = null
                                     onlyFree = false
                                 },
-                                label = { Text("$allLabel (${catalog.size})", fontSize = 11.sp) }
+                                label = { Text("$allLabel (${catalog.size})", fontSize = ForgeType.Caption) }
                             )
                         }
                         if (catalog.hasAnyFree) {
@@ -404,7 +406,7 @@ private fun ModelPickerDialog(
                                 FilterChip(
                                     selected = onlyFree,
                                     onClick = { onlyFree = !onlyFree },
-                                    label = { Text("FREE", fontSize = 11.sp, color = ForgeColors.AccentEmerald) }
+                                    label = { Text("FREE", fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald) }
                                 )
                             }
                         }
@@ -412,7 +414,7 @@ private fun ModelPickerDialog(
                             FilterChip(
                                 selected = selectedCategory == cat,
                                 onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                                label = { Text(cat, fontSize = 11.sp) }
+                                label = { Text(cat, fontSize = ForgeType.Caption) }
                             )
                         }
                     }
@@ -442,7 +444,7 @@ private fun ModelPickerDialog(
                             Text(
                                 text = stringResource(R.string.model_no_matches),
                                 color = ForgeColors.TextSecondary,
-                                fontSize = 13.sp
+                                fontSize = ForgeType.Meta
                             )
                         }
                     }
@@ -476,7 +478,7 @@ private fun ModelPickerDialog(
                                         ) {
                                             Text(
                                                 text = item.shortTitle,
-                                                fontSize = 13.sp,
+                                                fontSize = ForgeType.Meta,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (item.isFree) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
                                                 maxLines = 1,
@@ -486,11 +488,11 @@ private fun ModelPickerDialog(
                                             m.pricingHint?.takeIf { it.isNotBlank() }?.let { hint ->
                                                 Surface(
                                                     color = ForgeColors.SurfaceElevated,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    shape = ForgeRadius.ShapeXS
                                                 ) {
                                                     Text(
                                                         text = hint,
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = ForgeType.Caption,
                                                         color = if (item.isFree) ForgeColors.AccentEmerald else ForgeColors.AccentCyan,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -501,7 +503,7 @@ private fun ModelPickerDialog(
                                             m.contextLength?.takeIf { it > 0 }?.let { ctx ->
                                                 Text(
                                                     text = ContextWindowResolver.formatTokensShort(ctx),
-                                                    fontSize = 10.sp,
+                                                    fontSize = ForgeType.Caption,
                                                     color = ForgeColors.TextSecondary
                                                 )
                                             }
@@ -510,7 +512,7 @@ private fun ModelPickerDialog(
                                             Text(
                                                 text = m.id,
                                                 fontFamily = MonoFont,
-                                                fontSize = 10.5.sp,
+                                                fontSize = ForgeType.Caption,
                                                 color = ForgeColors.TextSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis

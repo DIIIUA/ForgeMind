@@ -117,6 +117,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 class MainActivity : ComponentActivity() {
     override fun onStop() {
@@ -684,7 +685,7 @@ private fun ForgeBottomNav(
                             .size(width = 56.dp, height = 28.dp)
                             .background(
                                 if (isSelected) ForgeColors.AccentTint else Color.Transparent,
-                                RoundedCornerShape(14.dp)
+                                ForgeRadius.ShapeM
                             ),
                         contentAlignment = Alignment.Center
                     ) {

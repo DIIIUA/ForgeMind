@@ -90,6 +90,8 @@ import com.forgemind.app.ui.formatByteCount
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.InterFont
 import com.forgemind.app.ui.theme.MonoFont
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 private enum class ExpandedSourcePanel {
     NONE,
@@ -231,7 +233,7 @@ fun AttachmentSourcePickerGrid(
         ) {
             Surface(
                 color = ForgeColors.SurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -277,7 +279,7 @@ fun AttachmentSourcePickerGrid(
         ) {
             Surface(
                 color = ForgeColors.SurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, AccentGold.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -323,7 +325,7 @@ fun AttachmentSourcePickerGrid(
         ) {
             Surface(
                 color = ForgeColors.SurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, ForgeColors.AccentBlue.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -377,13 +379,13 @@ private fun SourceActionTile(
 ) {
     Surface(
         color = if (active) accent.copy(alpha = 0.16f) else ForgeColors.SurfaceElevated,
-        shape = RoundedCornerShape(11.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(
             1.dp,
             if (active) accent.copy(alpha = 0.75f) else ForgeColors.BorderSubtle.copy(alpha = 0.85f)
         ),
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
+            .clip(ForgeRadius.ShapeS)
             .clickable(onClick = onClick)
     ) {
         Column(
@@ -396,7 +398,7 @@ private fun SourceActionTile(
             Box(
                 modifier = Modifier
                     .size(if (compact) 28.dp else 32.dp)
-                    .background(accent.copy(alpha = 0.16f), RoundedCornerShape(9.dp)),
+                    .background(accent.copy(alpha = 0.16f), ForgeRadius.ShapeS),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -474,7 +476,7 @@ fun FileSortFilterBar(
                     } else {
                         ForgeColors.SurfaceElevated
                     },
-                    shape = RoundedCornerShape(9.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(
                         1.dp,
                         if (state.sortField != FileSortField.NAME) {
@@ -484,7 +486,7 @@ fun FileSortFilterBar(
                         }
                     ),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable { sortMenuExpanded = true }
                 ) {
                     Row(
@@ -607,13 +609,13 @@ fun FileSortFilterBar(
             val filterActive = filtersExpanded || activeFilterCount > 0
             Surface(
                 color = if (filterActive) ForgeColors.AccentEmerald.copy(alpha = 0.14f) else ForgeColors.SurfaceElevated,
-                shape = RoundedCornerShape(9.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(
                     1.dp,
                     if (filterActive) ForgeColors.AccentEmerald.copy(alpha = 0.6f) else ForgeColors.BorderSubtle
                 ),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(ForgeRadius.ShapeS)
                     .clickable { filtersExpanded = !filtersExpanded }
             ) {
                 Row(
@@ -650,7 +652,7 @@ fun FileSortFilterBar(
                 Text(
                     text = "$visibleCount/$totalCount",
                     fontFamily = MonoFont,
-                    fontSize = 10.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 ForgeIconButton(
@@ -675,7 +677,7 @@ fun FileSortFilterBar(
         ) {
             Surface(
                 color = ForgeColors.SurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
+                shape = ForgeRadius.ShapeS,
                 border = BorderStroke(1.dp, ForgeColors.AccentBlue.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -697,7 +699,7 @@ fun FileSortFilterBar(
                         if (state.query.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.file_filter_search_hint),
-                                fontSize = 12.sp,
+                                fontSize = ForgeType.Caption,
                                 color = ForgeColors.TextTertiary,
                                 maxLines = 1
                             )
@@ -708,7 +710,7 @@ fun FileSortFilterBar(
                             singleLine = true,
                             textStyle = TextStyle(
                                 fontFamily = InterFont,
-                                fontSize = 12.5.sp,
+                                fontSize = ForgeType.Meta,
                                 color = ForgeColors.TextPrimary
                             ),
                             cursorBrush = SolidColor(ForgeColors.AccentBlue),
@@ -835,18 +837,18 @@ private fun CompactFilterChip(
 ) {
     Surface(
         color = if (selected) accent.copy(alpha = 0.2f) else ForgeColors.SurfaceCard,
-        shape = RoundedCornerShape(8.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(
             1.dp,
             if (selected) accent.copy(alpha = 0.75f) else ForgeColors.BorderSubtle.copy(alpha = 0.8f)
         ),
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ForgeRadius.ShapeS)
             .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = ForgeType.Caption,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = textColor ?: if (selected) accent else ForgeColors.TextSecondary,
             maxLines = 1,
@@ -913,7 +915,7 @@ fun FileAddSourceDialog(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(18.dp),
+            shape = ForgeRadius.ShapeL,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier
                 .fillMaxWidth(0.93f)
@@ -932,14 +934,14 @@ fun FileAddSourceDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.file_picker_add_title),
-                            fontSize = 16.5.sp,
+                            fontSize = ForgeType.Title,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TextPrimary
                         )
                         Text(
                             text = currentPathLabel,
                             fontFamily = MonoFont,
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -987,7 +989,7 @@ fun FileAddSourceDialog(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.NoteAdd, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.files_new_file), fontSize = 12.sp, maxLines = 1)
+                        Text(stringResource(R.string.files_new_file), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
@@ -999,7 +1001,7 @@ fun FileAddSourceDialog(
                     ) {
                         Icon(Icons.Rounded.CreateNewFolder, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.files_new_folder), fontSize = 12.sp, maxLines = 1)
+                        Text(stringResource(R.string.files_new_folder), fontSize = ForgeType.Caption, maxLines = 1)
                     }
                 }
 

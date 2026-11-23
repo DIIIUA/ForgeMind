@@ -159,6 +159,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
+import com.forgemind.app.ui.theme.ForgeRadius
 
 private val uiJson = Json { ignoreUnknownKeys = true }
 
@@ -229,7 +230,7 @@ fun ContextUsageBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(ForgeRadius.ShapeS)
             .clickable(onClick = onCompactClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -280,7 +281,7 @@ fun ModelFallbackBanner(
     onOpenChat: (() -> Unit)? = null
 ) {
     val step = pending.step
-    val shape = RoundedCornerShape(20.dp)
+    val shape = ForgeRadius.ShapeL
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(shape).background(ForgeColors.SurfaceCard)
@@ -334,7 +335,7 @@ fun PendingApprovalBanner(
     onEditArguments: ((String) -> Unit)? = null,
     onRemember: (() -> Unit)? = null
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = ForgeRadius.ShapeL
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -349,7 +350,7 @@ fun PendingApprovalBanner(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .background(ForgeColors.AccentAmber.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                    .background(ForgeColors.AccentAmber.copy(alpha = 0.14f), ForgeRadius.ShapeS),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Rounded.Security, contentDescription = null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
@@ -377,7 +378,7 @@ fun PendingApprovalBanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 132.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ForgeRadius.ShapeS)
                 .background(ForgeColors.BgDeep)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -547,7 +548,7 @@ fun ChatMessageBubble(
             if (message.content.isNotBlank()) {
                 com.forgemind.app.ui.screens.chat.BranchableSelection(onBranchText, onQuoteText) {
                     if(searchFocus != null) com.forgemind.app.ui.screens.chat.SearchFocusedText(message.content, searchFocus.offset,
-                        Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(ForgeColors.UserBubbleBg).padding(horizontal = 14.dp, vertical = 10.dp))
+                        Modifier.widthIn(max = 300.dp).clip(ForgeRadius.ShapeL).background(ForgeColors.UserBubbleBg).padding(horizontal = 14.dp, vertical = 10.dp))
                     else Text(
                         text = com.forgemind.app.ui.screens.chat.highlightChatText(AnnotatedString(message.content)),
                         fontSize = ForgeType.Body,
@@ -780,7 +781,7 @@ private fun MessageErrorBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.DangerRed.copy(alpha = 0.08f))
             .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -838,7 +839,7 @@ private fun ThinkingAccordion(thinkingText: String) {
             modifier = Modifier
                 .offset(x = (-8).dp)
                 .heightIn(min = 36.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(ForgeRadius.ShapeL)
                 .clickable { expanded = !expanded }
                 .padding(start = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -867,7 +868,7 @@ private fun ThinkingAccordion(thinkingText: String) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .background(ForgeColors.AiBubbleBg)
                         .padding(12.dp)
                 )
@@ -884,7 +885,7 @@ private fun ToolCardsGroup(cards: List<ToolExecutionCard>, onRestoreSnapshot: (S
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.AiBubbleBg)
             .padding(vertical = 4.dp)
     ) {
@@ -945,7 +946,7 @@ fun ToolExecutionCardView(
             .fillMaxWidth()
             .then(
                 if (inGroup) Modifier
-                else Modifier.clip(RoundedCornerShape(14.dp)).background(ForgeColors.AiBubbleBg)
+                else Modifier.clip(ForgeRadius.ShapeM).background(ForgeColors.AiBubbleBg)
             )
     ) {
         Row(
@@ -1011,7 +1012,7 @@ fun ToolExecutionCardView(
                         color = ForgeColors.TextSecondary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(ForgeRadius.ShapeS)
                             .background(ForgeColors.BgDeep)
                             .padding(10.dp)
                     )
@@ -1028,7 +1029,7 @@ fun ToolExecutionCardView(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(ForgeRadius.ShapeS)
                                 .background(ForgeColors.BgDeep)
                                 .padding(10.dp)
                         )
@@ -1063,7 +1064,7 @@ fun UnifiedDiffView(diffText: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ForgeRadius.ShapeS)
             .background(ForgeColors.BgDeep)
     ) {
         Column(
@@ -1109,7 +1110,7 @@ fun ChatAttachmentCard(
 ) {
     Surface(
         color = ForgeColors.SurfaceElevated,
-        shape = RoundedCornerShape(10.dp),
+        shape = ForgeRadius.ShapeS,
         border = androidx.compose.foundation.BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.widthIn(min = 160.dp, max = 280.dp)
     ) {
@@ -1122,7 +1123,7 @@ fun ChatAttachmentCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(160.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable { onImageClick() }
                 ) {
                     AsyncImage(
@@ -1155,7 +1156,7 @@ fun ChatAttachmentCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(ForgeRadius.ShapeS)
                     .clickable { onOpenClick() }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1173,7 +1174,7 @@ fun ChatAttachmentCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = attachment.name,
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Medium,
                         color = ForgeColors.TextPrimary,
                         maxLines = 1,
@@ -1184,7 +1185,7 @@ fun ChatAttachmentCard(
                             append(formatBytes(attachment.sizeBytes))
                             if (attachment.isFromAssistant) append(fromAiTag)
                         },
-                        fontSize = 10.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                 }
@@ -1329,7 +1330,7 @@ private fun ChatInlineImageCard(
     val coilModel = remember(source) { ChatImageGalleryHelper.resolveCoilModel(source) }
     Surface(
         color = ForgeColors.SurfaceElevated,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.widthIn(min = 160.dp, max = 320.dp)
     ) {
@@ -1388,7 +1389,7 @@ private fun ChatInlineImageCard(
             if (alt.isNotBlank()) {
                 Text(
                     text = alt,
-                    fontSize = 11.5.sp,
+                    fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1418,7 +1419,7 @@ private fun MarkdownTableView(
 
     Surface(
         color = ForgeColors.SurfaceDark,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle)
     ) {
         Column(modifier = Modifier.horizontalScroll(hScroll)) {
@@ -1431,7 +1432,7 @@ private fun MarkdownTableView(
                 for (c in 0 until colCount) {
                     Text(
                         text = headers.getOrNull(c) ?: AnnotatedString(""),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Bold,
                         color = ForgeColors.AccentBlue,
                         modifier = Modifier
@@ -1452,7 +1453,7 @@ private fun MarkdownTableView(
                     for (c in 0 until colCount) {
                         Text(
                             text = row.getOrNull(c) ?: AnnotatedString(""),
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary,
                             modifier = Modifier
                                 .width(colWidths[c])
@@ -1490,7 +1491,7 @@ private fun CodeSnippetCard(
     }
     Surface(
         color = ForgeColors.SurfaceDark,
-        shape = RoundedCornerShape(12.dp),
+        shape = ForgeRadius.ShapeS,
         border = BorderStroke(1.dp, ForgeColors.Divider),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1516,7 +1517,7 @@ private fun CodeSnippetCard(
                     Text(
                         text = lang.ifBlank { "code" },
                         fontFamily = MonoFont,
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.AccentBlue
                     )
                 }
@@ -1527,9 +1528,9 @@ private fun CodeSnippetCard(
                     if (canLivePreview) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(ForgeRadius.ShapeXS)
                                 .background(ForgeColors.AccentEmerald.copy(alpha = 0.16f))
-                                .border(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                .border(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f), ForgeRadius.ShapeXS)
                                 .clickable { showLivePreview = true }
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1543,7 +1544,7 @@ private fun CodeSnippetCard(
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = stringResource(R.string.action_live_preview),
-                                fontSize = 11.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.AccentEmerald
                             )
@@ -1551,9 +1552,9 @@ private fun CodeSnippetCard(
                     }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(ForgeRadius.ShapeXS)
                             .background(ForgeColors.SurfaceDark)
-                            .border(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                            .border(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.7f), ForgeRadius.ShapeXS)
                             .clickable {
                                 onCopy()
                                 justCopied = true
@@ -1570,7 +1571,7 @@ private fun CodeSnippetCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (justCopied) stringResource(R.string.action_copied) else stringResource(R.string.action_copy),
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.Medium,
                             color = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary
                         )
@@ -1586,7 +1587,7 @@ private fun CodeSnippetCard(
                 Text(
                     text = code,
                     fontFamily = MonoFont,
-                    fontSize = 12.sp,
+                    fontSize = ForgeType.Caption,
                     lineHeight = 16.sp,
                     color = ForgeColors.TextPrimary
                 )
@@ -1642,7 +1643,7 @@ private fun HtmlLivePreviewDialog(
     ) {
         Surface(
             color = ForgeColors.SurfaceDark,
-            shape = RoundedCornerShape(16.dp),
+            shape = ForgeRadius.ShapeM,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
@@ -1659,7 +1660,7 @@ private fun HtmlLivePreviewDialog(
                 ) {
                     Text(
                         text = stringResource(R.string.live_preview_title_fmt, lang.ifBlank { "html" }.uppercase()),
-                        fontSize = 13.5.sp,
+                        fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.Bold,
                         color = ForgeColors.TextPrimary
                     )
@@ -1670,7 +1671,7 @@ private fun HtmlLivePreviewDialog(
                         ) {
                             Text(
                                 text = if (lightBg) "Dark" else "Light",
-                                fontSize = 11.5.sp,
+                                fontSize = ForgeType.Caption,
                                 color = ForgeColors.AccentBlue
                             )
                         }

@@ -18,6 +18,7 @@ import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.ForgeType
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @Stable
 class ChatReadingState(val listState: LazyListState) {
@@ -93,7 +94,7 @@ fun ChatReadingControls(
     val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = ForgeRadius.ShapeL,
         color = ForgeColors.SurfaceElevated.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle)
     ) {

@@ -112,6 +112,8 @@ import com.forgemind.app.ui.theme.MonoFont
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.ui.theme.ForgeRadius
 
 /**
  * Callbacks provided by [EdgeWorkspaceActivity] so every full screen (Chat, Files, Terminal,
@@ -202,7 +204,7 @@ fun EdgeModuleSurface(
                 ) {
                     Text(
                         text = stringResource(R.string.nav_settings),
-                        fontSize = 12.sp,
+                        fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.AccentText
                     )
@@ -211,7 +213,7 @@ fun EdgeModuleSurface(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier.height(28.dp)
                     ) {
-                        Text(stringResource(R.string.action_back), fontSize = 11.sp)
+                        Text(stringResource(R.string.action_back), fontSize = ForgeType.Caption)
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -409,7 +411,7 @@ private fun EdgeModelsInfoPane(
         // Active model & context info card
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -437,7 +439,7 @@ private fun EdgeModelsInfoPane(
                         )
                         Text(
                             text = activeModelId.substringAfterLast('/').ifBlank { "—" },
-                            fontSize = 13.sp,
+                            fontSize = ForgeType.Meta,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TextPrimary,
                             maxLines = 1,
@@ -462,7 +464,7 @@ private fun EdgeModelsInfoPane(
                 ) {
                     Text(
                         text = selectedCfg?.resolvedDisplayName(context) ?: currentProvId,
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.AccentText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -470,7 +472,7 @@ private fun EdgeModelsInfoPane(
                     Text(
                         text = "${ContextWindowResolver.formatTokensShort(usedTokens)} / ${ContextWindowResolver.formatTokensShort(ctxWindow)}",
                         fontFamily = MonoFont,
-                        fontSize = 10.5.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                 }
@@ -497,15 +499,15 @@ private fun EdgeModelsInfoPane(
                             val active = eff == curEffort
                             Surface(
                                 color = if (active) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = ForgeRadius.ShapeS,
                                 border = BorderStroke(1.dp, if (active) ForgeColors.AccentBlue else ForgeColors.BorderSubtle),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(ForgeRadius.ShapeS)
                                     .clickable { vm.updateReasoningEffort(selectedCfg.providerId, eff) }
                             ) {
                                 Text(
                                     text = eff.name,
-                                    fontSize = 10.sp,
+                                    fontSize = ForgeType.Caption,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                     color = if (active) ForgeColors.AccentText else ForgeColors.TextSecondary,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -532,7 +534,7 @@ private fun EdgeModelsInfoPane(
                     label = {
                         Text(
                             text = cfg.resolvedDisplayName(context),
-                            fontSize = 11.sp,
+                            fontSize = ForgeType.Caption,
                             maxLines = 1
                         )
                     }
@@ -549,7 +551,7 @@ private fun EdgeModelsInfoPane(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text(stringResource(R.string.file_filter_search_hint), fontSize = 11.5.sp) },
+                placeholder = { Text(stringResource(R.string.file_filter_search_hint), fontSize = ForgeType.Caption) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
@@ -581,14 +583,14 @@ private fun EdgeModelsInfoPane(
                 val isFav = "${selectedProvId.trim()}::$modelId" in favoriteModels
                 Surface(
                     color = if (isCurrent) ForgeColors.AccentBlue.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(
                         1.dp,
                         if (isCurrent) ForgeColors.AccentBlue else ForgeColors.BorderSubtle
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable { vm.updateSessionModel(selectedProvId, modelId) }
                 ) {
                     Row(
@@ -604,7 +606,7 @@ private fun EdgeModelsInfoPane(
                         )
                         Text(
                             text = modelId,
-                            fontSize = 12.sp,
+                            fontSize = ForgeType.Caption,
                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                             color = ForgeColors.TextPrimary,
                             maxLines = 1,
@@ -647,7 +649,7 @@ private fun EdgeMcpPane(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -657,10 +659,10 @@ private fun EdgeMcpPane(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("MCP Host", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                    Text("MCP Host", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                     Text(
                         text = if (hostRuntime.isRunning) "LIVE :${hostRuntime.boundPort}" else "OFF",
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         color = if (hostRuntime.isRunning) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
                     )
                 }
@@ -682,7 +684,7 @@ private fun EdgeMcpPane(
                 val ok = srv.enabled && srv.lastError.isNullOrBlank() && srv.lastConnectedAt != null
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -693,8 +695,8 @@ private fun EdgeMcpPane(
                     ) {
                         StatusDot(color = if (ok) ForgeColors.AccentEmerald else if (srv.enabled) ForgeColors.AccentAmber else ForgeColors.TextTertiary)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(srv.name, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(srv.transport, fontSize = 10.sp, color = ForgeColors.TextSecondary, maxLines = 1)
+                            Text(srv.name, fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(srv.transport, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = 1)
                         }
                         IconButton(onClick = { vm.testMcpServer(srv.id) }, modifier = Modifier.size(26.dp)) {
                             Icon(Icons.Rounded.Refresh, null, tint = ForgeColors.AccentText, modifier = Modifier.size(15.dp))
@@ -729,7 +731,7 @@ private fun EdgeAssistantsPane(vm: MainViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(stringResource(R.string.chat_menu_assistants), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            Text(stringResource(R.string.chat_menu_assistants), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
             OutlinedButton(
                 onClick = { showFullDialog = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -737,7 +739,7 @@ private fun EdgeAssistantsPane(vm: MainViewModel) {
             ) {
                 Icon(Icons.Rounded.SmartToy, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.action_edit), fontSize = 11.sp)
+                Text(stringResource(R.string.action_edit), fontSize = ForgeType.Caption)
             }
         }
         LazyColumn(
@@ -747,28 +749,28 @@ private fun EdgeAssistantsPane(vm: MainViewModel) {
             items(profiles, key = { it.id }) { prof ->
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ForgeRadius.ShapeS)
                         .clickable {
                             scope.launch { vm.applyAssistant(prof.id, useModel = true, newChat = false) }
                         }
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(prof.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(prof.name, fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (prof.defaultModelId.isNotBlank()) {
                             Text(
                                 text = "${prof.defaultProviderId} · ${prof.defaultModelId}",
-                                fontSize = 10.5.sp,
+                                fontSize = ForgeType.Caption,
                                 color = ForgeColors.AccentText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (prof.instructions.isNotBlank()) {
-                            Text(prof.instructions, fontSize = 11.sp, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(prof.instructions, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -819,14 +821,14 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Rounded.AutoFixHigh, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
-                Text("Скиллы и инструкции", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text("Скиллы и инструкции", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
             }
             OutlinedButton(
                 onClick = { showMemoryEditor = true },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
-                Text("Правила (${notes.count { it.enabled }})", fontSize = 10.5.sp)
+                Text("Правила (${notes.count { it.enabled }})", fontSize = ForgeType.Caption)
             }
         }
 
@@ -846,7 +848,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
                         }
                         vm.updateSessionCustomPrompt(promptDraft)
                     },
-                    label = { Text(label, fontSize = 11.sp) }
+                    label = { Text(label, fontSize = ForgeType.Caption) }
                 )
             }
         }
@@ -854,7 +856,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         OutlinedTextField(
             value = promptDraft,
             onValueChange = { promptDraft = it },
-            label = { Text("Инструкция / скилл активного чата", fontSize = 11.5.sp) },
+            label = { Text("Инструкция / скилл активного чата", fontSize = ForgeType.Caption) },
             minLines = 3,
             maxLines = 6,
             modifier = Modifier.fillMaxWidth()
@@ -870,7 +872,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f).height(34.dp)
             ) {
-                Text("Применить", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Применить", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold)
             }
             OutlinedButton(
                 onClick = {
@@ -880,24 +882,24 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.height(34.dp)
             ) {
-                Text("Очистить", fontSize = 11.5.sp)
+                Text("Очистить", fontSize = ForgeType.Caption)
             }
         }
 
         val activeRuleNotes = notes.filter { it.enabled }.take(8)
         if (activeRuleNotes.isNotEmpty()) {
             HorizontalDivider(color = ForgeColors.BorderSubtle)
-            Text("Активные правила / скиллы памяти", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextSecondary)
+            Text("Активные правила / скиллы памяти", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextSecondary)
             activeRuleNotes.forEach { n ->
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(n.title.ifBlank { n.scopeType }, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText, maxLines = 1)
-                        Text(n.content, fontSize = 11.sp, color = ForgeColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(n.title.ifBlank { n.scopeType }, fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText, maxLines = 1)
+                        Text(n.content, fontSize = ForgeType.Caption, color = ForgeColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -926,7 +928,7 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(stringResource(R.string.chat_menu_memory), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            Text(stringResource(R.string.chat_menu_memory), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
             OutlinedButton(
                 onClick = { showFullDialog = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -934,7 +936,7 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
             ) {
                 Icon(Icons.Rounded.Psychology, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.action_edit), fontSize = 11.sp)
+                Text(stringResource(R.string.action_edit), fontSize = ForgeType.Caption)
             }
         }
         LazyColumn(
@@ -944,13 +946,13 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
             items(notes, key = { it.id }) { note ->
                 Surface(
                     color = ForgeColors.SurfaceCard,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ForgeRadius.ShapeS,
                     border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(note.title.ifBlank { note.scopeType }, fontSize = 10.sp, color = ForgeColors.AccentText, fontWeight = FontWeight.SemiBold)
-                        Text(note.content, fontSize = 12.sp, color = ForgeColors.TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(note.title.ifBlank { note.scopeType }, fontSize = ForgeType.Caption, color = ForgeColors.AccentText, fontWeight = FontWeight.SemiBold)
+                        Text(note.content, fontSize = ForgeType.Caption, color = ForgeColors.TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -980,7 +982,7 @@ private fun EdgeAgentControlPane(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, if (isRunning) ForgeColors.AccentEmerald.copy(alpha = 0.6f) else ForgeColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -994,12 +996,12 @@ private fun EdgeAgentControlPane(
                     Column {
                         Text(
                             text = if (isRunning) stringResource(R.string.edge_agent_working) else stringResource(R.string.edge_agent_idle),
-                            fontSize = 13.sp,
+                            fontSize = ForgeType.Meta,
                             fontWeight = FontWeight.SemiBold,
                             color = ForgeColors.TextPrimary
                         )
                         if (!banner.isNullOrBlank()) {
-                            Text(banner.orEmpty(), fontSize = 11.sp, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(banner.orEmpty(), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1012,7 +1014,7 @@ private fun EdgeAgentControlPane(
                     ) {
                         Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_stop), fontSize = 11.5.sp)
+                        Text(stringResource(R.string.action_stop), fontSize = ForgeType.Caption)
                     }
                 }
             }
@@ -1033,21 +1035,21 @@ private fun EdgeAgentControlPane(
                 selected = turbo,
                 onClick = { vm.toggleAgentBrowserTurbo() },
                 leadingIcon = { Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp)) },
-                label = { Text("Turbo", fontSize = 11.5.sp) },
+                label = { Text("Turbo", fontSize = ForgeType.Caption) },
                 modifier = Modifier.weight(1f)
             )
             FilterChip(
                 selected = voice.autoSpeakMode() != AutoSpeakMode.OFF,
                 onClick = { vm.cycleAutoSpeakMode() },
                 leadingIcon = { Icon(Icons.Rounded.VolumeUp, null, modifier = Modifier.size(15.dp)) },
-                label = { Text("TTS", fontSize = 11.5.sp) },
+                label = { Text("TTS", fontSize = ForgeType.Caption) },
                 modifier = Modifier.weight(1f)
             )
             FilterChip(
                 selected = edgeCfg.tickerEnabled,
                 onClick = { vm.toggleAiTicker() },
                 leadingIcon = { Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(15.dp)) },
-                label = { Text(stringResource(R.string.edge_ticker_short), fontSize = 11.sp, maxLines = 1) },
+                label = { Text(stringResource(R.string.edge_ticker_short), fontSize = ForgeType.Caption, maxLines = 1) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1058,7 +1060,7 @@ private fun EdgeAgentControlPane(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text(stringResource(R.string.floating_new_chat), fontSize = 11.5.sp, maxLines = 1)
+                Text(stringResource(R.string.floating_new_chat), fontSize = ForgeType.Caption, maxLines = 1)
             }
             OutlinedButton(
                 onClick = { onExecuteQuickAction(EdgeQuickAction.COMPACT_CONTEXT) },
@@ -1067,7 +1069,7 @@ private fun EdgeAgentControlPane(
             ) {
                 Icon(Icons.Rounded.Compress, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.chat_menu_context), fontSize = 11.sp, maxLines = 1)
+                Text(stringResource(R.string.chat_menu_context), fontSize = ForgeType.Caption, maxLines = 1)
             }
         }
     }
@@ -1092,19 +1094,19 @@ private fun EdgeQuickSettingsPane(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
+            shape = ForgeRadius.ShapeS,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.edge_ticker_title), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text(stringResource(R.string.edge_ticker_title), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
                     Switch(checked = edgeCfg.tickerEnabled, onCheckedChange = { vm.toggleAiTicker() })
                 }
                 if (edgeCfg.tickerEnabled) {
                     Text(
                         text = "${stringResource(R.string.edge_ticker_speed)}: ${edgeCfg.tickerSpeedDpPerSec.roundToInt()} · ${edgeCfg.tickerFontSizeSp.roundToInt()}sp",
-                        fontSize = 11.sp,
+                        fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                     Slider(
@@ -1115,18 +1117,18 @@ private fun EdgeQuickSettingsPane(
                 }
                 HorizontalDivider(color = ForgeColors.Divider)
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.edge_layout_lock_label), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text(stringResource(R.string.edge_layout_lock_label), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
                     Switch(checked = edgeCfg.layoutLocked, onCheckedChange = { vm.setEdgeLayoutLocked(it) })
                 }
                 HorizontalDivider(color = ForgeColors.Divider)
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Turbo", fontSize = 12.5.sp, color = ForgeColors.TextPrimary)
+                    Text("Turbo", fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
                     Switch(checked = turbo, onCheckedChange = { vm.toggleAgentBrowserTurbo() })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("TTS (${voice.autoSpeakMode().name})", fontSize = 12.5.sp, color = ForgeColors.TextPrimary)
+                    Text("TTS (${voice.autoSpeakMode().name})", fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
                     OutlinedButton(onClick = { vm.cycleAutoSpeakMode() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(28.dp)) {
-                        Text(stringResource(R.string.action_next), fontSize = 11.sp)
+                        Text(stringResource(R.string.action_next), fontSize = ForgeType.Caption)
                     }
                 }
             }
@@ -1149,7 +1151,7 @@ private fun EdgeQuickSettingsPane(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(label, fontSize = ForgeType.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1187,11 +1189,11 @@ private fun EdgeCustomButtonsPane(
                     }
                     Surface(
                         color = if (isActive) accent.copy(alpha = 0.22f) else ForgeColors.SurfaceCard,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ForgeRadius.ShapeS,
                         border = BorderStroke(1.dp, if (isActive) accent else accent.copy(alpha = 0.32f)),
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(ForgeRadius.ShapeS)
                             .clickable { onExecuteQuickAction(action) }
                     ) {
                         Column(
@@ -1202,7 +1204,7 @@ private fun EdgeCustomButtonsPane(
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .clip(ForgeRadius.ShapeS)
                                     .background(accent.copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1215,7 +1217,7 @@ private fun EdgeCustomButtonsPane(
                             }
                             Text(
                                 text = edgeQuickActionLabel(action),
-                                fontSize = 11.sp,
+                                fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.Medium,
                                 color = ForgeColors.TextPrimary,
                                 maxLines = 1,

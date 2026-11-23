@@ -155,13 +155,18 @@ fun SetupWizardScreen(
                         EnvironmentsSettingsPane(vm, onPickSafFolder, showLegacyBridge = false)
                     }
                     SetupStep.PERMISSIONS -> SetupPermissions(vm)
-                    SetupStep.MCP -> McpSettingsPane(vm)
+                    SetupStep.MCP -> {
+                        McpSettingsPane(vm)
+                        BuiltInMcpHostCard(vm)
+                    }
                     SetupStep.VOICE -> VoiceSettingsPane(vm)
                     SetupStep.AGENT -> {
                         var semanticDialog by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = { semanticDialog = true }) { Text(stringResource(R.string.setup_semantic)) }
                         if (semanticDialog) SemanticModelDialog(vm) { semanticDialog = false }
-                        AgentAndWebSettingsPane(vm, onExportZip, onImportZip)
+                        AgentPermissionsSettingsPane(vm)
+                        WebSearchSettingsPane(vm)
+                        AgentContextSettingsPane(vm)
                     }
                     SetupStep.APPEARANCE -> {
                         SetupLanguage(vm, onLanguageChanged)
