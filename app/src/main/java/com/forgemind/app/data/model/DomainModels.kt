@@ -709,7 +709,7 @@ data class WorkspaceFileItem(
 )
 
 /**
- * Defaults are the "Soft Graphite" comfort theme (2026-11 redesign): a dimmed neutral dark with a muted
+ * Defaults are the "Soft Graphite" comfort theme (2026-11 redesign): a near-black base with greyed, low-chroma
  * blue accent, tuned for long sessions without glare.
  *
  * Text and status colours are null when the preset's own palette applies (see [ThemePalettes]).
@@ -718,24 +718,24 @@ data class WorkspaceFileItem(
 @Serializable
 data class UiThemeSettings(
     val presetId: String = ThemePalettes.SOFT_GRAPHITE_ID,
-    val bgDeepHex: String = "#1E2025",
-    val surfaceDarkHex: String = "#24272D",
+    val bgDeepHex: String = "#0E0F11",
+    val surfaceDarkHex: String = "#141518",
     val surfaceAlpha: Float = 1.0f,
-    val surfaceCardHex: String = "#2B2F36",
+    val surfaceCardHex: String = "#1A1C20",
     val cardAlpha: Float = 1.0f,
-    val userBubbleHex: String = "#2E3A4D",
+    val userBubbleHex: String = "#22262D",
     val userBubbleAlpha: Float = 1.0f,
-    val aiBubbleHex: String = "#2B2F36",
+    val aiBubbleHex: String = "#1A1C20",
     val aiBubbleAlpha: Float = 1.0f,
-    val accentHex: String = "#4A6FA5",
+    val accentHex: String = "#3E5A82",
     val accentAlpha: Float = 1.0f,
-    val borderHex: String = "#383C45",
+    val borderHex: String = "#2A2D33",
     val borderAlpha: Float = 1.0f,
     val terminalPreset: String = "soft_graphite",
-    val terminalBgHex: String = "#1A1C20",
+    val terminalBgHex: String = "#0B0C0E",
     val terminalBgAlpha: Float = 1.0f,
-    val terminalTextHex: String = "#D6DAE1",
-    val terminalPromptHex: String = "#93B1E0",
+    val terminalTextHex: String = "#C9CDD3",
+    val terminalPromptHex: String = "#8F9FB6",
     val textPrimaryHex: String? = null,
     val textSecondaryHex: String? = null,
     val textTertiaryHex: String? = null,

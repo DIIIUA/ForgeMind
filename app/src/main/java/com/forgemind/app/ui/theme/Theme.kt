@@ -32,36 +32,36 @@ import kotlin.math.roundToInt
  */
 object ForgeColors {
     // Initial values are the Soft Graphite defaults; applyTheme() replaces them from the saved theme.
-    var BgDeep by mutableStateOf(Color(0xFF1E2025))
-    var SurfaceDark by mutableStateOf(Color(0xFF24272D))
-    var SurfaceCard by mutableStateOf(Color(0xFF2B2F36))
-    var SurfaceElevated by mutableStateOf(Color(0xFF33373E))
-    var SurfaceGlass by mutableStateOf(Color(0xFF282B31))
+    var BgDeep by mutableStateOf(Color(0xFF0E0F11))
+    var SurfaceDark by mutableStateOf(Color(0xFF141518))
+    var SurfaceCard by mutableStateOf(Color(0xFF1A1C20))
+    var SurfaceElevated by mutableStateOf(Color(0xFF212328))
+    var SurfaceGlass by mutableStateOf(Color(0xFF17181B))
 
     /** Filled accent (send, allow, primary buttons) — white content on top. */
-    var AccentFill by mutableStateOf(Color(0xFF4A6FA5))
+    var AccentFill by mutableStateOf(Color(0xFF3E5A82))
     /** Accent for text, icons, rings and selected states. */
-    var AccentText by mutableStateOf(Color(0xFF91A9CB))
+    var AccentText by mutableStateOf(Color(0xFF8F9FB6))
     /** 16% accent wash for selected chips, nav indicator and icon tiles. */
-    var AccentTint by mutableStateOf(Color(0xFF91A9CB).copy(alpha = 0.16f))
+    var AccentTint by mutableStateOf(Color(0xFF8F9FB6).copy(alpha = 0.16f))
     /** Legacy name used across the app for accent text/icons. */
-    var AccentBlue by mutableStateOf(Color(0xFF91A9CB))
+    var AccentBlue by mutableStateOf(Color(0xFF8F9FB6))
     /** Legacy second accent; folded into the single accent. */
-    var AccentCyan by mutableStateOf(Color(0xFF91A9CB))
+    var AccentCyan by mutableStateOf(Color(0xFF8F9FB6))
 
     // Status colors only.
-    var AccentEmerald by mutableStateOf(Color(0xFF7FC79A))
-    var AccentAmber by mutableStateOf(Color(0xFFE3B565))
-    var DangerRed by mutableStateOf(Color(0xFFE58A8A))
+    var AccentEmerald by mutableStateOf(Color(0xFF74B58C))
+    var AccentAmber by mutableStateOf(Color(0xFFC9A45C))
+    var DangerRed by mutableStateOf(Color(0xFFD07F7F))
 
-    var TextPrimary by mutableStateOf(Color(0xFFD6DAE1))
-    var TextSecondary by mutableStateOf(Color(0xFFA4AAB5))
-    var TextTertiary by mutableStateOf(Color(0xFF9298A3))
-    var TextDisabled by mutableStateOf(Color(0xFF6E737C))
+    var TextPrimary by mutableStateOf(Color(0xFFC9CDD3))
+    var TextSecondary by mutableStateOf(Color(0xFF9197A1))
+    var TextTertiary by mutableStateOf(Color(0xFF7F858F))
+    var TextDisabled by mutableStateOf(Color(0xFF5C6169))
 
     /** Only the composer and code blocks get a visible border. */
-    var BorderSubtle by mutableStateOf(Color(0xFF383C45))
-    var BorderHighlight by mutableStateOf(Color(0xFF474C56))
+    var BorderSubtle by mutableStateOf(Color(0xFF2A2D33))
+    var BorderHighlight by mutableStateOf(Color(0xFF383C44))
     val Divider = Color.White.copy(alpha = 0.06f)
 
     val DiffAddBg = Color(0xFF43D18C).copy(alpha = 0.10f)

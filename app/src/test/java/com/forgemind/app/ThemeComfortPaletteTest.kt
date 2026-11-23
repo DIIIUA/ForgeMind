@@ -86,9 +86,9 @@ class ThemeComfortPaletteTest {
     @Test
     fun `comfort palettes keep readable but dimmed contrast on their cards`() {
         val cards = mapOf(
-            ThemePalettes.SOFT_GRAPHITE to "#2B2F36",
-            ThemePalettes.SAGE to "#2C332F",
-            ThemePalettes.WARM_DUSK to "#2B2823"
+            ThemePalettes.SOFT_GRAPHITE to "#1A1C20",
+            ThemePalettes.SAGE to "#1A1E1B",
+            ThemePalettes.WARM_DUSK to "#1D1A16"
         )
         cards.forEach { (palette, card) ->
             val body = contrast(palette.textPrimary, card)
@@ -103,7 +103,7 @@ class ThemeComfortPaletteTest {
 
     @Test
     fun `white labels stay readable on the comfort accent fills`() {
-        listOf("#4A6FA5", "#4F7A5B", "#93652A").forEach { fill ->
+        listOf("#3E5A82", "#4A6B55", "#7A5A30").forEach { fill ->
             assertTrue("fill $fill", contrast("#FFFFFF", fill) >= 4.5)
         }
     }

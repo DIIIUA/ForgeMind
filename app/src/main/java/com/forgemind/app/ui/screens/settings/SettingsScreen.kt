@@ -5023,38 +5023,38 @@ private val UI_THEME_PRESETS = listOf(
     UiThemePresetSpec(
         id = ThemePalettes.SOFT_GRAPHITE_ID,
         title = "Soft Graphite",
-        bgDeepHex = "#1E2025",
-        surfaceDarkHex = "#24272D",
-        surfaceCardHex = "#2B2F36",
-        userBubbleHex = "#2E3A4D",
-        aiBubbleHex = "#2B2F36",
-        accentHex = "#4A6FA5",
-        borderHex = "#383C45",
-        terminal = TerminalPresetSpec("soft_graphite", "Soft Graphite", "#1A1C20", "#D6DAE1", "#93B1E0")
+        bgDeepHex = "#0E0F11",
+        surfaceDarkHex = "#141518",
+        surfaceCardHex = "#1A1C20",
+        userBubbleHex = "#22262D",
+        aiBubbleHex = "#1A1C20",
+        accentHex = "#3E5A82",
+        borderHex = "#2A2D33",
+        terminal = TerminalPresetSpec("soft_graphite", "Soft Graphite", "#0B0C0E", "#C9CDD3", "#8F9FB6")
     ),
     UiThemePresetSpec(
         id = ThemePalettes.SAGE_ID,
         title = "Sage",
-        bgDeepHex = "#1F2422",
-        surfaceDarkHex = "#252B28",
-        surfaceCardHex = "#2C332F",
-        userBubbleHex = "#33433A",
-        aiBubbleHex = "#2C332F",
-        accentHex = "#4F7A5B",
-        borderHex = "#38413B",
-        terminal = TerminalPresetSpec("sage", "Sage", "#1A1F1C", "#D5D9CC", "#9CC3A4")
+        bgDeepHex = "#0E100F",
+        surfaceDarkHex = "#141715",
+        surfaceCardHex = "#1A1E1B",
+        userBubbleHex = "#222A25",
+        aiBubbleHex = "#1A1E1B",
+        accentHex = "#4A6B55",
+        borderHex = "#2A302C",
+        terminal = TerminalPresetSpec("sage", "Sage", "#0B0D0C", "#C8CEC4", "#96A99C")
     ),
     UiThemePresetSpec(
         id = ThemePalettes.WARM_DUSK_ID,
         title = "Warm Dusk",
-        bgDeepHex = "#1D1B18",
-        surfaceDarkHex = "#24211D",
-        surfaceCardHex = "#2B2823",
-        userBubbleHex = "#3A3022",
-        aiBubbleHex = "#2B2823",
-        accentHex = "#93652A",
-        borderHex = "#3A352E",
-        terminal = TerminalPresetSpec("warm_dusk", "Warm Dusk", "#191714", "#E0D8C8", "#E0AE68")
+        bgDeepHex = "#100F0D",
+        surfaceDarkHex = "#161411",
+        surfaceCardHex = "#1D1A16",
+        userBubbleHex = "#2A241C",
+        aiBubbleHex = "#1D1A16",
+        accentHex = "#7A5A30",
+        borderHex = "#312C25",
+        terminal = TerminalPresetSpec("warm_dusk", "Warm Dusk", "#0D0C0A", "#D2CABB", "#C4A97E")
     ),
     UiThemePresetSpec(
         id = UiThemeSettings.GRAPHITE_PRESET_ID,
@@ -5144,9 +5144,9 @@ private data class TerminalPresetSpec(
 )
 
 private val TERMINAL_THEME_PRESETS = listOf(
-    TerminalPresetSpec("soft_graphite", "Soft Graphite", "#1A1C20", "#D6DAE1", "#93B1E0"),
-    TerminalPresetSpec("sage", "Sage", "#1A1F1C", "#D5D9CC", "#9CC3A4"),
-    TerminalPresetSpec("warm_dusk", "Warm Dusk", "#191714", "#E0D8C8", "#E0AE68"),
+    TerminalPresetSpec("soft_graphite", "Soft Graphite", "#0B0C0E", "#C9CDD3", "#8F9FB6"),
+    TerminalPresetSpec("sage", "Sage", "#0B0D0C", "#C8CEC4", "#96A99C"),
+    TerminalPresetSpec("warm_dusk", "Warm Dusk", "#0D0C0A", "#D2CABB", "#C4A97E"),
     TerminalPresetSpec("graphite", "Graphite", "#0B0D11", "#DCE2EA", "#7AA7FF"),
     TerminalPresetSpec("classic", "Classic Dark", "#0A0F18", "#DCE7F3", "#38BDF8"),
     TerminalPresetSpec("matrix", "Matrix Green", "#030A05", "#4ADE80", "#10B981"),
