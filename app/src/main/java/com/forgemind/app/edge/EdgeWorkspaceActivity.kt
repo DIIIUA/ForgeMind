@@ -122,6 +122,7 @@ import java.util.UUID
 import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 /**
  * Transparent, frameless multi-window workspace Activity for Edge mode.
@@ -650,7 +651,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    Icons.Rounded.LockOpen,
+                                    FmIcons.LockOpen,
                                     contentDescription = null,
                                     tint = ForgeColors.AccentAmber,
                                     modifier = Modifier.size(16.dp)
@@ -671,7 +672,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.GridView, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(14.dp))
+                                    Icon(FmIcons.Grid, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
                                     Text("Кнопки", fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan)
                                 }
@@ -693,7 +694,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(14.dp))
+                                    Icon(FmIcons.Add, null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
                                     Text(stringResource(R.string.action_create), fontSize = ForgeType.Caption)
                                 }
@@ -706,7 +707,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp))
+                                    Icon(FmIcons.Check, null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(3.dp))
                                     Text(stringResource(R.string.edge_lock_confirm_btn), fontSize = ForgeType.Caption, fontWeight = FontWeight.Bold)
                                 }
@@ -869,7 +870,7 @@ private fun EdgeFloatingWindowCard(
                     ) {
                         if (!isLocked) {
                             Icon(
-                                Icons.Rounded.DragIndicator,
+                                FmIcons.DragHandle,
                                 contentDescription = null,
                                 tint = ForgeColors.AccentEmerald,
                                 modifier = Modifier.size(15.dp)
@@ -938,10 +939,10 @@ private fun EdgeFloatingWindowCard(
                         // Quick split-layout cycle button (always visible when 2+ modules exist: tap again to switch Vertical <-> Horizontal <-> Grid <-> Tabs!)
                         if (trigger.modules.size > 1) {
                             val layoutIcon = when (trigger.windowLayout) {
-                                WindowSplitLayout.TABS -> Icons.Rounded.Tab
-                                WindowSplitLayout.SPLIT_HORIZONTAL -> Icons.Rounded.ViewColumn
-                                WindowSplitLayout.SPLIT_VERTICAL -> Icons.Rounded.Splitscreen
-                                WindowSplitLayout.GRID -> Icons.Rounded.GridView
+                                WindowSplitLayout.TABS -> FmIcons.Tabs
+                                WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
+                                WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
+                                WindowSplitLayout.GRID -> FmIcons.Grid
                             }
                             TinyWindowButton(
                                 icon = layoutIcon,
@@ -961,26 +962,26 @@ private fun EdgeFloatingWindowCard(
 
                         if (!isLocked) {
                             TinyWindowButton(
-                                icon = Icons.Rounded.Edit,
+                                icon = FmIcons.Edit,
                                 tint = ForgeColors.AccentText,
                                 onClick = onOpenEditor
                             )
                         }
 
                         TinyWindowButton(
-                            icon = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            icon = if (isLocked) FmIcons.Lock else FmIcons.LockOpen,
                             tint = if (isLocked) ForgeColors.TextTertiary else ForgeColors.AccentEmerald,
                             onClick = onToggleLayoutEdit
                         )
 
                         TinyWindowButton(
-                            icon = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                            icon = if (isFullscreen) FmIcons.Collapse else FmIcons.Expand,
                             tint = ForgeColors.TextSecondary,
                             onClick = { isFullscreen = !isFullscreen }
                         )
 
                         TinyWindowButton(
-                            icon = Icons.Rounded.Close,
+                            icon = FmIcons.Close,
                             tint = ForgeColors.DangerRed,
                             onClick = onClose
                         )
@@ -1262,10 +1263,10 @@ private fun EdgeFloatingWindowCard(
                     ) {
                         if (trigger.modules.size > 1) {
                             val layoutIcon = when (trigger.windowLayout) {
-                                WindowSplitLayout.TABS -> Icons.Rounded.Tab
-                                WindowSplitLayout.SPLIT_HORIZONTAL -> Icons.Rounded.ViewColumn
-                                WindowSplitLayout.SPLIT_VERTICAL -> Icons.Rounded.Splitscreen
-                                WindowSplitLayout.GRID -> Icons.Rounded.GridView
+                                WindowSplitLayout.TABS -> FmIcons.Tabs
+                                WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
+                                WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
+                                WindowSplitLayout.GRID -> FmIcons.Grid
                             }
                             TinyWindowButton(layoutIcon, ForgeColors.AccentCyan) {
                                 val cycle = listOf(
@@ -1278,12 +1279,12 @@ private fun EdgeFloatingWindowCard(
                                 onUpdateTrigger(trigger.copy(windowLayout = next))
                             }
                         }
-                        TinyWindowButton(Icons.Rounded.Lock, ForgeColors.TextTertiary, onToggleLayoutEdit)
+                        TinyWindowButton(FmIcons.Lock, ForgeColors.TextTertiary, onToggleLayoutEdit)
                         TinyWindowButton(
-                            if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                            if (isFullscreen) FmIcons.Collapse else FmIcons.Expand,
                             ForgeColors.TextSecondary
                         ) { isFullscreen = !isFullscreen }
-                        TinyWindowButton(Icons.Rounded.Close, ForgeColors.DangerRed, onClose)
+                        TinyWindowButton(FmIcons.Close, ForgeColors.DangerRed, onClose)
                     }
                 }
             }
@@ -1314,7 +1315,7 @@ private fun EdgeFloatingWindowCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Rounded.OpenInFull,
+                        FmIcons.Expand,
                         contentDescription = null,
                         tint = Color(0xFF0A140F),
                         modifier = Modifier.size(14.dp)

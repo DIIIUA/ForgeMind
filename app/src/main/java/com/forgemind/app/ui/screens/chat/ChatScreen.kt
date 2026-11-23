@@ -431,7 +431,7 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ForgeIconButton(
-                    icon = Icons.Rounded.Menu,
+                    icon = FmIcons.Menu,
                     contentDescription = stringResource(R.string.chat_open_drawer),
                     onClick = { scope.launch { drawerState.open() } },
                     size = 48.dp,
@@ -461,7 +461,7 @@ fun ChatScreen(
                         pendingApprovals.isNotEmpty() -> HeaderStatusText(
                             text = stringResource(R.string.chat_waiting_approval),
                             color = ForgeColors.AccentAmber,
-                            icon = Icons.Rounded.HourglassTop
+                            icon = FmIcons.Hourglass
                         )
                         isAgentRunning -> HeaderStatusText(
                             text = statusBanner ?: stringResource(R.string.chat_agent_working),
@@ -485,7 +485,7 @@ fun ChatScreen(
                                 ) {
                                     val turboColor = if (agentBrowserTurbo) ForgeColors.AccentText else ForgeColors.TextTertiary
                                     Icon(
-                                        Icons.Rounded.Bolt,
+                                        FmIcons.Turbo,
                                         contentDescription = null,
                                         tint = turboColor,
                                         modifier = Modifier.size(13.dp)
@@ -519,7 +519,7 @@ fun ChatScreen(
                             ) {
                                 val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
                                 Icon(
-                                    Icons.Rounded.Subtitles,
+                                    FmIcons.Ticker,
                                     contentDescription = stringResource(R.string.edge_ticker_title),
                                     tint = tickerColor,
                                     modifier = Modifier.size(13.dp)
@@ -537,7 +537,7 @@ fun ChatScreen(
                     }
                 }
                 ForgeIconButton(
-                    icon = Icons.Rounded.PictureInPicture,
+                    icon = FmIcons.HideToDesktop,
                     contentDescription = stringResource(R.string.chat_floating_btn),
                     onClick = onToggleFloatingChat,
                     active = isFloatingChatActive,
@@ -568,10 +568,10 @@ fun ChatScreen(
                 ) {
                     ContextRing(ratio = contextRatio)
                 }
-                IconButton(onClick = { vm.showChatSearch.value = !showChatSearch }) { Icon(Icons.Rounded.Search, stringResource(R.string.chat_search_btn_desc)) }
+                IconButton(onClick = { vm.showChatSearch.value = !showChatSearch }) { Icon(FmIcons.Search, stringResource(R.string.chat_search_btn_desc)) }
                 Box {
                     ForgeIconButton(
-                        icon = Icons.Rounded.MoreVert,
+                        icon = FmIcons.More,
                         contentDescription = stringResource(R.string.chat_more),
                         onClick = { showChatMenu = true },
                         size = 44.dp
@@ -593,8 +593,8 @@ fun ChatScreen(
                             leadingIcon = {
                                 Icon(
                                     if (speakMode == com.forgemind.app.data.model.AutoSpeakMode.OFF)
-                                        Icons.AutoMirrored.Rounded.VolumeOff
-                                    else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        FmIcons.SpeakerOff
+                                    else FmIcons.Speaker,
                                     contentDescription = null,
                                     tint = if (speakMode == com.forgemind.app.data.model.AutoSpeakMode.OFF)
                                         ForgeColors.TextSecondary else ForgeColors.AccentText
@@ -616,7 +616,7 @@ fun ChatScreen(
                             },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Rounded.Subtitles,
+                                    FmIcons.Ticker,
                                     contentDescription = null,
                                     tint = if (tickerOn) ForgeColors.AccentCyan else ForgeColors.TextSecondary
                                 )
@@ -629,7 +629,7 @@ fun ChatScreen(
                         HorizontalDivider(color = ForgeColors.Divider)
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_instruction)) },
-                            leadingIcon = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Instruction, contentDescription = null) },
                             onClick = {
                                 showChatMenu = false
                                 session?.let { promptDialogSession = it }
@@ -637,17 +637,17 @@ fun ChatScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_assistants)) },
-                            leadingIcon = { Icon(Icons.Rounded.SmartToy, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Assistant, contentDescription = null) },
                             onClick = { showChatMenu = false; showAssistants = true }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_memory)) },
-                            leadingIcon = { Icon(Icons.Rounded.Psychology, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
                             onClick = { showChatMenu = false; showMemory = true }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_context)) },
-                            leadingIcon = { Icon(Icons.Rounded.Compress, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Context, contentDescription = null) },
                             onClick = {
                                 showChatMenu = false
                                 showCompactConfirmDialog = true
@@ -656,18 +656,18 @@ fun ChatScreen(
                         HorizontalDivider(color = ForgeColors.Divider)
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_tool_perms)) },
-                            leadingIcon = { Icon(Icons.Rounded.Security, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Shield, contentDescription = null) },
                             onClick = { vm.showToolPermissions.value = true; showChatMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_schedules)) },
-                            leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Clock, contentDescription = null) },
                             onClick = { vm.showSchedules.value = true; showChatMenu = false }
                         )
                         HorizontalDivider(color = ForgeColors.Divider)
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_copy_chat)) },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.Copy, contentDescription = null) },
                             onClick = {
                                 com.forgemind.app.ui.components.copyToClipboard(context, "ForgeMind", vm.copyCurrentConversation())
                                 showChatMenu = false
@@ -675,7 +675,7 @@ fun ChatScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_export_md)) },
-                            leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                            leadingIcon = { Icon(FmIcons.FileDoc, contentDescription = null) },
                             onClick = {
                                 showChatMenu = false
                                 onExportMarkdown()
@@ -743,7 +743,7 @@ fun ChatScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        imageVector = FmIcons.AiSpark,
                                         contentDescription = null,
                                         tint = ForgeColors.AccentText,
                                         modifier = Modifier.size(28.dp)
@@ -768,19 +768,19 @@ fun ChatScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 EmptyHintCard(
-                                    icon = Icons.Rounded.Terminal,
+                                    icon = FmIcons.Terminal,
                                     title = stringResource(R.string.chat_chip_env_title),
                                     subtitle = stringResource(R.string.chat_chip_env_sub),
                                     onClick = { vm.updateComposerText(context.getString(R.string.chat_chip_env_prompt)) }
                                 )
                                 EmptyHintCard(
-                                    icon = Icons.Rounded.Folder,
+                                    icon = FmIcons.Files,
                                     title = stringResource(R.string.chat_chip_files_title),
                                     subtitle = stringResource(R.string.chat_chip_files_sub),
                                     onClick = { vm.updateComposerText(context.getString(R.string.chat_chip_files_prompt)) }
                                 )
                                 EmptyHintCard(
-                                    icon = Icons.Rounded.Hub,
+                                    icon = FmIcons.Mcp,
                                     title = stringResource(R.string.chat_chip_mcp_title),
                                     subtitle = stringResource(R.string.chat_chip_mcp_sub),
                                     onClick = { vm.updateComposerText(context.getString(R.string.chat_chip_mcp_prompt)) }
@@ -929,7 +929,7 @@ fun ChatScreen(
                         modifier = Modifier.weight(1f)
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = FmIcons.Close,
                         contentDescription = stringResource(R.string.action_close),
                         onClick = { dismissedCompactionStamp = latestCompaction.createdAt },
                         size = 28.dp,
@@ -989,7 +989,7 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        if (isTtsPaused) Icons.Rounded.Pause else Icons.AutoMirrored.Rounded.VolumeUp,
+                        if (isTtsPaused) FmIcons.Pause else FmIcons.Speaker,
                         contentDescription = null,
                         tint = if (isTtsPaused) ForgeColors.AccentAmber else ForgeColors.AccentText,
                         modifier = Modifier.size(18.dp)
@@ -1015,7 +1015,7 @@ fun ChatScreen(
                         Text(speedLabel, fontFamily = MonoFont, fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
                     }
                     ForgeIconButton(
-                        icon = if (isTtsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        icon = if (isTtsPaused) FmIcons.Play else FmIcons.Pause,
                         contentDescription = stringResource(if (isTtsPaused) R.string.tts_resume_speaking else R.string.tts_pause_speaking),
                         onClick = { vm.toggleTtsPause() },
                         active = isTtsPaused,
@@ -1025,7 +1025,7 @@ fun ChatScreen(
                         iconSize = 20.dp
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Stop,
+                        icon = FmIcons.Stop,
                         contentDescription = stringResource(R.string.tts_stop_speaking),
                         onClick = { vm.stopSpeaking() },
                         tint = ForgeColors.TextPrimary,
@@ -1064,7 +1064,7 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.Rounded.AttachFile,
+                                    FmIcons.Attach,
                                     contentDescription = null,
                                     tint = ForgeColors.TextSecondary,
                                     modifier = Modifier.size(14.dp)
@@ -1079,7 +1079,7 @@ fun ChatScreen(
                                     modifier = Modifier.widthIn(max = 180.dp)
                                 )
                                 ForgeIconButton(
-                                    icon = Icons.Rounded.Close,
+                                    icon = FmIcons.Close,
                                     contentDescription = stringResource(R.string.action_delete),
                                     onClick = { vm.removeDraftAttachment(att.id) },
                                     size = 28.dp,
@@ -1098,7 +1098,7 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Rounded.Terminal,
+                            FmIcons.Terminal,
                             contentDescription = null,
                             tint = ForgeColors.AccentAmber,
                             modifier = Modifier.size(14.dp)
@@ -1113,7 +1113,7 @@ fun ChatScreen(
                             modifier = Modifier.weight(1f)
                         )
                         ForgeIconButton(
-                            icon = Icons.Rounded.Close,
+                            icon = FmIcons.Close,
                             contentDescription = stringResource(R.string.action_close),
                             onClick = { vm.setCommandMode(false) },
                             tint = ForgeColors.AccentAmber,
@@ -1201,14 +1201,14 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     ForgeIconButton(
-                        icon = Icons.Rounded.Add,
+                        icon = FmIcons.Add,
                         contentDescription = stringResource(R.string.chat_attach_desc),
                         onClick = { showAiAttachDialog = true },
                         size = 44.dp,
                         iconSize = 22.dp
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Terminal,
+                        icon = FmIcons.Terminal,
                         contentDescription = stringResource(R.string.chat_cmd_mode_desc),
                         onClick = { vm.setCommandMode(!commandMode) },
                         active = commandMode,
@@ -1248,14 +1248,14 @@ fun ChatScreen(
                             )
                             if (activeProvCfg.enableThinking) {
                                 Icon(
-                                    Icons.Outlined.Lightbulb,
+                                    FmIcons.Thinking,
                                     contentDescription = null,
                                     tint = ForgeColors.AccentAmber,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
                             Icon(
-                                Icons.Rounded.KeyboardArrowDown,
+                                FmIcons.ChevronDown,
                                 contentDescription = null,
                                 tint = ForgeColors.TextSecondary,
                                 modifier = Modifier.size(16.dp)
@@ -1265,7 +1265,7 @@ fun ChatScreen(
                     val isCommandDraft = commandMode || com.forgemind.app.ui.ChatTerminalCommand.extract(composerText) != null
                     val hasDraft = composerText.isNotBlank() || draftAttachments.isNotEmpty()
                     if (!(isAgentRunning && !isCommandDraft && hasDraft)) ForgeIconButton(
-                        icon = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        icon = if (isRecording) FmIcons.Stop else FmIcons.Mic,
                         contentDescription = stringResource(R.string.chat_voice_input_desc),
                         onClick = onRequestVoiceRecord,
                         active = isRecording,
@@ -1278,17 +1278,17 @@ fun ChatScreen(
                         // Agent is busy and the user typed something: both ways to send are visible.
                         ForgeActionPill(
                             text = stringResource(R.string.queue_send_after),
-                            icon = Icons.Rounded.Schedule,
+                            icon = FmIcons.Clock,
                             onClick = { vm.sendMessage(mode = QueuedInputMode.AFTER_RUN) },
                             minHeight = 44.dp
                         )
                         ForgeFilledButton(
                             text = stringResource(R.string.queue_send_now),
-                            icon = Icons.Rounded.ArrowUpward,
+                            icon = FmIcons.ArrowUp,
                             onClick = { vm.sendMessage(mode = QueuedInputMode.NEXT_STEP) }
                         )
                         ForgeIconButton(
-                            icon = Icons.Rounded.Stop,
+                            icon = FmIcons.Stop,
                             contentDescription = stringResource(R.string.action_stop_full),
                             onClick = { vm.stopAgent() },
                             tint = ForgeColors.DangerRed,
@@ -1307,7 +1307,7 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.Stop, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
                             Text(
                                 stringResource(R.string.action_stop),
                                 fontSize = ForgeType.Body,
@@ -1328,7 +1328,7 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.ArrowUpward,
+                                FmIcons.ArrowUp,
                                 contentDescription = null,
                                 tint = if (canSend) Color.White else ForgeColors.TextDisabled,
                                 modifier = Modifier.size(20.dp)
@@ -1412,7 +1412,7 @@ fun ChatScreen(
                 val sheetModel = (session?.modelId ?: activeProvCfg.modelId).substringAfterLast('/')
                 val sheetProv = activeProvCfg.resolvedDisplayName(context)
                 ConnectionSheetRow(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = FmIcons.AiSpark,
                     title = sheetModel,
                     subtitle = sheetProv,
                     onClick = {
@@ -1443,7 +1443,7 @@ fun ChatScreen(
                             .background(ForgeColors.AccentTint, ForgeRadius.ShapeS),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
+                        Icon(FmIcons.Turbo, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                         Text(stringResource(R.string.turbo_row_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary, maxLines = 1)
@@ -1456,7 +1456,7 @@ fun ChatScreen(
                         )
                     }
                     ForgeIconButton(
-                        icon = Icons.Outlined.Info,
+                        icon = FmIcons.Info,
                         contentDescription = stringResource(R.string.turbo_info_desc),
                         onClick = { showTurboInfoDialog = true },
                         size = 44.dp,
@@ -1823,7 +1823,7 @@ private fun AiHomeAttachDialog(
                         color = ForgeColors.TextPrimary
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = FmIcons.Close,
                         contentDescription = stringResource(R.string.action_cancel),
                         tint = ForgeColors.TextSecondary,
                         size = 30.dp,
@@ -1922,7 +1922,7 @@ private fun AiHomeAttachDialog(
                             },
                             modifier = Modifier.size(28.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_up), modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.Back, stringResource(R.string.action_up), modifier = Modifier.size(16.dp))
                         }
                         Text(
                             currentPath,
@@ -1983,28 +1983,28 @@ private fun AiHomeAttachDialog(
                             val key = "${item.envType.id}:${item.sshServerId ?: ""}:${item.path}"
                             val picked = key in attachedKeys
                             val metaLine = formatWorkspaceItemMetadata(item, filterState.sortField)
-                            val (rowIcon, rowTint) = remember(item.name, item.isDirectory, picked) {
+                            val (rowIcon, rowTint) = run {
                                 when {
-                                    picked -> Icons.Rounded.CheckCircle to ForgeColors.AccentEmerald
-                                    item.isDirectory -> Icons.Rounded.Folder to ForgeColors.AccentAmber
+                                    picked -> FmIcons.CheckCircle to ForgeColors.AccentEmerald
+                                    item.isDirectory -> FmIcons.Files to ForgeColors.AccentAmber
                                     else -> {
                                         val ext = item.name.substringAfterLast('.', "").lowercase()
                                         when (ext) {
                                             "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "json", "xml",
                                             "sh", "bash", "yaml", "yml", "toml", "gradle", "sql", "html", "css",
-                                            "c", "cpp", "h", "hpp", "rs", "go" -> Icons.Rounded.Code to ForgeColors.AccentBlue
+                                            "c", "cpp", "h", "hpp", "rs", "go" -> FmIcons.FileCode to ForgeColors.AccentBlue
                                             "md", "markdown", "txt", "log", "csv", "conf", "ini", "properties",
                                             "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp" ->
-                                                Icons.Rounded.Description to ForgeColors.AccentCyan
+                                                FmIcons.FileDoc to ForgeColors.AccentCyan
                                             "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif" ->
-                                                Icons.Rounded.Image to ForgeColors.AccentEmerald
+                                                FmIcons.FileImage to ForgeColors.AccentEmerald
                                             "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v" ->
-                                                Icons.Rounded.Videocam to Color(0xFFC084FC)
-                                            "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
+                                                FmIcons.FileVideo to Color(0xFFC084FC)
+                                            "pdf" -> FmIcons.FilePdf to Color(0xFFF87171)
                                             "zip", "tar", "gz", "tgz", "7z", "rar", "apk" ->
-                                                Icons.Rounded.Archive to ForgeColors.AccentAmber
+                                                FmIcons.Archive to ForgeColors.AccentAmber
                                             "mp3", "wav", "ogg", "m4a", "flac", "aac" ->
-                                                Icons.Rounded.Audiotrack to Color(0xFFA78BFA)
+                                                FmIcons.FileAudio to Color(0xFFA78BFA)
                                             else -> Icons.AutoMirrored.Rounded.InsertDriveFile to ForgeColors.AccentBlue
                                         }
                                     }
@@ -2063,7 +2063,7 @@ private fun AiHomeAttachDialog(
                                     }
                                     if (item.isDirectory) {
                                         ForgeIconButton(
-                                            icon = if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.AttachFile,
+                                            icon = if (picked) FmIcons.CheckCircle else FmIcons.Attach,
                                             contentDescription = stringResource(R.string.file_picker_attach_folder_desc),
                                             tint = if (picked) ForgeColors.AccentEmerald else ForgeColors.AccentBlue,
                                             size = 28.dp,
@@ -2093,7 +2093,7 @@ private fun AiHomeAttachDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.Upload, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
                             stringResource(R.string.chat_from_phone_to_home),
@@ -2197,7 +2197,7 @@ private fun ChatDrawerContent(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { exitMultiSelect() }) {
-                        Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = ForgeColors.TextSecondary)
+                        Icon(FmIcons.Close, stringResource(R.string.action_cancel), tint = ForgeColors.TextSecondary)
                     }
                     Text(
                         text = stringResource(R.string.drawer_selected_count_fmt, selectedIds.size),
@@ -2216,7 +2216,7 @@ private fun ChatDrawerContent(
                         }
                     }
                 ) {
-                    Icon(Icons.Rounded.SelectAll, stringResource(R.string.drawer_select_all), tint = ForgeColors.AccentBlue)
+                    Icon(FmIcons.SelectAll, stringResource(R.string.drawer_select_all), tint = ForgeColors.AccentBlue)
                 }
             }
         } else {
@@ -2228,21 +2228,21 @@ private fun ChatDrawerContent(
                 Text(stringResource(R.string.drawer_title), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ForgeIconButton(
-                        icon = Icons.Rounded.Checklist,
+                        icon = FmIcons.Checklist,
                         contentDescription = stringResource(R.string.drawer_multiselect_btn),
                         onClick = { multiSelectMode = true },
                         size = 34.dp,
                         iconSize = 17.dp
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.CreateNewFolder,
+                        icon = FmIcons.FolderNew,
                         contentDescription = stringResource(R.string.drawer_new_folder),
                         onClick = { showNewFolderDialog = true },
                         size = 34.dp,
                         iconSize = 17.dp
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Add,
+                        icon = FmIcons.Add,
                         contentDescription = stringResource(R.string.floating_new_chat),
                         onClick = { onNewChat(selectedFolderId) },
                         active = true,
@@ -2264,7 +2264,7 @@ private fun ChatDrawerContent(
                 onSearchQuery(it)
             },
             placeholder = { Text(stringResource(R.string.drawer_search_chats), fontSize = ForgeType.Meta) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+            leadingIcon = { Icon(FmIcons.Search, null, modifier = Modifier.size(18.dp)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -2291,7 +2291,7 @@ private fun ChatDrawerContent(
                     showArchiveTab = true
                     selectedFolderId = null
                 },
-                leadingIcon = { Icon(Icons.Rounded.Archive, null, modifier = Modifier.size(14.dp)) },
+                leadingIcon = { Icon(FmIcons.Archive, null, modifier = Modifier.size(14.dp)) },
                 label = { Text(stringResource(R.string.drawer_tab_archive, archivedSessions.size), fontSize = ForgeType.Caption) }
             )
             folders.forEach { folder ->
@@ -2301,7 +2301,7 @@ private fun ChatDrawerContent(
                         showArchiveTab = false
                         selectedFolderId = folder.id
                     },
-                    leadingIcon = { Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(14.dp)) },
+                    leadingIcon = { Icon(FmIcons.Files, null, modifier = Modifier.size(14.dp)) },
                     label = { Text(folder.name, fontSize = ForgeType.Caption) }
                 )
             }
@@ -2332,7 +2332,7 @@ private fun ChatDrawerContent(
                         modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Psychology,
+                            FmIcons.Memory,
                             contentDescription = stringResource(R.string.drawer_folder_memory),
                             tint = ForgeColors.AccentBlue,
                             modifier = Modifier.size(16.dp)
@@ -2343,7 +2343,7 @@ private fun ChatDrawerContent(
                         modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Edit,
+                            FmIcons.Edit,
                             contentDescription = stringResource(R.string.drawer_folder_rename),
                             tint = ForgeColors.TextSecondary,
                             modifier = Modifier.size(16.dp)
@@ -2354,7 +2354,7 @@ private fun ChatDrawerContent(
                         modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Delete,
+                            FmIcons.Delete,
                             contentDescription = stringResource(R.string.drawer_folder_delete),
                             tint = ForgeColors.DangerRed,
                             modifier = Modifier.size(16.dp)
@@ -2420,7 +2420,7 @@ private fun ChatDrawerContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(15.dp))
+                        Icon(FmIcons.FolderOpen, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.drawer_batch_to_folder), fontSize = ForgeType.Caption, maxLines = 1)
                     }
@@ -2435,7 +2435,7 @@ private fun ChatDrawerContent(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            if (showArchiveTab) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            if (showArchiveTab) FmIcons.Unarchive else FmIcons.Archive,
                             null,
                             modifier = Modifier.size(15.dp)
                         )
@@ -2461,7 +2461,7 @@ private fun ChatDrawerContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentEmerald)
+                        Icon(FmIcons.FileZip, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentEmerald)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.drawer_batch_one_zip), fontSize = ForgeType.Caption, maxLines = 1)
                     }
@@ -2472,7 +2472,7 @@ private fun ChatDrawerContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(15.dp), tint = ForgeColors.DangerRed)
+                        Icon(FmIcons.Delete, null, modifier = Modifier.size(15.dp), tint = ForgeColors.DangerRed)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.action_delete), fontSize = ForgeType.Caption, maxLines = 1)
                     }
@@ -2485,14 +2485,14 @@ private fun ChatDrawerContent(
             ) {
                 ForgeActionPill(
                     text = "MD",
-                    icon = Icons.Rounded.Download,
+                    icon = FmIcons.Download,
                     onClick = onExportMarkdown,
                     accentColor = ForgeColors.AccentBlue,
                     horizontalPadding = 8.dp
                 )
                 ForgeActionPill(
                     text = stringResource(R.string.drawer_backup_zip),
-                    icon = Icons.Rounded.FolderZip,
+                    icon = FmIcons.FileZip,
                     onClick = onExportZip,
                     accentColor = ForgeColors.AccentEmerald,
                     modifier = Modifier.weight(1f),
@@ -2500,7 +2500,7 @@ private fun ChatDrawerContent(
                 )
                 ForgeActionPill(
                     text = stringResource(R.string.drawer_restore_zip),
-                    icon = Icons.Rounded.UploadFile,
+                    icon = FmIcons.Upload,
                     onClick = onImportZip,
                     accentColor = ForgeColors.AccentAmber,
                     modifier = Modifier.weight(1f),
@@ -2645,7 +2645,7 @@ private fun ChatDrawerContent(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.drawer_batch_save_device_folder), fontSize = ForgeType.Caption)
                     }
@@ -2669,7 +2669,7 @@ private fun ChatDrawerContent(
                             exitMultiSelect()
                             onBatchAssignFolder(ids, f.id)
                         }) {
-                            Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentBlue)
+                            Icon(FmIcons.Files, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentBlue)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(f.name)
                         }
@@ -2778,7 +2778,7 @@ private fun DrawerSessionRow(
                 Spacer(modifier = Modifier.width(8.dp))
             } else if (session.isPinned) {
                 Icon(
-                    Icons.Rounded.PushPin,
+                    FmIcons.Pin,
                     null,
                     tint = ForgeColors.AccentAmber,
                     modifier = Modifier.size(14.dp)
@@ -2809,14 +2809,14 @@ private fun DrawerSessionRow(
             if (!multiSelectMode) {
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.MoreVert, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.More, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.drawer_chat_instruction)) },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Rounded.EditNote,
+                                    FmIcons.Instruction,
                                     null,
                                     tint = if (!session.customSystemPrompt.isNullOrBlank()) {
                                         ForgeColors.AccentBlue
@@ -2832,7 +2832,7 @@ private fun DrawerSessionRow(
                         )
                         DropdownMenuItem(
                             text = { Text(if (session.isPinned) stringResource(R.string.drawer_unpin) else stringResource(R.string.drawer_pin)) },
-                            leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
+                            leadingIcon = { Icon(FmIcons.Pin, null) },
                             onClick = {
                                 menuOpen = false
                                 onTogglePin()
@@ -2840,7 +2840,7 @@ private fun DrawerSessionRow(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.drawer_move_folder)) },
-                            leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+                            leadingIcon = { Icon(FmIcons.Files, null) },
                             onClick = {
                                 menuOpen = false
                                 folderDialog = true
@@ -2848,7 +2848,7 @@ private fun DrawerSessionRow(
                         )
                         DropdownMenuItem(
                             text = { Text(if (session.isArchived) stringResource(R.string.drawer_unarchive) else stringResource(R.string.drawer_archive)) },
-                            leadingIcon = { Icon(if (session.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive, null) },
+                            leadingIcon = { Icon(if (session.isArchived) FmIcons.Unarchive else FmIcons.Archive, null) },
                             onClick = {
                                 menuOpen = false
                                 onToggleArchive()
@@ -2856,7 +2856,7 @@ private fun DrawerSessionRow(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = ForgeColors.DangerRed) },
+                            leadingIcon = { Icon(FmIcons.Delete, null, tint = ForgeColors.DangerRed) },
                             onClick = {
                                 menuOpen = false
                                 onDelete()
@@ -3038,7 +3038,7 @@ private fun ModelPickerBottomSheet(
                         }
                     } else {
                         ForgeIconButton(
-                            icon = Icons.Rounded.Refresh,
+                            icon = FmIcons.Refresh,
                             contentDescription = stringResource(R.string.chat_scan_desc),
                             onClick = {
                                 scanning = true
@@ -3054,7 +3054,7 @@ private fun ModelPickerBottomSheet(
                     }
                     ForgeActionPill(
                         text = stringResource(R.string.chat_api_keys_cta),
-                        icon = Icons.Rounded.Tune,
+                        icon = FmIcons.Settings,
                         onClick = onOpenSettings,
                         minHeight = 34.dp
                     )
@@ -3085,7 +3085,7 @@ private fun ModelPickerBottomSheet(
                             selected = isCurrentFav,
                             onClick = { onSelectModel(favProv, favModel) },
                             leadingIcon = {
-                                Icon(Icons.Rounded.Star, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(14.dp))
+                                Icon(FmIcons.StarFilled, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(14.dp))
                             },
                             label = {
                                 Text(
@@ -3193,7 +3193,7 @@ private fun ModelPickerBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.padding(top = 3.dp)
                         ) {
-                            Icon(Icons.Rounded.Psychology, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(15.dp))
+                            Icon(FmIcons.Memory, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(15.dp))
                             Text(stringResource(R.string.reasoning_effort_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         }
                         Row(
@@ -3403,11 +3403,11 @@ private fun ModelPickerBottomSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(17.dp)) },
+                    leadingIcon = { Icon(FmIcons.Search, null, modifier = Modifier.size(17.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
+                                Icon(FmIcons.Close, null, modifier = Modifier.size(15.dp))
                             }
                         }
                     },
@@ -3419,7 +3419,7 @@ private fun ModelPickerBottomSheet(
                     onClick = { showCustomField = !showCustomField },
                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(15.dp))
+                    Icon(FmIcons.Edit, null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("ID", fontSize = ForgeType.Caption)
                 }
@@ -3615,7 +3615,7 @@ private fun ModelPickerBottomSheet(
                                     }
                                     if (isSelected) {
                                         Icon(
-                                            Icons.Rounded.Check,
+                                            FmIcons.Check,
                                             contentDescription = selectedDesc,
                                             tint = ForgeColors.AccentBlue,
                                             modifier = Modifier.size(17.dp)
@@ -3626,7 +3626,7 @@ private fun ModelPickerBottomSheet(
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                            imageVector = if (isFav) FmIcons.StarFilled else FmIcons.Star,
                                             contentDescription = null,
                                             tint = if (isFav) ForgeColors.AccentAmber else ForgeColors.TextSecondary.copy(alpha = 0.6f),
                                             modifier = Modifier.size(17.dp)
@@ -3771,7 +3771,7 @@ private fun ConnectionSheetRow(
             Text(subtitle, fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing()
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = ForgeColors.TextTertiary, modifier = Modifier.size(18.dp))
+        Icon(FmIcons.ChevronRight, contentDescription = null, tint = ForgeColors.TextTertiary, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -3830,14 +3830,14 @@ private fun QueuedInputsPanel(
                     )
                 }
                 ForgeIconButton(
-                    icon = Icons.Rounded.Edit,
+                    icon = FmIcons.Edit,
                     contentDescription = stringResource(R.string.queue_edit),
                     onClick = { onEdit(item.id) },
                     size = 40.dp,
                     iconSize = 18.dp
                 )
                 ForgeIconButton(
-                    icon = Icons.Rounded.Close,
+                    icon = FmIcons.Close,
                     contentDescription = stringResource(R.string.queue_remove),
                     onClick = { onRemove(item.id) },
                     size = 40.dp,

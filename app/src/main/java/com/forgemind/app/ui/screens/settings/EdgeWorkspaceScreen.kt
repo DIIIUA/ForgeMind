@@ -129,6 +129,7 @@ import com.forgemind.app.ui.theme.ForgeType
 import java.util.UUID
 import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 private val EDGE_COLOR_SWATCHES = listOf(
     "#2B66DE",
@@ -241,7 +242,7 @@ fun EdgeWorkspaceSettingsPane(
                                 .border(1.dp, ForgeColors.AccentText.copy(alpha = 0.30f), ForgeRadius.ShapeS),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Layers, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(19.dp))
+                            Icon(FmIcons.Layers, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(19.dp))
                         }
                         Column {
                             Text(
@@ -284,7 +285,7 @@ fun EdgeWorkspaceSettingsPane(
                     InterfaceModeCard(
                         title = "Классика",
                         subtitle = "Обычное окно",
-                        icon = Icons.Rounded.Smartphone,
+                        icon = FmIcons.Smartphone,
                         selected = config.interfaceMode == AppInterfaceMode.CLASSIC,
                         onClick = {
                             vm.saveEdgeWorkspaceConfig(config.copy(interfaceMode = AppInterfaceMode.CLASSIC))
@@ -294,7 +295,7 @@ fun EdgeWorkspaceSettingsPane(
                     InterfaceModeCard(
                         title = "Краевые виджеты",
                         subtitle = "Прозрачный стол",
-                        icon = Icons.Rounded.Layers,
+                        icon = FmIcons.Layers,
                         selected = config.interfaceMode == AppInterfaceMode.EDGE_WIDGETS,
                         onClick = {
                             vm.saveEdgeWorkspaceConfig(config.copy(interfaceMode = AppInterfaceMode.EDGE_WIDGETS))
@@ -424,7 +425,7 @@ fun EdgeWorkspaceSettingsPane(
                             .height(44.dp)
                     ) {
                         Icon(
-                            if (serviceRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            if (serviceRunning) FmIcons.Stop else FmIcons.Play,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -438,7 +439,7 @@ fun EdgeWorkspaceSettingsPane(
                             border = BorderStroke(1.dp, ForgeColors.AccentText.copy(alpha = 0.5f)),
                             modifier = Modifier.height(44.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.OpenExternal, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("На стол", color = ForgeColors.AccentText, fontWeight = FontWeight.Medium)
                         }
@@ -464,7 +465,7 @@ fun EdgeWorkspaceSettingsPane(
                     modifier = Modifier.fillMaxWidth().height(42.dp)
                 ) {
                     Icon(
-                        if (config.layoutLocked) Icons.Rounded.LockOpen else Icons.Rounded.Check,
+                        if (config.layoutLocked) FmIcons.LockOpen else FmIcons.Check,
                         contentDescription = null,
                         tint = ForgeColors.AccentEmerald,
                         modifier = Modifier.size(17.dp)
@@ -501,7 +502,7 @@ fun EdgeWorkspaceSettingsPane(
                                 .background(ForgeColors.AccentCyan.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Subtitles, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(18.dp))
+                            Icon(FmIcons.Ticker, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(18.dp))
                         }
                         Column {
                             Text("Бегущая строка ИИ", fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
@@ -560,7 +561,7 @@ fun EdgeWorkspaceSettingsPane(
                     shape = ForgeRadius.ShapeS,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.Add, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
+                    Icon(FmIcons.Add, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (hasTickerButton) "Добавить ещё кнопку бегущей строки на экран"
@@ -629,7 +630,7 @@ fun EdgeWorkspaceSettingsPane(
                 Text("Готовые раскладки", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PresetTileButton(
-                        icon = Icons.Rounded.Layers,
+                        icon = FmIcons.Layers,
                         title = "Стандарт",
                         subtitle = "5 граней + строка",
                         accent = ForgeColors.AccentText,
@@ -640,7 +641,7 @@ fun EdgeWorkspaceSettingsPane(
                     val isSplitVert = activeSplitTrig?.windowLayout == WindowSplitLayout.SPLIT_VERTICAL
                     val isSplitHoriz = activeSplitTrig?.windowLayout == WindowSplitLayout.SPLIT_HORIZONTAL
                     PresetTileButton(
-                        icon = if (isSplitHoriz) Icons.Rounded.ViewColumn else Icons.Rounded.Splitscreen,
+                        icon = if (isSplitHoriz) FmIcons.SplitV else FmIcons.SplitH,
                         title = "2 окна: Чат + Модели",
                         subtitle = when {
                             isSplitVert -> "Сверху+Снизу · тап → Сбоку"
@@ -668,7 +669,7 @@ fun EdgeWorkspaceSettingsPane(
                         modifier = Modifier.weight(1f)
                     )
                     PresetTileButton(
-                        icon = Icons.Rounded.Bolt,
+                        icon = FmIcons.Turbo,
                         title = "Командный",
                         subtitle = "7 граней + голос",
                         accent = ForgeColors.AccentAmber,
@@ -677,7 +678,7 @@ fun EdgeWorkspaceSettingsPane(
                     )
                 }
                 PresetTileButton(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = FmIcons.AiSpark,
                     title = "Чистый лист",
                     subtitle = "Собрать все грани и окна с нуля без ограничений",
                     accent = Color(0xFFA78BFA),
@@ -709,7 +710,7 @@ fun EdgeWorkspaceSettingsPane(
                     border = BorderStroke(1.dp, ForgeColors.AccentCyan.copy(alpha = 0.6f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Rounded.GridView, contentDescription = null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
+                    Icon(FmIcons.Grid, contentDescription = null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Кнопки", fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan, fontWeight = FontWeight.SemiBold)
                 }
@@ -733,7 +734,7 @@ fun EdgeWorkspaceSettingsPane(
                     colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(FmIcons.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Создать", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold)
                 }
@@ -857,7 +858,7 @@ private fun InterfaceModeCard(
                 }
                 if (selected) {
                     Icon(
-                        Icons.Rounded.CheckCircle,
+                        FmIcons.CheckCircle,
                         contentDescription = null,
                         tint = ForgeColors.AccentText,
                         modifier = Modifier.size(18.dp)
@@ -1234,13 +1235,13 @@ private fun EdgeTriggerSummaryCard(
                 modifier = Modifier.scale(0.84f)
             )
             IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
+                Icon(FmIcons.Edit, contentDescription = "Edit", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = onDuplicate, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
+                Icon(FmIcons.Copy, contentDescription = "Duplicate", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = ForgeColors.DangerRed, modifier = Modifier.size(17.dp))
+                Icon(FmIcons.Delete, contentDescription = "Delete", tint = ForgeColors.DangerRed, modifier = Modifier.size(17.dp))
             }
         }
     }
@@ -1353,7 +1354,7 @@ internal fun EdgeTriggerEditorDialog(
                         onClick = { selectIconWithVisibleSize(EdgeIconCatalog.ID_AUTO) },
                         label = { Text("Авто", fontSize = ForgeType.Caption) },
                         leadingIcon = {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(FmIcons.AiSpark, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
                     )
                     FilterChip(
@@ -1440,7 +1441,7 @@ internal fun EdgeTriggerEditorDialog(
                             isActionMode = false
                             draft = draft.copy(quickAction = null)
                         },
-                        leadingIcon = { Icon(Icons.Rounded.ViewSidebar, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(FmIcons.Sidebar, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text("Раскрыть окно") }
                     )
                     FilterChip(
@@ -1449,7 +1450,7 @@ internal fun EdgeTriggerEditorDialog(
                             isActionMode = true
                             draft = draft.copy(quickAction = draft.quickAction ?: EdgeQuickAction.VOICE_INPUT)
                         },
-                        leadingIcon = { Icon(Icons.Rounded.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(FmIcons.Touch, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text("Быстрая кнопка") }
                     )
                 }
@@ -1593,7 +1594,7 @@ internal fun EdgeTriggerEditorDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             if (active) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = iconTintFor(c), modifier = Modifier.size(15.dp))
+                                Icon(FmIcons.Check, contentDescription = null, tint = iconTintFor(c), modifier = Modifier.size(15.dp))
                             }
                         }
                     }
@@ -1631,10 +1632,10 @@ internal fun EdgeTriggerEditorDialog(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             WindowSplitLayout.entries.forEach { layout ->
                                 val lIcon = when (layout) {
-                                    WindowSplitLayout.TABS -> Icons.Rounded.Tab
-                                    WindowSplitLayout.SPLIT_HORIZONTAL -> Icons.Rounded.ViewColumn
-                                    WindowSplitLayout.SPLIT_VERTICAL -> Icons.Rounded.Splitscreen
-                                    WindowSplitLayout.GRID -> Icons.Rounded.GridView
+                                    WindowSplitLayout.TABS -> FmIcons.Tabs
+                                    WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
+                                    WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
+                                    WindowSplitLayout.GRID -> FmIcons.Grid
                                 }
                                 FilterChip(
                                     selected = draft.windowLayout == layout,
@@ -1678,9 +1679,9 @@ internal fun EdgeTriggerEditorDialog(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         WindowPresentation.entries.forEach { pres ->
                             val presIcon = when (pres) {
-                                WindowPresentation.EDGE_DRAWER -> Icons.Rounded.ViewSidebar
-                                WindowPresentation.FLOATING_WINDOW -> Icons.Rounded.Layers
-                                WindowPresentation.FULLSCREEN_OVERLAY -> Icons.Rounded.Fullscreen
+                                WindowPresentation.EDGE_DRAWER -> FmIcons.Sidebar
+                                WindowPresentation.FLOATING_WINDOW -> FmIcons.Layers
+                                WindowPresentation.FULLSCREEN_OVERLAY -> FmIcons.Expand
                             }
                             FilterChip(
                                 selected = draft.presentation == pres,

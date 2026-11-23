@@ -62,6 +62,7 @@ import com.forgemind.app.ui.theme.MonoFont
 import java.text.DateFormat
 import java.util.Date
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 @Composable
 fun LicenseSettingsPane(vm: MainViewModel) {
@@ -113,22 +114,22 @@ fun LicenseSettingsPane(vm: MainViewModel) {
     val (statusTint, statusIcon, statusTitle) = when (state.status) {
         LicenseStatus.ACTIVE -> Triple(
             ForgeColors.AccentEmerald,
-            Icons.Rounded.CheckCircle,
+            FmIcons.CheckCircle,
             stringResource(R.string.license_status_active)
         )
         LicenseStatus.EXPIRED -> Triple(
             ForgeColors.AccentAmber,
-            Icons.Rounded.Schedule,
+            FmIcons.Clock,
             stringResource(R.string.license_status_expired)
         )
         LicenseStatus.INVALID -> Triple(
             ForgeColors.DangerRed,
-            Icons.Rounded.ErrorOutline,
+            FmIcons.Error,
             stringResource(R.string.license_status_invalid)
         )
         LicenseStatus.NONE -> Triple(
             ForgeColors.TextSecondary,
-            Icons.Rounded.Key,
+            FmIcons.Key,
             stringResource(R.string.license_status_none)
         )
     }
@@ -296,7 +297,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ForgeColors.DangerRed)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        imageVector = FmIcons.Delete,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -386,7 +387,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 shape = ForgeRadius.ShapeS
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ContentPaste,
+                    imageVector = FmIcons.Paste,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )

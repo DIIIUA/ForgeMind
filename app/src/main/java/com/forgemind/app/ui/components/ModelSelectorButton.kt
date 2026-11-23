@@ -57,6 +57,7 @@ import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.MonoFont
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 internal class PreparedModelItem(
     val model: ModelInfo,
@@ -243,7 +244,7 @@ fun ModelSelectorButton(
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = FmIcons.AiSpark,
                     contentDescription = null,
                     tint = ForgeColors.AccentBlue,
                     modifier = Modifier.size(14.dp)
@@ -267,7 +268,7 @@ fun ModelSelectorButton(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
+                        imageVector = FmIcons.ChevronDown,
                         contentDescription = stringResource(R.string.model_open_desc),
                         tint = ForgeColors.TextSecondary,
                         modifier = Modifier.size(16.dp)
@@ -353,7 +354,7 @@ private fun ModelPickerDialog(
                         modifier = Modifier.weight(1f)
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = FmIcons.Close,
                         contentDescription = stringResource(R.string.action_close),
                         onClick = onDismiss,
                         size = 32.dp,
@@ -366,11 +367,11 @@ private fun ModelPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(FmIcons.Search, null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.Close, null, modifier = Modifier.size(16.dp))
+                                Icon(FmIcons.Close, null, modifier = Modifier.size(16.dp))
                             }
                         }
                     },
@@ -522,7 +523,7 @@ private fun ModelPickerDialog(
                                     if (isSelected) {
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Icon(
-                                            Icons.Rounded.Check,
+                                            FmIcons.Check,
                                             contentDescription = selectedDesc,
                                             tint = ForgeColors.AccentBlue,
                                             modifier = Modifier.size(18.dp)

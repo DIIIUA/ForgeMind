@@ -85,6 +85,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 internal fun buildConnectionStatusColors(
     mcpServers: List<McpServerEntity>,
@@ -316,7 +317,7 @@ fun ConnectionStatusStrip(
                         }
                     }
                     Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
+                        imageVector = FmIcons.ChevronDown,
                         contentDescription = null,
                         tint = ForgeColors.TextSecondary,
                         modifier = Modifier.size(14.dp)
@@ -341,14 +342,14 @@ fun ConnectionStatusStrip(
                             StatusIndicatorPill(
                                 label = mcpLabel,
                                 dotColor = mcpDotColor,
-                                icon = Icons.Rounded.Hub,
+                                icon = FmIcons.Mcp,
                                 onClick = { setExpanded(false) }
                             )
                             if (isSharedTermux) {
                                 StatusIndicatorPill(
                                     label = sharedTermuxLabel,
                                     dotColor = sharedTermuxColor,
-                                    icon = Icons.Rounded.Terminal,
+                                    icon = FmIcons.Terminal,
                                     onClick = { setExpanded(false) }
                                 )
                             }
@@ -356,20 +357,20 @@ fun ConnectionStatusStrip(
                                 StatusIndicatorPill(
                                     label = sshLabel,
                                     dotColor = sshDotColor,
-                                    icon = Icons.Rounded.Terminal,
+                                    icon = FmIcons.Terminal,
                                     onClick = { setExpanded(false) }
                                 )
                             }
                             StatusIndicatorPill(
                                 label = safLabel,
                                 dotColor = safDotColor,
-                                icon = Icons.Rounded.FolderOpen,
+                                icon = FmIcons.FolderOpen,
                                 onClick = { setExpanded(false) }
                             )
                         }
 
                         ForgeIconButton(
-                            icon = Icons.Rounded.Sync,
+                            icon = FmIcons.Sync,
                             contentDescription = stringResource(R.string.conn_check_connections),
                             onClick = {
                                 refreshRequest++
@@ -391,7 +392,7 @@ fun ConnectionStatusStrip(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ExpandLess,
+                                    imageVector = FmIcons.ChevronUp,
                                     contentDescription = stringResource(R.string.conn_strip_collapse_desc),
                                     tint = ForgeColors.TextPrimary,
                                     modifier = Modifier.size(17.dp)
@@ -425,7 +426,7 @@ fun ConnectionStatusStrip(
                                 )
                                 ForgeActionPill(
                                     text = stringResource(R.string.nav_settings),
-                                    icon = Icons.Rounded.Settings,
+                                    icon = FmIcons.Gear,
                                     onClick = onOpenSettings,
                                     minHeight = 28.dp,
                                     horizontalPadding = 9.dp,
@@ -478,7 +479,7 @@ fun ConnectionStatusStrip(
                                                     modifier = Modifier.size(28.dp)
                                                 ) {
                                                     Icon(
-                                                        Icons.Rounded.Refresh,
+                                                        FmIcons.Refresh,
                                                         stringResource(R.string.conn_check_mcp),
                                                         tint = ForgeColors.AccentBlue,
                                                         modifier = Modifier.size(16.dp)

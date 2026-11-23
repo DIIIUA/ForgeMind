@@ -92,6 +92,7 @@ import com.forgemind.app.ui.theme.InterFont
 import com.forgemind.app.ui.theme.MonoFont
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 private enum class ExpandedSourcePanel {
     NONE,
@@ -127,7 +128,7 @@ fun AttachmentSourcePickerGrid(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SourceActionTile(
-                icon = Icons.Rounded.Description,
+                icon = FmIcons.FileDoc,
                 label = stringResource(R.string.file_picker_document),
                 accent = ForgeColors.AccentCyan,
                 active = false,
@@ -139,7 +140,7 @@ fun AttachmentSourcePickerGrid(
                 modifier = Modifier.weight(1f)
             )
             SourceActionTile(
-                icon = Icons.Rounded.Image,
+                icon = FmIcons.FileImage,
                 label = stringResource(R.string.file_picker_image),
                 accent = ForgeColors.AccentEmerald,
                 active = false,
@@ -151,7 +152,7 @@ fun AttachmentSourcePickerGrid(
                 modifier = Modifier.weight(1f)
             )
             SourceActionTile(
-                icon = Icons.Rounded.Videocam,
+                icon = FmIcons.FileVideo,
                 label = stringResource(R.string.file_picker_video),
                 accent = AccentViolet,
                 active = false,
@@ -169,7 +170,7 @@ fun AttachmentSourcePickerGrid(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SourceActionTile(
-                icon = Icons.Rounded.PhotoCamera,
+                icon = FmIcons.Camera,
                 label = stringResource(R.string.file_picker_camera),
                 accent = ForgeColors.AccentAmber,
                 active = expandedPanel == ExpandedSourcePanel.CAMERA,
@@ -184,7 +185,7 @@ fun AttachmentSourcePickerGrid(
                 modifier = Modifier.weight(1f)
             )
             SourceActionTile(
-                icon = Icons.Rounded.Folder,
+                icon = FmIcons.Files,
                 label = stringResource(R.string.file_picker_folder),
                 accent = AccentGold,
                 active = expandedPanel == ExpandedSourcePanel.FOLDER,
@@ -204,7 +205,7 @@ fun AttachmentSourcePickerGrid(
                 modifier = Modifier.weight(1f)
             )
             SourceActionTile(
-                icon = Icons.Rounded.CloudQueue,
+                icon = FmIcons.Cloud,
                 label = stringResource(R.string.file_picker_network),
                 accent = ForgeColors.AccentBlue,
                 active = expandedPanel == ExpandedSourcePanel.NETWORK,
@@ -245,7 +246,7 @@ fun AttachmentSourcePickerGrid(
                 ) {
                     ForgeActionPill(
                         text = stringResource(R.string.file_picker_camera_photo),
-                        icon = Icons.Rounded.PhotoCamera,
+                        icon = FmIcons.Camera,
                         accentColor = ForgeColors.AccentAmber,
                         contentColor = ForgeColors.AccentAmber,
                         borderColor = ForgeColors.AccentAmber.copy(alpha = 0.6f),
@@ -257,7 +258,7 @@ fun AttachmentSourcePickerGrid(
                     )
                     ForgeActionPill(
                         text = stringResource(R.string.file_picker_camera_video),
-                        icon = Icons.Rounded.Videocam,
+                        icon = FmIcons.FileVideo,
                         accentColor = AccentViolet,
                         contentColor = AccentViolet,
                         borderColor = AccentViolet.copy(alpha = 0.6f),
@@ -291,7 +292,7 @@ fun AttachmentSourcePickerGrid(
                 ) {
                     ForgeActionPill(
                         text = stringResource(R.string.file_picker_folder_import),
-                        icon = Icons.Rounded.Folder,
+                        icon = FmIcons.Files,
                         accentColor = AccentGold,
                         contentColor = AccentGold,
                         borderColor = AccentGold.copy(alpha = 0.6f),
@@ -303,7 +304,7 @@ fun AttachmentSourcePickerGrid(
                     )
                     ForgeActionPill(
                         text = stringResource(R.string.file_picker_folder_open_saf),
-                        icon = Icons.Rounded.FolderOpen,
+                        icon = FmIcons.FolderOpen,
                         accentColor = ForgeColors.AccentCyan,
                         contentColor = ForgeColors.AccentCyan,
                         borderColor = ForgeColors.AccentCyan.copy(alpha = 0.6f),
@@ -339,7 +340,7 @@ fun AttachmentSourcePickerGrid(
                 ) {
                     ForgeActionPill(
                         text = stringResource(R.string.file_picker_network_cloud),
-                        icon = Icons.Rounded.CloudQueue,
+                        icon = FmIcons.Cloud,
                         accentColor = ForgeColors.AccentBlue,
                         contentColor = ForgeColors.AccentBlue,
                         borderColor = ForgeColors.AccentBlue.copy(alpha = 0.65f),
@@ -351,7 +352,7 @@ fun AttachmentSourcePickerGrid(
                     enabledSsh.forEach { prof ->
                         ForgeActionPill(
                             text = prof.name,
-                            icon = Icons.Rounded.Storage,
+                            icon = FmIcons.Server,
                             accentColor = ForgeColors.AccentEmerald,
                             contentColor = ForgeColors.AccentEmerald,
                             borderColor = ForgeColors.AccentEmerald.copy(alpha = 0.55f),
@@ -450,7 +451,7 @@ fun FileSortFilterBar(
         ) {
             // Search toggle button
             ForgeIconButton(
-                icon = Icons.Rounded.Search,
+                icon = FmIcons.Search,
                 contentDescription = stringResource(R.string.file_filter_search_hint),
                 active = showSearchRow,
                 activeColor = ForgeColors.AccentBlue,
@@ -498,7 +499,7 @@ fun FileSortFilterBar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            imageVector = FmIcons.Sort,
                             contentDescription = null,
                             tint = if (state.sortField != FileSortField.NAME) ForgeColors.AccentBlue else ForgeColors.TextSecondary,
                             modifier = Modifier.size(14.dp)
@@ -519,11 +520,11 @@ fun FileSortFilterBar(
                     onDismissRequest = { sortMenuExpanded = false }
                 ) {
                     val sortOptions = listOf(
-                        Triple(FileSortField.NAME, R.string.file_sort_name, Icons.Rounded.SortByAlpha),
-                        Triple(FileSortField.MODIFIED_AT, R.string.file_sort_modified_full, Icons.Rounded.Schedule),
-                        Triple(FileSortField.CREATED_AT, R.string.file_sort_created_full, Icons.Rounded.Event),
-                        Triple(FileSortField.SIZE, R.string.file_sort_size, Icons.Rounded.DataUsage),
-                        Triple(FileSortField.TYPE, R.string.file_sort_type, Icons.Rounded.Category)
+                        Triple(FileSortField.NAME, R.string.file_sort_name, FmIcons.SortName),
+                        Triple(FileSortField.MODIFIED_AT, R.string.file_sort_modified_full, FmIcons.Clock),
+                        Triple(FileSortField.CREATED_AT, R.string.file_sort_created_full, FmIcons.Calendar),
+                        Triple(FileSortField.SIZE, R.string.file_sort_size, FmIcons.Size),
+                        Triple(FileSortField.TYPE, R.string.file_sort_type, FmIcons.Category)
                     )
                     sortOptions.forEach { (field, labelRes, icon) ->
                         val selected = state.sortField == field
@@ -546,7 +547,7 @@ fun FileSortFilterBar(
                             trailingIcon = if (selected) {
                                 {
                                     Icon(
-                                        imageVector = if (state.ascending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                        imageVector = if (state.ascending) FmIcons.ArrowUp else FmIcons.ArrowDown,
                                         contentDescription = null,
                                         tint = ForgeColors.AccentBlue,
                                         modifier = Modifier.size(16.dp)
@@ -569,7 +570,7 @@ fun FileSortFilterBar(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Folder,
+                                imageVector = FmIcons.Files,
                                 contentDescription = null,
                                 tint = ForgeColors.AccentAmber,
                                 modifier = Modifier.size(18.dp)
@@ -578,7 +579,7 @@ fun FileSortFilterBar(
                         trailingIcon = if (state.foldersFirst) {
                             {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    imageVector = FmIcons.Check,
                                     contentDescription = null,
                                     tint = ForgeColors.AccentEmerald,
                                     modifier = Modifier.size(16.dp)
@@ -595,7 +596,7 @@ fun FileSortFilterBar(
 
             // Direction toggle (ASC / DESC)
             ForgeIconButton(
-                icon = if (state.ascending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                icon = if (state.ascending) FmIcons.ArrowUp else FmIcons.ArrowDown,
                 contentDescription = stringResource(R.string.file_sort_direction_desc),
                 active = !state.ascending,
                 activeColor = ForgeColors.AccentBlue,
@@ -627,7 +628,7 @@ fun FileSortFilterBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.FilterList,
+                        imageVector = FmIcons.Filter,
                         contentDescription = null,
                         tint = if (filterActive) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
                         modifier = Modifier.size(14.dp)
@@ -656,7 +657,7 @@ fun FileSortFilterBar(
                     color = ForgeColors.TextSecondary
                 )
                 ForgeIconButton(
-                    icon = Icons.Rounded.Close,
+                    icon = FmIcons.Close,
                     contentDescription = stringResource(R.string.file_filter_reset),
                     tint = ForgeColors.TextSecondary,
                     size = if (compact) 26.dp else 28.dp,
@@ -690,7 +691,7 @@ fun FileSortFilterBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
+                        imageVector = FmIcons.Search,
                         contentDescription = null,
                         tint = ForgeColors.AccentBlue,
                         modifier = Modifier.size(16.dp)
@@ -719,7 +720,7 @@ fun FileSortFilterBar(
                     }
                     if (state.query.isNotEmpty()) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = FmIcons.Close,
                             contentDescription = stringResource(R.string.file_filter_reset),
                             tint = ForgeColors.TextSecondary,
                             modifier = Modifier
@@ -948,7 +949,7 @@ fun FileAddSourceDialog(
                         )
                     }
                     ForgeIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = FmIcons.Close,
                         contentDescription = stringResource(R.string.action_cancel),
                         tint = ForgeColors.TextSecondary,
                         size = 30.dp,
@@ -987,7 +988,7 @@ fun FileAddSourceDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.NoteAdd, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.FileNew, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.files_new_file), fontSize = ForgeType.Caption, maxLines = 1)
                     }
@@ -999,7 +1000,7 @@ fun FileAddSourceDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.FolderNew, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.files_new_folder), fontSize = ForgeType.Caption, maxLines = 1)
                     }

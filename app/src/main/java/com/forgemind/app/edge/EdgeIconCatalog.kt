@@ -68,44 +68,44 @@ object EdgeIconCatalog {
 
     /** Custom-drawn minimalist graphic vector emblems designed to look sleek on phone glass. */
     val minimalEntries: List<IconEntry> = listOf(
-        IconEntry("geo_prism", "Призма", R.drawable.ic_edge_geo_prism, Icons.Rounded.Diamond, isMinimal = true),
-        IconEntry("geo_orbit", "Орбита", R.drawable.ic_edge_geo_orbit, Icons.Rounded.RadioButtonChecked, isMinimal = true),
-        IconEntry("geo_hexcore", "Гекса-ядро", R.drawable.ic_edge_geo_hexcore, Icons.Rounded.Hub, isMinimal = true),
-        IconEntry("geo_aperture", "Диафрагма", R.drawable.ic_edge_geo_aperture, Icons.Rounded.RadioButtonUnchecked, isMinimal = true),
-        IconEntry("geo_constellation", "Созвездие", R.drawable.ic_edge_geo_constellation, Icons.Rounded.AutoAwesome, isMinimal = true),
-        IconEntry("geo_pulse", "Импульс", R.drawable.ic_edge_geo_pulse, Icons.Rounded.Waves, isMinimal = true),
-        IconEntry("geo_portal", "Портал", R.drawable.ic_edge_geo_portal, Icons.Rounded.Layers, isMinimal = true),
-        IconEntry("geo_compass", "Компас", R.drawable.ic_edge_geo_compass, Icons.Rounded.Explore, isMinimal = true),
-        IconEntry("geo_wing", "Клинок", R.drawable.ic_edge_geo_wing, Icons.Rounded.Bolt, isMinimal = true),
-        IconEntry("geo_infinity", "Петля", R.drawable.ic_edge_geo_infinity, Icons.Rounded.Waves, isMinimal = true),
-        IconEntry("geo_lotus", "Лотос", R.drawable.ic_edge_geo_lotus, Icons.Rounded.AutoAwesome, isMinimal = true),
-        IconEntry("geo_lens", "Линза", R.drawable.ic_edge_geo_lens, Icons.Rounded.RadioButtonChecked, isMinimal = true),
-        IconEntry("geo_diamond", "Кристалл", R.drawable.ic_edge_geo_diamond, Icons.Rounded.Diamond, isMinimal = true),
-        IconEntry("geo_crescent", "Полумесяц", R.drawable.ic_edge_geo_crescent, Icons.Rounded.DarkMode, isMinimal = true)
+        IconEntry("geo_prism", "Призма", R.drawable.ic_fm_emblem_prism, Icons.Rounded.Diamond, isMinimal = true),
+        IconEntry("geo_orbit", "Орбита", R.drawable.ic_fm_emblem_orbit, Icons.Rounded.RadioButtonChecked, isMinimal = true),
+        IconEntry("geo_hexcore", "Гекса-ядро", R.drawable.ic_fm_emblem_hexcore, Icons.Rounded.Hub, isMinimal = true),
+        IconEntry("geo_aperture", "Диафрагма", R.drawable.ic_fm_emblem_aperture, Icons.Rounded.RadioButtonUnchecked, isMinimal = true),
+        IconEntry("geo_constellation", "Созвездие", R.drawable.ic_fm_emblem_constellation, Icons.Rounded.AutoAwesome, isMinimal = true),
+        IconEntry("geo_pulse", "Импульс", R.drawable.ic_fm_emblem_pulse, Icons.Rounded.Waves, isMinimal = true),
+        IconEntry("geo_portal", "Портал", R.drawable.ic_fm_emblem_portal, Icons.Rounded.Layers, isMinimal = true),
+        IconEntry("geo_compass", "Компас", R.drawable.ic_fm_emblem_compass, Icons.Rounded.Explore, isMinimal = true),
+        IconEntry("geo_wing", "Клинок", R.drawable.ic_fm_emblem_wing, Icons.Rounded.Bolt, isMinimal = true),
+        IconEntry("geo_infinity", "Петля", R.drawable.ic_fm_emblem_infinity, Icons.Rounded.Waves, isMinimal = true),
+        IconEntry("geo_lotus", "Лотос", R.drawable.ic_fm_emblem_lotus, Icons.Rounded.AutoAwesome, isMinimal = true),
+        IconEntry("geo_lens", "Линза", R.drawable.ic_fm_emblem_lens, Icons.Rounded.RadioButtonChecked, isMinimal = true),
+        IconEntry("geo_diamond", "Кристалл", R.drawable.ic_fm_emblem_diamond, Icons.Rounded.Diamond, isMinimal = true),
+        IconEntry("geo_crescent", "Полумесяц", R.drawable.ic_fm_emblem_crescent, Icons.Rounded.DarkMode, isMinimal = true)
     )
 
     /** Clear functional icons matching ForgeMind modules and actions. */
     val semanticEntries: List<IconEntry> = listOf(
-        IconEntry("chat", "Чат", R.drawable.ic_edge_chat, Icons.Rounded.ChatBubble),
-        IconEntry("spark", "ИИ / Модели", R.drawable.ic_edge_spark, Icons.Rounded.AutoAwesome),
-        IconEntry("ticker", "Бегущая строка", R.drawable.ic_edge_ticker, Icons.Rounded.Subtitles),
-        IconEntry("terminal", "Терминал", R.drawable.ic_edge_terminal, Icons.Rounded.Terminal),
-        IconEntry("bolt", "Агент / Turbo", R.drawable.ic_edge_bolt, Icons.Rounded.Bolt),
-        IconEntry("mcp", "MCP Хаб", R.drawable.ic_edge_mcp, Icons.Rounded.Hub),
-        IconEntry("skills", "Профили", R.drawable.ic_edge_skills, Icons.Rounded.SmartToy),
-        IconEntry("prompts", "Скиллы", R.drawable.ic_edge_geo_constellation, Icons.Rounded.AutoFixHigh),
-        IconEntry("memory", "Память", R.drawable.ic_edge_memory, Icons.Rounded.Psychology),
-        IconEntry("files", "Файлы", R.drawable.ic_edge_files, Icons.Rounded.Folder),
-        IconEntry("browser", "Браузер", R.drawable.ic_edge_browser, Icons.Rounded.Public),
-        IconEntry("mic", "Голос", R.drawable.ic_fg_mic, Icons.Rounded.Mic),
-        IconEntry("tune", "Настройка окон", R.drawable.ic_edge_tune, Icons.Rounded.Tune),
-        IconEntry("settings", "Настройки", R.drawable.ic_edge_settings, Icons.Rounded.Settings),
-        IconEntry("layers", "Окна", R.drawable.ic_edge_layers, Icons.Rounded.Layers),
-        IconEntry("key", "Ключи / API", R.drawable.ic_edge_key, Icons.Rounded.Key),
-        IconEntry("speaker", "Озвучка", R.drawable.ic_edge_speaker, Icons.Rounded.VolumeUp),
-        IconEntry("compact", "Сжатие", R.drawable.ic_edge_compact, Icons.Rounded.Compress),
-        IconEntry("add", "Новый", R.drawable.ic_fg_add, Icons.Rounded.Add),
-        IconEntry("stop", "Стоп", R.drawable.ic_fg_stop, Icons.Rounded.Stop)
+        IconEntry("chat", "Чат", R.drawable.ic_fm_chat, Icons.Rounded.ChatBubble),
+        IconEntry("spark", "ИИ / Модели", R.drawable.ic_fm_ai_spark, Icons.Rounded.AutoAwesome),
+        IconEntry("ticker", "Бегущая строка", R.drawable.ic_fm_ticker, Icons.Rounded.Subtitles),
+        IconEntry("terminal", "Терминал", R.drawable.ic_fm_terminal, Icons.Rounded.Terminal),
+        IconEntry("bolt", "Агент / Turbo", R.drawable.ic_fm_turbo, Icons.Rounded.Bolt),
+        IconEntry("mcp", "MCP Хаб", R.drawable.ic_fm_mcp, Icons.Rounded.Hub),
+        IconEntry("skills", "Профили", R.drawable.ic_fm_assistant, Icons.Rounded.SmartToy),
+        IconEntry("prompts", "Скиллы", R.drawable.ic_fm_emblem_constellation, Icons.Rounded.AutoFixHigh),
+        IconEntry("memory", "Память", R.drawable.ic_fm_memory, Icons.Rounded.Psychology),
+        IconEntry("files", "Файлы", R.drawable.ic_fm_files, Icons.Rounded.Folder),
+        IconEntry("browser", "Браузер", R.drawable.ic_fm_browser, Icons.Rounded.Public),
+        IconEntry("mic", "Голос", R.drawable.ic_fm_mic, Icons.Rounded.Mic),
+        IconEntry("tune", "Настройка окон", R.drawable.ic_fm_settings, Icons.Rounded.Tune),
+        IconEntry("settings", "Настройки", R.drawable.ic_fm_gear, Icons.Rounded.Settings),
+        IconEntry("layers", "Окна", R.drawable.ic_fm_layers, Icons.Rounded.Layers),
+        IconEntry("key", "Ключи / API", R.drawable.ic_fm_key, Icons.Rounded.Key),
+        IconEntry("speaker", "Озвучка", R.drawable.ic_fm_speaker, Icons.Rounded.VolumeUp),
+        IconEntry("compact", "Сжатие", R.drawable.ic_fm_context, Icons.Rounded.Compress),
+        IconEntry("add", "Новый", R.drawable.ic_fm_add, Icons.Rounded.Add),
+        IconEntry("stop", "Стоп", R.drawable.ic_fm_stop, Icons.Rounded.Stop)
     )
 
     val entries: List<IconEntry> = minimalEntries + semanticEntries
@@ -188,8 +188,8 @@ object EdgeIconCatalog {
 
     @DrawableRes
     fun drawableForAction(action: EdgeQuickAction): Int = when (action) {
-        EdgeQuickAction.STOP_TTS -> R.drawable.ic_edge_speaker_off
-        EdgeQuickAction.CLOSE_ALL_WINDOWS -> R.drawable.ic_fg_close
+        EdgeQuickAction.STOP_TTS -> R.drawable.ic_fm_speaker_off
+        EdgeQuickAction.CLOSE_ALL_WINDOWS -> R.drawable.ic_fm_close
         else -> drawableForId(iconIdForAction(action))
     }
 
@@ -204,11 +204,11 @@ object EdgeIconCatalog {
 
     @DrawableRes
     fun drawableForId(id: String): Int = when (id) {
-        "speaker_off" -> R.drawable.ic_edge_speaker_off
-        "close" -> R.drawable.ic_fg_close
+        "speaker_off" -> R.drawable.ic_fm_speaker_off
+        "close" -> R.drawable.ic_fm_close
         "expand" -> R.drawable.ic_edge_expand
-        "backup" -> R.drawable.ic_edge_files
-        "markdown" -> R.drawable.ic_edge_chat
+        "backup" -> R.drawable.ic_fm_files
+        "markdown" -> R.drawable.ic_fm_chat
         // Legacy minimalist IDs kept compatible with older saved triggers
         "geo_line" -> R.drawable.ic_edge_geo_line
         "geo_dual" -> R.drawable.ic_edge_geo_dual
@@ -217,7 +217,7 @@ object EdgeIconCatalog {
         "geo_orb" -> R.drawable.ic_edge_geo_orb
         "geo_ring" -> R.drawable.ic_edge_geo_ring
         "geo_wave" -> R.drawable.ic_edge_geo_wave
-        else -> byId[id]?.drawableRes ?: R.drawable.ic_edge_spark
+        else -> byId[id]?.drawableRes ?: R.drawable.ic_fm_ai_spark
     }
 
     fun composeIconForId(id: String): ImageVector = when (id) {

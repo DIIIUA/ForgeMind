@@ -209,7 +209,7 @@ fun ScrollToBottomFab(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
+                    imageVector = FmIcons.ArrowDown,
                     contentDescription = stringResource(R.string.scroll_bottom),
                     modifier = Modifier.size(20.dp)
                 )
@@ -354,7 +354,7 @@ fun PendingApprovalBanner(
                     .background(ForgeColors.AccentAmber.copy(alpha = 0.14f), ForgeRadius.ShapeS),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.Security, contentDescription = null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
+                Icon(FmIcons.Shield, contentDescription = null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -449,7 +449,7 @@ private fun BranchSwitcher(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         ForgeIconButton(
-            icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            icon = FmIcons.ChevronLeft,
             contentDescription = stringResource(R.string.branch_prev),
             onClick = { branchSwitch.prevChildId?.let { onSelectBranch(branchSwitch.parentKey, it) } },
             enabled = branchSwitch.prevChildId != null,
@@ -463,7 +463,7 @@ private fun BranchSwitcher(
             color = ForgeColors.TextSecondary
         )
         ForgeIconButton(
-            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            icon = FmIcons.ChevronRight,
             contentDescription = stringResource(R.string.branch_next),
             onClick = { branchSwitch.nextChildId?.let { onSelectBranch(branchSwitch.parentKey, it) } },
             enabled = branchSwitch.nextChildId != null,
@@ -594,14 +594,14 @@ fun ChatMessageBubble(
                     contextAction()
                     if (hasBranch && branchSwitch != null) BranchSwitcher(branchSwitch, onSelectBranch)
                     if (canRetry) {
-                        MessageActionIcon(Icons.Rounded.Refresh, stringResource(R.string.action_retry), onRetryClick)
+                        MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_retry), onRetryClick)
                     }
                     if (canEdit) {
-                        MessageActionIcon(Icons.Rounded.Edit, stringResource(R.string.action_edit), onEditClick)
+                        MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
                     }
                     if (message.content.isNotBlank()) {
                         MessageActionIcon(
-                            icon = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            icon = if (justCopied) FmIcons.Check else FmIcons.Copy,
                             description = copyDesc,
                             onClick = copyMessage,
                             tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
@@ -623,7 +623,7 @@ fun ChatMessageBubble(
                         .background(ForgeColors.SurfaceElevated, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(12.dp))
+                    Icon(FmIcons.AiSpark, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(12.dp))
                 }
                 Text(
                     text = message.modelId?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "AI",
@@ -725,27 +725,27 @@ fun ChatMessageBubble(
                 ) {
                     if (message.content.isNotBlank() && !message.isError) {
                         MessageActionIcon(
-                            icon = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            icon = if (justCopied) FmIcons.Check else FmIcons.Copy,
                             description = copyDesc,
                             onClick = copyMessage,
                             tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
                         )
                         MessageActionIcon(
-                            icon = if (isSpeakingThis) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                            icon = if (isSpeakingThis) FmIcons.Stop else FmIcons.Speaker,
                             description = stringResource(if (isSpeakingThis) R.string.tts_stop_speaking else R.string.tts_speak),
                             onClick = onSpeakClick,
                             active = isSpeakingThis
                         )
                     }
                     contextAction()
-                    if (canEdit) MessageActionIcon(Icons.Rounded.Edit, stringResource(R.string.action_edit), onEditClick)
+                    if (canEdit) MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
                     if (message.thinking.isNotBlank()) TextButton(onClick = {
                         copyToClipboard(context, "Thinking", message.thinking)
                         onCopyText(context.getString(R.string.copied_to_clipboard))
                     }) { Text(stringResource(R.string.chat_msg_thoughts)) }
                     if (message.content.isNotBlank()) TextButton(onClick = { onBranchText(message.content) }) { Text(stringResource(R.string.selection_branch)) }
                     if (canRetry && !message.isError) {
-                        MessageActionIcon(Icons.Rounded.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
+                        MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
                     }
                     if (hasBranch && branchSwitch != null) BranchSwitcher(branchSwitch, onSelectBranch)
                     Spacer(modifier = Modifier.weight(1f))
@@ -794,7 +794,7 @@ private fun MessageErrorBlock(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(20.dp))
+            Icon(FmIcons.Error, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(20.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = stringResource(R.string.msg_error_title),
@@ -825,7 +825,7 @@ private fun MessageErrorBlock(
                 ForgeFilledButton(
                     text = stringResource(R.string.action_retry),
                     onClick = onRetry,
-                    icon = Icons.Rounded.Refresh
+                    icon = FmIcons.Refresh
                 )
             }
             ForgeActionPill(
@@ -852,14 +852,14 @@ private fun ThinkingAccordion(thinkingText: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(Icons.Outlined.Lightbulb, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+            Icon(FmIcons.Thinking, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
             Text(
                 text = stringResource(R.string.thinking_card_header, thinkingText.length),
                 fontSize = ForgeType.Meta,
                 color = ForgeColors.TextSecondary
             )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
                 contentDescription = null,
                 tint = ForgeColors.TextSecondary,
                 modifier = Modifier.size(16.dp)
@@ -913,7 +913,7 @@ private fun ToolCardsGroup(cards: List<ToolExecutionCard>, onRestoreSnapshot: (S
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
-                    imageVector = if (groupOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = if (groupOpen) FmIcons.ChevronUp else FmIcons.ChevronDown,
                     contentDescription = null,
                     tint = ForgeColors.TextSecondary,
                     modifier = Modifier.size(16.dp)
@@ -971,9 +971,9 @@ fun ToolExecutionCardView(
                     strokeWidth = 1.6.dp,
                     color = statusColor
                 )
-                ToolExecutionStatus.SUCCESS -> Icon(Icons.Rounded.CheckCircle, null, tint = statusColor, modifier = Modifier.size(16.dp))
-                ToolExecutionStatus.ERROR, ToolExecutionStatus.DENIED -> Icon(Icons.Rounded.ErrorOutline, null, tint = statusColor, modifier = Modifier.size(16.dp))
-                ToolExecutionStatus.NEEDS_APPROVAL -> Icon(Icons.Rounded.HourglassTop, null, tint = statusColor, modifier = Modifier.size(16.dp))
+                ToolExecutionStatus.SUCCESS -> Icon(FmIcons.CheckCircle, null, tint = statusColor, modifier = Modifier.size(16.dp))
+                ToolExecutionStatus.ERROR, ToolExecutionStatus.DENIED -> Icon(FmIcons.Error, null, tint = statusColor, modifier = Modifier.size(16.dp))
+                ToolExecutionStatus.NEEDS_APPROVAL -> Icon(FmIcons.Hourglass, null, tint = statusColor, modifier = Modifier.size(16.dp))
             }
             Text(
                 text = card.toolName,
@@ -998,7 +998,7 @@ fun ToolExecutionCardView(
                 Text(duration, fontSize = ForgeType.Caption, color = ForgeColors.TextTertiary)
             }
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = ForgeColors.TextSecondary
@@ -1050,7 +1050,7 @@ fun ToolExecutionCardView(
                         ForgeActionPill(
                             text = stringResource(R.string.action_revert_change),
                             onClick = { onRestoreSnapshot(card.snapshotId) },
-                            icon = Icons.Rounded.Restore,
+                            icon = FmIcons.Restore,
                             containerColor = Color.Transparent,
                             contentColor = ForgeColors.AccentText,
                             accentColor = ForgeColors.AccentText,
@@ -1149,7 +1149,7 @@ fun ChatAttachmentCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Fullscreen,
+                            imageVector = FmIcons.Expand,
                             contentDescription = stringResource(R.string.image_fullscreen_desc),
                             tint = Color.White,
                             modifier = Modifier.size(16.dp)
@@ -1169,12 +1169,12 @@ fun ChatAttachmentCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val icon = when (attachment.kind) {
-                    AttachmentKind.PDF -> Icons.Rounded.PictureAsPdf
-                    AttachmentKind.AUDIO -> Icons.Rounded.Audiotrack
-                    AttachmentKind.VIDEO -> Icons.Rounded.Videocam
-                    AttachmentKind.CODE_TEXT -> Icons.Rounded.Code
-                    AttachmentKind.IMAGE -> Icons.Rounded.AttachFile
-                    AttachmentKind.BINARY -> Icons.Rounded.Archive
+                    AttachmentKind.PDF -> FmIcons.FilePdf
+                    AttachmentKind.AUDIO -> FmIcons.FileAudio
+                    AttachmentKind.VIDEO -> FmIcons.FileVideo
+                    AttachmentKind.CODE_TEXT -> FmIcons.FileCode
+                    AttachmentKind.IMAGE -> FmIcons.Attach
+                    AttachmentKind.BINARY -> FmIcons.Archive
                 }
                 Icon(icon, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1204,7 +1204,7 @@ fun ChatAttachmentCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ForgeIconButton(
-                    icon = Icons.Rounded.Download,
+                    icon = FmIcons.Download,
                     contentDescription = stringResource(R.string.action_save),
                     onClick = onSaveClick,
                     tint = ForgeColors.AccentEmerald,
@@ -1214,7 +1214,7 @@ fun ChatAttachmentCard(
                     cornerRadius = 8.dp
                 )
                 ForgeIconButton(
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    icon = FmIcons.OpenExternal,
                     contentDescription = stringResource(R.string.action_open),
                     onClick = onOpenClick,
                     tint = ForgeColors.TextPrimary,
@@ -1224,7 +1224,7 @@ fun ChatAttachmentCard(
                     cornerRadius = 8.dp
                 )
                 ForgeIconButton(
-                    icon = Icons.Rounded.Share,
+                    icon = FmIcons.Share,
                     contentDescription = stringResource(R.string.action_share),
                     onClick = onShareClick,
                     tint = ForgeColors.AccentBlue,
@@ -1371,7 +1371,7 @@ private fun ChatInlineImageCard(
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
+                            imageVector = FmIcons.Download,
                             contentDescription = stringResource(R.string.image_download_btn),
                             tint = ForgeColors.AccentEmerald,
                             modifier = Modifier.size(16.dp)
@@ -1385,7 +1385,7 @@ private fun ChatInlineImageCard(
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Fullscreen,
+                            imageVector = FmIcons.Expand,
                             contentDescription = stringResource(R.string.image_fullscreen_desc),
                             tint = Color.White,
                             modifier = Modifier.size(17.dp)
@@ -1516,7 +1516,7 @@ private fun CodeSnippetCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Code,
+                        imageVector = FmIcons.FileCode,
                         contentDescription = null,
                         tint = ForgeColors.AccentBlue,
                         modifier = Modifier.size(13.dp)
@@ -1543,7 +1543,7 @@ private fun CodeSnippetCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
+                                imageVector = FmIcons.Play,
                                 contentDescription = null,
                                 tint = ForgeColors.AccentEmerald,
                                 modifier = Modifier.size(14.dp)
@@ -1570,7 +1570,7 @@ private fun CodeSnippetCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            imageVector = if (justCopied) FmIcons.Check else FmIcons.Copy,
                             contentDescription = null,
                             tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
                             modifier = Modifier.size(13.dp)
@@ -1683,7 +1683,7 @@ private fun HtmlLivePreviewDialog(
                             )
                         }
                         IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.action_close), tint = ForgeColors.TextSecondary)
+                            Icon(FmIcons.Close, stringResource(R.string.action_close), tint = ForgeColors.TextSecondary)
                         }
                     }
                 }

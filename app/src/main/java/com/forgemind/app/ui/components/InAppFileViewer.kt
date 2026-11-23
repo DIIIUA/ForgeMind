@@ -119,6 +119,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 fun openLocalFileExternally(
     context: Context,
@@ -236,7 +237,7 @@ fun ZoomableImageBox(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Icon(FmIcons.Refresh, null, tint = Color.White, modifier = Modifier.size(14.dp))
                     Text(
                         text = "${String.format(Locale.US, "%.1fx", scale)} • ${stringResource(R.string.viewer_zoom_reset)}",
                         color = Color.White,
@@ -300,11 +301,11 @@ fun PdfInAppPane(
             Spacer(modifier = Modifier.weight(1f))
             if (showTextMode && extractedText.isNotBlank()) {
                 IconButton(onClick = { onCopyText(extractedText) }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.ContentCopy, stringResource(R.string.action_copy), tint = ForgeColors.AccentBlue, modifier = Modifier.size(17.dp))
+                    Icon(FmIcons.Copy, stringResource(R.string.action_copy), tint = ForgeColors.AccentBlue, modifier = Modifier.size(17.dp))
                 }
             }
             IconButton(onClick = onOpenExternal, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(FmIcons.OpenExternal, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
         HorizontalDivider(color = ForgeColors.BorderSubtle)
@@ -431,7 +432,7 @@ fun PlainDocumentReader(
                     )
                 }
                 IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Search, stringResource(R.string.files_search_in_file), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp))
+                    Icon(FmIcons.Search, stringResource(R.string.files_search_in_file), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -445,11 +446,11 @@ fun PlainDocumentReader(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Rounded.Description, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(40.dp))
+                    Icon(FmIcons.FileDoc, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(40.dp))
                     Text(stringResource(R.string.viewer_empty_doc), color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta)
                     if (onOpenExternal != null) {
                         OutlinedButton(onClick = onOpenExternal) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.OpenExternal, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.viewer_open_external), fontSize = ForgeType.Meta)
                         }
@@ -552,18 +553,18 @@ fun InAppFileTabViewer(
                         },
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, stringResource(R.string.action_copy), tint = ForgeColors.AccentBlue, modifier = Modifier.size(18.dp))
+                        Icon(FmIcons.Copy, stringResource(R.string.action_copy), tint = ForgeColors.AccentBlue, modifier = Modifier.size(18.dp))
                     }
                 }
                 IconButton(onClick = onAttachToChat, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, stringResource(R.string.files_attach_chat), tint = ForgeColors.AccentEmerald, modifier = Modifier.size(18.dp))
+                    Icon(FmIcons.Send, stringResource(R.string.files_attach_chat), tint = ForgeColors.AccentEmerald, modifier = Modifier.size(18.dp))
                 }
                 if (cacheFile != null) {
                     IconButton(onClick = { openExternal() }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextPrimary, modifier = Modifier.size(18.dp))
+                        Icon(FmIcons.OpenExternal, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextPrimary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = { shareFile() }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Share, stringResource(R.string.action_share), tint = ForgeColors.AccentBlue, modifier = Modifier.size(18.dp))
+                        Icon(FmIcons.Share, stringResource(R.string.action_share), tint = ForgeColors.AccentBlue, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -645,13 +646,13 @@ fun InAppFileTabViewer(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(onClick = onAttachToChat) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
+                                Icon(FmIcons.Send, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.files_attach_chat), fontSize = ForgeType.Caption)
                             }
                             if (cacheFile != null) {
                                 OutlinedButton(onClick = { openExternal() }) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Icon(FmIcons.OpenExternal, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.action_open), fontSize = ForgeType.Caption)
                                 }
@@ -986,7 +987,7 @@ fun FullscreenChatImageDialog(
                             .size(38.dp)
                             .background(Color.White.copy(alpha = 0.14f), CircleShape)
                     ) {
-                        Icon(Icons.Rounded.Close, stringResource(R.string.action_close), tint = Color.White)
+                        Icon(FmIcons.Close, stringResource(R.string.action_close), tint = Color.White)
                     }
                 }
             }
@@ -1020,7 +1021,7 @@ fun FullscreenChatImageDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Icon(FmIcons.Refresh, null, tint = Color.White, modifier = Modifier.size(14.dp))
                                 Text(
                                     text = "${String.format(Locale.US, "%.1fx", scale)} • ${stringResource(R.string.viewer_zoom_reset)}",
                                     color = Color.White,
@@ -1052,7 +1053,7 @@ fun FullscreenChatImageDialog(
                             shape = ForgeRadius.ShapeS,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                            Icon(FmIcons.Download, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.image_download_btn),
@@ -1078,7 +1079,7 @@ fun FullscreenChatImageDialog(
                                 .size(42.dp)
                                 .background(Color.White.copy(alpha = 0.14f), CircleShape)
                         ) {
-                            Icon(Icons.Rounded.Share, stringResource(R.string.action_share), tint = Color.White)
+                            Icon(FmIcons.Share, stringResource(R.string.action_share), tint = Color.White)
                         }
 
                         IconButton(
@@ -1098,7 +1099,7 @@ fun FullscreenChatImageDialog(
                                 .size(42.dp)
                                 .background(Color.White.copy(alpha = 0.14f), CircleShape)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.viewer_open_external), tint = Color.White)
+                            Icon(FmIcons.OpenExternal, stringResource(R.string.viewer_open_external), tint = Color.White)
                         }
                     }
                 }
@@ -1168,7 +1169,7 @@ fun InAppAttachmentViewerDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
+                            imageVector = if (isPdf) FmIcons.FilePdf else FmIcons.FileDoc,
                             contentDescription = null,
                             tint = ForgeColors.AccentBlue,
                             modifier = Modifier.size(20.dp)
@@ -1190,16 +1191,16 @@ fun InAppAttachmentViewerDialog(
                             )
                         }
                         IconButton(onClick = onSave) {
-                            Icon(Icons.Rounded.Download, stringResource(R.string.action_save), tint = ForgeColors.AccentEmerald)
+                            Icon(FmIcons.Download, stringResource(R.string.action_save), tint = ForgeColors.AccentEmerald)
                         }
                         IconButton(onClick = { openLocalFileExternally(context, file, attachment.mimeType, attachment.name, onError) }) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextPrimary)
+                            Icon(FmIcons.OpenExternal, stringResource(R.string.viewer_open_external), tint = ForgeColors.TextPrimary)
                         }
                         IconButton(onClick = onShare) {
-                            Icon(Icons.Rounded.Share, stringResource(R.string.action_share), tint = ForgeColors.AccentBlue)
+                            Icon(FmIcons.Share, stringResource(R.string.action_share), tint = ForgeColors.AccentBlue)
                         }
                         IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.action_close), tint = ForgeColors.TextSecondary)
+                            Icon(FmIcons.Close, stringResource(R.string.action_close), tint = ForgeColors.TextSecondary)
                         }
                     }
                 }

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 /**
  * Compact top-of-screen notification host that never covers bottom chat controls and can be
@@ -91,7 +92,7 @@ fun ForgeTopDismissibleSnackbarHost(
                                 modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    imageVector = FmIcons.Close,
                                     contentDescription = null,
                                     tint = ForgeColors.TextSecondary,
                                     modifier = Modifier.size(16.dp)

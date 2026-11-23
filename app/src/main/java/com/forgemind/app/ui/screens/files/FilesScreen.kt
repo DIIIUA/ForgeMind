@@ -133,6 +133,7 @@ import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
 import io.github.rosemoe.sora.widget.CodeEditor
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 private fun needsAllFilesAccessPermission(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
@@ -263,7 +264,7 @@ fun FilesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    Icons.Rounded.Folder,
+                                    FmIcons.Files,
                                     null,
                                     modifier = Modifier.size(13.dp),
                                     tint = if (isExplorerSelected) ForgeColors.AccentBlue else ForgeColors.TextSecondary
@@ -300,7 +301,7 @@ fun FilesScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
-                                        Icons.Rounded.Close,
+                                        FmIcons.Close,
                                         stringResource(R.string.files_close_tab),
                                         tint = ForgeColors.TextSecondary,
                                         modifier = Modifier
@@ -739,7 +740,7 @@ private fun ExplorerPane(
                                 onClick = onPickSaf,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
+                                Icon(FmIcons.FolderOpen, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(safLabel, fontSize = ForgeType.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -747,7 +748,7 @@ private fun ExplorerPane(
 
                         if (env == WorkspaceEnvType.SAF || env == WorkspaceEnvType.INTERNAL) {
                             ForgeIconButton(
-                                icon = Icons.Rounded.Info,
+                                icon = FmIcons.Info,
                                 contentDescription = stringResource(R.string.files_info_desc),
                                 tint = ForgeColors.AccentBlue,
                                 size = 30.dp,
@@ -812,7 +813,7 @@ private fun ExplorerPane(
                             .padding(end = 8.dp)
                     ) {
                         ForgeIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            icon = FmIcons.Back,
                             contentDescription = stringResource(R.string.action_up),
                             tint = ForgeColors.TextPrimary,
                             enabled = path.isNotBlank(),
@@ -837,7 +838,7 @@ private fun ExplorerPane(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         val btnSize = if (splitEnabled) 31.dp else 34.dp
                         ForgeIconButton(
-                            icon = Icons.Rounded.Add,
+                            icon = FmIcons.Add,
                             contentDescription = stringResource(R.string.file_picker_add_title),
                             active = true,
                             activeColor = ForgeColors.AccentEmerald,
@@ -847,7 +848,7 @@ private fun ExplorerPane(
                             onClick = onUploadClick
                         )
                         ForgeIconButton(
-                            icon = Icons.AutoMirrored.Rounded.NoteAdd,
+                            icon = FmIcons.FileNew,
                             contentDescription = stringResource(R.string.files_new_file),
                             tint = ForgeColors.AccentBlue,
                             size = btnSize,
@@ -855,7 +856,7 @@ private fun ExplorerPane(
                             onClick = { onCreateNew(false) }
                         )
                         ForgeIconButton(
-                            icon = Icons.Rounded.CreateNewFolder,
+                            icon = FmIcons.FolderNew,
                             contentDescription = stringResource(R.string.files_new_folder),
                             tint = ForgeColors.AccentAmber,
                             size = btnSize,
@@ -863,7 +864,7 @@ private fun ExplorerPane(
                             onClick = { onCreateNew(true) }
                         )
                         ForgeIconButton(
-                            icon = Icons.Rounded.Refresh,
+                            icon = FmIcons.Refresh,
                             contentDescription = stringResource(R.string.action_refresh),
                             tint = ForgeColors.TextPrimary,
                             size = btnSize,
@@ -942,7 +943,7 @@ private fun ExplorerPane(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.FolderOpen,
+                                FmIcons.FolderOpen,
                                 contentDescription = null,
                                 tint = ForgeColors.AccentBlue,
                                 modifier = Modifier.size(26.dp)
@@ -953,7 +954,7 @@ private fun ExplorerPane(
                     Text(stringResource(R.string.files_dir_empty), color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta)
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(onClick = onUploadClick) {
-                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.file_picker_add_title))
                     }
@@ -971,7 +972,7 @@ private fun ExplorerPane(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
-                        Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
+                        Icon(FmIcons.Close, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(stringResource(R.string.file_filter_reset))
                     }
@@ -1081,7 +1082,7 @@ private fun ClipboardStickyBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = if (entry.isCut) Icons.Rounded.ContentCut else Icons.Rounded.ContentCopy,
+                imageVector = if (entry.isCut) FmIcons.Cut else FmIcons.Copy,
                 contentDescription = null,
                 tint = accent,
                 modifier = Modifier.size(16.dp)
@@ -1097,7 +1098,7 @@ private fun ClipboardStickyBar(
             )
             ForgeActionPill(
                 text = stringResource(R.string.files_clipboard_paste_here),
-                icon = Icons.Rounded.ContentPaste,
+                icon = FmIcons.Paste,
                 accentColor = accent,
                 contentColor = accent,
                 borderColor = accent.copy(alpha = 0.7f),
@@ -1107,7 +1108,7 @@ private fun ClipboardStickyBar(
                 onClick = onPasteHere
             )
             ForgeIconButton(
-                icon = Icons.Rounded.Close,
+                icon = FmIcons.Close,
                 contentDescription = stringResource(R.string.action_cancel),
                 tint = ForgeColors.TextSecondary,
                 size = 28.dp,
@@ -1152,25 +1153,25 @@ private fun FileExplorerRow(
         if (isSecondPane) R.string.files_move_to_top_pane else R.string.files_move_to_other_pane
     )
 
-    val (rowIcon, rowTint) = remember(item.name, item.isDirectory) {
+    val (rowIcon, rowTint) = run {
         if (item.isDirectory) {
-            Icons.Rounded.Folder to ForgeColors.AccentAmber
+            FmIcons.Files to ForgeColors.AccentAmber
         } else {
             val ext = item.name.substringAfterLast('.', "").lowercase()
             when (ext) {
                 "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "json", "xml",
                 "sh", "bash", "yaml", "yml", "toml", "gradle", "sql", "html", "css",
-                "c", "cpp", "h", "hpp", "rs", "go" -> Icons.Rounded.Code to ForgeColors.AccentBlue
+                "c", "cpp", "h", "hpp", "rs", "go" -> FmIcons.FileCode to ForgeColors.AccentBlue
                 "md", "markdown", "txt", "log", "csv", "conf", "ini", "properties",
                 "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp" ->
-                    Icons.Rounded.Description to ForgeColors.AccentCyan
+                    FmIcons.FileDoc to ForgeColors.AccentCyan
                 "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif" ->
-                    Icons.Rounded.Image to ForgeColors.AccentEmerald
+                    FmIcons.FileImage to ForgeColors.AccentEmerald
                 "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v" ->
-                    Icons.Rounded.Videocam to Color(0xFFC084FC)
-                "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
-                "zip", "tar", "gz", "tgz", "7z", "rar", "apk" -> Icons.Rounded.Archive to ForgeColors.AccentAmber
-                "mp3", "wav", "ogg", "m4a", "flac", "aac" -> Icons.Rounded.Audiotrack to Color(0xFFA78BFA)
+                    FmIcons.FileVideo to Color(0xFFC084FC)
+                "pdf" -> FmIcons.FilePdf to Color(0xFFF87171)
+                "zip", "tar", "gz", "tgz", "7z", "rar", "apk" -> FmIcons.Archive to ForgeColors.AccentAmber
+                "mp3", "wav", "ogg", "m4a", "flac", "aac" -> FmIcons.FileAudio to Color(0xFFA78BFA)
                 else -> Icons.AutoMirrored.Rounded.InsertDriveFile to ForgeColors.TextSecondary
             }
         }
@@ -1223,7 +1224,7 @@ private fun FileExplorerRow(
         ) {
             if (splitEnabled) {
                 ForgeIconButton(
-                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    icon = FmIcons.MoveTo,
                     contentDescription = copyToOtherLabel,
                     tint = ForgeColors.AccentEmerald,
                     size = 29.dp,
@@ -1232,7 +1233,7 @@ private fun FileExplorerRow(
                 )
             }
             ForgeIconButton(
-                icon = Icons.Rounded.ContentCopy,
+                icon = FmIcons.Copy,
                 contentDescription = stringResource(R.string.files_clipboard_copy),
                 tint = ForgeColors.AccentBlue,
                 size = 29.dp,
@@ -1240,7 +1241,7 @@ private fun FileExplorerRow(
                 onClick = onCopyToClipboard
             )
             ForgeIconButton(
-                icon = Icons.Rounded.ContentCut,
+                icon = FmIcons.Cut,
                 contentDescription = stringResource(R.string.files_clipboard_cut),
                 tint = ForgeColors.AccentAmber,
                 size = 29.dp,
@@ -1249,7 +1250,7 @@ private fun FileExplorerRow(
             )
             Box {
                 ForgeIconButton(
-                    icon = Icons.Rounded.MoreVert,
+                    icon = FmIcons.More,
                     contentDescription = null,
                     tint = ForgeColors.TextPrimary,
                     size = 30.dp,
@@ -1276,7 +1277,7 @@ private fun FileExplorerRow(
                                 )
                             )
                         },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Send, null) },
+                        leadingIcon = { Icon(FmIcons.Send, null) },
                         onClick = {
                             menuOpen = false
                             onAttachToChat()
@@ -1285,7 +1286,7 @@ private fun FileExplorerRow(
                     if (splitEnabled) {
                         DropdownMenuItem(
                             text = { Text(copyToOtherLabel) },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = ForgeColors.AccentEmerald) },
+                            leadingIcon = { Icon(FmIcons.Copy, null, tint = ForgeColors.AccentEmerald) },
                             onClick = {
                                 menuOpen = false
                                 onTransferToOtherPane(false)
@@ -1293,7 +1294,7 @@ private fun FileExplorerRow(
                         )
                         DropdownMenuItem(
                             text = { Text(moveToOtherLabel) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, tint = ForgeColors.AccentAmber) },
+                            leadingIcon = { Icon(FmIcons.MoveTo, null, tint = ForgeColors.AccentAmber) },
                             onClick = {
                                 menuOpen = false
                                 onTransferToOtherPane(true)
@@ -1302,7 +1303,7 @@ private fun FileExplorerRow(
                     }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.files_clipboard_copy)) },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                        leadingIcon = { Icon(FmIcons.Copy, null) },
                         onClick = {
                             menuOpen = false
                             onCopyToClipboard()
@@ -1310,7 +1311,7 @@ private fun FileExplorerRow(
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.files_clipboard_cut)) },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCut, null) },
+                        leadingIcon = { Icon(FmIcons.Cut, null) },
                         onClick = {
                             menuOpen = false
                             onCutToClipboard()
@@ -1325,7 +1326,7 @@ private fun FileExplorerRow(
                         .forEach { target ->
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_copy_to, target.localizedLabel(context))) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                leadingIcon = { Icon(FmIcons.MoveTo, null) },
                                 onClick = {
                                     menuOpen = false
                                     onTransfer(target, null)
@@ -1337,7 +1338,7 @@ private fun FileExplorerRow(
                         .forEach { prof ->
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_copy_to_ssh, prof.name)) },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                leadingIcon = { Icon(FmIcons.MoveTo, null) },
                                 onClick = {
                                     menuOpen = false
                                     onTransfer(WorkspaceEnvType.TERMUX_SSH, prof.id)
@@ -1346,7 +1347,7 @@ private fun FileExplorerRow(
                         }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = ForgeColors.DangerRed) },
+                        leadingIcon = { Icon(FmIcons.Delete, null, tint = ForgeColors.DangerRed) },
                         onClick = {
                             menuOpen = false
                             if (item.envType == WorkspaceEnvType.TERMUX_SSH) confirmTermuxDelete = true else onDelete()
@@ -1403,7 +1404,7 @@ private fun SoraEditorPane(
                 }
                 if (!previewMarkdown) {
                     ForgeIconButton(
-                        icon = Icons.Rounded.Search,
+                        icon = FmIcons.Search,
                         contentDescription = stringResource(R.string.files_search_in_file),
                         active = showSearch,
                         size = 32.dp,
@@ -1417,14 +1418,14 @@ private fun SoraEditorPane(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
-                        Icon(Icons.Rounded.Save, null, modifier = Modifier.size(15.dp))
+                        Icon(FmIcons.Save, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.action_save), fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                     }
                 } else {
                     ForgeActionPill(
                         text = stringResource(R.string.editor_saved_clean),
-                        icon = Icons.Rounded.CheckCircle,
+                        icon = FmIcons.CheckCircle,
                         accentColor = ForgeColors.AccentEmerald,
                         contentColor = ForgeColors.AccentEmerald,
                         borderColor = ForgeColors.AccentEmerald.copy(alpha = 0.55f),

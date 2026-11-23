@@ -398,7 +398,7 @@ class FloatingChatService : Service() {
 
         // Drawer Menu Button
         val btnMenu = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_menu,
+            iconRes = R.drawable.ic_fm_menu,
             tintColor = Color.parseColor("#A3AAB8"),
             bgColor = Color.parseColor("#242933")
         ) { toggleDrawer() }
@@ -449,22 +449,22 @@ class FloatingChatService : Service() {
 
         // Action buttons: Ticker strip (left of minimize), Minimize to bubble, Fullscreen app, Close overlay
         val btnTicker = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_ticker,
+            iconRes = R.drawable.ic_fm_ticker,
             tintColor = Color.parseColor("#7AA7FF"),
             bgColor = Color.parseColor("#1C2028")
         ) { switchToTicker() }
         val btnMinimize = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_minimize,
+            iconRes = R.drawable.ic_fm_hide_to_desktop,
             tintColor = Color.parseColor("#A3AAB8"),
             bgColor = Color.parseColor("#242933")
         ) { collapseToBubble() }
         val btnFullscreen = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_open_app,
+            iconRes = R.drawable.ic_fm_open_external,
             tintColor = Color.parseColor("#7AA7FF"),
             bgColor = Color.parseColor("#1E2A44")
         ) { openFullApp() }
         val btnClose = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_close,
+            iconRes = R.drawable.ic_fm_close,
             tintColor = Color.parseColor("#FFB3B3"),
             bgColor = Color.parseColor("#331D24")
         ) { stopSelf() }
@@ -587,7 +587,7 @@ class FloatingChatService : Service() {
         val btnSize = dpToPx(42)
         val btnIconPad = dpToPx(10)
         micButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_mic)
+            setImageResource(R.drawable.ic_fm_mic)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(btnIconPad, btnIconPad, btnIconPad, btnIconPad)
@@ -606,7 +606,7 @@ class FloatingChatService : Service() {
 
         // Action Button: Send or Stop (42x42dp circular vector button)
         actionButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_send)
+            setImageResource(R.drawable.ic_fm_send)
             imageTintList = ColorStateList.valueOf(Color.WHITE)
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(btnIconPad, btnIconPad, btnIconPad, btnIconPad)
@@ -859,7 +859,7 @@ class FloatingChatService : Service() {
         val miniBtnSize = dpToPx(30)
         val miniPad = dpToPx(6)
         tickerMicButton = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_mic)
+            setImageResource(R.drawable.ic_fm_mic)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(miniPad, miniPad, miniPad, miniPad)
@@ -875,7 +875,7 @@ class FloatingChatService : Service() {
             setOnClickListener { toggleVoiceRecording() }
         }
         val btnBackCard = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_card)
+            setImageResource(R.drawable.ic_fm_expand)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#7AA7FF"))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(miniPad, miniPad, miniPad, miniPad)
@@ -892,7 +892,7 @@ class FloatingChatService : Service() {
             setOnClickListener { expandFromTickerToCard() }
         }
         val btnMinBubble = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_minimize)
+            setImageResource(R.drawable.ic_fm_hide_to_desktop)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(miniPad, miniPad, miniPad, miniPad)
@@ -1038,7 +1038,7 @@ class FloatingChatService : Service() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnCloseDrawer = createHeaderIconButton(
-            iconRes = R.drawable.ic_fg_close,
+            iconRes = R.drawable.ic_fm_close,
             tintColor = Color.parseColor("#A3AAB8"),
             bgColor = Color.parseColor("#242933")
         ) { hideDrawer() }
@@ -1061,7 +1061,7 @@ class FloatingChatService : Service() {
             setOnClickListener { createNewChatFromDrawer() }
         }
         val newChatIcon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_add)
+            setImageResource(R.drawable.ic_fm_add)
             imageTintList = ColorStateList.valueOf(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(dpToPx(16), dpToPx(16)).apply {
                 rightMargin = dpToPx(6)
@@ -1229,13 +1229,13 @@ class FloatingChatService : Service() {
     private fun updateActionButton(running: Boolean) {
         isAgentRunning = running
         if (running) {
-            actionButton.setImageResource(R.drawable.ic_fg_stop)
+            actionButton.setImageResource(R.drawable.ic_fm_stop)
             actionButton.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#FF6B6B"))
             }
         } else {
-            actionButton.setImageResource(R.drawable.ic_fg_send)
+            actionButton.setImageResource(R.drawable.ic_fm_send)
             actionButton.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#7AA7FF"))
@@ -1530,7 +1530,7 @@ class FloatingChatService : Service() {
             if (started) {
                 isRecording = true
                 recordingStartedInTicker = overlayMode == OverlayMode.TICKER
-                micButton.setImageResource(R.drawable.ic_fg_stop)
+                micButton.setImageResource(R.drawable.ic_fm_stop)
                 micButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
                 micButton.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -1538,7 +1538,7 @@ class FloatingChatService : Service() {
                     setStroke(dpToPx(2), Color.parseColor("#FFB3B3"))
                 }
                 if (this::tickerMicButton.isInitialized) {
-                    tickerMicButton.setImageResource(R.drawable.ic_fg_stop)
+                    tickerMicButton.setImageResource(R.drawable.ic_fm_stop)
                     tickerMicButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
                     tickerMicButton.background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
@@ -1560,7 +1560,7 @@ class FloatingChatService : Service() {
             isRecording = false
             val startedInTicker=recordingStartedInTicker
             stopMicPulseAnimation()
-            micButton.setImageResource(R.drawable.ic_fg_mic)
+            micButton.setImageResource(R.drawable.ic_fm_mic)
             micButton.imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
             micButton.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -1568,7 +1568,7 @@ class FloatingChatService : Service() {
                 setStroke(dpToPx(1), Color.parseColor("#2A2F39"))
             }
             if (this::tickerMicButton.isInitialized) {
-                tickerMicButton.setImageResource(R.drawable.ic_fg_mic)
+                tickerMicButton.setImageResource(R.drawable.ic_fm_mic)
                 tickerMicButton.imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
                 tickerMicButton.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -1730,7 +1730,7 @@ class FloatingChatService : Service() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val thinkIcon = ImageView(this).apply {
-                    setImageResource(R.drawable.ic_fg_thinking)
+                    setImageResource(R.drawable.ic_fm_thinking)
                     imageTintList = ColorStateList.valueOf(Color.parseColor("#F2B33D"))
                     layoutParams = LinearLayout.LayoutParams(dpToPx(13), dpToPx(13)).apply {
                         rightMargin = dpToPx(5)
@@ -1904,7 +1904,7 @@ class FloatingChatService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val warnIcon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_fg_warning)
+            setImageResource(R.drawable.ic_fm_warning)
             imageTintList = ColorStateList.valueOf(Color.parseColor("#F2B33D"))
             layoutParams = LinearLayout.LayoutParams(dpToPx(15), dpToPx(15)).apply {
                 rightMargin = dpToPx(6)
@@ -1934,7 +1934,7 @@ class FloatingChatService : Service() {
         }
 
         val btnAllow = createApprovalPillButton(
-            iconRes = R.drawable.ic_fg_check,
+            iconRes = R.drawable.ic_fm_check,
             label = getString(if (fallback == null) R.string.action_allow
                 else if (fallback.step.mandatoryGuard) R.string.fallback_continue else R.string.fallback_switch),
             bgColor = Color.parseColor("#43D18C"),
@@ -1945,7 +1945,7 @@ class FloatingChatService : Service() {
         }
 
         val btnDeny = createApprovalPillButton(
-            iconRes = R.drawable.ic_fg_close,
+            iconRes = R.drawable.ic_fm_close,
             label = getString(if (fallback != null) R.string.fallback_cancel else R.string.action_deny),
             bgColor = Color.parseColor("#FF6B6B"),
             fgColor = Color.WHITE

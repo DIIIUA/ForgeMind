@@ -307,7 +307,7 @@ fun SettingsScreen(
                                         color = if (isSelected) ForgeColors.AccentText else ForgeColors.TextPrimary
                                     )
                                     if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(18.dp))
+                                        Icon(FmIcons.Check, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -725,26 +725,26 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     ) {
         ForgeActionPill(
             text = stringResource(R.string.prov_btn_scan_lan),
-            icon = Icons.Rounded.Router,
+            icon = FmIcons.Lan,
             accentColor = ForgeColors.AccentEmerald,
             active = true,
             onClick = { showLanScannerDialog = true }
         )
         ForgeActionPill(
             text = stringResource(R.string.prov_btn_add_lan),
-            icon = Icons.Rounded.Add,
+            icon = FmIcons.Add,
             accentColor = ForgeColors.AccentCyan,
             onClick = { createDialogCategory = ProviderCategory.LOCAL_LAN }
         )
         ForgeActionPill(
             text = stringResource(R.string.prov_btn_add_custom),
-            icon = Icons.Rounded.Tune,
+            icon = FmIcons.Settings,
             accentColor = ForgeColors.AccentAmber,
             onClick = { createDialogCategory = ProviderCategory.CUSTOM }
         )
         ForgeActionPill(
             text = stringResource(R.string.prov_reset_defaults_btn),
-            icon = Icons.Rounded.Refresh,
+            icon = FmIcons.Refresh,
             accentColor = ForgeColors.AccentBlue,
             onClick = {
                 wipeKeysChecked = false
@@ -963,7 +963,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.CheckCircle,
+                                FmIcons.CheckCircle,
                                 contentDescription = null,
                                 tint = ForgeColors.AccentEmerald,
                                 modifier = Modifier.size(14.dp)
@@ -981,7 +981,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 } else {
                     ForgeActionPill(
                         text = stringResource(R.string.prov_set_active_btn),
-                        icon = Icons.Rounded.CheckCircle,
+                        icon = FmIcons.CheckCircle,
                         accentColor = ForgeColors.AccentEmerald,
                         onClick = {
                             vm.saveProviderConfig(buildDraftConfig(), makeActive = true)
@@ -991,7 +991,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
 
                 ForgeActionPill(
                     text = stringResource(R.string.prov_duplicate_btn),
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = FmIcons.Copy,
                     accentColor = ForgeColors.AccentBlue,
                     onClick = {
                         val prefix = if (effCategory == ProviderCategory.LOCAL_LAN) "lan" else "custom"
@@ -1012,7 +1012,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 if (orderedProviders.size > 1) {
                     ForgeActionPill(
                         text = stringResource(R.string.prov_delete_btn),
-                        icon = Icons.Rounded.Delete,
+                        icon = FmIcons.Delete,
                         accentColor = ForgeColors.DangerRed,
                         contentColor = ForgeColors.DangerRed,
                         borderColor = ForgeColors.DangerRed.copy(alpha = 0.6f),
@@ -1246,7 +1246,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
         ForgeActionPill(
             text = if (isScanning) stringResource(R.string.settings_scanning_short) else stringResource(R.string.settings_scan_short),
-            icon = Icons.Rounded.Refresh,
+            icon = FmIcons.Refresh,
             enabled = !isScanning,
             minHeight = 44.dp,
             onClick = triggerModelScan
@@ -1336,7 +1336,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = FmIcons.Close,
                             contentDescription = stringResource(R.string.action_delete),
                             tint = ForgeColors.TextSecondary,
                             modifier = Modifier
@@ -1516,7 +1516,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        Icons.Rounded.Tune,
+                        FmIcons.Settings,
                         contentDescription = null,
                         tint = ForgeColors.AccentAmber,
                         modifier = Modifier.size(18.dp)
@@ -1529,7 +1529,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     )
                 }
                 Icon(
-                    if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    if (showAdvanced) FmIcons.ChevronUp else FmIcons.ChevronDown,
                     contentDescription = null,
                     tint = ForgeColors.TextSecondary
                 )
@@ -1648,7 +1648,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         if (isTestingConn) {
             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = ForgeColors.AccentAmber)
         } else {
-            Icon(Icons.Rounded.Bolt, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(17.dp))
+            Icon(FmIcons.Turbo, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(17.dp))
         }
         Spacer(modifier = Modifier.width(6.dp))
         Text(
@@ -1955,7 +1955,7 @@ private fun LanAiScannerDialog(
                     trailingIcon = {
                         if (customHost.isNotEmpty()) {
                             IconButton(onClick = { customHost = "" }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(FmIcons.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                         }
                     },
@@ -1971,7 +1971,7 @@ private fun LanAiScannerDialog(
                 ) {
                     ForgeActionPill(
                         text = stringResource(R.string.lan_scanner_probe_host_btn),
-                        icon = Icons.Rounded.Search,
+                        icon = FmIcons.Search,
                         accentColor = ForgeColors.AccentCyan,
                         active = hasHostInput && !probingSpecific,
                         enabled = hasHostInput && !probingSpecific && !connectingDirect,
@@ -1981,7 +1981,7 @@ private fun LanAiScannerDialog(
                     )
                     ForgeActionPill(
                         text = stringResource(R.string.lan_scanner_connect_direct_btn),
-                        icon = Icons.Rounded.Bolt,
+                        icon = FmIcons.Turbo,
                         accentColor = ForgeColors.AccentAmber,
                         active = hasHostInput && !connectingDirect,
                         enabled = hasHostInput && !connectingDirect,
@@ -1993,7 +1993,7 @@ private fun LanAiScannerDialog(
 
                 ForgeActionPill(
                     text = stringResource(R.string.lan_scanner_scan_subnet_btn),
-                    icon = Icons.Rounded.Refresh,
+                    icon = FmIcons.Refresh,
                     accentColor = ForgeColors.AccentEmerald,
                     active = !busy,
                     enabled = !scanning && !connectingDirect,
@@ -2675,7 +2675,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             singleLine = true,
             trailingIcon = {
                 IconButton(onClick = { showEdgeVoicePicker = true }) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
+                    Icon(FmIcons.ChevronDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -2687,7 +2687,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         ) {
             ForgeActionPill(
                 text = stringResource(R.string.edge_tts_load_all_btn, edgeVoices.size),
-                icon = Icons.Rounded.Refresh,
+                icon = FmIcons.Refresh,
                 onClick = {
                     vm.loadEdgeTtsVoices(forceRefresh = true) { msg ->
                         edgeVoicesStatus = msg
@@ -2697,7 +2697,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             )
             ForgeActionPill(
                 text = stringResource(R.string.action_test),
-                icon = Icons.Rounded.PlayArrow,
+                icon = FmIcons.Play,
                 accentColor = ForgeColors.AccentEmerald,
                 onClick = {
                     val draft = currentDraft()
@@ -2752,7 +2752,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                             value = edgeVoiceQuery,
                             onValueChange = { edgeVoiceQuery = it },
                             placeholder = { Text(stringResource(R.string.settings_search_voice)) },
-                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            leadingIcon = { Icon(FmIcons.Search, null) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -2861,7 +2861,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 vm.speakMessage("test_openai_tts", ttsSamplePhrase)
             }
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+            Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
             Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
         }
     }
@@ -2874,7 +2874,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 vm.speakMessage("test_android_tts", ttsSamplePhrase)
             }
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+            Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
             Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
         }
     }
@@ -2952,7 +2952,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                         }
                     }
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
+                    Icon(FmIcons.ChevronDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -2965,7 +2965,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         ) {
             ForgeActionPill(
                 text = stringResource(R.string.settings_check_xtts_fmt, voices.size),
-                icon = Icons.Rounded.Refresh,
+                icon = FmIcons.Refresh,
                 onClick = {
                     val draft = currentDraft()
                     vm.testXttsAndLoadVoices(draft) { status ->
@@ -2992,7 +2992,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             )
             ForgeActionPill(
                 text = stringResource(R.string.action_test),
-                icon = Icons.Rounded.PlayArrow,
+                icon = FmIcons.Play,
                 accentColor = ForgeColors.AccentEmerald,
                 onClick = {
                     val draft = currentDraft()
@@ -3019,7 +3019,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                             value = voiceQuery,
                             onValueChange = { voiceQuery = it },
                             placeholder = { Text(stringResource(R.string.settings_search_voice)) },
-                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            leadingIcon = { Icon(FmIcons.Search, null) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -3381,7 +3381,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                         modifier = Modifier.weight(1f)
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.ContentCopy,
+                        icon = FmIcons.Copy,
                         contentDescription = stringResource(R.string.action_copy),
                         tint = ForgeColors.AccentBlue,
                         size = 40.dp,
@@ -3392,7 +3392,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     )
                     ForgeActionPill(
                         text = stringResource(R.string.mcp_host_regen_token),
-                        icon = Icons.Rounded.Refresh,
+                        icon = FmIcons.Refresh,
                         minHeight = 40.dp,
                         onClick = { vm.regenerateMcpHostToken() }
                     )
@@ -3434,7 +3434,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(FmIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.mcp_host_copy_url), fontSize = ForgeType.Caption)
                 }
@@ -3446,7 +3446,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(FmIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.mcp_host_copy_json), fontSize = ForgeType.Caption)
                 }
@@ -3458,7 +3458,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(FmIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.mcp_host_copy_adb), fontSize = ForgeType.Caption)
                 }
@@ -3470,7 +3470,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(FmIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.mcp_host_copy_cli), fontSize = ForgeType.Caption)
                 }
@@ -3503,7 +3503,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
             editingServer = null
             showEditor = true
         }) {
-            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+            Icon(FmIcons.Add, null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text(stringResource(R.string.action_add), maxLines = 1, softWrap = false)
         }
@@ -3624,14 +3624,14 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                     )
                     ForgeActionPill(
                         text = stringResource(R.string.action_edit),
-                        icon = Icons.Rounded.Edit,
+                        icon = FmIcons.Edit,
                         onClick = {
                             editingServer = srv
                             showEditor = true
                         }
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Delete,
+                        icon = FmIcons.Delete,
                         contentDescription = stringResource(R.string.action_delete),
                         tint = ForgeColors.DangerRed,
                         borderColor = ForgeColors.DangerRed.copy(alpha = 0.55f),
@@ -4053,7 +4053,7 @@ internal fun EnvironmentsSettingsPane(
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
+                Icon(FmIcons.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(20.dp))
                 Text(stringResource(R.string.saf_card_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
             }
             Text(
@@ -4113,7 +4113,7 @@ internal fun EnvironmentsSettingsPane(
             },
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+            Icon(FmIcons.Add, null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text(stringResource(R.string.ssh_add_server), fontSize = ForgeType.Caption)
         }
@@ -4143,7 +4143,7 @@ internal fun EnvironmentsSettingsPane(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (p.isDefault) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = ForgeColors.AccentEmerald, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.CheckCircle, null, tint = ForgeColors.AccentEmerald, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         Column {
@@ -4187,7 +4187,7 @@ internal fun EnvironmentsSettingsPane(
                     )
                     if (profiles.size > 1) {
                         ForgeIconButton(
-                            icon = Icons.Rounded.Delete,
+                            icon = FmIcons.Delete,
                             contentDescription = stringResource(R.string.action_delete),
                             tint = ForgeColors.DangerRed,
                             borderColor = ForgeColors.DangerRed.copy(alpha = 0.55f),
@@ -4539,7 +4539,7 @@ private fun SectionQuickGuideCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Rounded.HelpOutline,
+                        FmIcons.Help,
                         contentDescription = null,
                         tint = ForgeColors.AccentBlue,
                         modifier = Modifier.size(18.dp)
@@ -4550,7 +4550,7 @@ private fun SectionQuickGuideCard(
                     }
                 }
                 Icon(
-                    if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
                     contentDescription = stringResource(
                         if (expanded) R.string.guide_tap_hint_hide else R.string.guide_tap_hint_show
                     ),
@@ -4574,7 +4574,7 @@ private fun SectionQuickGuideCard(
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(FmIcons.Copy, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(copyButtonLabel, fontSize = ForgeType.Caption)
                         }
@@ -4979,7 +4979,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Palette,
+                            imageVector = FmIcons.Palette,
                             contentDescription = null,
                             tint = ForgeColors.AccentBlue,
                             modifier = Modifier.size(15.dp)
@@ -5448,7 +5448,7 @@ private fun ColorSwatchPaletteGrid(
             ) {
                 if (isSelected) {
                     Icon(
-                        imageVector = Icons.Rounded.Check,
+                        imageVector = FmIcons.Check,
                         contentDescription = swatch.name,
                         tint = checkTint,
                         modifier = Modifier.size(17.dp)

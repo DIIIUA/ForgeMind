@@ -227,7 +227,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     ForgeIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        icon = FmIcons.Back,
                         contentDescription = stringResource(R.string.action_back),
                         enabled = canGoBack,
                         size = 33.dp,
@@ -235,7 +235,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         onClick = { scope.launch { vm.browserController.goBack(forAgent = watchAgent) } }
                     )
                     ForgeIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        icon = FmIcons.Forward,
                         contentDescription = stringResource(R.string.action_forward),
                         enabled = canGoForward,
                         size = 33.dp,
@@ -243,7 +243,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         onClick = { scope.launch { vm.browserController.goForward(forAgent = watchAgent) } }
                     )
                     ForgeIconButton(
-                        icon = Icons.Rounded.Refresh,
+                        icon = FmIcons.Refresh,
                         contentDescription = stringResource(R.string.action_refresh),
                         enabled = activeUrl.isNotBlank(),
                         size = 33.dp,
@@ -306,7 +306,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.AutoMirrored.Rounded.ArrowForward,
+                                        FmIcons.Forward,
                                         contentDescription = stringResource(R.string.browser_go_desc),
                                         tint = modeAccent,
                                         modifier = Modifier.size(15.dp)
@@ -317,7 +317,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     }
 
                     ForgeIconButton(
-                        icon = Icons.Rounded.Home,
+                        icon = FmIcons.Home,
                         contentDescription = stringResource(R.string.browser_home),
                         tint = ForgeColors.TextPrimary,
                         size = 33.dp,
@@ -451,7 +451,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Info,
+                                        FmIcons.Info,
                                         contentDescription = stringResource(R.string.turbo_info_title),
                                         tint = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary,
                                         modifier = Modifier.size(13.dp)
@@ -487,7 +487,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    Icons.Rounded.Terminal,
+                                    FmIcons.Terminal,
                                     contentDescription = stringResource(R.string.browser_js_console),
                                     tint = if (drawerOpen) modeAccent else ForgeColors.TextPrimary,
                                     modifier = Modifier.size(13.dp)
@@ -526,7 +526,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    Icons.Rounded.FolderOpen,
+                                    FmIcons.FolderOpen,
                                     contentDescription = null,
                                     tint = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextSecondary,
                                     modifier = Modifier.size(13.dp)
@@ -646,7 +646,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Add,
+                                        FmIcons.Add,
                                         contentDescription = stringResource(R.string.browser_new_tab_btn),
                                         tint = modeAccent,
                                         modifier = Modifier.size(14.dp)
@@ -656,9 +656,9 @@ fun PreviewScreen(vm: MainViewModel) {
 
                             Icon(
                                 imageVector = if (tabsExpanded) {
-                                    Icons.Rounded.KeyboardArrowUp
+                                    FmIcons.ChevronUp
                                 } else {
-                                    Icons.Rounded.KeyboardArrowDown
+                                    FmIcons.ChevronDown
                                 },
                                 contentDescription = null,
                                 tint = ForgeColors.TextSecondary,
@@ -804,7 +804,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    Icons.Rounded.Close,
+                                                    FmIcons.Close,
                                                     contentDescription = null,
                                                     tint = ForgeColors.TextSecondary,
                                                     modifier = Modifier.size(14.dp)
@@ -826,7 +826,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(
-                                                Icons.Rounded.Add,
+                                                FmIcons.Add,
                                                 contentDescription = null,
                                                 tint = modeAccent,
                                                 modifier = Modifier.size(15.dp)
@@ -911,7 +911,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                if (watchAgent) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
+                                if (watchAgent) FmIcons.AiSpark else FmIcons.Browser,
                                 contentDescription = null,
                                 tint = heroTint,
                                 modifier = Modifier.size(34.dp)
@@ -945,7 +945,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             onClick = { navigateTo("https://duckduckgo.com") },
                             colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentBlue)
                         ) {
-                            Icon(Icons.Rounded.Public, null, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.Browser, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.browser_open_search), fontSize = ForgeType.Meta, maxLines = 1, softWrap = false)
                         }
@@ -953,7 +953,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
                             onClick = { vm.startStaticPreviewServer(openInBrowser = true) }
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
+                            Icon(FmIcons.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.browser_local_ai_files), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
                         }
@@ -965,7 +965,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             onClick = { vm.setAgentBrowserMode(true) }
                         ) {
                             Icon(
-                                Icons.Rounded.AutoAwesome,
+                                FmIcons.AiSpark,
                                 null,
                                 tint = ForgeColors.AccentEmerald,
                                 modifier = Modifier.size(16.dp)
@@ -1056,13 +1056,13 @@ fun PreviewScreen(vm: MainViewModel) {
                                     },
                                     modifier = Modifier.size(26.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Delete, stringResource(R.string.action_clear), tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                    Icon(FmIcons.Delete, stringResource(R.string.action_clear), tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
                                     onClick = { activeDrawer = "none" },
                                     modifier = Modifier.size(26.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel), tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                    Icon(FmIcons.Close, stringResource(R.string.action_cancel), tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }

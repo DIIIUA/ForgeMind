@@ -93,6 +93,7 @@ import com.forgemind.app.ui.theme.MonoFont
 import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 @Composable
 fun TerminalScreen(vm: MainViewModel) {
@@ -148,7 +149,7 @@ fun TerminalScreen(vm: MainViewModel) {
                     selected = viewMode == TerminalViewMode.WATCH_AGENT,
                     onClick = { vm.setTerminalViewMode(TerminalViewMode.WATCH_AGENT) },
                     leadingIcon = {
-                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.AiSpark, null, modifier = Modifier.size(16.dp))
                     },
                     label = {
                         Text(
@@ -162,7 +163,7 @@ fun TerminalScreen(vm: MainViewModel) {
                     selected = viewMode == TerminalViewMode.MANUAL,
                     onClick = { vm.setTerminalViewMode(TerminalViewMode.MANUAL) },
                     leadingIcon = {
-                        Icon(Icons.Rounded.Keyboard, null, modifier = Modifier.size(16.dp))
+                        Icon(FmIcons.Keyboard, null, modifier = Modifier.size(16.dp))
                     },
                     label = {
                         Text(
@@ -175,7 +176,7 @@ fun TerminalScreen(vm: MainViewModel) {
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 ForgeIconButton(
-                    icon = Icons.Rounded.Palette,
+                    icon = FmIcons.Palette,
                     contentDescription = stringResource(R.string.term_colors_btn_desc),
                     tint = ForgeColors.TerminalPrompt,
                     size = 34.dp,
@@ -183,7 +184,7 @@ fun TerminalScreen(vm: MainViewModel) {
                     onClick = { showColorsDialog = true }
                 )
                 ForgeIconButton(
-                    icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                    icon = FmIcons.Help,
                     contentDescription = stringResource(R.string.term_help_desc),
                     tint = ForgeColors.AccentBlue,
                     size = 34.dp,
@@ -289,7 +290,7 @@ fun TerminalScreen(vm: MainViewModel) {
                         vm.showToast(context.getString(R.string.copied_to_clipboard))
                     }
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(15.dp))
+                    Icon(FmIcons.Copy, null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(stringResource(R.string.guide_copy_termux_cmd), fontSize = ForgeType.Caption)
                 }
@@ -347,7 +348,7 @@ private fun AgentLiveTerminalPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.Terminal, null, tint = ForgeColors.AccentEmerald, modifier = Modifier.size(17.dp))
+                        Icon(FmIcons.Terminal, null, tint = ForgeColors.AccentEmerald, modifier = Modifier.size(17.dp))
                         Text(
                             stringResource(R.string.term_ai_shell_title),
                             fontSize = ForgeType.Meta,
@@ -442,13 +443,13 @@ private fun AgentLiveTerminalPane(
                 ) {
                     ForgeActionPill(
                         text = stringResource(R.string.term_ai_shell_restart),
-                        icon = Icons.Rounded.Refresh,
+                        icon = FmIcons.Refresh,
                         minHeight = 32.dp,
                         onClick = onRestart
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     ForgeIconButton(
-                        icon = Icons.Rounded.ContentCopy,
+                        icon = FmIcons.Copy,
                         contentDescription = stringResource(R.string.action_copy),
                         tint = ForgeColors.AccentBlue,
                         size = 32.dp,
@@ -466,7 +467,7 @@ private fun AgentLiveTerminalPane(
                     // Labelled: an icon-only clear looked like a menu and wiped the log with no way back.
                     ForgeActionPill(
                         text = stringResource(R.string.action_clear),
-                        icon = Icons.Rounded.ClearAll,
+                        icon = FmIcons.ClearAll,
                         minHeight = 32.dp,
                         enabled = state.outputLog.isNotBlank(),
                         onClick = onClear
@@ -504,7 +505,7 @@ private fun AgentLiveTerminalPane(
                         if (state.canRestoreLog) {
                             ForgeActionPill(
                                 text = stringResource(R.string.term_restore_output),
-                                icon = Icons.Rounded.Refresh,
+                                icon = FmIcons.Refresh,
                                 active = true,
                                 onClick = onRestore
                             )
@@ -555,7 +556,7 @@ private fun AgentLiveTerminalPane(
                 Spacer(modifier = Modifier.width(8.dp))
                 ForgeActionPill(
                     text = stringResource(R.string.term_switch_manual),
-                    icon = Icons.Rounded.Keyboard,
+                    icon = FmIcons.Keyboard,
                     minHeight = 32.dp,
                     onClick = onSwitchManual
                 )
@@ -613,14 +614,14 @@ private fun ManualTerminalPane(
                 if (!directTermux) {
                 ForgeActionPill(
                     text = stringResource(R.string.term_open_local_shell),
-                    icon = Icons.Rounded.Add,
+                    icon = FmIcons.Add,
                     minHeight = 32.dp,
                     onClick = onOpenLocal
                 )
 
                 ForgeActionPill(
                     text = stringResource(R.string.term_open_ssh),
-                    icon = Icons.Rounded.Terminal,
+                    icon = FmIcons.Terminal,
                     accentColor = ForgeColors.AccentEmerald,
                     minHeight = 32.dp,
                     onClick = onOpenSsh
@@ -629,11 +630,11 @@ private fun ManualTerminalPane(
 
                 if (directTermux) {
                     ForgeActionPill(
-                        text = stringResource(R.string.term_new_session), icon = Icons.Rounded.Add,
+                        text = stringResource(R.string.term_new_session), icon = FmIcons.Add,
                         minHeight = 36.dp, onClick = onOpenTermux, enabled = !terminalBusy
                     )
                     ForgeActionPill(
-                        text = stringResource(R.string.term_agent_session), icon = Icons.Rounded.AutoAwesome,
+                        text = stringResource(R.string.term_agent_session), icon = FmIcons.AiSpark,
                         minHeight = 36.dp, onClick = onOpenAgent, enabled = !terminalBusy
                     )
                     ForgeActionPill(
@@ -650,12 +651,12 @@ private fun ManualTerminalPane(
         if (terminalBusy) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (activeTab?.managedSession != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ForgeActionPill(text = stringResource(R.string.term_restart_session), icon = Icons.Rounded.Refresh,
+                ForgeActionPill(text = stringResource(R.string.term_restart_session), icon = FmIcons.Refresh,
                     minHeight = 36.dp, enabled = !terminalBusy, onClick = { onRestartSession(activeTab) })
                 FilterChip(selected = activeTab.managedSession.keep, enabled = !terminalBusy,
                     onClick = { onKeepSession(activeTab) },
                     label = { Text(stringResource(R.string.term_keep_session)) },
-                    leadingIcon = { if (activeTab.managedSession.keep) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) })
+                    leadingIcon = { if (activeTab.managedSession.keep) Icon(FmIcons.Check, null, Modifier.size(16.dp)) })
             }
         }
         Surface(color = ForgeColors.SurfaceDark) {
@@ -691,7 +692,7 @@ private fun ManualTerminalPane(
                             Text(displayTitle + if (tab.managedSession?.keep == true) " ✓" else "", fontSize = ForgeType.Caption, color = ForgeColors.TextPrimary)
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
-                                Icons.Rounded.Close,
+                                FmIcons.Close,
                                 stringResource(R.string.term_close_tab_description, displayTitle),
                                 tint = ForgeColors.TextSecondary,
                                 modifier = Modifier
@@ -714,7 +715,7 @@ private fun ManualTerminalPane(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Rounded.Terminal, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(44.dp))
+                    Icon(FmIcons.Terminal, null, tint = ForgeColors.AccentBlue, modifier = Modifier.size(44.dp))
                     Text(stringResource(R.string.term_no_tabs), color = ForgeColors.TextSecondary, fontSize = ForgeType.Body)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (directTermux) {
@@ -831,7 +832,7 @@ private fun ManualTerminalPane(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 ForgeIconButton(
-                    icon = Icons.AutoMirrored.Rounded.Send,
+                    icon = FmIcons.Send,
                     contentDescription = stringResource(R.string.action_run),
                     tint = ForgeColors.AccentBlue,
                     active = commandInput.isNotBlank(),
@@ -1119,7 +1120,7 @@ private fun TerminalQuickColorsDialog(
                         ) {
                             if (isSel) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    imageVector = FmIcons.Check,
                                     contentDescription = null,
                                     tint = checkColor,
                                     modifier = Modifier.size(15.dp)

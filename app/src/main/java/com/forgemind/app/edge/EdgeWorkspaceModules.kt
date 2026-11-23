@@ -114,6 +114,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 /**
  * Callbacks provided by [EdgeWorkspaceActivity] so every full screen (Chat, Files, Terminal,
@@ -451,7 +452,7 @@ private fun EdgeModelsInfoPane(
                         modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Settings,
+                            FmIcons.Gear,
                             contentDescription = stringResource(R.string.nav_settings),
                             tint = ForgeColors.AccentText,
                             modifier = Modifier.size(16.dp)
@@ -552,7 +553,7 @@ private fun EdgeModelsInfoPane(
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text(stringResource(R.string.file_filter_search_hint), fontSize = ForgeType.Caption) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp)) },
+                leadingIcon = { Icon(FmIcons.Search, null, modifier = Modifier.size(16.dp)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
@@ -565,7 +566,7 @@ private fun EdgeModelsInfoPane(
                 modifier = Modifier.size(34.dp)
             ) {
                 Icon(
-                    Icons.Rounded.Refresh,
+                    FmIcons.Refresh,
                     contentDescription = stringResource(R.string.action_refresh),
                     tint = if (scanning) ForgeColors.AccentAmber else ForgeColors.AccentText,
                     modifier = Modifier.size(18.dp)
@@ -599,7 +600,7 @@ private fun EdgeModelsInfoPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = if (isCurrent) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                            imageVector = if (isCurrent) FmIcons.CheckCircle else FmIcons.AiSpark,
                             contentDescription = null,
                             tint = if (isCurrent) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
                             modifier = Modifier.size(15.dp)
@@ -618,7 +619,7 @@ private fun EdgeModelsInfoPane(
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
-                                imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                imageVector = if (isFav) FmIcons.StarFilled else FmIcons.Star,
                                 contentDescription = null,
                                 tint = if (isFav) ForgeColors.AccentAmber else ForgeColors.TextTertiary,
                                 modifier = Modifier.size(15.dp)
@@ -671,7 +672,7 @@ private fun EdgeMcpPane(
                     onCheckedChange = { vm.updateMcpHostSettings(hostSettings.copy(enabled = it)) }
                 )
                 IconButton(onClick = onOpenFullMcp, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Settings, null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
+                    Icon(FmIcons.Gear, null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -699,7 +700,7 @@ private fun EdgeMcpPane(
                             Text(srv.transport, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = 1)
                         }
                         IconButton(onClick = { vm.testMcpServer(srv.id) }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.Refresh, null, tint = ForgeColors.AccentText, modifier = Modifier.size(15.dp))
+                            Icon(FmIcons.Refresh, null, tint = ForgeColors.AccentText, modifier = Modifier.size(15.dp))
                         }
                         Switch(checked = srv.enabled, onCheckedChange = { vm.toggleMcpServer(srv, it) })
                     }
@@ -737,7 +738,7 @@ private fun EdgeAssistantsPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
-                Icon(Icons.Rounded.SmartToy, null, modifier = Modifier.size(14.dp))
+                Icon(FmIcons.Assistant, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.action_edit), fontSize = ForgeType.Caption)
             }
@@ -934,7 +935,7 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
-                Icon(Icons.Rounded.Psychology, null, modifier = Modifier.size(14.dp))
+                Icon(FmIcons.Memory, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.action_edit), fontSize = ForgeType.Caption)
             }
@@ -1012,7 +1013,7 @@ private fun EdgeAgentControlPane(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.height(32.dp)
                     ) {
-                        Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(15.dp))
+                        Icon(FmIcons.Stop, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.action_stop), fontSize = ForgeType.Caption)
                     }
@@ -1034,21 +1035,21 @@ private fun EdgeAgentControlPane(
             FilterChip(
                 selected = turbo,
                 onClick = { vm.toggleAgentBrowserTurbo() },
-                leadingIcon = { Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp)) },
+                leadingIcon = { Icon(FmIcons.Turbo, null, modifier = Modifier.size(15.dp)) },
                 label = { Text("Turbo", fontSize = ForgeType.Caption) },
                 modifier = Modifier.weight(1f)
             )
             FilterChip(
                 selected = voice.autoSpeakMode() != AutoSpeakMode.OFF,
                 onClick = { vm.cycleAutoSpeakMode() },
-                leadingIcon = { Icon(Icons.Rounded.VolumeUp, null, modifier = Modifier.size(15.dp)) },
+                leadingIcon = { Icon(FmIcons.Speaker, null, modifier = Modifier.size(15.dp)) },
                 label = { Text("TTS", fontSize = ForgeType.Caption) },
                 modifier = Modifier.weight(1f)
             )
             FilterChip(
                 selected = edgeCfg.tickerEnabled,
                 onClick = { vm.toggleAiTicker() },
-                leadingIcon = { Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(15.dp)) },
+                leadingIcon = { Icon(FmIcons.Ticker, null, modifier = Modifier.size(15.dp)) },
                 label = { Text(stringResource(R.string.edge_ticker_short), fontSize = ForgeType.Caption, maxLines = 1) },
                 modifier = Modifier.weight(1f)
             )
@@ -1067,7 +1068,7 @@ private fun EdgeAgentControlPane(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Rounded.Compress, null, modifier = Modifier.size(14.dp))
+                Icon(FmIcons.Context, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.chat_menu_context), fontSize = ForgeType.Caption, maxLines = 1)
             }
