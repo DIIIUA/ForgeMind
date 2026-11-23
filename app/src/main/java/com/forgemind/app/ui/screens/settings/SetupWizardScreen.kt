@@ -34,6 +34,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.forgemind.app.R
 import com.forgemind.app.accessibility.ForgeAccessibilityService
+import com.forgemind.app.data.model.AppInterfaceMode
 import com.forgemind.app.i18n.AppLanguage
 import com.forgemind.app.setup.SetupStep
 import com.forgemind.app.setup.SetupMode
@@ -109,6 +110,7 @@ fun SetupWizardScreen(
                 }
                 when (step) {
                     SetupStep.WELCOME -> {
+                        val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
                         SetupMode.entries.forEach { mode ->
                             FilterChip(selected = progress.mode == mode, onClick = { vm.setupWizard.mode(mode) },
                                 label = { Text(stringResource(if (mode == SetupMode.MANUAL)
@@ -116,6 +118,34 @@ fun SetupWizardScreen(
                         }
                         Text(stringResource(if (progress.mode == SetupMode.AUTOMATIC)
                             R.string.setup_automatic_body else R.string.setup_manual_body), color = ForgeColors.TextSecondary)
+                        HorizontalDivider(color = ForgeColors.Divider)
+                        Text(
+                            text = stringResource(R.string.settings_tab_edge_workspace),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ForgeColors.TextPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = edgeCfg.interfaceMode == AppInterfaceMode.CLASSIC,
+                                onClick = {
+                                    vm.saveEdgeWorkspaceConfig(edgeCfg.copy(interfaceMode = AppInterfaceMode.CLASSIC))
+                                },
+                                label = { Text(stringResource(R.string.edge_mode_classic_title)) }
+                            )
+                            FilterChip(
+                                selected = edgeCfg.interfaceMode == AppInterfaceMode.EDGE_WIDGETS,
+                                onClick = {
+                                    vm.saveEdgeWorkspaceConfig(edgeCfg.copy(interfaceMode = AppInterfaceMode.EDGE_WIDGETS))
+                                },
+                                label = { Text(stringResource(R.string.edge_mode_edge_title)) }
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.settings_row_edge_workspace_sub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ForgeColors.TextSecondary
+                        )
                         SetupLanguage(vm, onLanguageChanged)
                         SettingsTransferControls(vm)
                     }

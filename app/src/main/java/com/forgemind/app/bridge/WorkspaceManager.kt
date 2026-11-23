@@ -23,6 +23,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.URLDecoder
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,6 +34,12 @@ data class WriteOrEditResult(
     val message: String,
     val diffText: String,
     val snapshotId: String? = null
+)
+
+data class FolderImportResult(
+    val folderName: String,
+    val attachments: List<ChatAttachment>,
+    val skippedCount: Int = 0
 )
 
 class WorkspaceManager(
@@ -82,6 +90,15 @@ class WorkspaceManager(
         return File(workspacesRoot, safe).apply { mkdirs() }
     }
 
+    private fun readFileCreatedAtMillis(file: File): Long {
+        val modified = file.lastModified()
+        return runCatching {
+            val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            val created = attrs.creationTime().toMillis()
+            if (created > 0L) created else modified
+        }.getOrDefault(modified)
+    }
+
     suspend fun listFiles(
         env: WorkspaceEnvType,
         path: String = "",
@@ -95,8 +112,19 @@ class WorkspaceManager(
                 do {
                     val page = termuxBridge.remote.files("list", termuxBridge.remotePath(path, sshServer), offset = offset)
                     @Suppress("DEPRECATION") val rows = page.getParcelableArrayList<android.os.Bundle>("entries").orEmpty()
-                    result += rows.map { WorkspaceFileItem(it.getString("name")!!, it.getString("path")!!,
-                        it.getBoolean("directory"), it.getLong("size"), it.getLong("modified"), env) }
+                    result += rows.map {
+                        val mod = it.getLong("modified")
+                        val created = it.getLong("created", mod).takeIf { c -> c > 0L } ?: mod
+                        WorkspaceFileItem(
+                            name = it.getString("name")!!,
+                            path = it.getString("path")!!,
+                            isDirectory = it.getBoolean("directory"),
+                            sizeBytes = it.getLong("size"),
+                            lastModified = mod,
+                            envType = env,
+                            createdAt = created
+                        )
+                    }
                     offset = page.getInt("nextOffset", -1)
                 } while (offset >= 0)
                 return@runCatching result
@@ -106,8 +134,17 @@ class WorkspaceManager(
                 check(dir.isDirectory) { "Folder not found: $path" }
                 return@runCatching (dir.listFiles() ?: error("Cannot read $path"))
                     .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
-                    .map { WorkspaceFileItem(it.name, it.absolutePath, it.isDirectory,
-                        if (it.isFile) it.length() else 0L, it.lastModified(), env) }
+                    .map {
+                        WorkspaceFileItem(
+                            name = it.name,
+                            path = it.absolutePath,
+                            isDirectory = it.isDirectory,
+                            sizeBytes = if (it.isFile) it.length() else 0L,
+                            lastModified = it.lastModified(),
+                            envType = env,
+                            createdAt = readFileCreatedAtMillis(it)
+                        )
+                    }
             }
             when (env) {
                 WorkspaceEnvType.INTERNAL -> {
@@ -126,7 +163,8 @@ class WorkspaceManager(
                                 isDirectory = f.isDirectory,
                                 sizeBytes = if (f.isFile) f.length() else 0L,
                                 lastModified = f.lastModified(),
-                                envType = env
+                                envType = env,
+                                createdAt = readFileCreatedAtMillis(f)
                             )
                         }
                 }
@@ -155,7 +193,8 @@ class WorkspaceManager(
                                 isDirectory = f.isDirectory,
                                 sizeBytes = if (f.isFile) f.length() else 0L,
                                 lastModified = f.lastModified(),
-                                envType = env
+                                envType = env,
+                                createdAt = readFileCreatedAtMillis(f)
                             )
                         }
                 }
@@ -169,13 +208,15 @@ class WorkspaceManager(
                                 .thenBy { it.filename.lowercase() })
                             .map { e ->
                                 val full = if (remoteDir == "/") "/${e.filename}" else "$remoteDir/${e.filename}"
+                                val mod = e.attrs.mTime * 1000L
                                 WorkspaceFileItem(
                                     name = e.filename,
                                     path = full,
                                     isDirectory = e.attrs.isDir,
                                     sizeBytes = e.attrs.size,
-                                    lastModified = e.attrs.mTime * 1000L,
-                                    envType = env
+                                    lastModified = mod,
+                                    envType = env,
+                                    createdAt = mod
                                 )
                             }
                     }
@@ -190,13 +231,15 @@ class WorkspaceManager(
                         .map { df ->
                             val name = df.name ?: "item"
                             val childPath = if (normPath.isBlank()) name else "${normPath.trimEnd('/')}/$name"
+                            val mod = df.lastModified()
                             WorkspaceFileItem(
                                 name = name,
                                 path = childPath,
                                 isDirectory = df.isDirectory,
                                 sizeBytes = df.length(),
-                                lastModified = df.lastModified(),
-                                envType = env
+                                lastModified = mod,
+                                envType = env,
+                                createdAt = mod
                             )
                         }
                 }
@@ -1272,6 +1315,181 @@ class WorkspaceManager(
         }
     }
 
+    suspend fun importFolderTreeToChatAttachments(
+        treeUri: Uri,
+        internalProject: String = "default",
+        maxFiles: Int = 25,
+        maxTotalBytes: Long = 64L * 1024 * 1024
+    ): Result<FolderImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("Cannot open selected folder")
+            val rawFolderName = rootDoc.name?.trim().orEmpty()
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "folder_${System.currentTimeMillis()}" }
+            val homeDir = getInternalProjectDir(internalProject)
+            val destRoot = File(homeDir, rawFolderName).apply { mkdirs() }
+            val attachments = mutableListOf<ChatAttachment>()
+            var totalBytes = 0L
+            var skipped = 0
+
+            fun walk(doc: DocumentFile, relDir: String, depth: Int) {
+                if (depth > 4) return
+                val children = doc.listFiles().sortedWith(
+                    compareBy<DocumentFile> { it.isDirectory }.thenBy { it.name.orEmpty().lowercase() }
+                )
+                for (child in children) {
+                    val name = child.name?.trim().orEmpty()
+                    if (name.isEmpty() || name == ".git" || name == "node_modules" || name == ".Trash") continue
+                    val safeName = name.replace("..", "_").replace('/', '_').replace('\\', '_')
+                    if (child.isDirectory) {
+                        val nextRel = if (relDir.isEmpty()) safeName else "$relDir/$safeName"
+                        walk(child, nextRel, depth + 1)
+                    } else {
+                        if (attachments.size >= maxFiles) {
+                            skipped++
+                            continue
+                        }
+                        val len = child.length().coerceAtLeast(0L)
+                        if (len > 32L * 1024 * 1024 || (len > 0L && totalBytes + len > maxTotalBytes)) {
+                            skipped++
+                            continue
+                        }
+                        val bytes = runCatching {
+                            context.contentResolver.openInputStream(child.uri)?.use { it.readBytes() }
+                        }.getOrNull()
+                        if (bytes == null) {
+                            skipped++
+                            continue
+                        }
+                        if (totalBytes + bytes.size > maxTotalBytes) {
+                            skipped++
+                            continue
+                        }
+                        val targetDir = if (relDir.isEmpty()) destRoot else File(destRoot, relDir).apply { mkdirs() }
+                        val targetFile = resolveNonCollidingHomeFile(targetDir, safeName, bytes)
+                        if (!targetFile.exists()) {
+                            targetFile.writeBytes(bytes)
+                        }
+                        val mime = child.type ?: context.contentResolver.getType(child.uri) ?: guessMime(safeName)
+                        val displayName = if (relDir.isEmpty()) "$rawFolderName/$safeName" else "$rawFolderName/$relDir/$safeName"
+                        attachments += buildChatAttachment(targetFile, mime, displayName, isFromAssistant = false)
+                        totalBytes += bytes.size
+                    }
+                }
+            }
+
+            walk(rootDoc, "", 0)
+            FolderImportResult(
+                folderName = rawFolderName,
+                attachments = attachments,
+                skippedCount = skipped
+            )
+        }
+    }
+
+    suspend fun importFolderTreeToEnv(
+        treeUri: Uri,
+        targetEnv: WorkspaceEnvType,
+        targetDirPath: String,
+        internalProject: String = "default",
+        sshServer: String? = null,
+        maxFiles: Int = 200
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("Cannot open selected folder")
+            val rawFolderName = rootDoc.name?.trim().orEmpty()
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "folder_${System.currentTimeMillis()}" }
+            val destBase = joinEnvPath(targetEnv, targetDirPath, rawFolderName)
+            createFolder(targetEnv, destBase, internalProject, sshServer).getOrThrow()
+            var copied = 0
+            var skipped = 0
+
+            suspend fun walk(doc: DocumentFile, envDir: String, depth: Int) {
+                if (depth > 6) return
+                for (child in doc.listFiles()) {
+                    val name = child.name?.trim().orEmpty()
+                    if (name.isEmpty() || name == ".git" || name == "node_modules") continue
+                    val safeName = name.replace("..", "_").replace('/', '_').replace('\\', '_')
+                    val destChild = joinEnvPath(targetEnv, envDir, safeName)
+                    if (child.isDirectory) {
+                        createFolder(targetEnv, destChild, internalProject, sshServer).getOrThrow()
+                        walk(child, destChild, depth + 1)
+                    } else {
+                        if (copied >= maxFiles) {
+                            skipped++
+                            continue
+                        }
+                        val bytes = context.contentResolver.openInputStream(child.uri)?.use { it.readBytes() }
+                        if (bytes == null) {
+                            skipped++
+                            continue
+                        }
+                        writeRawBytes(targetEnv, destChild, bytes, internalProject, sshServer).getOrThrow()
+                        copied++
+                    }
+                }
+            }
+
+            walk(rootDoc, destBase, 0)
+            val skipNote = if (skipped > 0) " (skipped: $skipped)" else ""
+            "Imported folder '$rawFolderName' ($copied files$skipNote) -> ${targetEnv.label}: $destBase"
+        }
+    }
+
+    suspend fun attachWorkspaceFolderToChat(
+        env: WorkspaceEnvType,
+        folderPath: String,
+        internalProject: String = "default",
+        sshServer: String? = null,
+        maxFiles: Int = 25,
+        maxTotalBytes: Long = 64L * 1024 * 1024
+    ): Result<FolderImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val folderName = folderPath.trimEnd('/').substringAfterLast('/').ifBlank { env.label }
+            val attachments = mutableListOf<ChatAttachment>()
+            var totalBytes = 0L
+            var skipped = 0
+
+            suspend fun walk(currentPath: String, relPrefix: String, depth: Int) {
+                if (depth > 3) return
+                val entries = listFiles(env, currentPath, internalProject, sshServer).getOrThrow()
+                for (entry in entries) {
+                    if (entry.name == ".git" || entry.name == "node_modules") continue
+                    val rel = if (relPrefix.isEmpty()) entry.name else "$relPrefix/${entry.name}"
+                    if (entry.isDirectory) {
+                        walk(entry.path, rel, depth + 1)
+                    } else {
+                        if (attachments.size >= maxFiles) {
+                            skipped++
+                            continue
+                        }
+                        if (entry.sizeBytes > 32L * 1024 * 1024 || totalBytes + entry.sizeBytes > maxTotalBytes) {
+                            skipped++
+                            continue
+                        }
+                        val att = prepareAssistantOutgoingFile(env, entry.path, internalProject, sshServer).getOrNull()
+                        if (att == null) {
+                            skipped++
+                            continue
+                        }
+                        attachments += att.copy(name = "$folderName/$rel", isFromAssistant = false)
+                        totalBytes += att.sizeBytes
+                    }
+                }
+            }
+
+            walk(folderPath, "", 0)
+            FolderImportResult(
+                folderName = folderName,
+                attachments = attachments,
+                skippedCount = skipped
+            )
+        }
+    }
+
     private fun resolveNonCollidingHomeFile(homeDir: File, fileName: String, bytes: ByteArray): File {
         val candidate = File(homeDir, fileName)
         if (!candidate.exists()) return candidate
@@ -1362,9 +1580,10 @@ class WorkspaceManager(
             else -> mime
         }
         val kind = when {
-            effectiveMime.startsWith("image/") || lowerName.endsWithAny(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp") -> AttachmentKind.IMAGE
+            effectiveMime.startsWith("image/") || lowerName.endsWithAny(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif") -> AttachmentKind.IMAGE
             effectiveMime == "application/pdf" || lowerName.endsWith(".pdf") -> AttachmentKind.PDF
-            effectiveMime.startsWith("audio/") || lowerName.endsWithAny(".wav", ".mp3", ".m4a", ".ogg") -> AttachmentKind.AUDIO
+            effectiveMime.startsWith("video/") || lowerName.endsWithAny(".mp4", ".mkv", ".mov", ".webm", ".avi", ".3gp", ".m4v") -> AttachmentKind.VIDEO
+            effectiveMime.startsWith("audio/") || lowerName.endsWithAny(".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".opus") -> AttachmentKind.AUDIO
             !isLikelyBinary(name) && file.length() < 512 * 1024 -> AttachmentKind.CODE_TEXT
             else -> AttachmentKind.BINARY
         }
@@ -1533,15 +1752,43 @@ class WorkspaceManager(
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "3gp" -> "video/3gpp"
             "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "rtf" -> "application/rtf"
+            "csv" -> "text/csv"
+            "xml" -> "application/xml"
             "json" -> "application/json"
+            "yaml", "yml" -> "application/x-yaml"
             "html", "htm" -> "text/html"
             "css" -> "text/css"
             "js", "mjs" -> "application/javascript"
-            "md" -> "text/markdown"
+            "md", "markdown" -> "text/markdown"
             "wav" -> "audio/wav"
             "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "aac" -> "audio/aac"
             "zip" -> "application/zip"
+            "tar" -> "application/x-tar"
+            "gz", "tgz" -> "application/gzip"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/vnd.rar"
             else -> "text/plain"
         }
 

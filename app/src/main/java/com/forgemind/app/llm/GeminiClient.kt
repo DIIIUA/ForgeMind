@@ -139,6 +139,18 @@ class GeminiClient(
                                         else emit(LlmStreamEvent.TextDelta(text))
                                     }
 
+                                    val inline = (part["inlineData"] as? JsonObject) ?: (part["inline_data"] as? JsonObject)
+                                    if (inline != null) {
+                                        val iMime = (inline["mimeType"] as? JsonPrimitive)?.contentOrNull
+                                            ?: (inline["mime_type"] as? JsonPrimitive)?.contentOrNull
+                                            ?: "image/png"
+                                        val iData = (inline["data"] as? JsonPrimitive)?.contentOrNull
+                                        if (!iData.isNullOrBlank() && iMime.startsWith("image/", ignoreCase = true)) {
+                                            emittedAny = true
+                                            emit(LlmStreamEvent.ImageGenerated("data:$iMime;base64,$iData", iMime))
+                                        }
+                                    }
+
                                     val fc = part["functionCall"]?.jsonObject
                                     if (fc != null) {
                                         emittedAny = true
@@ -216,7 +228,9 @@ class GeminiClient(
 
         put("generationConfig", buildJsonObject {
             put("temperature", JsonPrimitive(config.temperature))
-            put("maxOutputTokens", JsonPrimitive(config.maxTokens))
+            if (config.maxTokens > 0) {
+                put("maxOutputTokens", JsonPrimitive(config.maxTokens))
+            }
             val isGemini25 = config.modelId.contains("2.5")
             val isGemini3 = config.modelId.contains("3.")
             if (isGemini25 || isGemini3) {
@@ -332,10 +346,23 @@ class GeminiClient(
     }
 
     private fun buildUserParts(msg: LlmWireMessage) = buildJsonArray {
+        val inlineSentIds = mutableSetOf<String>()
         for (att in msg.attachments) {
-            if (att.kind == AttachmentKind.IMAGE || att.kind == AttachmentKind.PDF) {
+            if (att.kind == AttachmentKind.IMAGE) {
+                val encoded = LlmHttpFactory.readImageAsBase64WithMime(att)
+                if (encoded != null) {
+                    inlineSentIds += att.id
+                    add(buildJsonObject {
+                        put("inlineData", buildJsonObject {
+                            put("mimeType", JsonPrimitive(encoded.mimeType))
+                            put("data", JsonPrimitive(encoded.base64))
+                        })
+                    })
+                }
+            } else if (att.kind == AttachmentKind.PDF || att.kind == AttachmentKind.VIDEO) {
                 val b64 = LlmHttpFactory.readAttachmentAsBase64(att)
                 if (b64 != null) {
+                    inlineSentIds += att.id
                     add(buildJsonObject {
                         put("inlineData", buildJsonObject {
                             put("mimeType", JsonPrimitive(att.mimeType))
@@ -346,7 +373,7 @@ class GeminiClient(
             }
         }
         val otherText = LlmHttpFactory.formatNonImageAttachments(
-            msg.attachments.filter { it.kind != AttachmentKind.PDF }
+            msg.attachments.filter { it.id !in inlineSentIds }
         )
         val combined = (msg.content + otherText).trim()
         if (combined.isNotEmpty()) {

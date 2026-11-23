@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
@@ -128,7 +129,9 @@ import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.db.McpServerEntity
 import com.forgemind.app.data.db.SshProfileEntity
 import com.forgemind.app.data.model.AgentSettings
+import com.forgemind.app.data.model.AppInterfaceMode
 import com.forgemind.app.data.model.ContextWindowResolver
+import com.forgemind.app.edge.EdgeWorkspaceService
 import com.forgemind.app.data.model.McpTransport
 import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderCategory
@@ -174,6 +177,7 @@ import kotlin.math.roundToInt
 private enum class SettingsTab(@StringRes val labelRes: Int) {
     PROVIDERS(R.string.settings_tab_providers),
     ENVIRONMENTS(R.string.settings_tab_envs),
+    EDGE_WORKSPACE(R.string.settings_tab_edge_workspace),
     THEME(R.string.settings_tab_theme),
     VOICE(R.string.settings_tab_voice),
     MCP(R.string.settings_tab_mcp),
@@ -189,10 +193,30 @@ fun SettingsScreen(
     onExportZip: () -> Unit,
     onImportZip: () -> Unit,
     onPickSafFolder: () -> Unit,
-    onLanguageChanged: () -> Unit = {}
+    onLanguageChanged: () -> Unit = {},
+    onHideToDesktop: () -> Unit = {},
+    initialTabName: String? = null
 ) {
     // null = the grouped root list; a tab = its own page with a back button (redesign).
-    var activeTab by rememberSaveable { mutableStateOf<SettingsTab?>(null) }
+    var activeTab by rememberSaveable(initialTabName) {
+        mutableStateOf(
+            initialTabName?.let { req ->
+                SettingsTab.entries.firstOrNull { it.name.equals(req, ignoreCase = true) }
+            }
+        )
+    }
+    val pendingSettingsTab by vm.pendingSettingsTab.collectAsState()
+    LaunchedEffect(pendingSettingsTab) {
+        val requested = pendingSettingsTab
+        if (!requested.isNullOrBlank()) {
+            SettingsTab.entries.firstOrNull { it.name.equals(requested, ignoreCase = true) }?.let {
+                activeTab = it
+            }
+            vm.consumePendingSettingsTab()
+        }
+    }
+    val edgeWorkspaceConfig by vm.edgeWorkspaceConfig.collectAsState()
+    val isEdgeWorkspaceRunning by EdgeWorkspaceService.isRunning.collectAsState()
     val appLanguageCode by vm.appLanguage.collectAsState()
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showAssistantsDialog by remember { mutableStateOf(false) }
@@ -383,6 +407,31 @@ fun SettingsScreen(
                 SettingsGroupTitle(stringResource(R.string.settings_group_appearance))
                 SettingsGroup {
                     SettingsRootRow(
+                        Icons.Rounded.Layers,
+                        stringResource(R.string.settings_tab_edge_workspace),
+                        stringResource(R.string.settings_row_edge_workspace_sub),
+                        trailing = {
+                            val isEdgeMode = edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
+                            val activeCount = edgeWorkspaceConfig.triggers.count { it.enabled }
+                            if (isEdgeWorkspaceRunning || isEdgeMode) {
+                                val tint = if (isEdgeWorkspaceRunning) ForgeColors.AccentEmerald else ForgeColors.AccentBlue
+                                val label = if (isEdgeWorkspaceRunning) "ON · $activeCount" else "EDGE · $activeCount"
+                                Text(
+                                    text = label,
+                                    fontSize = ForgeType.Caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tint,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(tint.copy(alpha = 0.14f))
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    ) { activeTab = SettingsTab.EDGE_WORKSPACE }
+                    SettingsRowDivider()
+                    SettingsRootRow(
                         Icons.Rounded.Palette,
                         stringResource(R.string.settings_tab_theme),
                         stringResource(R.string.settings_row_theme_sub),
@@ -498,6 +547,7 @@ fun SettingsScreen(
                 when (tab) {
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
                     SettingsTab.ENVIRONMENTS -> EnvironmentsSettingsPane(vm, onPickSafFolder)
+                    SettingsTab.EDGE_WORKSPACE -> EdgeWorkspaceSettingsPane(vm, onHideToDesktop = onHideToDesktop)
                     SettingsTab.THEME -> ThemeSettingsPane(vm)
                     SettingsTab.VOICE -> VoiceSettingsPane(vm)
                     SettingsTab.MCP -> McpSettingsPane(vm)
@@ -691,7 +741,12 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             modelId = modelId.trim().ifBlank { pType.defaultModel },
             customHeadersJson = headersJson.trim().ifBlank { "{}" },
             contextWindow = (contextWin.toIntOrNull() ?: pType.defaultContextWindow).coerceAtLeast(1024),
-            maxTokens = (maxTokensText.toIntOrNull() ?: saved.maxTokens).coerceIn(128, 128_000),
+            maxTokens = when {
+                maxTokensText.isBlank() -> 0
+                else -> (maxTokensText.toIntOrNull() ?: saved.maxTokens).let { raw ->
+                    if (raw <= 0) 0 else raw.coerceIn(128, 1_000_000)
+                }
+            },
             readTimeoutSec = (timeoutSecText.toIntOrNull() ?: saved.readTimeoutSec).coerceIn(10, 900),
             temperature = temperature,
             enableThinking = enableThinking,
@@ -1470,10 +1525,25 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             value = maxTokensText,
             onValueChange = { maxTokensText = it.filter { c -> c.isDigit() } },
             label = { Text(stringResource(R.string.prov_max_tokens_label)) },
+            placeholder = { Text("0 = Авто") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
             modifier = Modifier.weight(1f)
         )
+    }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        val outPresets = listOf(0 to "Авто", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 128000 to "128K")
+        val curMax = maxTokensText.toIntOrNull() ?: 0
+        outPresets.forEach { (presetVal, presetLabel) ->
+            FilterChip(
+                selected = curMax == presetVal,
+                onClick = { maxTokensText = presetVal.toString() },
+                label = { Text(presetLabel, fontSize = 11.sp) }
+            )
+        }
     }
 
     // 11. Advanced Custom External / Protocol / JSON / SSL Section
@@ -1558,6 +1628,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                             "Clear {}" to "{}",
                             "Qwen no-think" to "{\"chat_template_kwargs\":{\"enable_thinking\":false}}",
                             "OpenRouter fallbacks" to "{\"provider\":{\"allow_fallbacks\":true}}",
+                            "OpenRouter image gen" to "{\"modalities\":[\"image\",\"text\"]}",
                             "Reasoning high" to "{\"reasoning_effort\":\"high\"}"
                         )
                         extraSnippets.forEach { (label, snippet) ->

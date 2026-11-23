@@ -1,12 +1,18 @@
 package com.forgemind.app.llm
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.UUID
 import com.forgemind.app.data.model.AttachmentKind
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
+import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.ToolCallInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
@@ -49,6 +55,11 @@ sealed interface LlmStreamEvent {
     data class TextDelta(val text: String) : LlmStreamEvent
     data class ThinkingDelta(val text: String) : LlmStreamEvent
     data class ToolCallReady(val toolCall: ToolCallInfo) : LlmStreamEvent
+    data class ImageGenerated(
+        val dataOrUrl: String,
+        val mimeType: String = "image/png",
+        val suggestedName: String? = null
+    ) : LlmStreamEvent
     data class Usage(val promptTokens: Int, val completionTokens: Int) : LlmStreamEvent
     data class StatusNote(val text: String) : LlmStreamEvent
     data class Done(val finishReason: String = "stop") : LlmStreamEvent
@@ -58,6 +69,11 @@ sealed interface LlmStreamEvent {
         val retryable: Boolean = false
     ) : LlmStreamEvent
 }
+
+data class EncodedImagePayload(
+    val base64: String,
+    val mimeType: String
+)
 
 interface LlmClient {
     fun streamChat(
@@ -296,7 +312,75 @@ object LlmHttpFactory {
         }
     }
 
+    fun isOpenRouterConfig(
+        config: ProviderConfig,
+        provider: ProviderType = ProviderType.fromId(config.providerId)
+    ): Boolean = provider == ProviderType.OPENROUTER ||
+        config.baseUrl.contains("openrouter.ai", ignoreCase = true)
+
+    /**
+     * Queries OpenRouter's lightweight free account endpoints (`/api/v1/credits` and `/api/v1/auth/key`)
+     * to attach real balance / key-limit diagnostics when an HTTP 402 error cannot be resolved automatically.
+     */
+    fun fetchOpenRouterAccountSummary(
+        httpClient: OkHttpClient,
+        config: ProviderConfig,
+        apiKey: String
+    ): String? {
+        if (apiKey.isBlank() || !isOpenRouterConfig(config)) return null
+        val fastClient = httpClient.newBuilder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .callTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
+        val base = normalizeBaseUrl(config.baseUrl, ProviderType.OPENROUTER.defaultBaseUrl)
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/responses")
+        val apiRoot = when {
+            base.endsWith("/api/v1") -> base
+            base.endsWith("/v1") -> base
+            else -> "$base/api/v1"
+        }
+
+        fun getJson(path: String): JsonObject? = runCatching {
+            val req = Request.Builder()
+                .url("$apiRoot/$path")
+                .header("Authorization", "Bearer ${apiKey.trim()}")
+                .get()
+                .build()
+            fastClient.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["data"] as? JsonObject
+            }
+        }.getOrNull()
+
+        val parts = mutableListOf<String>()
+        getJson("credits")?.let { c ->
+            val total = c["total_credits"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            val usage = c["total_usage"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            if (total != null && usage != null) {
+                val rem = (total - usage).coerceAtLeast(0.0)
+                parts += String.format(java.util.Locale.US, "кредиты аккаунта: осталось \$%.4f (из \$%.2f)", rem, total)
+            }
+        }
+        getJson("auth/key")?.let { k ->
+            val limRem = k["limit_remaining"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            val lim = k["limit"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            val isFree = k["is_free_tier"]?.jsonPrimitive?.content?.toBooleanStrictOrNull()
+            if (limRem != null && lim != null) {
+                parts += String.format(java.util.Locale.US, "лимит ключа: осталось \$%.4f / \$%.2f", limRem, lim)
+            }
+            if (isFree == true) {
+                parts += "режим аккаунта: free tier"
+            }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
+
     fun readAttachmentAsBase64(attachment: ChatAttachment, maxBytes: Long = 10 * 1024 * 1024): String? {
+        if (attachment.kind == AttachmentKind.IMAGE) {
+            return readImageAsBase64WithMime(attachment)?.base64
+        }
         val file = File(attachment.localPath)
         if (!file.exists() || !file.isFile || file.length() > maxBytes) return null
         return runCatching {
@@ -305,12 +389,229 @@ object LlmHttpFactory {
         }.getOrNull()
     }
 
-    fun formatNonImageAttachments(attachments: List<ChatAttachment>): String {
-        val extras = attachments.filter { it.kind != AttachmentKind.IMAGE }
+    /**
+     * Encodes an image attachment to base64. Small images (<= [targetMaxBytes] and <= [maxDimensionPx])
+     * are preserved byte-for-byte. Large camera photos or high-res screenshots (up to [maxRawBytes])
+     * are safely downscaled and JPEG-compressed so they neither get dropped nor explode token/credit
+     * budgets on providers such as OpenRouter. When [compactForBudget] is true (after a 402
+     * `weight_exceeds_budget` response), aggressively compacts to <= 1024px / ~180 KB.
+     * Falls back gracefully on non-Android JVM unit tests.
+     */
+    fun readImageAsBase64WithMime(
+        attachment: ChatAttachment,
+        maxRawBytes: Long = 30L * 1024 * 1024,
+        maxDimensionPx: Int = 1536,
+        targetMaxBytes: Int = 650_000,
+        compactForBudget: Boolean = false
+    ): EncodedImagePayload? {
+        val effMaxDim = if (compactForBudget) minOf(maxDimensionPx, 1024) else maxDimensionPx
+        val effTargetBytes = if (compactForBudget) minOf(targetMaxBytes, 180_000) else targetMaxBytes
+        val file = File(attachment.localPath)
+        if (!file.exists() || !file.isFile || file.length() <= 0L || file.length() > maxRawBytes) return null
+        val rawMime = attachment.mimeType.trim().lowercase().ifBlank { "image/jpeg" }
+        val origMime = if (rawMime == "image/jpg") "image/jpeg" else rawMime
+        val rawLen = file.length()
+
+        // Fast path for animated GIFs
+        if (origMime == "image/gif" && !compactForBudget) {
+            if (rawLen > 10L * 1024 * 1024) return null
+            val b64 = runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull() ?: return null
+            return EncodedImagePayload(b64, origMime)
+        }
+
+        val isStandardVisionMime = origMime == "image/jpeg" || origMime == "image/png" || origMime == "image/webp"
+        val bounds = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+        }.getOrNull()
+
+        val needsResizeOrConvert = !isStandardVisionMime ||
+            (bounds != null && maxOf(bounds.first, bounds.second) > effMaxDim) ||
+            rawLen > effTargetBytes
+        if (!needsResizeOrConvert || bounds == null) {
+            if (rawLen > 12L * 1024 * 1024) return null
+            val b64 = runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull() ?: return null
+            return EncodedImagePayload(b64, origMime)
+        }
+
+        // Downscale & compress on Android
+        val compressed: ByteArray? = runCatching {
+            val (w, h) = bounds
+            var sample = 1
+            while ((w / sample) > effMaxDim * 2 || (h / sample) > effMaxDim * 2) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return@runCatching null
+            val scaled = try {
+                val maxSide = maxOf(decoded.width, decoded.height)
+                if (maxSide > effMaxDim) {
+                    val ratio = effMaxDim.toFloat() / maxSide.toFloat()
+                    val nw = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                    val nh = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+            } catch (e: Throwable) {
+                decoded.recycle()
+                throw e
+            }
+            try {
+                var quality = if (compactForBudget) 72 else 85
+                val minQuality = if (compactForBudget) 52 else 65
+                var outBytes: ByteArray
+                while (true) {
+                    val baos = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                    outBytes = baos.toByteArray()
+                    if (outBytes.size <= effTargetBytes || quality <= minQuality) break
+                    quality -= 10
+                }
+                outBytes
+            } finally {
+                scaled.recycle()
+            }
+        }.getOrNull()
+
+        if (compressed != null && compressed.isNotEmpty() && (!isStandardVisionMime || compressed.size < rawLen)) {
+            return EncodedImagePayload(
+                base64 = Base64.getEncoder().encodeToString(compressed),
+                mimeType = "image/jpeg"
+            )
+        }
+        if (rawLen > 12L * 1024 * 1024) return null
+        val fallbackB64 = runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull() ?: return null
+        return EncodedImagePayload(fallbackB64, origMime)
+    }
+
+    /**
+     * Reduces wire-history media to only the single most recent image (turning older images into
+     * compact text file descriptors) to slash base64 payload weight on `402 weight_exceeds_budget`.
+     */
+    fun keepOnlyLatestImage(messages: List<LlmWireMessage>): List<LlmWireMessage> {
+        var keptOne = false
+        val out = ArrayList<LlmWireMessage>(messages.size)
+        for (msg in messages.asReversed()) {
+            if (msg.attachments.none { it.kind == AttachmentKind.IMAGE }) {
+                out += msg
+                continue
+            }
+            val updated = msg.attachments.asReversed().map { att ->
+                if (att.kind != AttachmentKind.IMAGE) {
+                    att
+                } else if (!keptOne) {
+                    keptOne = true
+                    att
+                } else {
+                    att.copy(kind = AttachmentKind.BINARY)
+                }
+            }.asReversed()
+            out += msg.copy(attachments = updated)
+        }
+        return out.asReversed()
+    }
+
+    /**
+     * Persists a model-generated image (either `data:image/...;base64,...`, raw base64, or `http(s)://` URL)
+     * into `filesDir/chat_files` with no artificial character-length truncation, returning a [ChatAttachment]
+     * ready to render inline in chat.
+     */
+    fun saveGeneratedImageAttachment(
+        context: Context,
+        dataOrUrl: String,
+        mimeTypeHint: String = "image/png",
+        suggestedName: String? = null
+    ): ChatAttachment? {
+        val raw = dataOrUrl.trim()
+        if (raw.isEmpty()) return null
+        var mime = mimeTypeHint.ifBlank { "image/png" }
+        val bytes: ByteArray = when {
+            raw.startsWith("data:", ignoreCase = true) -> {
+                val comma = raw.indexOf(',')
+                if (comma <= 0) return null
+                val meta = raw.substring(5, comma)
+                val metaMime = meta.substringBefore(';').trim()
+                if (metaMime.startsWith("image/", ignoreCase = true)) mime = metaMime
+                val payload = raw.substring(comma + 1).replace("\\s+".toRegex(), "")
+                runCatching { Base64.getDecoder().decode(payload) }.getOrNull() ?: return null
+            }
+            raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
+                runCatching {
+                    val req = Request.Builder().url(raw).get().build()
+                    streamingClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        resp.header("Content-Type")?.substringBefore(';')?.trim()
+                            ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+                            ?.let { mime = it }
+                        val bodyBytes = resp.body?.bytes() ?: return@runCatching null
+                        if (bodyBytes.isEmpty() || bodyBytes.size > 30 * 1024 * 1024) null else bodyBytes
+                    }
+                }.getOrNull() ?: return null
+            }
+            else -> {
+                val cleaned = raw.replace("\\s+".toRegex(), "")
+                runCatching { Base64.getDecoder().decode(cleaned) }.getOrNull() ?: return null
+            }
+        }
+        if (bytes.size < 16) return null
+
+        // Refine MIME from magic bytes
+        mime = when {
+            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+                bytes[2] == 0xFF.toByte() -> "image/jpeg"
+            bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() -> "image/webp"
+            bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() -> "image/gif"
+            else -> mime
+        }
+        val ext = when (mime.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "png"
+        }
+        val dir = File(context.filesDir, "chat_files").apply { mkdirs() }
+        val cleanSuggested = suggestedName?.trim()?.replace(Regex("[^a-zA-Z0-9._-]"), "_")?.take(48)?.takeIf { it.isNotBlank() }
+        val fileName = if (cleanSuggested != null) {
+            if (cleanSuggested.contains('.')) cleanSuggested else "$cleanSuggested.$ext"
+        } else {
+            "gen_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext"
+        }
+        val outFile = File(dir, fileName)
+        return runCatching {
+            outFile.writeBytes(bytes)
+            ChatAttachment(
+                id = UUID.randomUUID().toString(),
+                name = outFile.name,
+                mimeType = mime,
+                localPath = outFile.absolutePath,
+                sizeBytes = outFile.length(),
+                kind = AttachmentKind.IMAGE,
+                isFromAssistant = true
+            )
+        }.getOrNull()
+    }
+
+    fun formatNonImageAttachments(attachments: List<ChatAttachment>): String =
+        formatAttachmentsAsText(attachments, includeImages = false)
+
+    fun formatAttachmentsAsText(attachments: List<ChatAttachment>, includeImages: Boolean): String {
+        val extras = if (includeImages) attachments else attachments.filter { it.kind != AttachmentKind.IMAGE }
         if (extras.isEmpty()) return ""
         return buildString {
             for (att in extras) {
-                appendLine("\n[Прикреплённый файл: ${att.name} (${att.mimeType}, ${att.sizeBytes} байт, путь: ${att.localPath})]")
+                if (att.kind == AttachmentKind.IMAGE) {
+                    appendLine("\n[Прикреплённое изображение: ${att.name} (${att.mimeType}, ${att.sizeBytes} байт, путь: ${att.localPath}) — текущие эндпоинты модели не принимают изображения напрямую]")
+                } else {
+                    appendLine("\n[Прикреплённый файл: ${att.name} (${att.mimeType}, ${att.sizeBytes} байт, путь: ${att.localPath})]")
+                }
                 if (!att.previewText.isNullOrBlank()) {
                     appendLine("```")
                     appendLine(att.previewText.take(12_000))
@@ -410,6 +711,7 @@ object LlmHttpFactory {
 
     fun isToolUnsupportedHttpError(code: Int, errText: String): Boolean {
         if (code !in listOf(400, 404, 422, 500)) return false
+        if (ContextBudgetRecovery.isImageInputUnsupportedError(code, errText)) return false
         val lower = errText.lowercase()
         return lower.contains("tool") ||
             lower.contains("function") ||

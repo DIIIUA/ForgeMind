@@ -10,6 +10,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.AgentSettings
+import com.forgemind.app.data.model.EdgeWorkspaceConfig
 import com.forgemind.app.data.model.McpHostSettings
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ProviderType
@@ -64,6 +65,7 @@ class SettingsRepository(private val context: Context) {
         val AGENT_SETTINGS = stringPreferencesKey("agent_settings_json")
         val MCP_HOST_SETTINGS = stringPreferencesKey("mcp_host_settings_json")
         val UI_THEME_SETTINGS = stringPreferencesKey("ui_theme_settings_json")
+        val EDGE_WORKSPACE_CONFIG = stringPreferencesKey("edge_workspace_config_json")
         val CONNECTION_STRIP_EXPANDED = booleanPreferencesKey("connection_strip_expanded")
         val EDITOR_THEME = stringPreferencesKey("editor_theme")
         val DARK_MODE = stringPreferencesKey("dark_mode")
@@ -106,6 +108,9 @@ class SettingsRepository(private val context: Context) {
     private val _uiThemeSettings = MutableStateFlow(UiThemeSettings())
     val uiThemeSettings: StateFlow<UiThemeSettings> = _uiThemeSettings.asStateFlow()
 
+    private val _edgeWorkspaceConfig = MutableStateFlow(EdgeWorkspaceConfig())
+    val edgeWorkspaceConfig: StateFlow<EdgeWorkspaceConfig> = _edgeWorkspaceConfig.asStateFlow()
+
     private val _connectionStripExpanded = MutableStateFlow(false)
     val connectionStripExpanded: StateFlow<Boolean> = _connectionStripExpanded.asStateFlow()
 
@@ -139,6 +144,10 @@ class SettingsRepository(private val context: Context) {
         }
         _uiThemeSettings.value = loadedTheme
         ForgeColors.applyTheme(loadedTheme)
+
+        _edgeWorkspaceConfig.value = prefs[Keys.EDGE_WORKSPACE_CONFIG]?.let { raw ->
+            runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
+        } ?: EdgeWorkspaceConfig()
 
         val hiddenSet = prefs[Keys.HIDDEN_BUILTIN_PROVIDERS]?.let { raw ->
             runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
@@ -407,6 +416,14 @@ class SettingsRepository(private val context: Context) {
         saveUiThemeSettings(UiThemeSettings())
     }
 
+    suspend fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) {
+        val clean = config.normalized()
+        _edgeWorkspaceConfig.value = clean
+        context.dataStore.edit {
+            it[Keys.EDGE_WORKSPACE_CONFIG] = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
+        }
+    }
+
     suspend fun setConnectionStripExpanded(expanded: Boolean) {
         _connectionStripExpanded.value = expanded
         context.dataStore.edit {
@@ -497,6 +514,8 @@ class SettingsRepository(private val context: Context) {
 
     fun activeSessionIdFlow(): Flow<String?> =
         context.dataStore.data.map { it[Keys.ACTIVE_SESSION_ID] }
+
+    suspend fun getActiveSessionId(): String? = activeSessionIdFlow().first()
 
     suspend fun setActiveSessionId(sessionId: String?) {
         context.dataStore.edit {

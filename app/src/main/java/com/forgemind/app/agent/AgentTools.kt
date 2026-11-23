@@ -194,35 +194,53 @@ class AgentToolRegistry(
         )).toString()
     }
 
-    @Volatile private var probeCache: Pair<Long, String>? = null
+    @Volatile private var probeCache: Triple<Long, String, String>? = null
 
     /** One read-only pass over both shells: which commands exist in PATH. Cached for 10 minutes. */
     private suspend fun probeCommands(refresh: Boolean): String {
         val now = System.currentTimeMillis()
+        val unified = termuxBridge.hasUnifiedTermux()
+        val bridgeReady = termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
+        val profiles = termuxBridge.getAllProfiles().filter { it.enabled }
+        val profile = profiles.firstOrNull { it.isDefault } ?: profiles.firstOrNull()
+        // A change of backend invalidates the old PATH/UID report, even within ten minutes.
+        val routeKey = "$unified|$bridgeReady|${profile?.id}|${profile?.host}|${profile?.port}"
         val cached = probeCache
-        if (!refresh && cached != null && now - cached.first < 10 * 60_000L) {
-            return cached.second + "\n(кэш ${(now - cached.first) / 1000} с назад; refresh=true — проверить заново)"
+        if (!refresh && cached != null && cached.second == routeKey && now - cached.first < 10 * 60_000L) {
+            return cached.third + "\n(кэш ${(now - cached.first) / 1000} с назад; refresh=true — проверить заново)"
         }
-        if (termuxBridge.hasUnifiedTermux()) {
+        if (unified) {
             val probe = termuxBridge.runCommand(CAPABILITY_PROBE, timeoutSeconds = 20, serverHint = "default_termux")
             val text = "internal / Termux: общая среда, без SSH.\n" +
                 if (probe.error != null) "Ошибка проверки: ${probe.error}" else formatCapabilityProbe(probe.stdout)
-            probeCache = now to text
+            probeCache = Triple(now, routeKey, text)
             return text
         }
-        val internal = terminalManager?.embeddedAiShell?.let { shell ->
+        val embedded = terminalManager?.embeddedAiShell?.let { shell ->
             runCatching { shell.execute(CAPABILITY_PROBE, timeoutSeconds = 15, sourceTag = "check_environment_status") }.getOrNull()
         }
-        val profile = termuxBridge.getAllProfiles().filter { it.enabled }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
+        val direct = if (bridgeReady) runCatching {
+            termuxBridge.remote.execute(CAPABILITY_PROBE, com.forgemind.app.bridge.RemoteTermuxClient.HOME, 20)
+        }.getOrNull() else null
         val termux = profile?.let { p ->
+            if (bridgeReady && termuxBridge.usesRemoteBridge(p.id)) direct else
             runCatching { termuxBridge.runCommand(CAPABILITY_PROBE, null, 20, serverHint = p.id) }.getOrNull()
         }
         val text = buildString {
             appendLine("Команды в средах (проверено сейчас, только поиск в PATH):")
-            appendLine("- internal: " + when {
-                internal == null -> "встроенный shell недоступен"
-                internal.timedOut -> "проверка не уложилась в 15 с"
-                else -> formatCapabilityProbe(internal.stdout)
+            if (bridgeReady) {
+                appendLine("- internal / device_storage, обычные run_command без приватного пути: Route: Termux bridge (без SSH): " + when {
+                    direct == null -> "не удалось выполнить проверку; работоспособность не подтверждена"
+                    direct.timedOut -> "проверка не уложилась в 20 с"
+                    direct.error != null -> "ошибка: ${direct.error.take(200)}"
+                    direct.exitCode != 0 -> "проверка завершилась с кодом ${direct.exitCode}"
+                    else -> formatCapabilityProbe(direct.stdout)
+                })
+            }
+            appendLine((if (bridgeReady) "- embedded, только приватные пути приложения / terminal_send(tab_id=embedded): " else "- internal (Embedded Android shell): ") + when {
+                embedded == null -> "встроенный shell недоступен"
+                embedded.timedOut -> "проверка не уложилась в 15 с"
+                else -> formatCapabilityProbe(embedded.stdout)
             })
             appendLine("- termux_ssh" + (profile?.let { " (server='${it.id}')" } ?: "") + ": " + when {
                 profile == null -> "нет включённого SSH-профиля"
@@ -230,9 +248,9 @@ class AgentToolRegistry(
                 termux.stdout.isBlank() && termux.error != null -> "ошибка: ${termux.error.take(200)}"
                 else -> formatCapabilityProbe(termux.stdout)
             })
-            append("Есть команда — ещё не значит, что действие сработает: например, am broadcast возвращает 0 и без получателя. Подтверждай результат по эффекту.")
+            append("Наличие rish в PATH не подтверждает доступ Shizuku. Проверяй фактический вывод rish -c id и UID; пустой вывод при exit 0 не доказывает успех. Отсутствие rish в embedded не означает его отсутствие через Termux bridge.")
         }
-        probeCache = now to text
+        probeCache = Triple(now, routeKey, text)
         return text
     }
 
@@ -287,8 +305,9 @@ class AgentToolRegistry(
             if (termuxBridge.hasUnifiedTermux()) {
                 appendLine("  • Команды internal выполняются в Bash Termux, без SSH, в общей живой сессии forge. Рабочая папка — Домашняя ИИ; cd/export сохраняются между командами проекта. Python, пакеты и HOME общие с Termux. Каждая команда имеет отдельное окно; Стоп завершает только её. Для фонового процесса используй run_command_async. /system/bin/sh доступен отдельно как резервная ручная вкладка.")
             } else if (bridgeReady) {
-                appendLine("  • Прямой мост Termux активен: обычные run_command / run_command_async (без SSH и без указания target_env='termux_ssh') автоматически выполняются в Termux через мост (cwd=~ или указанный workdir), с доступом к Termux-пакетам (python, fish, git, pkg и др.).")
+                appendLine("  • Прямой мост Termux активен: обычные run_command / run_command_async (без SSH и без указания target_env='termux_ssh') автоматически выполняются в Termux через мост (cwd=~ или указанный workdir), с доступом к установленным Termux-командам. Проверка probe_commands использует тот же маршрут.")
                 appendLine("  • Встроенный физический терминал приложения (/system/bin/sh, $aiShellDesc) используется автоматически, если workdir или команда явно обращается к приватной папке 'internal' ($internalDir) в отдельном UID приложения.")
+                appendLine("  • Отсутствие команды во встроенном Android shell не означает её отсутствие через мост. Для rish/Shizuku проверяй фактический вывод rish -c id (включая stderr) и UID; один exit 0 не подтверждает ни вывод, ни выдачу разрешения.")
             } else {
                 appendLine("  • Встроенный физический терминал ИИ (постоянный /system/bin/sh внутри приложения): $aiShellDesc. Сохраняет cd/export, живой вывод — во вкладке «Терминал -> Агент (Live)».")
             }

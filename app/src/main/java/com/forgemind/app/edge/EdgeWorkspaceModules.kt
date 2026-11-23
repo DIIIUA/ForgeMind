@@ -1,0 +1,1347 @@
+package com.forgemind.app.edge
+
+import android.view.MotionEvent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.forgemind.app.R
+import com.forgemind.app.data.model.AttachmentPickSource
+import com.forgemind.app.data.model.AutoSpeakMode
+import com.forgemind.app.data.model.ChatAttachment
+import com.forgemind.app.data.model.ContextWindowResolver
+import com.forgemind.app.data.model.EdgeModuleType
+import com.forgemind.app.data.model.EdgeQuickAction
+import com.forgemind.app.data.model.EdgeTriggerConfig
+import com.forgemind.app.data.model.ReasoningEffort
+import com.forgemind.app.ui.MainViewModel
+import com.forgemind.app.ui.components.PendingApprovalBanner
+import com.forgemind.app.ui.components.StatusDot
+import com.forgemind.app.ui.resolvedDisplayName
+import com.forgemind.app.ui.screens.chat.AssistantProfilesDialog
+import com.forgemind.app.ui.screens.chat.ChatScreen
+import com.forgemind.app.ui.screens.chat.MemoryManagerDialog
+import com.forgemind.app.ui.screens.files.FilesScreen
+import com.forgemind.app.ui.screens.preview.PreviewScreen
+import com.forgemind.app.ui.screens.settings.SettingsScreen
+import com.forgemind.app.ui.screens.terminal.TerminalScreen
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.MonoFont
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Callbacks provided by [EdgeWorkspaceActivity] so every full screen (Chat, Files, Terminal,
+ * Browser, Settings) runs with 100% of its native capabilities inside frameless split/floating windows.
+ */
+data class EdgeModuleCallbacks(
+    val onPickChatAttachments: () -> Unit,
+    val onPickChatSource: (AttachmentPickSource) -> Unit,
+    val onRequestVoiceRecord: () -> Unit,
+    val onSaveAttachment: (ChatAttachment) -> Unit,
+    val onExportMarkdown: () -> Unit,
+    val onExportZip: () -> Unit,
+    val onExportSelectedZip: (Set<String>) -> Unit,
+    val onExportSelectedToDeviceFolder: (Set<String>) -> Unit,
+    val onImportZip: () -> Unit,
+    val onPickSafFolder: () -> Unit,
+    val onUploadFileClick: () -> Unit,
+    val onPickUploadSource: (AttachmentPickSource) -> Unit,
+    val onLanguageChanged: () -> Unit,
+    val onExecuteQuickAction: (EdgeQuickAction) -> Unit,
+    val onOpenSettingsTabInline: (String) -> Unit,
+    val onHideToDesktop: () -> Unit
+)
+
+/**
+ * Proportionally scales [LocalDensity] when a full ForgeMind screen (Chat, Files, Settings, etc.)
+ * is placed into a narrow split pane or compact floating window so 100% of controls remain visible
+ * and never overflow outside the window bounds.
+ */
+@Composable
+fun AdaptiveFitViewport(
+    designMinWidthDp: Float = 360f,
+    designMinHeightDp: Float = 320f,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val baseDensity = LocalDensity.current
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
+        val wDp = maxWidth.value.coerceAtLeast(1f)
+        val hDp = maxHeight.value.coerceAtLeast(1f)
+        val scaleW = (wDp / designMinWidthDp).coerceIn(0.44f, 1.0f)
+        val scaleH = (hDp / designMinHeightDp).coerceIn(0.50f, 1.0f)
+        val scale = minOf(scaleW, scaleH)
+
+        if (scale < 0.99f) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density * scale,
+                    fontScale = baseDensity.fontScale
+                )
+            ) {
+                Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                    content()
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun EdgeModuleSurface(
+    module: EdgeModuleType,
+    trigger: EdgeTriggerConfig,
+    vm: MainViewModel,
+    callbacks: EdgeModuleCallbacks,
+    modifier: Modifier = Modifier
+) {
+    var inlineSettingsTab by remember(trigger.id, module) { mutableStateOf<String?>(null) }
+
+    if (inlineSettingsTab != null) {
+        AdaptiveFitViewport(designMinWidthDp = 335f, designMinHeightDp = 300f, modifier = modifier) {
+            Column(modifier = Modifier.fillMaxSize().background(ForgeColors.BgDeep)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ForgeColors.SurfaceDark)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.nav_settings),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForgeColors.AccentText
+                    )
+                    OutlinedButton(
+                        onClick = { inlineSettingsTab = null },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text(stringResource(R.string.action_back), fontSize = 11.sp)
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    SettingsScreen(
+                        vm = vm,
+                        onExportZip = callbacks.onExportZip,
+                        onImportZip = callbacks.onImportZip,
+                        onPickSafFolder = callbacks.onPickSafFolder,
+                        onLanguageChanged = callbacks.onLanguageChanged,
+                        onHideToDesktop = callbacks.onHideToDesktop,
+                        initialTabName = inlineSettingsTab
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    when (module) {
+        EdgeModuleType.CHAT -> {
+            AdaptiveFitViewport(designMinWidthDp = 396f, designMinHeightDp = 350f, modifier = modifier) {
+                ChatScreen(
+                    vm = vm,
+                    onPickAttachments = callbacks.onPickChatAttachments,
+                    onPickAttachmentSource = callbacks.onPickChatSource,
+                    onRequestVoiceRecord = callbacks.onRequestVoiceRecord,
+                    onSaveAttachment = callbacks.onSaveAttachment,
+                    onExportMarkdown = callbacks.onExportMarkdown,
+                    onExportZip = callbacks.onExportZip,
+                    onExportSelectedZip = callbacks.onExportSelectedZip,
+                    onExportSelectedToDeviceFolder = callbacks.onExportSelectedToDeviceFolder,
+                    onImportZip = callbacks.onImportZip,
+                    onPickSafFolder = callbacks.onPickSafFolder,
+                    onToggleFloatingChat = { callbacks.onHideToDesktop() },
+                    isFloatingChatActive = true
+                )
+            }
+        }
+
+        EdgeModuleType.FILES -> {
+            AdaptiveFitViewport(designMinWidthDp = 380f, designMinHeightDp = 310f, modifier = modifier) {
+                FilesScreen(
+                    vm = vm,
+                    onUploadFileClick = callbacks.onUploadFileClick,
+                    onPickSafFolderClick = callbacks.onPickSafFolder,
+                    onPickUploadSource = callbacks.onPickUploadSource
+                )
+            }
+        }
+
+        EdgeModuleType.TERMINAL -> {
+            AdaptiveFitViewport(designMinWidthDp = 365f, designMinHeightDp = 280f, modifier = modifier) {
+                TerminalScreen(vm)
+            }
+        }
+
+        EdgeModuleType.BROWSER -> {
+            AdaptiveFitViewport(designMinWidthDp = 380f, designMinHeightDp = 310f, modifier = modifier) {
+                PreviewScreen(vm)
+            }
+        }
+
+        EdgeModuleType.APP_SCREEN_PORTAL -> {
+            AdaptiveFitViewport(designMinWidthDp = 380f, designMinHeightDp = 310f, modifier = modifier) {
+                SettingsScreen(
+                    vm = vm,
+                    onExportZip = callbacks.onExportZip,
+                    onImportZip = callbacks.onImportZip,
+                    onPickSafFolder = callbacks.onPickSafFolder,
+                    onLanguageChanged = callbacks.onLanguageChanged,
+                    onHideToDesktop = callbacks.onHideToDesktop,
+                    initialTabName = trigger.portalSection.takeIf { it.isNotBlank() && it != "SETTINGS" && it != "CHAT" }
+                )
+            }
+        }
+
+        EdgeModuleType.MODEL_SWITCHER -> {
+            AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeModelsInfoPane(
+                    vm = vm,
+                    onOpenFullProviders = { inlineSettingsTab = "PROVIDERS" }
+                )
+            }
+        }
+
+        EdgeModuleType.MCP_PLUGINS -> {
+            AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeMcpPane(
+                    vm = vm,
+                    onOpenFullMcp = { inlineSettingsTab = "MCP" }
+                )
+            }
+        }
+
+        EdgeModuleType.ASSISTANTS_SKILLS -> {
+            AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeAssistantsPane(vm = vm)
+            }
+        }
+
+        EdgeModuleType.SKILLS_PROMPTS -> {
+            AdaptiveFitViewport(designMinWidthDp = 260f, designMinHeightDp = 230f, modifier = modifier) {
+                EdgeSkillsPromptsPane(vm = vm)
+            }
+        }
+
+        EdgeModuleType.MEMORY -> {
+            AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeMemoryPane(vm = vm)
+            }
+        }
+
+        EdgeModuleType.AGENT_CONTROL -> {
+            AdaptiveFitViewport(designMinWidthDp = 260f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeAgentControlPane(
+                    vm = vm,
+                    onExecuteQuickAction = callbacks.onExecuteQuickAction
+                )
+            }
+        }
+
+        EdgeModuleType.QUICK_SETTINGS -> {
+            AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                EdgeQuickSettingsPane(
+                    vm = vm,
+                    onOpenSettingsTab = { inlineSettingsTab = it }
+                )
+            }
+        }
+
+        EdgeModuleType.CUSTOM_BUTTONS -> {
+            AdaptiveFitViewport(designMinWidthDp = 220f, designMinHeightDp = 160f, modifier = modifier) {
+                EdgeCustomButtonsPane(
+                    trigger = trigger,
+                    vm = vm,
+                    onExecuteQuickAction = callbacks.onExecuteQuickAction
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-featured live Models & Provider Info panel — ideal both standalone and side-by-side next to Chat.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EdgeModelsInfoPane(
+    vm: MainViewModel,
+    onOpenFullProviders: () -> Unit
+) {
+    val context = LocalContext.current
+    val session by vm.currentSession.collectAsState()
+    val configs by vm.providerConfigs.collectAsState()
+    val activeProvId by vm.activeProviderId.collectAsState()
+    val hiddenBuiltIn by vm.hiddenBuiltInProviders.collectAsState()
+    val providerHealth by vm.providerHealth.collectAsState()
+    val scannedModels by vm.scannedModels.collectAsState()
+    val favoriteModels by vm.favoriteModels.collectAsState()
+
+    val currentProvId = session?.providerId?.takeIf { it.isNotBlank() } ?: activeProvId
+    val visibleConfigs = remember(configs, hiddenBuiltIn) {
+        configs.values.filter { it.providerId !in hiddenBuiltIn }.sortedBy { it.resolvedDisplayName(context) }
+    }
+    var selectedProvId by remember(currentProvId) { mutableStateOf(currentProvId) }
+    val selectedCfg = configs[selectedProvId] ?: configs[activeProvId] ?: visibleConfigs.firstOrNull()
+    var search by remember { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
+
+    val activeModelId = session?.modelId?.takeIf { it.isNotBlank() } ?: selectedCfg?.modelId.orEmpty()
+    val ctxWindow = selectedCfg?.resolveContextWindowForModel(activeModelId) ?: 128_000
+    val usedTokens = session?.estimatedContextTokens ?: 0
+    val ctxRatio = if (ctxWindow > 0) (usedTokens.toFloat() / ctxWindow.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val modelsForProvider = remember(selectedProvId, selectedCfg, scannedModels, favoriteModels, search) {
+        val scanned = scannedModels[selectedProvId].orEmpty().map { it.id }
+        val favPrefix = "${selectedProvId.trim()}::"
+        val favs = favoriteModels.filter { it.startsWith(favPrefix) }.map { it.removePrefix(favPrefix) }
+        val combined = buildList {
+            if (selectedCfg != null && selectedCfg.modelId.isNotBlank()) add(selectedCfg.modelId)
+            addAll(favs)
+            addAll(scanned)
+        }.distinct()
+        val q = search.trim()
+        if (q.isEmpty()) combined else combined.filter { it.contains(q, ignoreCase = true) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Active model & context info card
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val health = providerHealth[currentProvId]
+                        StatusDot(
+                            color = when (health) {
+                                true -> ForgeColors.AccentEmerald
+                                false -> ForgeColors.DangerRed
+                                null -> ForgeColors.AccentAmber
+                            }
+                        )
+                        Text(
+                            text = activeModelId.substringAfterLast('/').ifBlank { "—" },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ForgeColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenFullProviders,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.nav_settings),
+                            tint = ForgeColors.AccentText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = selectedCfg?.resolvedDisplayName(context) ?: currentProvId,
+                        fontSize = 11.sp,
+                        color = ForgeColors.AccentText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${ContextWindowResolver.formatTokensShort(usedTokens)} / ${ContextWindowResolver.formatTokensShort(ctxWindow)}",
+                        fontFamily = MonoFont,
+                        fontSize = 10.5.sp,
+                        color = ForgeColors.TextSecondary
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { ctxRatio },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = if (ctxRatio > 0.85f) ForgeColors.DangerRed else ForgeColors.AccentBlue,
+                    trackColor = ForgeColors.SurfaceElevated
+                )
+
+                // Reasoning effort quick selector
+                if (selectedCfg != null) {
+                    val curEffort = selectedCfg.reasoningEffort()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReasoningEffort.entries.forEach { eff ->
+                            val active = eff == curEffort
+                            Surface(
+                                color = if (active) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (active) ForgeColors.AccentBlue else ForgeColors.BorderSubtle),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { vm.updateReasoningEffort(selectedCfg.providerId, eff) }
+                            ) {
+                                Text(
+                                    text = eff.name,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (active) ForgeColors.AccentText else ForgeColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Provider chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            visibleConfigs.forEach { cfg ->
+                val isSel = cfg.providerId == selectedProvId
+                FilterChip(
+                    selected = isSel,
+                    onClick = { selectedProvId = cfg.providerId },
+                    label = {
+                        Text(
+                            text = cfg.resolvedDisplayName(context),
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                )
+            }
+        }
+
+        // Search + scan models button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text(stringResource(R.string.file_filter_search_hint), fontSize = 11.5.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    val cfg = selectedCfg ?: return@IconButton
+                    scanning = true
+                    vm.scanModelsForProvider(cfg) { scanning = false }
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.action_refresh),
+                    tint = if (scanning) ForgeColors.AccentAmber else ForgeColors.AccentText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Model list
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(modelsForProvider, key = { "$selectedProvId:$it" }) { modelId ->
+                val isCurrent = currentProvId == selectedProvId && activeModelId == modelId
+                val isFav = "${selectedProvId.trim()}::$modelId" in favoriteModels
+                Surface(
+                    color = if (isCurrent) ForgeColors.AccentBlue.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isCurrent) ForgeColors.AccentBlue else ForgeColors.BorderSubtle
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { vm.updateSessionModel(selectedProvId, modelId) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrent) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (isCurrent) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = modelId,
+                            fontSize = 12.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = ForgeColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { vm.toggleFavoriteModel(selectedProvId, modelId) },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = null,
+                                tint = if (isFav) ForgeColors.AccentAmber else ForgeColors.TextTertiary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeMcpPane(
+    vm: MainViewModel,
+    onOpenFullMcp: () -> Unit
+) {
+    val servers by vm.mcpServers.collectAsState(initial = emptyList())
+    val hostSettings by vm.mcpHostSettings.collectAsState()
+    val hostRuntime by vm.mcpHostRuntime.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("MCP Host", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                    Text(
+                        text = if (hostRuntime.isRunning) "LIVE :${hostRuntime.boundPort}" else "OFF",
+                        fontSize = 11.sp,
+                        color = if (hostRuntime.isRunning) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = hostSettings.enabled,
+                    onCheckedChange = { vm.updateMcpHostSettings(hostSettings.copy(enabled = it)) }
+                )
+                IconButton(onClick = onOpenFullMcp, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Settings, null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            items(servers, key = { it.id }) { srv ->
+                val ok = srv.enabled && srv.lastError.isNullOrBlank() && srv.lastConnectedAt != null
+                Surface(
+                    color = ForgeColors.SurfaceCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusDot(color = if (ok) ForgeColors.AccentEmerald else if (srv.enabled) ForgeColors.AccentAmber else ForgeColors.TextTertiary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(srv.name, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(srv.transport, fontSize = 10.sp, color = ForgeColors.TextSecondary, maxLines = 1)
+                        }
+                        IconButton(onClick = { vm.testMcpServer(srv.id) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.Refresh, null, tint = ForgeColors.AccentText, modifier = Modifier.size(15.dp))
+                        }
+                        Switch(checked = srv.enabled, onCheckedChange = { vm.toggleMcpServer(srv, it) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeAssistantsPane(vm: MainViewModel) {
+    val profiles by vm.assistantProfiles.collectAsState()
+    val scope = rememberCoroutineScope()
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    if (showFullDialog) {
+        AssistantProfilesDialog(vm) { showFullDialog = false }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(stringResource(R.string.chat_menu_assistants), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            OutlinedButton(
+                onClick = { showFullDialog = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Icon(Icons.Rounded.SmartToy, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.action_edit), fontSize = 11.sp)
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            items(profiles, key = { it.id }) { prof ->
+                Surface(
+                    color = ForgeColors.SurfaceCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            scope.launch { vm.applyAssistant(prof.id, useModel = true, newChat = false) }
+                        }
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(prof.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (prof.defaultModelId.isNotBlank()) {
+                            Text(
+                                text = "${prof.defaultProviderId} · ${prof.defaultModelId}",
+                                fontSize = 10.5.sp,
+                                color = ForgeColors.AccentText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (prof.instructions.isNotBlank()) {
+                            Text(prof.instructions, fontSize = 11.sp, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dedicated Skills & Instructions panel — strictly separate from Model/Assistant Profiles.
+ * Manages chat-level skills/instructions, reusable skill snippets, and rule notes.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
+    val session by vm.currentSession.collectAsState()
+    val notes by vm.memoryNotes.collectAsState()
+    var promptDraft by remember(session?.id, session?.customSystemPrompt) {
+        mutableStateOf(session?.customSystemPrompt.orEmpty())
+    }
+    var showMemoryEditor by remember { mutableStateOf(false) }
+
+    if (showMemoryEditor) {
+        MemoryManagerDialog(vm) { showMemoryEditor = false }
+    }
+
+    val skillBlocks = remember {
+        listOf(
+            "Инженер" to "Отвечай точно, проверяй факты и код инструментами, не выдумывай результаты.",
+            "Кратко" to "Отвечай максимально сжато и структурно, без воды и лишних вступлений.",
+            "Аналитик" to "Разбирай задачу по шагам: причины, риски, варианты решения и итоговая рекомендация.",
+            "Редактор" to "Улучшай стиль, ясность и структуру текста, сохраняя смысл автора."
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.AutoFixHigh, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
+                Text("Скиллы и инструкции", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            }
+            OutlinedButton(
+                onClick = { showMemoryEditor = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text("Правила (${notes.count { it.enabled }})", fontSize = 10.5.sp)
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            skillBlocks.forEach { (label, snippet) ->
+                val active = promptDraft.contains(snippet, ignoreCase = true)
+                FilterChip(
+                    selected = active,
+                    onClick = {
+                        promptDraft = if (active) {
+                            promptDraft.replace(snippet, "").trim()
+                        } else {
+                            listOf(promptDraft.trim(), snippet).filter { it.isNotEmpty() }.joinToString("\n\n")
+                        }
+                        vm.updateSessionCustomPrompt(promptDraft)
+                    },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = promptDraft,
+            onValueChange = { promptDraft = it },
+            label = { Text("Инструкция / скилл активного чата", fontSize = 11.5.sp) },
+            minLines = 3,
+            maxLines = 6,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { vm.updateSessionCustomPrompt(promptDraft.trim()) },
+                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f).height(34.dp)
+            ) {
+                Text("Применить", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = {
+                    promptDraft = ""
+                    vm.updateSessionCustomPrompt("")
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text("Очистить", fontSize = 11.5.sp)
+            }
+        }
+
+        val activeRuleNotes = notes.filter { it.enabled }.take(8)
+        if (activeRuleNotes.isNotEmpty()) {
+            HorizontalDivider(color = ForgeColors.BorderSubtle)
+            Text("Активные правила / скиллы памяти", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextSecondary)
+            activeRuleNotes.forEach { n ->
+                Surface(
+                    color = ForgeColors.SurfaceCard,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(n.title.ifBlank { n.scopeType }, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText, maxLines = 1)
+                        Text(n.content, fontSize = 11.sp, color = ForgeColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeMemoryPane(vm: MainViewModel) {
+    val notes by vm.memoryNotes.collectAsState()
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    if (showFullDialog) {
+        MemoryManagerDialog(vm) { showFullDialog = false }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(stringResource(R.string.chat_menu_memory), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            OutlinedButton(
+                onClick = { showFullDialog = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Icon(Icons.Rounded.Psychology, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.action_edit), fontSize = 11.sp)
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            items(notes, key = { it.id }) { note ->
+                Surface(
+                    color = ForgeColors.SurfaceCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(note.title.ifBlank { note.scopeType }, fontSize = 10.sp, color = ForgeColors.AccentText, fontWeight = FontWeight.SemiBold)
+                        Text(note.content, fontSize = 12.sp, color = ForgeColors.TextPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeAgentControlPane(
+    vm: MainViewModel,
+    onExecuteQuickAction: (EdgeQuickAction) -> Unit
+) {
+    val isRunning by vm.isAgentRunning.collectAsState()
+    val banner by vm.agentStatusBanner.collectAsState()
+    val approvals by vm.pendingApprovals.collectAsState()
+    val turbo by vm.agentBrowserTurbo.collectAsState()
+    val voice by vm.voiceSettings.collectAsState()
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, if (isRunning) ForgeColors.AccentEmerald.copy(alpha = 0.6f) else ForgeColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    StatusDot(color = if (isRunning) ForgeColors.AccentEmerald else ForgeColors.TextTertiary)
+                    Column {
+                        Text(
+                            text = if (isRunning) stringResource(R.string.edge_agent_working) else stringResource(R.string.edge_agent_idle),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ForgeColors.TextPrimary
+                        )
+                        if (!banner.isNullOrBlank()) {
+                            Text(banner.orEmpty(), fontSize = 11.sp, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (isRunning) {
+                    Button(
+                        onClick = { vm.stopAgent() },
+                        colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed, contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.action_stop), fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+
+        approvals.forEach { approval ->
+            PendingApprovalBanner(
+                approval = approval,
+                onAllow = { vm.resolveApproval(approval.id, true) },
+                onDeny = { vm.resolveApproval(approval.id, false) },
+                onEditArguments = { vm.updateApprovalArguments(approval.id, it) },
+                onRemember = if (approval.canRemember) ({ vm.rememberApproval(approval.id) }) else null
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = turbo,
+                onClick = { vm.toggleAgentBrowserTurbo() },
+                leadingIcon = { Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp)) },
+                label = { Text("Turbo", fontSize = 11.5.sp) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = voice.autoSpeakMode() != AutoSpeakMode.OFF,
+                onClick = { vm.cycleAutoSpeakMode() },
+                leadingIcon = { Icon(Icons.Rounded.VolumeUp, null, modifier = Modifier.size(15.dp)) },
+                label = { Text("TTS", fontSize = 11.5.sp) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = edgeCfg.tickerEnabled,
+                onClick = { vm.toggleAiTicker() },
+                leadingIcon = { Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(15.dp)) },
+                label = { Text(stringResource(R.string.edge_ticker_short), fontSize = 11.sp, maxLines = 1) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = { onExecuteQuickAction(EdgeQuickAction.NEW_CHAT) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(stringResource(R.string.floating_new_chat), fontSize = 11.5.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { onExecuteQuickAction(EdgeQuickAction.COMPACT_CONTEXT) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.Compress, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.chat_menu_context), fontSize = 11.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeQuickSettingsPane(
+    vm: MainViewModel,
+    onOpenSettingsTab: (String) -> Unit
+) {
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    val turbo by vm.agentBrowserTurbo.collectAsState()
+    val voice by vm.voiceSettings.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.edge_ticker_title), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Switch(checked = edgeCfg.tickerEnabled, onCheckedChange = { vm.toggleAiTicker() })
+                }
+                if (edgeCfg.tickerEnabled) {
+                    Text(
+                        text = "${stringResource(R.string.edge_ticker_speed)}: ${edgeCfg.tickerSpeedDpPerSec.roundToInt()} · ${edgeCfg.tickerFontSizeSp.roundToInt()}sp",
+                        fontSize = 11.sp,
+                        color = ForgeColors.TextSecondary
+                    )
+                    Slider(
+                        value = edgeCfg.tickerSpeedDpPerSec,
+                        onValueChange = { vm.saveEdgeWorkspaceConfig(edgeCfg.copy(tickerSpeedDpPerSec = it)) },
+                        valueRange = 20f..100f
+                    )
+                }
+                HorizontalDivider(color = ForgeColors.Divider)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.edge_layout_lock_label), fontSize = 12.5.sp, color = ForgeColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Switch(checked = edgeCfg.layoutLocked, onCheckedChange = { vm.setEdgeLayoutLocked(it) })
+                }
+                HorizontalDivider(color = ForgeColors.Divider)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Turbo", fontSize = 12.5.sp, color = ForgeColors.TextPrimary)
+                    Switch(checked = turbo, onCheckedChange = { vm.toggleAgentBrowserTurbo() })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("TTS (${voice.autoSpeakMode().name})", fontSize = 12.5.sp, color = ForgeColors.TextPrimary)
+                    OutlinedButton(onClick = { vm.cycleAutoSpeakMode() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(28.dp)) {
+                        Text(stringResource(R.string.action_next), fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        // Direct buttons into full Settings tabs inside this very window
+        val tabLinks = listOf(
+            "PROVIDERS" to stringResource(R.string.settings_tab_providers),
+            "MCP" to stringResource(R.string.settings_tab_mcp),
+            "VOICE" to stringResource(R.string.settings_tab_voice),
+            "ENVIRONMENTS" to stringResource(R.string.settings_tab_envs),
+            "THEME" to stringResource(R.string.settings_tab_theme),
+            "EDGE_WORKSPACE" to stringResource(R.string.settings_tab_edge_workspace)
+        )
+        tabLinks.chunked(2).forEach { pair ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                pair.forEach { (tabId, label) ->
+                    OutlinedButton(
+                        onClick = { onOpenSettingsTab(tabId) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeCustomButtonsPane(
+    trigger: EdgeTriggerConfig,
+    vm: MainViewModel,
+    onExecuteQuickAction: (EdgeQuickAction) -> Unit
+) {
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    val cols = trigger.customButtonColumns.coerceIn(1, 4)
+    val rows = remember(trigger.customButtons, cols) { trigger.customButtons.chunked(cols) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ForgeColors.BgDeep)
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        rows.forEach { rowActions ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowActions.forEach { action ->
+                    val accent = runCatching { Color(android.graphics.Color.parseColor(EdgeIconCatalog.accentHexForAction(action))) }
+                        .getOrDefault(ForgeColors.AccentText)
+                    val isActive = when (action) {
+                        EdgeQuickAction.TOGGLE_TICKER -> edgeCfg.tickerEnabled
+                        EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> !edgeCfg.layoutLocked
+                        else -> false
+                    }
+                    Surface(
+                        color = if (isActive) accent.copy(alpha = 0.22f) else ForgeColors.SurfaceCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isActive) accent else accent.copy(alpha = 0.32f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onExecuteQuickAction(action) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(accent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = EdgeIconCatalog.composeIconForAction(action),
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = edgeQuickActionLabel(action),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                repeat(cols - rowActions.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun edgeQuickActionLabel(action: EdgeQuickAction): String = when (action) {
+    EdgeQuickAction.VOICE_INPUT -> stringResource(R.string.edge_action_voice)
+    EdgeQuickAction.STOP_AGENT -> stringResource(R.string.edge_action_stop)
+    EdgeQuickAction.NEW_CHAT -> stringResource(R.string.floating_new_chat)
+    EdgeQuickAction.TOGGLE_TURBO -> "Turbo"
+    EdgeQuickAction.TOGGLE_AUTO_SPEAK -> stringResource(R.string.edge_action_tts)
+    EdgeQuickAction.STOP_TTS -> stringResource(R.string.edge_action_stop_tts)
+    EdgeQuickAction.COMPACT_CONTEXT -> stringResource(R.string.chat_menu_context)
+    EdgeQuickAction.TOGGLE_TICKER -> stringResource(R.string.edge_ticker_short)
+    EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> stringResource(R.string.edge_action_edit_mode)
+    EdgeQuickAction.OPEN_CHAT -> stringResource(R.string.nav_chat)
+    EdgeQuickAction.OPEN_FILES -> stringResource(R.string.nav_files)
+    EdgeQuickAction.OPEN_TERMINAL -> stringResource(R.string.nav_terminal)
+    EdgeQuickAction.OPEN_BROWSER -> stringResource(R.string.nav_browser)
+    EdgeQuickAction.OPEN_SETTINGS -> stringResource(R.string.nav_settings)
+    EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> stringResource(R.string.settings_tab_providers)
+    EdgeQuickAction.OPEN_SETTINGS_MCP -> stringResource(R.string.settings_tab_mcp)
+    EdgeQuickAction.OPEN_SETTINGS_VOICE -> stringResource(R.string.settings_tab_voice)
+    EdgeQuickAction.OPEN_ASSISTANTS -> stringResource(R.string.chat_menu_assistants)
+    EdgeQuickAction.OPEN_SKILLS -> "Скиллы"
+    EdgeQuickAction.OPEN_MEMORY -> stringResource(R.string.chat_menu_memory)
+    EdgeQuickAction.EXPORT_BACKUP -> "Бэкап ZIP"
+    EdgeQuickAction.EXPORT_MARKDOWN -> "Экспорт MD"
+    EdgeQuickAction.OPEN_EDGE_DESIGNER -> stringResource(R.string.edge_action_customize_ui)
+    EdgeQuickAction.SWITCH_TO_CLASSIC -> stringResource(R.string.edge_mode_classic_title)
+    EdgeQuickAction.CLOSE_ALL_WINDOWS -> stringResource(R.string.edge_action_close_all)
+}
+
+/**
+ * In-app translucent AI marquee ticker overlay used inside Classic mode whenever the system-wide
+ * [EdgeWorkspaceService] ticker window isn't already displayed on screen — guaranteeing identical
+ * glitch-free streaming ticker behavior in both Classic and Edge modes!
+ */
+@Composable
+fun InAppAiTickerOverlay(
+    vm: MainViewModel,
+    modifier: Modifier = Modifier
+) {
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    val globalOverlayVisible by EdgeWorkspaceService.isTickerOverlayVisible.collectAsState()
+    if (!edgeCfg.tickerEnabled || globalOverlayVisible) return
+
+    val feed by vm.liveTickerFeed.collectAsState()
+    val surfaceColor = ForgeColors.SurfaceDark.toArgb()
+    val textColor = ForgeColors.TextPrimary.toArgb()
+    val accentColor = ForgeColors.AccentText.toArgb()
+    val stripHeightDp = AiMarqueeTickerView.stripHeightDpForFont(edgeCfg.tickerFontSizeSp)
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val maxHpx = constraints.maxHeight.coerceAtLeast(1)
+        val stripHpx = with(density) { stripHeightDp.dp.roundToPx() }
+        val yPx = ((maxHpx - stripHpx).coerceAtLeast(0) * edgeCfg.tickerYFraction).roundToInt()
+
+        AndroidView(
+            factory = { ctx ->
+                AiMarqueeTickerView(ctx).apply {
+                    var downY = 0f
+                    var startFrac = edgeCfg.tickerYFraction
+                    var dragging = false
+                    setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                downY = ev.rawY
+                                startFrac = vm.edgeWorkspaceConfig.value.tickerYFraction
+                                dragging = false
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                val dy = ev.rawY - downY
+                                if (!dragging && abs(dy) > 14f * resources.displayMetrics.density) {
+                                    dragging = true
+                                }
+                                if (dragging) {
+                                    val deltaFrac = dy / maxHpx.toFloat().coerceAtLeast(1f)
+                                    vm.updateTickerYFraction(startFrac + deltaFrac)
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                if (!dragging) {
+                                    val nextSp = AiMarqueeTickerView.nextSmallerFontSizeSp(currentFontSizeSp())
+                                    animateFontSizeTo(nextSp)
+                                    vm.updateTickerFontSize(nextSp)
+                                }
+                                v.performClick()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
+            },
+            update = { view ->
+                view.applyStyle(
+                    backdropHexOrColor = surfaceColor,
+                    textColor = textColor,
+                    accentColor = accentColor,
+                    backdropAlpha = edgeCfg.tickerAlpha,
+                    speedDpPerSec = edgeCfg.tickerSpeedDpPerSec,
+                    fontSizeSp = edgeCfg.tickerFontSizeSp
+                )
+                view.updateLiveText(feed.first, feed.second, feed.third)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(stripHeightDp.dp)
+                .offset { IntOffset(0, yPx) }
+        )
+    }
+}

@@ -28,6 +28,7 @@ import com.forgemind.app.data.db.SshProfileEntity
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ConversationBranching
+import com.forgemind.app.data.model.EdgeWorkspaceConfig
 import com.forgemind.app.data.model.McpHostSettings
 import com.forgemind.app.data.model.McpToolInfo
 import com.forgemind.app.data.model.McpTransport
@@ -156,6 +157,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeProviderId = c.settingsRepo.activeProviderId
     val hiddenBuiltInProviders: StateFlow<Set<String>> = c.settingsRepo.hiddenBuiltInProviders
     val uiThemeSettings: StateFlow<UiThemeSettings> = c.settingsRepo.uiThemeSettings
+    val edgeWorkspaceConfig: StateFlow<EdgeWorkspaceConfig> = c.settingsRepo.edgeWorkspaceConfig
+    private val _pendingSettingsTab = MutableStateFlow<String?>(null)
+    val pendingSettingsTab: StateFlow<String?> = _pendingSettingsTab.asStateFlow()
+    private val _pendingEditEdgeTriggerId = MutableStateFlow<String?>(null)
+    val pendingEditEdgeTriggerId: StateFlow<String?> = _pendingEditEdgeTriggerId.asStateFlow()
+
+    fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) {
+        viewModelScope.launch {
+            c.settingsRepo.saveEdgeWorkspaceConfig(config)
+        }
+    }
+
+    fun toggleAiTicker() {
+        val cur = edgeWorkspaceConfig.value
+        saveEdgeWorkspaceConfig(cur.copy(tickerEnabled = !cur.tickerEnabled))
+    }
+
+    fun setEdgeLayoutLocked(locked: Boolean) {
+        val cur = edgeWorkspaceConfig.value
+        if (cur.layoutLocked != locked) {
+            saveEdgeWorkspaceConfig(cur.copy(layoutLocked = locked))
+        }
+    }
+
+    fun updateTickerFontSize(sp: Float) {
+        val cur = edgeWorkspaceConfig.value
+        saveEdgeWorkspaceConfig(cur.copy(tickerFontSizeSp = sp.coerceIn(11f, 24f)))
+    }
+
+    fun updateTickerYFraction(yFraction: Float) {
+        val cur = edgeWorkspaceConfig.value
+        saveEdgeWorkspaceConfig(cur.copy(tickerYFraction = yFraction.coerceIn(0.02f, 0.92f)))
+    }
+
+    /**
+     * Unified live AI feed for the translucent marquee ticker (both inside Classic mode and global overlay):
+     * emits Triple(messageKey, text, isStreaming).
+     */
+    val liveTickerFeed: StateFlow<Triple<String, String, Boolean>> by lazy {
+        combine(
+            c.agentEngine.liveStreamingMessage,
+            c.agentEngine.isRunning,
+            c.agentEngine.statusBanner,
+            _currentSessionId.flatMapLatest { sid ->
+                if (sid == null) flowOf(null) else c.db.messageDao().observeLatestAssistant(sid)
+            }
+        ) { live, running, banner, latestDb ->
+            when {
+                live != null && live.content.isNotBlank() -> Triple(live.id, live.content, true)
+                running && !banner.isNullOrBlank() -> Triple("status_${banner.hashCode()}", banner, true)
+                running -> Triple("status_thinking", str(R.string.ticker_ai_thinking), true)
+                latestDb != null && latestDb.content.isNotBlank() -> Triple(latestDb.id, latestDb.content, false)
+                else -> Triple("idle", str(R.string.ticker_idle_hint), false)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Triple("idle", "", false))
+    }
+
+    fun openSettingsTab(tabName: String) {
+        _pendingSettingsTab.value = tabName
+    }
+
+    fun consumePendingSettingsTab() {
+        _pendingSettingsTab.value = null
+    }
+
+    fun requestEditEdgeTrigger(triggerId: String) {
+        _pendingEditEdgeTriggerId.value = triggerId
+    }
+
+    fun consumePendingEditEdgeTriggerId() {
+        _pendingEditEdgeTriggerId.value = null
+    }
     val connectionStripExpanded: StateFlow<Boolean> = c.settingsRepo.connectionStripExpanded
     val voiceSettings = c.settingsRepo.voiceSettings
     val searchSettings = c.settingsRepo.searchSettings
@@ -652,7 +725,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showToast(msg: String) {
-        _toastMessage.value = msg
+        val trimmed = msg.trim()
+        if (trimmed.isEmpty()) return
+        // Suppress noisy copy/paste confirmations (buttons already animate a checkmark and Android 13+ shows system clipboard UI).
+        val lower = trimmed.lowercase()
+        val isTrivialClipboardNotice = lower == str(R.string.copied_to_clipboard).lowercase() ||
+            lower == str(R.string.code_copied).lowercase() ||
+            lower == str(R.string.toast_copied_clipboard).lowercase() ||
+            lower == str(R.string.action_copied).lowercase() ||
+            lower == str(R.string.vm_toast_quote_added).lowercase() ||
+            (trimmed.length <= 56 && (
+                lower.contains("скопирован") ||
+                    lower.contains("copied") ||
+                    lower.contains("вставлен") ||
+                    lower.contains("pasted")
+                ))
+        if (isTrivialClipboardNotice) return
+        _toastMessage.value = trimmed
     }
 
     // ---- Chat Sessions & Folders ----
@@ -1072,6 +1161,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addAttachmentsFromFolderTreeUri(treeUri: Uri) {
+        val targetSessionId = _currentSessionId.value ?: return
+        viewModelScope.launch {
+            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: return@launch
+            c.workspaceManager.importFolderTreeToChatAttachments(treeUri, proj).fold(
+                onSuccess = { res ->
+                    if (res.attachments.isEmpty()) {
+                        _toastMessage.value = str(R.string.toast_folder_attach_empty_fmt, res.folderName)
+                    } else {
+                        res.attachments.forEach { addDraftAttachment(targetSessionId, it) }
+                        refreshExplorer()
+                        _toastMessage.value = if (res.skippedCount > 0) {
+                            str(R.string.toast_folder_attached_skipped_fmt, res.folderName, res.attachments.size, res.skippedCount)
+                        } else {
+                            str(R.string.toast_folder_attached_fmt, res.folderName, res.attachments.size)
+                        }
+                    }
+                },
+                onFailure = { _toastMessage.value = str(R.string.toast_attach_err_fmt, it.message.orEmpty()) }
+            )
+        }
+    }
+
+    fun attachWorkspaceFolderInChat(item: WorkspaceFileItem, switchToChat: Boolean = false) {
+        val targetSessionId = _currentSessionId.value ?: return
+        if (!item.isDirectory) {
+            if (switchToChat) addOutgoingAttachmentFromWorkspace(item) else attachWorkspaceItemInChat(item)
+            return
+        }
+        viewModelScope.launch {
+            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: return@launch
+            c.workspaceManager.attachWorkspaceFolderToChat(
+                env = item.envType,
+                folderPath = item.path,
+                internalProject = proj,
+                sshServer = item.sshServerId
+            ).fold(
+                onSuccess = { res ->
+                    if (res.attachments.isEmpty()) {
+                        _toastMessage.value = str(R.string.toast_folder_attach_empty_fmt, res.folderName)
+                    } else {
+                        res.attachments.forEach { addDraftAttachment(targetSessionId, it) }
+                        if (switchToChat) c.selectedSection.value = AppSection.CHAT
+                        _toastMessage.value = if (res.skippedCount > 0) {
+                            str(R.string.toast_folder_attached_skipped_fmt, res.folderName, res.attachments.size, res.skippedCount)
+                        } else {
+                            str(R.string.toast_folder_attached_fmt, res.folderName, res.attachments.size)
+                        }
+                    }
+                },
+                onFailure = { _toastMessage.value = str(R.string.toast_read_file_err_fmt, it.message.orEmpty()) }
+            )
+        }
+    }
+
     suspend fun listFilesForAttachPicker(
         env: WorkspaceEnvType,
         path: String = "",
@@ -1103,6 +1247,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addOutgoingAttachmentFromWorkspace(item: WorkspaceFileItem) {
+        if (item.isDirectory) {
+            attachWorkspaceFolderInChat(item, switchToChat = true)
+            return
+        }
         val targetSessionId = _currentSessionId.value ?: return
         viewModelScope.launch {
             val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: return@launch
@@ -1610,6 +1758,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun uploadFileToExplorer(uri: Uri, toSecondPane: Boolean = pendingUploadSecondPane) {
+        uploadFilesToExplorer(listOf(uri), toSecondPane = toSecondPane)
+    }
+
+    fun uploadFilesToExplorer(uris: List<Uri>, toSecondPane: Boolean = pendingUploadSecondPane) {
+        pendingUploadSecondPane = false
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val proj = currentSession.value?.workspacePath ?: "default"
+            val targetEnv = if (toSecondPane) _secondExplorerEnv.value else _explorerEnv.value
+            val targetPath = if (toSecondPane) _secondExplorerPath.value else _explorerPath.value
+            val sshId = if (toSecondPane) activeSecondExplorerSshId() else activeExplorerSshId()
+            if (toSecondPane) _secondExplorerLoading.value = true else _explorerLoading.value = true
+            var successCount = 0
+            var lastMessage: String? = null
+            var lastError: String? = null
+            for (uri in uris) {
+                c.workspaceManager.importDeviceUriToEnv(uri, targetEnv, targetPath, proj, sshServer = sshId).fold(
+                    onSuccess = {
+                        successCount++
+                        lastMessage = it
+                    },
+                    onFailure = {
+                        lastError = it.message.orEmpty()
+                    }
+                )
+            }
+            if (successCount > 0) {
+                _toastMessage.value = if (successCount == 1 && lastMessage != null) {
+                    lastMessage
+                } else {
+                    str(R.string.toast_uploaded_many_fmt, successCount)
+                }
+                refreshExplorer()
+                if (_splitExplorerEnabled.value || toSecondPane) {
+                    refreshSecondExplorer()
+                }
+            } else if (lastError != null) {
+                _toastMessage.value = str(R.string.toast_upload_err_fmt, lastError.orEmpty())
+            }
+            if (toSecondPane) _secondExplorerLoading.value = false else _explorerLoading.value = false
+        }
+    }
+
+    fun uploadFolderTreeToExplorer(treeUri: Uri, toSecondPane: Boolean = pendingUploadSecondPane) {
         pendingUploadSecondPane = false
         viewModelScope.launch {
             val proj = currentSession.value?.workspacePath ?: "default"
@@ -1617,7 +1809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val targetPath = if (toSecondPane) _secondExplorerPath.value else _explorerPath.value
             val sshId = if (toSecondPane) activeSecondExplorerSshId() else activeExplorerSshId()
             if (toSecondPane) _secondExplorerLoading.value = true else _explorerLoading.value = true
-            c.workspaceManager.importDeviceUriToEnv(uri, targetEnv, targetPath, proj, sshServer = sshId).fold(
+            c.workspaceManager.importFolderTreeToEnv(treeUri, targetEnv, targetPath, proj, sshServer = sshId).fold(
                 onSuccess = {
                     _toastMessage.value = it
                     refreshExplorer()

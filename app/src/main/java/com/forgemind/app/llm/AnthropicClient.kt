@@ -239,10 +239,11 @@ class AnthropicClient(
         messages: List<LlmWireMessage>,
         tools: List<LlmToolSpec>
     ): JsonObject {
+        val effMaxTokens = if (config.maxTokens > 0) config.maxTokens else 8192
         val core = buildJsonObject {
             put("model", JsonPrimitive(config.modelId.trim()))
         put("stream", JsonPrimitive(true))
-        put("max_tokens", JsonPrimitive(config.maxTokens))
+        put("max_tokens", JsonPrimitive(effMaxTokens))
 
         val systemTexts = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
             .joinToString("\n\n") { it.content }
@@ -254,8 +255,8 @@ class AnthropicClient(
         val supportsThinking = lowerModel.contains("3-7") || lowerModel.contains("3.7") ||
             lowerModel.contains("-4-") || lowerModel.contains("claude-4") ||
             lowerModel.contains("sonnet-4") || lowerModel.contains("opus-4") || lowerModel.contains("haiku-4")
-        if (config.enableThinking && supportsThinking && config.maxTokens >= 1280) {
-            val budget = config.thinkingBudget.coerceIn(1024, config.maxTokens - 256)
+        if (config.enableThinking && supportsThinking && effMaxTokens >= 1280) {
+            val budget = config.thinkingBudget.coerceIn(1024, effMaxTokens - 256)
             put("thinking", buildJsonObject {
                 put("type", JsonPrimitive("enabled"))
                 put("budget_tokens", JsonPrimitive(budget))
@@ -360,13 +361,13 @@ class AnthropicClient(
     private fun buildUserContentBlocks(msg: LlmWireMessage) = buildJsonArray {
         val text = (msg.content + LlmHttpFactory.formatNonImageAttachments(msg.attachments)).trim()
         for (att in msg.attachments.filter { it.kind == AttachmentKind.IMAGE }) {
-            val b64 = LlmHttpFactory.readAttachmentAsBase64(att) ?: continue
+            val encoded = LlmHttpFactory.readImageAsBase64WithMime(att) ?: continue
             add(buildJsonObject {
                 put("type", JsonPrimitive("image"))
                 put("source", buildJsonObject {
                     put("type", JsonPrimitive("base64"))
-                    put("media_type", JsonPrimitive(att.mimeType.ifBlank { "image/jpeg" }))
-                    put("data", JsonPrimitive(b64))
+                    put("media_type", JsonPrimitive(encoded.mimeType))
+                    put("data", JsonPrimitive(encoded.base64))
                 })
             })
         }

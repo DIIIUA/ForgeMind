@@ -9,7 +9,7 @@ import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
 import select, shlex, signal, socket, socketserver, struct, subprocess, termios
 import threading, time, uuid
 
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 HOME = pathlib.Path(os.environ['HOME']).resolve()
 PREFIX = pathlib.Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr')).resolve()
 BASH = str(PREFIX / 'bin/bash')
@@ -18,6 +18,15 @@ OWNER = 'forgemind-helper'
 LOCK = threading.RLock()
 PTYS = {}
 LIMIT = 1048576
+# app_process (and therefore rish) needs Android's ART bootstrap environment.
+# Inherit only platform runtime paths, never the helper's entire environment.
+ANDROID_RUNTIME_ENV = (
+    'ANDROID_ROOT', 'ANDROID_DATA', 'ANDROID_STORAGE', 'ANDROID_ART_ROOT',
+    'ANDROID_I18N_ROOT', 'ANDROID_TZDATA_ROOT', 'ANDROID_RUNTIME_ROOT',
+    'ANDROID_CONSCRYPT_ROOT', 'ANDROID_ADBD_ROOT', 'BOOTCLASSPATH',
+    'DEX2OATBOOTCLASSPATH', 'SYSTEMSERVERCLASSPATH', 'STANDALONE_SYSTEMSERVER_JARS',
+    'EXTERNAL_STORAGE', 'ASEC_MOUNTPOINT',
+)
 
 def user_shell():
     custom = HOME / '.termux/shell'
@@ -38,8 +47,9 @@ def atomic(path, value):
 
 def env(extra=None):
     path_parts = [str(HOME / '.local/bin'), str(HOME / 'bin'), str(PREFIX / 'bin'), '/system/bin', '/system/xbin']
-    result = {'HOME': str(HOME), 'PREFIX': str(PREFIX), 'PATH': ':'.join(path_parts),
-              'SHELL': user_shell(), 'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'TMPDIR': str(PREFIX/'tmp')}
+    result = {key: os.environ[key] for key in ANDROID_RUNTIME_ENV if key in os.environ}
+    result.update(HOME=str(HOME), PREFIX=str(PREFIX), PATH=':'.join(path_parts),
+                  SHELL=user_shell(), TERM='xterm-256color', LANG='C.UTF-8', TMPDIR=str(PREFIX/'tmp'))
     for key, value in (extra or {}).items():
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or key in ('BASH_ENV','ENV','HOME','PREFIX','PATH','TMUX','TMUX_PANE') or key.startswith('LD_'):
             raise ValueError('Unsupported environment variable')
@@ -83,8 +93,7 @@ def fail(message): raise ValueError(message)
 def make_session(name,number=0,interactive=True):
     if interactive:
         shell_cmd = (
-            'export PATH=' + shlex.quote(env()['PATH']) +
-            ' SHELL=' + shlex.quote(user_shell()) +
+            'export ' + ' '.join(k + '=' + shlex.quote(v) for k, v in env().items()) +
             '; cd ' + shlex.quote(str(HOME)) +
             '; exec ' + interactive_shell_command()
         )

@@ -93,6 +93,8 @@ class AppContainer(app: Application) {
     val editorTabs = kotlinx.coroutines.flow.MutableStateFlow<List<OpenEditorTab>>(emptyList())
     val activeEditorTabId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val previewPort = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Shared ViewModelStore so MainActivity (classic) and EdgeWorkspaceActivity (frameless) share the exact same live state. */
+    val sharedMainViewModelStore = androidx.lifecycle.ViewModelStore()
 
     val llmRouter: LlmRouter by lazy { LlmRouter() }
     val modelScanner: ModelScanner by lazy { ModelScanner() }

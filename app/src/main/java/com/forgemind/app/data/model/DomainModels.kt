@@ -311,7 +311,7 @@ data class ProviderConfig(
         else -> copy(
             enableThinking = true,
             thinkingBudget = effort.budgetTokens,
-            maxTokens = if (maxTokens < effort.budgetTokens + 1024) effort.budgetTokens + 2048 else maxTokens
+            maxTokens = if (maxTokens in 1 until (effort.budgetTokens + 1024)) effort.budgetTokens + 2048 else maxTokens
         )
     }
 
@@ -474,7 +474,7 @@ data class ToolExecutionCard(
 
 @Serializable
 enum class AttachmentKind {
-    IMAGE, PDF, CODE_TEXT, AUDIO, BINARY
+    IMAGE, PDF, CODE_TEXT, AUDIO, VIDEO, BINARY
 }
 
 @Serializable
@@ -704,7 +704,8 @@ data class WorkspaceFileItem(
     val sizeBytes: Long = 0L,
     val lastModified: Long = 0L,
     val envType: WorkspaceEnvType,
-    val sshServerId: String? = null
+    val sshServerId: String? = null,
+    val createdAt: Long = lastModified
 )
 
 @Serializable

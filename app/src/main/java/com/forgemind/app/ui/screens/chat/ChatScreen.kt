@@ -88,15 +88,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -105,10 +108,12 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.PushPin
@@ -118,6 +123,8 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -179,13 +186,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.forgemind.app.R
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.db.ChatFolderEntity
 import com.forgemind.app.data.db.ChatMessageEntity
 import com.forgemind.app.data.db.ChatSessionEntity
+import com.forgemind.app.data.model.AttachmentPickSource
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ContextWindowResolver
+import com.forgemind.app.data.model.FileBrowserFilterEngine
+import com.forgemind.app.data.model.FileListFilterState
 import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.ModelInfo
 import com.forgemind.app.data.model.ProviderCategory
@@ -200,15 +212,18 @@ import com.forgemind.app.ui.AppSection
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.localizedName
 import com.forgemind.app.ui.resolvedDisplayName
+import com.forgemind.app.ui.components.AttachmentSourcePickerGrid
 import com.forgemind.app.ui.components.ChatMessageBubble
 import com.forgemind.app.ui.components.ConnectionStatusStrip
 import com.forgemind.app.ui.components.ContextUsageBar
+import com.forgemind.app.ui.components.FileSortFilterBar
 import com.forgemind.app.ui.components.ForgeActionPill
 import com.forgemind.app.ui.components.ForgeIconButton
 import com.forgemind.app.ui.components.PendingApprovalBanner
 import com.forgemind.app.ui.components.PreparedModelCatalog
 import com.forgemind.app.ui.components.ScrollToBottomFab
 import com.forgemind.app.ui.components.formatBytes
+import com.forgemind.app.ui.components.formatWorkspaceItemMetadata
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.MonoFont
 import kotlinx.coroutines.launch
@@ -221,6 +236,7 @@ import com.forgemind.app.ui.components.ForgeFilledButton
 fun ChatScreen(
     vm: MainViewModel,
     onPickAttachments: () -> Unit,
+    onPickAttachmentSource: (AttachmentPickSource) -> Unit = { onPickAttachments() },
     onRequestVoiceRecord: () -> Unit,
     onSaveAttachment: (ChatAttachment) -> Unit,
     onExportMarkdown: () -> Unit,
@@ -491,6 +507,30 @@ fun ChatScreen(
                                 HeaderStatusDot(it, connSummary.sshColor, hollow = connSummary.sshHollow)
                             }
                             HeaderStatusDot("SAF", ForgeColors.AccentEmerald, hollow = !connSummary.safOn)
+                            val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { vm.toggleAiTicker() },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
+                                Icon(
+                                    Icons.Rounded.Subtitles,
+                                    contentDescription = stringResource(R.string.edge_ticker_title),
+                                    tint = tickerColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.edge_ticker_short),
+                                    fontSize = ForgeType.Caption,
+                                    lineHeight = 16.sp,
+                                    fontWeight = if (tickerEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = tickerColor,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -502,7 +542,7 @@ fun ChatScreen(
                     size = 48.dp,
                     iconSize = 20.dp
                 )
-                if (session != null && session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens >= contextWindow.toLong() * 9 / 10) {
+                if (session != null && session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens.coerceAtLeast(0) >= contextWindow.toLong() * 9 / 10) {
                     Text("⚠ $contextPct%", color = ForgeColors.DangerRed, modifier = Modifier.clickable { showCompactConfirmDialog = true })
                 }
                 val ringDesc = stringResource(R.string.chat_context_ring_desc, contextPct)
@@ -550,6 +590,27 @@ fun ChatScreen(
                             },
                             onClick = {
                                 vm.cycleAutoSpeakMode()
+                                showChatMenu = false
+                            }
+                        )
+                        val tickerOn = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (tickerOn) R.string.chat_menu_ticker_on else R.string.chat_menu_ticker_off
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Subtitles,
+                                    contentDescription = null,
+                                    tint = if (tickerOn) ForgeColors.AccentCyan else ForgeColors.TextSecondary
+                                )
+                            },
+                            onClick = {
+                                vm.toggleAiTicker()
                                 showChatMenu = false
                             }
                         )
@@ -1446,7 +1507,7 @@ fun ChatScreen(
         ContextControlsDialog(
             session = session,
             contextWindow = contextWindow,
-            reserve = activeProvCfg.maxTokens,
+            reserve = activeProvCfg.maxTokens.coerceAtLeast(0),
             inheritedLimit = inheritedLimit,
             checkpoints = checkpoints,
             busy = compactionBusy,
@@ -1617,6 +1678,10 @@ fun ChatScreen(
         AiHomeAttachDialog(
             vm = vm,
             safTreeUri = safTreeUri,
+            onPickSource = { source ->
+                showAiAttachDialog = false
+                onPickAttachmentSource(source)
+            },
             onPickFromDevice = {
                 showAiAttachDialog = false
                 onPickAttachments()
@@ -1680,6 +1745,7 @@ fun ChatScreen(
 private fun AiHomeAttachDialog(
     vm: MainViewModel,
     safTreeUri: String?,
+    onPickSource: (AttachmentPickSource) -> Unit,
     onPickFromDevice: () -> Unit,
     onPickSafFolder: () -> Unit,
     onDismiss: () -> Unit
@@ -1695,6 +1761,11 @@ private fun AiHomeAttachDialog(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var attachedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filterState by remember { mutableStateOf(FileListFilterState()) }
+
+    val filteredItems = remember(items, filterState) {
+        FileBrowserFilterEngine.apply(items, filterState)
+    }
 
     LaunchedEffect(activeEnv, currentPath, activeSshId) {
         loading = true
@@ -1709,11 +1780,61 @@ private fun AiHomeAttachDialog(
         loading = false
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_files_dialog_title), fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 670.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.chat_files_dialog_title),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForgeColors.TextPrimary
+                    )
+                    ForgeIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = ForgeColors.TextSecondary,
+                        size = 30.dp,
+                        iconSize = 16.dp,
+                        onClick = onDismiss
+                    )
+                }
+
+                // 6-category attachment source chooser (Document, Image, Video, Camera, Folder, Network Drive)
+                AttachmentSourcePickerGrid(
+                    onPickSource = onPickSource,
+                    sshProfiles = sshProfiles,
+                    onSelectSshProfile = { sshId ->
+                        activeEnv = WorkspaceEnvType.TERMUX_SSH
+                        activeSshId = sshId
+                        currentPath = ""
+                    },
+                    compact = true
+                )
+
+                HorizontalDivider(color = ForgeColors.BorderSubtle)
+
+                // Browsable workspace/phone/SAF/SSH tabs
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1767,6 +1888,15 @@ private fun AiHomeAttachDialog(
                     }
                 }
 
+                // Sort & filter controls inside the attach browser
+                FileSortFilterBar(
+                    state = filterState,
+                    onStateChange = { filterState = it },
+                    totalCount = items.size,
+                    visibleCount = filteredItems.size,
+                    compact = true
+                )
+
                 if (currentPath.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1784,6 +1914,7 @@ private fun AiHomeAttachDialog(
                         }
                         Text(
                             currentPath,
+                            fontFamily = MonoFont,
                             fontSize = 11.sp,
                             color = ForgeColors.TextSecondary,
                             maxLines = 1,
@@ -1810,16 +1941,63 @@ private fun AiHomeAttachDialog(
                         color = ForgeColors.TextSecondary,
                         modifier = Modifier.padding(vertical = 10.dp)
                     )
+                } else if (filteredItems.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            stringResource(R.string.file_filter_empty_match),
+                            fontSize = 12.sp,
+                            color = ForgeColors.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
+                            Text(stringResource(R.string.file_filter_reset), fontSize = 11.5.sp)
+                        }
+                    }
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(items, key = { "${it.envType.id}:${it.path}" }) { item ->
-                            val key = "${item.envType.id}:${item.path}"
+                        items(filteredItems, key = { "${it.envType.id}:${it.sshServerId ?: ""}:${it.path}" }) { item ->
+                            val key = "${item.envType.id}:${item.sshServerId ?: ""}:${item.path}"
                             val picked = key in attachedKeys
+                            val metaLine = formatWorkspaceItemMetadata(item, filterState.sortField)
+                            val (rowIcon, rowTint) = remember(item.name, item.isDirectory, picked) {
+                                when {
+                                    picked -> Icons.Rounded.CheckCircle to ForgeColors.AccentEmerald
+                                    item.isDirectory -> Icons.Rounded.Folder to ForgeColors.AccentAmber
+                                    else -> {
+                                        val ext = item.name.substringAfterLast('.', "").lowercase()
+                                        when (ext) {
+                                            "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "json", "xml",
+                                            "sh", "bash", "yaml", "yml", "toml", "gradle", "sql", "html", "css",
+                                            "c", "cpp", "h", "hpp", "rs", "go" -> Icons.Rounded.Code to ForgeColors.AccentBlue
+                                            "md", "markdown", "txt", "log", "csv", "conf", "ini", "properties",
+                                            "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp" ->
+                                                Icons.Rounded.Description to ForgeColors.AccentCyan
+                                            "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif" ->
+                                                Icons.Rounded.Image to ForgeColors.AccentEmerald
+                                            "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v" ->
+                                                Icons.Rounded.Videocam to Color(0xFFC084FC)
+                                            "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
+                                            "zip", "tar", "gz", "tgz", "7z", "rar", "apk" ->
+                                                Icons.Rounded.Archive to ForgeColors.AccentAmber
+                                            "mp3", "wav", "ogg", "m4a", "flac", "aac" ->
+                                                Icons.Rounded.Audiotrack to Color(0xFFA78BFA)
+                                            else -> Icons.AutoMirrored.Rounded.InsertDriveFile to ForgeColors.AccentBlue
+                                        }
+                                    }
+                                }
+                            }
                             Surface(
                                 color = if (picked) ForgeColors.AccentBlue.copy(alpha = 0.16f) else ForgeColors.SurfaceElevated,
                                 shape = RoundedCornerShape(10.dp),
@@ -1835,35 +2013,54 @@ private fun AiHomeAttachDialog(
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = when {
-                                            item.isDirectory -> Icons.Rounded.Folder
-                                            picked -> Icons.Rounded.CheckCircle
-                                            else -> Icons.Rounded.AttachFile
-                                        },
-                                        contentDescription = null,
-                                        tint = when {
-                                            item.isDirectory -> ForgeColors.AccentAmber
-                                            picked -> ForgeColors.AccentEmerald
-                                            else -> ForgeColors.AccentBlue
-                                        },
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .background(rowTint.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = rowIcon,
+                                            contentDescription = null,
+                                            tint = rowTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             item.name,
                                             fontSize = 12.5.sp,
+                                            fontWeight = if (item.isDirectory) FontWeight.Medium else FontWeight.Normal,
                                             color = ForgeColors.TextPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (!item.isDirectory) {
-                                            Text(formatBytes(item.sizeBytes), fontSize = 10.sp, color = ForgeColors.TextSecondary)
+                                        if (metaLine.isNotEmpty()) {
+                                            Text(
+                                                text = metaLine,
+                                                fontSize = 10.sp,
+                                                color = ForgeColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
+                                    }
+                                    if (item.isDirectory) {
+                                        ForgeIconButton(
+                                            icon = if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.AttachFile,
+                                            contentDescription = stringResource(R.string.file_picker_attach_folder_desc),
+                                            tint = if (picked) ForgeColors.AccentEmerald else ForgeColors.AccentBlue,
+                                            size = 28.dp,
+                                            iconSize = 15.dp,
+                                            onClick = {
+                                                vm.attachWorkspaceFolderInChat(item, switchToChat = false)
+                                                attachedKeys = attachedKeys + key
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1872,20 +2069,37 @@ private fun AiHomeAttachDialog(
                 }
 
                 HorizontalDivider(color = ForgeColors.BorderSubtle)
-                OutlinedButton(
-                    onClick = onPickFromDevice,
-                    modifier = Modifier.fillMaxWidth()
+
+                // Footer actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.chat_from_phone_to_home), fontSize = 11.5.sp)
+                    OutlinedButton(
+                        onClick = onPickFromDevice,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            stringResource(R.string.chat_from_phone_to_home),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(stringResource(R.string.action_done), fontSize = 12.sp)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) { Text(stringResource(R.string.action_done)) }
         }
-    )
+    }
 }
 
 @Composable

@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
 object TermuxHelperSetup {
-    const val VERSION = "1.0.1"
+    const val VERSION = "1.0.2"
     const val ROOT = "/data/data/com.termux/files/home/.local/share/forgemind-helper"
 
     suspend fun upgradeIfOutdated(context: Context): Boolean = withContext(Dispatchers.IO) {

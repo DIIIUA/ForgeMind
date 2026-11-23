@@ -3,6 +3,7 @@ plugins { id("com.android.library") }
 android {
     namespace = "com.termux.terminal"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         minSdk = 28

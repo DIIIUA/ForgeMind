@@ -47,7 +47,7 @@ class LlmRouter(
         var errMsg: String? = null
         val noThinkCfg = config.copy(
             enableThinking = false,
-            maxTokens = config.maxTokens.coerceIn(1024, 4096)
+            maxTokens = if (config.maxTokens <= 0) 4096 else config.maxTokens.coerceIn(1024, 4096)
         )
         val msgs = listOf(
             LlmWireMessage(role = LlmRole.SYSTEM, content = systemPrompt),

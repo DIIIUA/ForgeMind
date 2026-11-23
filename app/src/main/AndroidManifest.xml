@@ -69,6 +69,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".edge.EdgeWorkspaceActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.forgemind.app.edge"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.ForgeMind.TransparentOverlay"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".setup.AdbPairingService"
             android:exported="false"
@@ -84,6 +93,11 @@
 
         <service
             android:name=".floating.FloatingChatService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|microphone" />
+
+        <service
+            android:name=".edge.EdgeWorkspaceService"
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone" />
 

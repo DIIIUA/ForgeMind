@@ -42,7 +42,8 @@ class ContextCompactor(
         if (messagesToCompact.isEmpty()) return@withContext CompactionOutcome(existingSummary, 0, before, before, false)
         val system = DEFAULT_PROMPT + customPrompt.trim().takeIf { it.isNotEmpty() }?.let { "\n\nUser compaction instructions:\n$it" }.orEmpty()
         val transcript = transcript(messagesToCompact)
-        val reserve = config.maxTokens.coerceIn(1024, 4096) + estimateTokens(system) + 512
+        val effectiveReserveOut = if (config.maxTokens <= 0) 4096 else config.maxTokens.coerceIn(1024, 4096)
+        val reserve = effectiveReserveOut + estimateTokens(system) + 512
         val maxInputChars = ((config.contextWindow.toLong() - reserve) * 2.4).toInt().coerceAtMost(120_000)
         var summary = existingSummary
         var offset = 0

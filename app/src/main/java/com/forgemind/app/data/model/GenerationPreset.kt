@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
 data class GenerationPreset(val temperature: Float? = null, val maxTokens: Int? = null, val reasoning: String? = null) {
     fun validate() {
         require(temperature == null || temperature.isFinite() && temperature in 0f..2f) { "Температура: 0–2" }
-        require(maxTokens == null || maxTokens in 128..128000) { "Длина ответа: 128–128000 токенов" }
+        require(maxTokens == null || maxTokens in 128..1_000_000) { "Длина ответа: 128–1000000 токенов" }
         require(reasoning == null || ReasoningEffort.entries.any { it.id == reasoning }) { "Неизвестный режим размышлений" }
     }
     fun apply(config: ProviderConfig): ProviderConfig {

@@ -57,9 +57,9 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import com.forgemind.app.ui.components.ForgeTopDismissibleSnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -71,10 +71,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.forgemind.app.bridge.InAppDocumentParser
+import com.forgemind.app.data.model.AppInterfaceMode
 import com.forgemind.app.data.model.AttachmentKind
+import com.forgemind.app.data.model.AttachmentPickSource
 import com.forgemind.app.data.model.ChatAttachment
+import com.forgemind.app.edge.EdgeWorkspaceService
+import com.forgemind.app.edge.InAppAiTickerOverlay
 import com.forgemind.app.floating.FloatingChatService
 import com.forgemind.app.ui.AppSection
 import com.forgemind.app.ui.MainViewModel
@@ -123,9 +129,22 @@ class MainActivity : ComponentActivity() {
         super.attachBaseContext(LocaleHelper.wrapContext(newBase))
     }
 
-    private val vm: MainViewModel by viewModels()
+    private enum class PickTarget { CHAT, EXPLORER }
+
+    private val vm: MainViewModel by lazy {
+        val app = application as ForgeMindApp
+        ViewModelProvider(
+            app.container.sharedMainViewModelStore,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+        )[MainViewModel::class.java]
+    }
     private var pendingAttachmentToSave: ChatAttachment? = null
     private var pendingBatchSessionIds: Set<String> = emptySet()
+    private var pendingPickTarget: PickTarget = PickTarget.CHAT
+    private var pendingCameraUri: Uri? = null
+    private val forceClassicState = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val edgeLaunchNonce = kotlinx.coroutines.flow.MutableStateFlow(0)
+    private var lastAutoHiddenNonce: Int = -1
 
     private val pickChatAttachments = registerForActivityResult(
         object : ActivityResultContracts.OpenMultipleDocuments() {
@@ -140,6 +159,127 @@ class MainActivity : ComponentActivity() {
         }
     ) { uris ->
         uris.forEach { vm.addAttachmentFromUri(it) }
+    }
+
+    private val pickTypedDocuments = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        when (pendingPickTarget) {
+            PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
+            PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
+        }
+    }
+
+    private val pickNetworkDocuments = registerForActivityResult(
+        object : ActivityResultContracts.OpenMultipleDocuments() {
+            override fun createIntent(context: android.content.Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).apply {
+                    putExtra(Intent.EXTRA_LOCAL_ONLY, false)
+                }
+            }
+        }
+    ) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        when (pendingPickTarget) {
+            PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
+            PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
+        }
+    }
+
+    private val pickFolderTreeForImport = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        when (pendingPickTarget) {
+            PickTarget.CHAT -> vm.addAttachmentsFromFolderTreeUri(uri)
+            PickTarget.EXPLORER -> vm.uploadFolderTreeToExplorer(uri)
+        }
+    }
+
+    private val captureCameraPhoto = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            when (pendingPickTarget) {
+                PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
+                PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
+            }
+        }
+    }
+
+    private val captureCameraVideo = registerForActivityResult(
+        ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            when (pendingPickTarget) {
+                PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
+                PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
+            }
+        }
+    }
+
+    private fun createTempCameraUri(prefix: String, ext: String): Uri? = runCatching {
+        val dir = java.io.File(cacheDir, "camera").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val file = java.io.File(dir, "${prefix}_${stamp}.${ext}")
+        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    }.getOrNull()
+
+    private fun launchAttachmentPick(source: AttachmentPickSource, target: PickTarget) {
+        pendingPickTarget = target
+        when (source) {
+            AttachmentPickSource.DOCUMENT -> pickTypedDocuments.launch(
+                arrayOf(
+                    "application/pdf",
+                    "text/*",
+                    "application/msword",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.ms-excel",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.ms-powerpoint",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "application/json",
+                    "application/xml",
+                    "application/rtf",
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream"
+                )
+            )
+            AttachmentPickSource.IMAGE -> pickTypedDocuments.launch(arrayOf("image/*"))
+            AttachmentPickSource.VIDEO -> pickTypedDocuments.launch(arrayOf("video/*"))
+            AttachmentPickSource.FOLDER -> pickFolderTreeForImport.launch(null)
+            AttachmentPickSource.NETWORK_DRIVE -> pickNetworkDocuments.launch(arrayOf("*/*"))
+            AttachmentPickSource.CAMERA_PHOTO -> {
+                val uri = createTempCameraUri("photo", "jpg")
+                if (uri == null) {
+                    vm.showToast(getString(R.string.toast_camera_unavailable))
+                    return
+                }
+                pendingCameraUri = uri
+                runCatching { captureCameraPhoto.launch(uri) }.onFailure {
+                    pendingCameraUri = null
+                    vm.showToast(getString(R.string.toast_camera_unavailable))
+                }
+            }
+            AttachmentPickSource.CAMERA_VIDEO -> {
+                val uri = createTempCameraUri("video", "mp4")
+                if (uri == null) {
+                    vm.showToast(getString(R.string.toast_camera_unavailable))
+                    return
+                }
+                pendingCameraUri = uri
+                runCatching { captureCameraVideo.launch(uri) }.onFailure {
+                    pendingCameraUri = null
+                    vm.showToast(getString(R.string.toast_camera_unavailable))
+                }
+            }
+        }
     }
 
     private val pickWorkspaceUpload = registerForActivityResult(
@@ -233,6 +373,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         handleIncomingShareIntent(intent)
+        handleEdgeNavigationIntent(intent, isNewLaunch = true)
 
         setContent {
             ForgeMindTheme {
@@ -240,15 +381,45 @@ class MainActivity : ComponentActivity() {
                 val section by vm.selectedSection.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
                 val settingsLoaded by vm.settingsLoaded.collectAsState()
+                val edgeConfig by vm.edgeWorkspaceConfig.collectAsState()
+                val forceClassic by forceClassicState.collectAsState()
+                val launchNonce by edgeLaunchNonce.collectAsState()
                 val showSetup = setupProgress.opensAutomatically
                 val toastMessage by vm.toastMessage.collectAsState()
                 val aiShellState by vm.aiTerminalState.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
+                LaunchedEffect(
+                    settingsLoaded,
+                    showSetup,
+                    edgeConfig.interfaceMode,
+                    edgeConfig.hideAppOnLaunch,
+                    forceClassic,
+                    launchNonce
+                ) {
+                    if (
+                        settingsLoaded &&
+                        !showSetup &&
+                        !forceClassic &&
+                        edgeConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
+                    ) {
+                        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                            Settings.canDrawOverlays(this@MainActivity)
+                        if (canOverlay) {
+                            EdgeWorkspaceService.start(this@MainActivity, vm.currentSession.value?.id)
+                            if (edgeConfig.hideAppOnLaunch && lastAutoHiddenNonce != launchNonce) {
+                                lastAutoHiddenNonce = launchNonce
+                                moveTaskToBack(true)
+                            }
+                        }
+                    }
+                }
+
                 LaunchedEffect(toastMessage) {
                     val msg = toastMessage
                     if (!msg.isNullOrBlank()) {
-                        snackbarHostState.showSnackbar(msg)
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
                         vm.clearToast()
                     }
                 }
@@ -259,17 +430,6 @@ class MainActivity : ComponentActivity() {
                 // and the separate nav-bar shrink animation made the composer "creep" at the end.)
                 Scaffold(
                     containerColor = ForgeColors.BgDeep,
-                    snackbarHost = {
-                        SnackbarHost(hostState = snackbarHostState) { data ->
-                            Snackbar(
-                                snackbarData = data,
-                                containerColor = ForgeColors.SurfaceElevated,
-                                contentColor = ForgeColors.TextPrimary,
-                                actionColor = ForgeColors.AccentBlue,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                        }
-                    },
                     bottomBar = {
                         if (!showSetup) androidx.compose.foundation.layout.Column {
                             if (section != AppSection.CHAT) com.forgemind.app.ui.components.AgentRunPanel(vm)
@@ -288,7 +448,7 @@ class MainActivity : ComponentActivity() {
                             .consumeWindowInsets(innerPadding)
                             .imePadding()
                     ) {
-                        val isFloatingChatRunning by FloatingChatService.isRunning.collectAsState()
+                        val isEdgeWorkspaceRunning by EdgeWorkspaceService.isRunning.collectAsState()
 
                         if (showSetup) {
                             if (settingsLoaded) com.forgemind.app.ui.screens.settings.SetupWizardScreen(
@@ -316,6 +476,7 @@ class MainActivity : ComponentActivity() {
                                 AppSection.CHAT -> ChatScreen(
                                     vm = vm,
                                     onPickAttachments = { pickChatAttachments.launch(arrayOf("*/*")) },
+                                    onPickAttachmentSource = { source -> launchAttachmentPick(source, PickTarget.CHAT) },
                                     onRequestVoiceRecord = {
                                         if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
                                             == PackageManager.PERMISSION_GRANTED
@@ -363,16 +524,24 @@ class MainActivity : ComponentActivity() {
                                                 Uri.parse("package:$packageName")
                                             )
                                             startActivity(intent)
+                                        } else if (isEdgeWorkspaceRunning) {
+                                            EdgeWorkspaceService.stop(this@MainActivity)
                                         } else {
-                                            FloatingChatService.toggle(this@MainActivity, vm.currentSession.value?.id)
+                                            EdgeWorkspaceService.start(
+                                                this@MainActivity,
+                                                vm.currentSession.value?.id,
+                                                openChatImmediately = true
+                                            )
+                                            moveTaskToBack(true)
                                         }
                                     },
-                                    isFloatingChatActive = isFloatingChatRunning
+                                    isFloatingChatActive = isEdgeWorkspaceRunning
                                 )
 
                                 AppSection.FILES -> FilesScreen(
                                     vm = vm,
                                     onUploadFileClick = { pickWorkspaceUpload.launch(arrayOf("*/*")) },
+                                    onPickUploadSource = { source -> launchAttachmentPick(source, PickTarget.EXPLORER) },
                                     onPickSafFolderClick = { pickSafDirectory.launch(null) }
                                 )
 
@@ -385,10 +554,20 @@ class MainActivity : ComponentActivity() {
                                     onExportZip = { createZipBackup.launch("forgemind_backup.zip") },
                                     onImportZip = { pickZipRestore.launch(arrayOf("application/zip", "application/octet-stream")) },
                                     onPickSafFolder = { pickSafDirectory.launch(null) },
-                                    onLanguageChanged = { recreate() }
+                                    onLanguageChanged = { recreate() },
+                                    onHideToDesktop = { moveTaskToBack(true) }
                                 )
                             }
                         }
+
+                        // Translucent AI streaming marquee ticker inside Classic mode as well
+                        InAppAiTickerOverlay(vm = vm)
+
+                        // Swipe-to-dismiss top notification bar (never blocks bottom input or navigation)
+                        ForgeTopDismissibleSnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
                     }
                 }
             }
@@ -397,7 +576,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingShareIntent(intent)
+        handleEdgeNavigationIntent(intent, isNewLaunch = false)
+    }
+
+    private fun handleEdgeNavigationIntent(intent: Intent?, isNewLaunch: Boolean) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND) {
+            forceClassicState.value = true
+            return
+        }
+        val forceClassic = intent.getBooleanExtra(EXTRA_FORCE_CLASSIC, false)
+        val openSection = intent.getStringExtra(EXTRA_OPEN_SECTION)
+        val openSettingsTab = intent.getStringExtra(EXTRA_OPEN_SETTINGS_TAB)
+        val editTriggerId = intent.getStringExtra(EXTRA_EDIT_EDGE_TRIGGER_ID)
+
+        if (forceClassic || !openSection.isNullOrBlank() || !openSettingsTab.isNullOrBlank() || !editTriggerId.isNullOrBlank()) {
+            forceClassicState.value = true
+            openSection?.let { secName ->
+                AppSection.entries.firstOrNull { it.name.equals(secName, ignoreCase = true) }?.let {
+                    vm.selectSection(it)
+                }
+            }
+            if (!openSettingsTab.isNullOrBlank()) {
+                vm.selectSection(AppSection.SETTINGS)
+                vm.openSettingsTab(openSettingsTab)
+            }
+            if (!editTriggerId.isNullOrBlank()) {
+                vm.selectSection(AppSection.SETTINGS)
+                vm.openSettingsTab("EDGE_WORKSPACE")
+                vm.requestEditEdgeTrigger(editTriggerId)
+            }
+        } else if (!isNewLaunch && intent.action == Intent.ACTION_MAIN) {
+            forceClassicState.value = false
+            edgeLaunchNonce.value += 1
+        }
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
@@ -413,6 +627,13 @@ class MainActivity : ComponentActivity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
         streamUri?.let { vm.addAttachmentFromUri(it) }
+    }
+
+    companion object {
+        const val EXTRA_FORCE_CLASSIC = "extra_force_classic"
+        const val EXTRA_OPEN_SECTION = "extra_open_section"
+        const val EXTRA_OPEN_SETTINGS_TAB = "extra_open_settings_tab"
+        const val EXTRA_EDIT_EDGE_TRIGGER_ID = "extra_edit_edge_trigger_id"
     }
 
 }

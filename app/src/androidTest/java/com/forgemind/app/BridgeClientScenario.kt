@@ -14,8 +14,10 @@ class BridgeClientScenario : Instrumentation() {
     private var helper = false
     private var features69 = false
     private var chatContent = false
-    override fun onCreate(arguments: Bundle?) { chatContent=arguments?.getString("chatContent")=="true"; features69=arguments?.getString("features69")=="true"; helper = arguments?.getString("helper") == "true"; super.onCreate(arguments); start() }
+    private var terminalRouting = false
+    override fun onCreate(arguments: Bundle?) { terminalRouting=arguments?.getString("terminalRouting")=="true"; chatContent=arguments?.getString("chatContent")=="true"; features69=arguments?.getString("features69")=="true"; helper = arguments?.getString("helper") == "true"; super.onCreate(arguments); start() }
     override fun onStart() {
+        if(terminalRouting) { waitForIdleSync();TerminalRoutingScenario.run(this);return }
         if(chatContent) { waitForIdleSync();ChatContentScenario.run(this);return }
         if(features69) { waitForIdleSync();ConversationFeaturesScenario.run(this);return }
         val results = mutableListOf<String>()
@@ -38,7 +40,7 @@ class BridgeClientScenario : Instrumentation() {
                         com.forgemind.app.setup.TermuxHelperSetup.prepare(context)
                         val configured = TermuxDaemonApi.config(context)
                         check(runCatching { TermuxDaemonApi(configured.copy(token = "0".repeat(64))).info() }.isFailure)
-                        check(bridge.remote.connect().info().getString("version") == "1.0.0")
+                        check(bridge.remote.connect().info().getString("version") == com.forgemind.app.setup.TermuxHelperSetup.VERSION)
                         com.forgemind.app.setup.TermuxHelperSetup.prepare(context)
                         results += "bundled_helper_install_idempotent_authenticated=PASS"
                     }

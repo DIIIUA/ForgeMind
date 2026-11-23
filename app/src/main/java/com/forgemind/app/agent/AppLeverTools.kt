@@ -289,10 +289,10 @@ internal class AppLeverTools(
         ),
         spec(
             "terminal_open_tab",
-            "Open a new background terminal tab (local shell or configured SSH profile) without switching the user's active screen.",
+            "Open a new independent background terminal tab without switching the user's screen. Defaults to the connected local Termux bridge; local explicitly selects the app's private Android shell.",
             objSchema(
                 mapOf(
-                    "mode" to strProp("termux | local | ssh. Default: shared Termux in the plugin; local is the separate Android recovery shell."),
+                    "mode" to strProp("termux | local | ssh. Default: an independent Termux session when the direct bridge is ready, otherwise local. Existing server sessions are never reused."),
                     "server" to strProp("Existing SSH profile name or ID (when mode='ssh')"),
                     "title" to strProp("Optional tab title")
                 )
@@ -305,7 +305,7 @@ internal class AppLeverTools(
                 mapOf(
                     "command" to strProp("Command line (without trailing \\n)"),
                     "signal" to strProp("ctrl_c | tab | esc | clear (when sending a control signal instead of a command)"),
-                    "tab_id" to strProp("Tab ID (defaults to active tab)"),
+                    "tab_id" to strProp("Existing tab ID (defaults to active tab); embedded explicitly executes a non-interactive command in the app's private Android shell"),
                     "wait_ms" to intProp("Maximum wait for output in ms (default 4000; returns earlier once output is unchanged for 0.5 s)")
                 )
             )
@@ -846,7 +846,8 @@ internal class AppLeverTools(
                 val activeId = tm.activeTabId.value
                 val shownId = str("tab_id")?.takeIf { id -> tabs.any { it.id == id } } ?: activeId
                 val text = buildString {
-                    appendLine("=== [AI EMBEDDED PHYSICAL SHELL] (alive=${aiState.isAlive}, pid=${aiState.pid ?: "?"}, cwd=${aiState.workDir}, running=${aiState.isRunningCommand}) ===")
+                    appendLine("=== [AI EMBEDDED PHYSICAL SHELL] (id=embedded, route=Android app UID, alive=${aiState.isAlive}, pid=${aiState.pid ?: "?"}, cwd=${aiState.workDir}, running=${aiState.isRunningCommand}) ===")
+                    appendLine("terminal_send(tab_id=\"embedded\", command=...) executes here; this is separate from the default Termux command route. Control-key input requires a real interactive tab.")
                     if (aiState.outputLog.isNotBlank()) {
                         appendLine(aiState.outputLog.takeLast(minOf(tailChars, 2500)))
                     }
@@ -872,13 +873,17 @@ internal class AppLeverTools(
                 val defaultMode = when {
                     defaultEnv == WorkspaceEnvType.TERMUX_SSH ->
                         if (termuxBridge.isLocalSshTarget(str("server")) && termuxBridge.hasDirectTerminal()) "termux" else "ssh"
-                    termuxBridge.hasUnifiedTermux() -> "termux"
+                    termuxBridge.hasUnifiedTermux() ||
+                        (termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)) -> "termux"
                     else -> "local"
                 }
                 val modeStr = str("mode")?.lowercase() ?: defaultMode
+                if (modeStr !in setOf("termux", "local", "ssh")) {
+                    return ToolRunOutput("Unknown terminal mode '$modeStr'; use termux, local or ssh.", isError = true)
+                }
                 val title = str("title")
                 val tabId = if (modeStr == "termux") {
-                    tm.openTermuxShell()
+                    tm.openManagedTermux(newSession = true)
                 } else if (modeStr == "ssh") {
                     val hint = str("server")
                     val profiles = termuxBridge.getAllProfiles()
@@ -892,7 +897,9 @@ internal class AppLeverTools(
                     tm.openSshTerminal(profile, title ?: profile.name)
                 } else {
                     val dir = workspaceManager.getInternalProjectDir(internalProject)
-                    tm.openLocalShell(dir, title ?: "Local Shell")
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        tm.openLocalShell(dir, title ?: "Local Shell")
+                    }
                 }
                 delay(350)
                 ToolRunOutput("Opened background terminal tab id=$tabId (mode=$modeStr).")
@@ -905,6 +912,29 @@ internal class AppLeverTools(
                 val signal = str("signal")?.lowercase()
                 val cmd = str("command")
                 val maxWaitMs = int("wait_ms", 4000).coerceIn(100, 30_000)
+                if (tabId == "embedded") {
+                    if (signal == "clear") {
+                        tm.clearAiTerminalLog()
+                        return ToolRunOutput("Cleared the embedded shell log.")
+                    }
+                    if (signal != null) {
+                        return ToolRunOutput("Control keys require an interactive tab. Open one with terminal_open_tab(mode=\"local\") or use run_command for a tracked command.", isError = true)
+                    }
+                    val command = cmd?.takeIf { it.isNotBlank() }
+                        ?: return ToolRunOutput("Missing non-empty command", isError = true)
+                    val result = tm.embeddedAiShell.execute(command, sourceTag = "terminal_send embedded")
+                    return ToolRunOutput(
+                        "Route: Embedded Android shell (app UID)\nWorkdir: ${result.workDir}\nExit Code: ${result.exitCode}" +
+                            (if (result.timedOut) " (TIMEOUT)" else "") + "\n" + result.stdout.takeLast(6000),
+                        isError = result.timedOut || result.exitCode != 0
+                    )
+                }
+                val target = tm.tabs.value.firstOrNull { it.id == tabId }
+                    ?: return ToolRunOutput("Terminal tab '$tabId' does not exist; call terminal_list_tabs for current IDs. No input was sent.", isError = true)
+                if (!target.isAlive) return ToolRunOutput("Terminal tab '$tabId' has exited. No input was sent.", isError = true)
+                if (signal != null && signal !in setOf("ctrl_c", "tab", "esc", "clear")) {
+                    return ToolRunOutput("Unknown terminal signal '$signal'. No input was sent.", isError = true)
+                }
                 val before = terminalSnapshot(tm, tabId)
 
                 when (signal) {
@@ -928,17 +958,19 @@ internal class AppLeverTools(
                     if (current != last) {
                         last = current
                         lastChange = now
-                    } else if (now - lastChange >= 500 && now - started >= 300) break
+                    } else if (last != before && now - lastChange >= 500 && now - started >= 300) break
                 }
-                val settled = System.currentTimeMillis() - lastChange >= 500
+                val settled = last != before && System.currentTimeMillis() - lastChange >= 500
                 val waited = System.currentTimeMillis() - started
                 val updated = tm.tabs.value.firstOrNull { it.id == tabId }
                 val closedErr = updated != null && !updated.isAlive && signal == null
                 val fresh = if (last.startsWith(before)) last.substring(before.length) else last
                 ToolRunOutput(
                     text = "[tab $tabId · waited $waited ms · " +
-                        (if (settled) "output settled" else "output still changing; the command is probably running, call terminal_list_tabs(tab_id=\"$tabId\") later") + "]\n" +
-                        fresh.takeLast(6000).ifBlank { "(no new output)" },
+                        (if (last == before) "no output observed; completion unknown, inspect this tab before retrying"
+                        else if (settled) "output settled; this is not an exit-code confirmation"
+                        else "output still changing; call terminal_list_tabs(tab_id=\"$tabId\") later") + "]\n" +
+                        fresh.takeLast(6000).ifBlank { "(no new output observed; command completion is not confirmed, do not replay automatically)" },
                     isError = closedErr
                 )
             }

@@ -25,6 +25,7 @@ rootProject.name = "ForgeMind"
 include(":app")
 include(":termux-bridge-api", ":termux-bridge")
 include(":terminal-emulator-remote")
+include(":spake2-android")
 if (providers.gradleProperty("bridgeTests").orNull == "true") {
     include(":termux-bridge-test-client")
 }

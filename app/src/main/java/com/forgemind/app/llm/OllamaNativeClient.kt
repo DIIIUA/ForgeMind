@@ -296,7 +296,9 @@ class OllamaNativeClient(
                 put("options", buildJsonObject {
                     put("num_ctx", JsonPrimitive(config.contextWindow.coerceAtLeast(2048)))
                     put("temperature", JsonPrimitive(config.temperature))
-                    put("num_predict", JsonPrimitive(config.maxTokens))
+                    if (config.maxTokens > 0) {
+                        put("num_predict", JsonPrimitive(config.maxTokens))
+                    }
                 })
                 put("messages", buildJsonArray {
                     for (msg in messages) {

@@ -17,20 +17,25 @@ object TermuxDefaultShellPolicy {
 
     fun normalizeRoot(path: String): String = path.trim().trimEnd('/')
 
+    private fun privateRootAliases(privateRoots: List<String>): List<String> = privateRoots
+        .map(::normalizeRoot).filter { it.isNotEmpty() }.flatMap { root ->
+            when {
+                root.startsWith("/data/user/0/") -> listOf(root, root.replaceFirst("/data/user/0/", "/data/data/"))
+                root.startsWith("/data/data/") -> listOf(root, root.replaceFirst("/data/data/", "/data/user/0/"))
+                else -> listOf(root)
+            }
+        }
+
     fun isAppPrivatePath(path: String?, privateRoots: List<String>): Boolean {
         val candidate = path?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val normalized = candidate.trimEnd('/')
-        return privateRoots
-            .map(::normalizeRoot)
-            .filter { it.isNotEmpty() }
+        return privateRootAliases(privateRoots)
             .any { root -> normalized == root || normalized.startsWith("$root/") }
     }
 
     fun commandTargetsPrivateRoot(command: String, privateRoots: List<String>): Boolean {
         if (command.isBlank()) return false
-        return privateRoots
-            .map(::normalizeRoot)
-            .filter { it.isNotEmpty() }
+        return privateRootAliases(privateRoots)
             .any { root -> command.contains(root) }
     }
 

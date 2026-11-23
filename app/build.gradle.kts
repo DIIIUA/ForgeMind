@@ -21,6 +21,7 @@ val releaseSigningProps = Properties().also { props ->
 android {
     namespace = "com.forgemind.app"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = providers.gradleProperty("appIdOverride").orElse("com.forgemind.app").get()
@@ -32,8 +33,8 @@ android {
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
         buildConfigField("boolean", "PLAY_STORE_BUILD", isPlayStoreBuild.toString())
-        versionCode = 13
-        versionName = "0.2.11-alpha"
+        versionCode = 14
+        versionName = "0.2.12-alpha"
 
         testInstrumentationRunner = if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"
@@ -58,7 +59,8 @@ android {
             // Public releases: never debuggable, signed only with the owner's release key.
             isDebuggable = false
             signingConfig = signingConfigs.findByName("release")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -156,7 +158,10 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation(libs.okhttp)
     implementation(libs.okhttp.sse)
-    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {
+        exclude(group = "com.github.MuntashirAkon.spake2-java", module = "spake2-android")
+    }
+    implementation(project(":spake2-android"))
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     implementation(libs.jsoup)

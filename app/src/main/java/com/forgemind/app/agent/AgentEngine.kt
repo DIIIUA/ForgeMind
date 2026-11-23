@@ -623,7 +623,8 @@ class AgentEngine(
         val toolCalls: List<ToolCallInfo>,
         val hardStreamFailure: Boolean,
         /** The stream broke on a network/transient error that is worth one more attempt. */
-        val streamErrRetryable: Boolean = false
+        val streamErrRetryable: Boolean = false,
+        val hasGeneratedAttachments: Boolean = false
     )
 
     private fun sliceUpToParent(
@@ -781,7 +782,7 @@ class AgentEngine(
             )
             nextParentId = outcome.assistantMsg.id
             val emptyReply = outcome.streamErr == null && outcome.toolCalls.isEmpty() &&
-                outcome.cleanedText.isBlank() && outcome.finalThink.isBlank()
+                outcome.cleanedText.isBlank() && outcome.finalThink.isBlank() && !outcome.hasGeneratedAttachments
             if (emptyReply && !didRetryEmptyReply) {
                 didRetryEmptyReply = true
                 messageDao.deleteById(outcome.assistantMsg.id)
@@ -982,13 +983,14 @@ class AgentEngine(
                     continue
                 }
 
-                val isEmptyReply = effectiveFinalContent.isBlank() && outcome.finalThink.isBlank() && outcome.streamErr == null
+                val isEmptyReply = effectiveFinalContent.isBlank() && outcome.finalThink.isBlank() &&
+                    !outcome.hasGeneratedAttachments && outcome.streamErr == null
                 messageDao.upsert(
                     outcome.assistantMsg.copy(
                         content = if (isEmptyReply) "⚠️ Модель вернула пустой ответ." else effectiveFinalContent,
                         thinking = outcome.finalThink,
                         isStreaming = false,
-                        isError = isEmptyReply || (outcome.streamErr != null && effectiveCleanedText.isBlank())
+                        isError = isEmptyReply || (outcome.streamErr != null && effectiveCleanedText.isBlank() && !outcome.hasGeneratedAttachments)
                     )
                 )
                 sessionDao.touchUpdatedAt(session.id)
@@ -1062,7 +1064,8 @@ class AgentEngine(
         val schemaTokens = compactor.estimateTokens(tools.joinToString("\n") { it.description + it.parametersSchema.toString() })
         val estimate = compactor.estimateSessionTokens(sysPrompt, fresh.compactedSummary, selected.messages) + schemaTokens
         sessionDao.updateContextTokens(fresh.id, estimate)
-        val inputWindow = (providerCfg.contextWindow - providerCfg.maxTokens.coerceAtMost(providerCfg.contextWindow / 2)).coerceAtLeast(1024)
+        val outputReserve = if (providerCfg.maxTokens <= 0) 4096 else providerCfg.maxTokens.coerceAtMost(providerCfg.contextWindow / 2)
+        val inputWindow = (providerCfg.contextWindow - outputReserve).coerceAtLeast(1024)
         if (!agentSettings.autoCompactContext || !compactor.shouldAutoCompact(estimate, inputWindow, agentSettings.compactThresholdPercent, active.size)) {
             return@withLock fresh.copy(estimatedContextTokens = estimate)
         }
@@ -1073,6 +1076,10 @@ class AgentEngine(
         val outcome = compactor.compactMessages(compactionConfig(fresh, providerCfg, agentSettings), fresh.compactedSummary, active.take(split), agentSettings.compactCustomPrompt)
         val after = compactor.estimateSessionTokens(sysPrompt, outcome.newSummary, active.drop(split)) + schemaTokens
         saveCompaction(fresh.copy(estimatedContextTokens = estimate), outcome, after, automatic = true)
+        if (outcome.usedLlm && LlmHttpFactory.isOpenRouterConfig(providerCfg)) {
+            // Brief settle pause so OpenRouter's in-flight credit reservation from compaction releases before the main turn.
+            kotlinx.coroutines.delay(900L)
+        }
         fresh.copy(compactedSummary = outcome.newSummary, compactedUpToOrder = outcome.compactedUpToOrder.coerceAtLeast(fresh.compactedUpToOrder), estimatedContextTokens = after)
     }
 
@@ -1117,6 +1124,7 @@ class AgentEngine(
         val textBuf = StringBuilder()
         val thinkBuf = StringBuilder()
         val toolCalls = mutableListOf<ToolCallInfo>()
+        val generatedAttachments = mutableListOf<ChatAttachment>()
         var streamErr: String? = null
         var streamErrRetryable = false
         var lastFlushMs = 0L
@@ -1179,6 +1187,23 @@ class AgentEngine(
                         markProviderOnline()
                         toolCalls += ev.toolCall
                     }
+                    is LlmStreamEvent.ImageGenerated -> {
+                        markProviderOnline()
+                        val savedAtt = LlmHttpFactory.saveGeneratedImageAttachment(
+                            context = context,
+                            dataOrUrl = ev.dataOrUrl,
+                            mimeTypeHint = ev.mimeType,
+                            suggestedName = ev.suggestedName
+                        )
+                        if (savedAtt != null) {
+                            generatedAttachments += savedAtt
+                            assistantMsg = assistantMsg.copy(
+                                attachmentsJson = LlmHttpFactory.json.encodeToString(generatedAttachments)
+                            )
+                            _liveStreamingMessage.value = assistantMsg
+                            messageDao.upsert(assistantMsg)
+                        }
+                    }
                     is LlmStreamEvent.Usage -> {
                         assistantMsg = assistantMsg.copy(
                             promptTokens = ev.promptTokens,
@@ -1233,7 +1258,7 @@ class AgentEngine(
             throw ce
         }
 
-        if (streamErr != null && textBuf.isEmpty() && toolCalls.isEmpty()) {
+        if (streamErr != null && textBuf.isEmpty() && toolCalls.isEmpty() && generatedAttachments.isEmpty()) {
             messageDao.upsert(
                 assistantMsg.copy(
                     content = "⚠️ $streamErr",
@@ -1250,7 +1275,8 @@ class AgentEngine(
         }
 
         val (extractedThink, rawCleanedText) = splitLiveEmbeddedThink(textBuf.toString())
-        val (cleanedText, hasDoneMarker) = stripTaskDoneMarker(rawCleanedText)
+        val (strippedDoneText, hasDoneMarker) = stripTaskDoneMarker(rawCleanedText)
+        val cleanedText = extractInlineDataImagesToAttachments(strippedDoneText, generatedAttachments)
         val finalThink = buildString {
             if (thinkBuf.isNotEmpty()) append(thinkBuf)
             if (!extractedThink.isNullOrBlank()) {
@@ -1263,7 +1289,7 @@ class AgentEngine(
             if (streamErr != null && toolCalls.isEmpty()) {
                 if (isNotEmpty()) append("\n\n")
                 append("⚠️ *(стрим прерван: $streamErr)*")
-            } else if (isBlank() && toolCalls.isEmpty() && finalThink.isNotBlank()) {
+            } else if (isBlank() && toolCalls.isEmpty() && generatedAttachments.isEmpty() && finalThink.isNotBlank()) {
                 append(
                     if (isReflectionStep && !hasDoneMarker) {
                         "*(Пауза на осмысление: см. «Размышления модели» выше — продолжаю выполнение.)*"
@@ -1274,7 +1300,15 @@ class AgentEngine(
             }
         }
         // Flush final in-memory state to SQLite before clearing live overlay so UI never flickers backwards.
-        assistantMsg = assistantMsg.copy(content = finalContent, thinking = finalThink)
+        assistantMsg = assistantMsg.copy(
+            content = finalContent,
+            thinking = finalThink,
+            attachmentsJson = if (generatedAttachments.isNotEmpty()) {
+                LlmHttpFactory.json.encodeToString(generatedAttachments)
+            } else {
+                assistantMsg.attachmentsJson
+            }
+        )
         messageDao.upsert(assistantMsg)
         if (_liveStreamingMessage.value?.id == assistantMsg.id) {
             _liveStreamingMessage.value = null
@@ -1288,8 +1322,38 @@ class AgentEngine(
             streamErr = streamErr,
             toolCalls = toolCalls,
             hardStreamFailure = false,
-            streamErrRetryable = streamErrRetryable
+            streamErrRetryable = streamErrRetryable,
+            hasGeneratedAttachments = generatedAttachments.isNotEmpty()
         )
+    }
+
+    /**
+     * Converts inline Markdown `![alt](data:image/...;base64,...)` payloads into persisted [ChatAttachment]
+     * files so generated images render cleanly as inline cards and do not bloat future context windows
+     * with hundreds of thousands of base64 tokens.
+     */
+    private fun extractInlineDataImagesToAttachments(
+        text: String,
+        target: MutableList<ChatAttachment>
+    ): String {
+        if (!text.contains("data:image/", ignoreCase = true)) return text
+        val regex = Regex("""!\[([^\]]*)\]\((data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{256,})\)""")
+        if (!regex.containsMatchIn(text)) return text
+        return regex.replace(text) { match ->
+            val alt = match.groupValues[1].trim()
+            val dataUrl = match.groupValues[2]
+            val saved = LlmHttpFactory.saveGeneratedImageAttachment(
+                context = context,
+                dataOrUrl = dataUrl,
+                suggestedName = alt.takeIf { it.isNotBlank() }
+            )
+            if (saved != null) {
+                target += saved
+                if (alt.isNotBlank()) "[Изображение: $alt (${saved.name})]" else "[Изображение: ${saved.name}]"
+            } else {
+                match.value
+            }
+        }
     }
 
     private suspend fun executeToolBatch(
@@ -1371,7 +1435,9 @@ class AgentEngine(
             }
         }
 
-        val outgoingAtts = mutableListOf<ChatAttachment>()
+        val outgoingAtts = runCatching {
+            LlmHttpFactory.json.decodeFromString<List<ChatAttachment>>(assistantMsg.attachmentsJson)
+        }.getOrDefault(emptyList()).toMutableList()
         assistantMsg = assistantMsg.copy(toolCallsJson = LlmHttpFactory.json.encodeToString(results.map { it.first }))
         var needSchemaRefresh = false
         for ((_, out) in results) {
@@ -2601,7 +2667,8 @@ class AgentEngine(
          * so the model still knows they exist and can open them with tools.
          */
         fun limitResentMedia(wire: List<LlmWireMessage>, maxMedia: Int = MAX_RESENT_MEDIA): List<LlmWireMessage> {
-            fun ChatAttachment.isMedia() = kind == AttachmentKind.IMAGE || kind == AttachmentKind.PDF
+            fun ChatAttachment.isMedia() =
+                kind == AttachmentKind.IMAGE || kind == AttachmentKind.PDF || kind == AttachmentKind.VIDEO
             var budget = maxMedia.coerceAtLeast(0)
             val out = ArrayList<LlmWireMessage>(wire.size)
             for (msg in wire.asReversed()) {

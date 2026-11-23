@@ -103,6 +103,17 @@ class TermuxDefaultShellPolicyTest {
     }
 
     @Test
+    fun keepsPrivateAndroidPathAliasesOnTheSameUid() {
+        for (path in listOf("/data/data/com.forgemind.app", "/data/data/com.forgemind.app/files/test.txt")) {
+            assertTrue(TermuxDefaultShellPolicy.isAppPrivatePath(path, privateRoots))
+            assertTrue(TermuxDefaultShellPolicy.commandTargetsPrivateRoot("cat '$path'", privateRoots))
+            assertFalse(TermuxDefaultShellPolicy.shouldRouteToTermuxBridge(
+                WorkspaceEnvType.INTERNAL, null, path, "id", true, privateRoots))
+        }
+        assertFalse(TermuxDefaultShellPolicy.isAppPrivatePath("/data/data/com.forgemind.app.other/files", privateRoots))
+    }
+
+    @Test
     fun bundledTermuxHelperSupportsUserShellFishAndHotUpgrade() {
         val candidates = listOf(
             File("src/main/assets/termux/forgemind_helper.py"),
@@ -111,7 +122,7 @@ class TermuxDefaultShellPolicyTest {
         val helperFile = candidates.firstOrNull { it.isFile }
             ?: error("forgemind_helper.py not found in ${candidates.map { it.absolutePath }}")
         val text = helperFile.readText(Charsets.UTF_8)
-        assertTrue("Expected helper version 1.0.1", text.contains("VERSION = '1.0.1'"))
+        assertTrue("Expected matching bundled helper version", text.contains("VERSION = '${com.forgemind.app.setup.TermuxHelperSetup.VERSION}'"))
         assertTrue("Expected user_shell() honoring ~/.termux/shell", text.contains("HOME / '.termux/shell'"))
         assertTrue("Expected fish support with HOME return", text.contains("if base == 'fish':"))
         assertTrue("Expected ~/.local/bin in PATH", text.contains("HOME / '.local/bin'"))

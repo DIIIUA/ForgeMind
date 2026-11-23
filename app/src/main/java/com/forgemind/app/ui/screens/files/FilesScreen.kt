@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -101,17 +103,24 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.forgemind.app.R
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.db.SshProfileEntity
+import com.forgemind.app.data.model.AttachmentPickSource
+import com.forgemind.app.data.model.FileBrowserFilterEngine
+import com.forgemind.app.data.model.FileListFilterState
+import com.forgemind.app.data.model.FileSortField
 import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.data.model.WorkspaceFileItem
 import com.forgemind.app.ui.EditorTabKind
 import com.forgemind.app.ui.FileClipboardEntry
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.OpenEditorTab
+import com.forgemind.app.ui.components.FileAddSourceDialog
+import com.forgemind.app.ui.components.FileSortFilterBar
 import com.forgemind.app.ui.components.ForgeActionPill
 import com.forgemind.app.ui.components.ForgeIconButton
 import com.forgemind.app.ui.components.InAppFileTabViewer
 import com.forgemind.app.ui.components.PlainDocumentReader
 import com.forgemind.app.ui.components.copyToClipboard
+import com.forgemind.app.ui.components.formatWorkspaceItemMetadata
 import com.forgemind.app.ui.formatByteCount
 import com.forgemind.app.ui.formatSafTreeLabelLocalized
 import com.forgemind.app.ui.localizedLabel
@@ -150,7 +159,8 @@ private data class NewExplorerItemRequest(
 fun FilesScreen(
     vm: MainViewModel,
     onUploadFileClick: () -> Unit,
-    onPickSafFolderClick: () -> Unit
+    onPickSafFolderClick: () -> Unit,
+    onPickUploadSource: (AttachmentPickSource) -> Unit = { onUploadFileClick() }
 ) {
     val context = LocalContext.current
     val env by vm.explorerEnv.collectAsState()
@@ -204,6 +214,7 @@ fun FilesScreen(
     }
 
     var newItemDialog by remember { mutableStateOf<NewExplorerItemRequest?>(null) }
+    var addSourceDialogSecondPane by remember { mutableStateOf<Boolean?>(null) }
     var folderInfoEnv by remember { mutableStateOf<WorkspaceEnvType?>(null) }
 
     Column(
@@ -381,8 +392,7 @@ fun FilesScreen(
                 onSelectSshProfile = { vm.selectExplorerSshProfile(it) },
                 onNavigateUp = { vm.navigateExplorerUp() },
                 onUploadClick = {
-                    vm.prepareExplorerUpload(toSecondPane = false)
-                    onUploadFileClick()
+                    addSourceDialogSecondPane = false
                 },
                 onCreateNew = { isDir ->
                     newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = false)
@@ -448,8 +458,7 @@ fun FilesScreen(
                 onSelectSshProfile = { vm.selectSecondExplorerSshProfile(it) },
                 onNavigateUp = { vm.navigateSecondExplorerUp() },
                 onUploadClick = {
-                    vm.prepareExplorerUpload(toSecondPane = true)
-                    onUploadFileClick()
+                    addSourceDialogSecondPane = true
                 },
                 onCreateNew = { isDir ->
                     newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = true)
@@ -510,8 +519,7 @@ fun FilesScreen(
                 onSelectSshProfile = { vm.selectExplorerSshProfile(it) },
                 onNavigateUp = { vm.navigateExplorerUp() },
                 onUploadClick = {
-                    vm.prepareExplorerUpload(toSecondPane = false)
-                    onUploadFileClick()
+                    addSourceDialogSecondPane = false
                 },
                 onCreateNew = { isDir ->
                     newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = false)
@@ -571,6 +579,37 @@ fun FilesScreen(
                     Text(stringResource(R.string.action_understood))
                 }
             }
+        )
+    }
+
+    addSourceDialogSecondPane?.let { inSecondPane ->
+        val paneEnv = if (inSecondPane) secondEnv else env
+        val panePath = if (inSecondPane) secondPath else path
+        val pathLabel = paneEnv.localizedLabel(context) + " / " + panePath.ifBlank { "/" }
+        FileAddSourceDialog(
+            currentPathLabel = pathLabel,
+            sshProfiles = enabledSsh,
+            onPickSource = { source ->
+                vm.prepareExplorerUpload(toSecondPane = inSecondPane)
+                onPickUploadSource(source)
+            },
+            onSelectSshProfile = { sshId ->
+                if (inSecondPane) {
+                    vm.selectSecondExplorerEnv(WorkspaceEnvType.TERMUX_SSH)
+                    vm.selectSecondExplorerSshProfile(sshId)
+                } else {
+                    vm.selectExplorerEnv(WorkspaceEnvType.TERMUX_SSH)
+                    vm.selectExplorerSshProfile(sshId)
+                }
+            },
+            onPickSafFolder = {
+                vm.prepareExplorerSafPick(forSecondPane = inSecondPane)
+                onPickSafFolderClick()
+            },
+            onCreateNew = { isDir ->
+                newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = inSecondPane)
+            },
+            onDismiss = { addSourceDialogSecondPane = null }
         )
     }
 
@@ -639,6 +678,10 @@ private fun ExplorerPane(
 ) {
     val context = LocalContext.current
     val showPermCard = env == WorkspaceEnvType.DEVICE_STORAGE && missingStoragePerm
+    var filterState by remember(isSecondPane) { mutableStateOf(FileListFilterState()) }
+    val filteredItems = remember(items, filterState) {
+        FileBrowserFilterEngine.apply(items, filterState)
+    }
 
     Column(modifier = modifier) {
         Surface(color = ForgeColors.SurfaceDark) {
@@ -792,11 +835,13 @@ private fun ExplorerPane(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         val btnSize = if (splitEnabled) 31.dp else 34.dp
                         ForgeIconButton(
-                            icon = Icons.Rounded.UploadFile,
-                            contentDescription = stringResource(R.string.files_upload_phone),
+                            icon = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.file_picker_add_title),
+                            active = true,
+                            activeColor = ForgeColors.AccentEmerald,
                             tint = ForgeColors.AccentEmerald,
                             size = btnSize,
-                            iconSize = 16.dp,
+                            iconSize = 18.dp,
                             onClick = onUploadClick
                         )
                         ForgeIconButton(
@@ -825,6 +870,16 @@ private fun ExplorerPane(
                         )
                     }
                 }
+
+                // Sort, quick search & category/date/size filter bar
+                FileSortFilterBar(
+                    state = filterState,
+                    onStateChange = { filterState = it },
+                    totalCount = items.size,
+                    visibleCount = filteredItems.size,
+                    compact = splitEnabled,
+                    modifier = Modifier.padding(top = if (splitEnabled) 4.dp else 6.dp)
+                )
             }
         }
 
@@ -896,19 +951,38 @@ private fun ExplorerPane(
                     Text(stringResource(R.string.files_dir_empty), color = ForgeColors.TextSecondary, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(onClick = onUploadClick) {
-                        Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.files_upload_phone))
+                        Text(stringResource(R.string.file_picker_add_title))
+                    }
+                }
+                filteredItems.isEmpty() -> Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = stringResource(R.string.file_filter_empty_match),
+                        color = ForgeColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
+                        Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(stringResource(R.string.file_filter_reset))
                     }
                 }
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     val panePrefix = if (isSecondPane) "p2" else "p1"
                     items(
-                        items = items,
+                        items = filteredItems,
                         key = { "$panePrefix:${it.envType.id}:${it.sshServerId ?: ""}:${it.path}" }
                     ) { item ->
                         FileExplorerRow(
                             item = item,
+                            sortField = filterState.sortField,
                             isSecondPane = isSecondPane,
                             splitEnabled = splitEnabled,
                             hasSafUri = !safTreeUri.isNullOrBlank(),
@@ -1045,6 +1119,7 @@ private fun ClipboardStickyBar(
 @Composable
 private fun FileExplorerRow(
     item: WorkspaceFileItem,
+    sortField: FileSortField,
     isSecondPane: Boolean,
     splitEnabled: Boolean,
     hasSafUri: Boolean,
@@ -1089,6 +1164,8 @@ private fun FileExplorerRow(
                     Icons.Rounded.Description to ForgeColors.AccentCyan
                 "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif" ->
                     Icons.Rounded.Image to ForgeColors.AccentEmerald
+                "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v" ->
+                    Icons.Rounded.Videocam to Color(0xFFC084FC)
                 "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
                 "zip", "tar", "gz", "tgz", "7z", "rar", "apk" -> Icons.Rounded.Archive to ForgeColors.AccentAmber
                 "mp3", "wav", "ogg", "m4a", "flac", "aac" -> Icons.Rounded.Audiotrack to Color(0xFFA78BFA)
@@ -1118,6 +1195,7 @@ private fun FileExplorerRow(
             )
         }
         Spacer(modifier = Modifier.width(10.dp))
+        val metadataLine = formatWorkspaceItemMetadata(item, sortField)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.name,
@@ -1127,11 +1205,13 @@ private fun FileExplorerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!item.isDirectory) {
+            if (metadataLine.isNotEmpty()) {
                 Text(
-                    text = formatByteCount(item.sizeBytes),
+                    text = metadataLine,
                     fontSize = 11.sp,
-                    color = ForgeColors.TextSecondary
+                    color = ForgeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1184,15 +1264,22 @@ private fun FileExplorerRow(
                                 onOpen()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.files_attach_chat)) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Send, null) },
-                            onClick = {
-                                menuOpen = false
-                                onAttachToChat()
-                            }
-                        )
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (item.isDirectory) R.string.file_picker_attach_folder_desc
+                                    else R.string.files_attach_chat
+                                )
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Send, null) },
+                        onClick = {
+                            menuOpen = false
+                            onAttachToChat()
+                        }
+                    )
                     if (splitEnabled) {
                         DropdownMenuItem(
                             text = { Text(copyToOtherLabel) },

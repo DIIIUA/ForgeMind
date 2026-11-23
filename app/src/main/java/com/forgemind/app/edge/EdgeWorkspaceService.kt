@@ -1,0 +1,1339 @@
+package com.forgemind.app.edge
+
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.graphics.ColorUtils
+import com.forgemind.app.ForgeMindApp
+import com.forgemind.app.MainActivity
+import com.forgemind.app.R
+import com.forgemind.app.data.model.AppInterfaceMode
+import com.forgemind.app.data.model.EdgeAnchor
+import com.forgemind.app.data.model.EdgeModuleType
+import com.forgemind.app.data.model.EdgeQuickAction
+import com.forgemind.app.data.model.EdgeTriggerConfig
+import com.forgemind.app.data.model.EdgeWorkspaceConfig
+import com.forgemind.app.data.model.SttProviderType
+import com.forgemind.app.data.model.TriggerCondition
+import com.forgemind.app.data.model.TriggerShape
+import com.forgemind.app.data.model.UiThemeSettings
+import com.forgemind.app.floating.FloatingChatService
+import com.forgemind.app.i18n.LocaleHelper
+import com.forgemind.app.voice.SttFallbackPolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * Always-on overlay service for ForgeMind's Edge Workspace mode & global AI Marquee Ticker:
+ * - Renders flush, phone-native edge triggers (slim bars, tabs, curved arcs, or free buttons)
+ *   hugging the screen edge with zero awkward protrusion.
+ * - Opens full-featured frameless Compose windows via [EdgeWorkspaceActivity] & [EdgeWorkspaceBridge]
+ *   so every surface (Chat, Files, Terminal, Browser, Settings, Split layouts) is 100% identical to
+ *   the original app.
+ * - Renders the full-width translucent [AiMarqueeTickerView] across the screen during live AI
+ *   generation in both Classic and Edge modes, shrinking smoothly on tap.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class EdgeWorkspaceService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+
+    private data class OverlayPalette(
+        val bgDeep: Int = Color.parseColor("#0D0F13"),
+        val surfaceDark: Int = Color.parseColor("#15181E"),
+        val surfaceCard: Int = Color.parseColor("#1C2028"),
+        val surfaceElevated: Int = Color.parseColor("#242933"),
+        val accentFill: Int = Color.parseColor("#2B66DE"),
+        val accentText: Int = Color.parseColor("#7AA7FF"),
+        val borderSubtle: Int = Color.parseColor("#2A2F39"),
+        val textPrimary: Int = Color.parseColor("#ECEEF2"),
+        val emerald: Int = Color.parseColor("#43D18C"),
+        val amber: Int = Color.parseColor("#F2B33D"),
+        val danger: Int = Color.parseColor("#FF6B6B")
+    )
+
+    private var palette = OverlayPalette()
+
+    private data class TriggerHolder(
+        val config: EdgeTriggerConfig,
+        val view: View,
+        val visualView: View,
+        val params: WindowManager.LayoutParams,
+        var pulseAnimator: ObjectAnimator? = null,
+        var snapAnimator: ValueAnimator? = null
+    )
+
+    private val triggerHolders = LinkedHashMap<String, TriggerHolder>()
+
+    private var tickerView: AiMarqueeTickerView? = null
+    private var tickerParams: WindowManager.LayoutParams? = null
+    private var tickerFeedJob: Job? = null
+
+    private var currentConfig: EdgeWorkspaceConfig = EdgeWorkspaceConfig()
+    private val activeSessionIdFlow = MutableStateFlow<String?>(null)
+    private var isRecordingVoice: Boolean = false
+    private var lastApprovalIds: Set<String> = emptySet()
+    private var lastRunningFlag: Boolean = false
+    private var lastApprovalFlag: Boolean = false
+    private var hasAnimatedInitialTriggers: Boolean = false
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocaleHelper.wrapContext(newBase))
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+        _isRunning.value = true
+        ensureChannel()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        if (FloatingChatService.isRunning.value) {
+            runCatching { FloatingChatService.stop(this) }
+        }
+
+        val app = application as? ForgeMindApp
+        if (app != null) {
+            serviceScope.launch {
+                app.container.settingsRepo.loadAll()
+                applyThemeToPalette(app.container.settingsRepo.uiThemeSettings.value)
+                activeSessionIdFlow.value = app.container.settingsRepo.getActiveSessionId()
+                    ?: withContext(Dispatchers.IO) { app.container.db.sessionDao().getAll().firstOrNull()?.id }
+                observeTheme(app)
+                observeConfig(app)
+                observeOpenWindows()
+                observeAgentSignals(app)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                EdgeWorkspaceBridge.closeAll()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CLOSE_ALL -> {
+                EdgeWorkspaceBridge.closeAll()
+            }
+            ACTION_TOGGLE_TRIGGER -> {
+                val tid = intent.getStringExtra(EXTRA_TRIGGER_ID)
+                if (!tid.isNullOrBlank()) {
+                    currentConfig.triggers.firstOrNull { it.id == tid }?.let { onTriggerActivated(it) }
+                }
+            }
+            ACTION_OPEN_CHAT -> {
+                serviceScope.launch {
+                    val cfg = currentConfig
+                    val chatTrig = cfg.triggers.firstOrNull {
+                        it.enabled && it.quickAction == null && EdgeModuleType.CHAT in it.modules
+                    } ?: cfg.triggers.firstOrNull { it.quickAction == null }
+                    if (chatTrig != null) {
+                        EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, chatTrig.id, cfg.allowMultiWindow)
+                    }
+                }
+            }
+            ACTION_TOGGLE_TICKER -> {
+                toggleTickerEnabled()
+            }
+        }
+        val targetSession = intent?.getStringExtra(EXTRA_SESSION_ID)
+        if (!targetSession.isNullOrBlank()) {
+            activeSessionIdFlow.value = targetSession
+        }
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else 0
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (activeInstance === this) activeInstance = null
+        _isRunning.value = false
+        _isTickerOverlayVisible.value = false
+        (application as? ForgeMindApp)?.container?.ttsManager?.onUserMicFinished()
+        removeTickerOverlay()
+        removeAllTriggers()
+        serviceScope.cancel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun observeTheme(app: ForgeMindApp) {
+        serviceScope.launch {
+            app.container.settingsRepo.uiThemeSettings.collectLatest { theme ->
+                applyThemeToPalette(theme)
+                syncTickerStyle()
+            }
+        }
+    }
+
+    private fun applyThemeToPalette(t: UiThemeSettings) {
+        val bg = parseColorSafe(t.bgDeepHex, Color.parseColor("#0D0F13"))
+        val surf = parseColorSafe(t.surfaceDarkHex, Color.parseColor("#15181E"))
+        val card = parseColorSafe(t.surfaceCardHex, Color.parseColor("#1C2028"))
+        val accent = parseColorSafe(t.accentHex, Color.parseColor("#2B66DE"))
+        val border = parseColorSafe(t.borderHex, Color.parseColor("#2A2F39"))
+        val accentTxt = if (ColorUtils.calculateLuminance(accent) > 0.36) accent else ColorUtils.blendARGB(accent, Color.WHITE, 0.42f)
+        val elevated = ColorUtils.blendARGB(card, Color.WHITE, 0.06f)
+
+        palette = palette.copy(
+            bgDeep = bg,
+            surfaceDark = surf,
+            surfaceCard = card,
+            surfaceElevated = elevated,
+            accentFill = accent,
+            accentText = accentTxt,
+            borderSubtle = border
+        )
+    }
+
+    private fun observeConfig(app: ForgeMindApp) {
+        serviceScope.launch {
+            app.container.settingsRepo.edgeWorkspaceConfig.collectLatest { cfg ->
+                currentConfig = cfg
+                EdgeWorkspaceBridge.pruneToEnabled(cfg.triggers.filter { it.enabled }.map { it.id }.toSet())
+                rebuildTriggers(cfg, animateStagger = !hasAnimatedInitialTriggers)
+                hasAnimatedInitialTriggers = true
+                syncTickerOverlay(cfg, app)
+                updateNotification()
+            }
+        }
+    }
+
+    private fun observeOpenWindows() {
+        serviceScope.launch {
+            EdgeWorkspaceBridge.openTriggerIds.collectLatest { openIds ->
+                triggerHolders.keys.forEach { tid ->
+                    updateTriggerActiveVisual(tid, isOpen = tid in openIds)
+                }
+            }
+        }
+    }
+
+    private fun observeAgentSignals(app: ForgeMindApp) {
+        serviceScope.launch {
+            combine(
+                app.container.agentEngine.isRunning,
+                app.container.agentEngine.pendingApprovals,
+                app.container.agentEngine.runningSessionId
+            ) { running, approvals, runningSid -> Triple(running, approvals, runningSid) }
+                .collectLatest { (running, approvals, runningSid) ->
+                    if (!runningSid.isNullOrBlank()) {
+                        activeSessionIdFlow.value = runningSid
+                    }
+                    lastRunningFlag = running
+                    lastApprovalFlag = approvals.isNotEmpty()
+                    updateTriggerPulseStates(running, approvals.isNotEmpty(), isRecordingVoice)
+
+                    val approvalIds = approvals.map { it.id }.toSet()
+                    val hasNewApproval = approvalIds.any { it !in lastApprovalIds }
+                    lastApprovalIds = approvalIds
+
+                    if (hasNewApproval) {
+                        currentConfig.triggers
+                            .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_APPROVAL }
+                            .forEach { trig ->
+                                if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
+                                    EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, trig.id, currentConfig.allowMultiWindow)
+                                }
+                            }
+                    } else if (running) {
+                        currentConfig.triggers
+                            .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_AGENT_RUNNING }
+                            .forEach { trig ->
+                                if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
+                                    EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, trig.id, currentConfig.allowMultiWindow)
+                                }
+                            }
+                    }
+                }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Full-width Translucent AI Streaming Marquee Ticker Overlay
+    // -------------------------------------------------------------------------
+
+    private fun syncTickerOverlay(cfg: EdgeWorkspaceConfig, app: ForgeMindApp) {
+        if (!cfg.tickerEnabled || !Settings.canDrawOverlays(this)) {
+            removeTickerOverlay()
+            return
+        }
+        val wm = windowManager ?: return
+        val (_, screenH) = screenMetrics()
+        val stripHeightPx = dp(AiMarqueeTickerView.stripHeightDpForFont(cfg.tickerFontSizeSp))
+        val targetY = ((screenH - stripHeightPx).coerceAtLeast(0) * cfg.tickerYFraction).roundToInt()
+
+        val existing = tickerView
+        val existingParams = tickerParams
+        if (existing != null && existingParams != null) {
+            syncTickerStyle()
+            if (existingParams.height != stripHeightPx || abs(existingParams.y - targetY) > 2) {
+                existingParams.height = stripHeightPx
+                existingParams.y = targetY
+                runCatching { wm.updateViewLayout(existing, existingParams) }
+            }
+            return
+        }
+
+        val view = AiMarqueeTickerView(this)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            stripHeightPx,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = targetY
+        }
+
+        attachTickerGestures(view, params)
+        runCatching {
+            wm.addView(view, params)
+            tickerView = view
+            tickerParams = params
+            _isTickerOverlayVisible.value = true
+            syncTickerStyle()
+            view.alpha = 0f
+            view.animate().alpha(1f).setDuration(200L).start()
+            startObservingTickerFeed(app, view)
+        }
+    }
+
+    private fun syncTickerStyle() {
+        val view = tickerView ?: return
+        val cfg = currentConfig
+        view.applyStyle(
+            backdropHexOrColor = palette.surfaceDark,
+            textColor = palette.textPrimary,
+            accentColor = palette.accentText,
+            backdropAlpha = cfg.tickerAlpha,
+            speedDpPerSec = cfg.tickerSpeedDpPerSec,
+            fontSizeSp = cfg.tickerFontSizeSp
+        )
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachTickerGestures(view: AiMarqueeTickerView, params: WindowManager.LayoutParams) {
+        val wm = windowManager ?: return
+        val dragSlop = dp(12).toFloat()
+        var downY = 0f
+        var startY = 0
+        var dragged = false
+        var longPressed = false
+
+        val hideRunnable = Runnable {
+            longPressed = true
+            performHaptic(strong = true)
+            toggleTickerEnabled(forceOff = true)
+        }
+
+        view.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = ev.rawY
+                    startY = params.y
+                    dragged = false
+                    longPressed = false
+                    mainHandler.postDelayed(hideRunnable, 680L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = ev.rawY - downY
+                    if (!dragged && abs(dy) > dragSlop) {
+                        dragged = true
+                        mainHandler.removeCallbacks(hideRunnable)
+                    }
+                    if (dragged && !longPressed) {
+                        val (_, sh) = screenMetrics()
+                        val maxY = (sh - params.height).coerceAtLeast(0)
+                        params.y = (startY + dy.roundToInt()).coerceIn(0, maxY)
+                        runCatching { wm.updateViewLayout(view, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(hideRunnable)
+                    if (longPressed) return@setOnTouchListener true
+                    if (dragged) {
+                        val (_, sh) = screenMetrics()
+                        val maxY = (sh - params.height).coerceAtLeast(1)
+                        val frac = (params.y.toFloat() / maxY.toFloat()).coerceIn(0.02f, 0.92f)
+                        saveUpdatedConfig(currentConfig.copy(tickerYFraction = frac))
+                    } else {
+                        // Single tap shrinks text size step-by-step (20 -> 16 -> 13 -> 11 -> 20 sp)
+                        performHaptic()
+                        val nextSp = AiMarqueeTickerView.nextSmallerFontSizeSp(view.currentFontSizeSp())
+                        view.animateFontSizeTo(nextSp)
+                        val nextH = dp(AiMarqueeTickerView.stripHeightDpForFont(nextSp))
+                        params.height = nextH
+                        runCatching { wm.updateViewLayout(view, params) }
+                        saveUpdatedConfig(currentConfig.copy(tickerFontSizeSp = nextSp))
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startObservingTickerFeed(app: ForgeMindApp, view: AiMarqueeTickerView) {
+        tickerFeedJob?.cancel()
+        tickerFeedJob = serviceScope.launch {
+            val latestAssistantFlow = activeSessionIdFlow.flatMapLatest { sid ->
+                val resolvedSid = sid ?: app.container.settingsRepo.getActiveSessionId()
+                if (resolvedSid.isNullOrBlank()) flowOf(null)
+                else app.container.db.messageDao().observeLatestAssistant(resolvedSid)
+            }
+            combine(
+                app.container.agentEngine.liveStreamingMessage,
+                app.container.agentEngine.isRunning,
+                app.container.agentEngine.statusBanner,
+                latestAssistantFlow
+            ) { live, running, banner, latestDb ->
+                when {
+                    live != null && live.content.isNotBlank() -> Triple(live.id, live.content, true)
+                    running && !banner.isNullOrBlank() -> Triple("status_${banner.hashCode()}", banner, true)
+                    running -> Triple("status_thinking", getString(R.string.ticker_ai_thinking), true)
+                    latestDb != null && latestDb.content.isNotBlank() -> Triple(latestDb.id, latestDb.content, false)
+                    else -> Triple("idle", getString(R.string.ticker_idle_hint), false)
+                }
+            }.collectLatest { (key, text, streaming) ->
+                view.updateLiveText(key, text, streaming)
+            }
+        }
+    }
+
+    private fun removeTickerOverlay() {
+        tickerFeedJob?.cancel()
+        tickerFeedJob = null
+        val view = tickerView
+        tickerView = null
+        tickerParams = null
+        _isTickerOverlayVisible.value = false
+        if (view != null) {
+            runCatching { windowManager?.removeViewImmediate(view) }
+        }
+    }
+
+    private fun toggleTickerEnabled(forceOff: Boolean = false) {
+        val next = if (forceOff) false else !currentConfig.tickerEnabled
+        saveUpdatedConfig(currentConfig.copy(tickerEnabled = next))
+    }
+
+    // -------------------------------------------------------------------------
+    // Flush, Phone-Native Edge Triggers
+    // -------------------------------------------------------------------------
+
+    private fun removeAllTriggers() {
+        val wm = windowManager ?: return
+        triggerHolders.values.forEach { holder ->
+            holder.pulseAnimator?.cancel()
+            holder.snapAnimator?.cancel()
+            runCatching { wm.removeViewImmediate(holder.view) }
+        }
+        triggerHolders.clear()
+    }
+
+    private fun rebuildTriggers(config: EdgeWorkspaceConfig, animateStagger: Boolean = false) {
+        val wm = windowManager ?: return
+        if (!Settings.canDrawOverlays(this)) return
+
+        removeAllTriggers()
+        val (screenW, screenH) = screenMetrics()
+        val openIds = EdgeWorkspaceBridge.openTriggerIds.value
+
+        config.triggers.filter { it.enabled }.forEachIndexed { index, trig ->
+            val isOpen = trig.id in openIds
+            val (touchView, visualView) = buildTriggerView(trig, isPanelOpen = isOpen, editMode = !config.layoutLocked)
+            val params = buildTriggerLayoutParams(trig, screenW, screenH)
+            attachTriggerGestures(touchView, params, trig)
+            runCatching {
+                wm.addView(touchView, params)
+                triggerHolders[trig.id] = TriggerHolder(trig, touchView, visualView, params)
+                if (animateStagger) {
+                    animateTriggerEntry(visualView, trig, delayMs = index * 40L)
+                }
+            }
+        }
+
+        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+    }
+
+    private fun animateTriggerEntry(view: View, trig: EdgeTriggerConfig, delayMs: Long) {
+        view.alpha = 0f
+        val offset = dpF(14f)
+        when (trig.anchor) {
+            EdgeAnchor.LEFT -> view.translationX = -offset
+            EdgeAnchor.RIGHT -> view.translationX = offset
+            EdgeAnchor.TOP -> view.translationY = -offset
+            EdgeAnchor.BOTTOM -> view.translationY = offset
+            EdgeAnchor.FREE -> Unit
+        }
+        view.animate()
+            .alpha(trig.alpha)
+            .translationX(0f)
+            .translationY(0f)
+            .setStartDelay(delayMs)
+            .setDuration(250L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun updateTriggerActiveVisual(triggerId: String, isOpen: Boolean) {
+        val holder = triggerHolders[triggerId] ?: return
+        val trig = holder.config
+        val fillColor = parseColorSafe(trig.colorHex, palette.accentText)
+        val strokeColor = parseColorSafe(trig.borderColorHex, Color.WHITE)
+        holder.visualView.background = buildTriggerBackground(
+            trig = trig,
+            fillColor = fillColor,
+            strokeColor = strokeColor,
+            isPanelOpen = isOpen,
+            editMode = !currentConfig.layoutLocked
+        )
+        holder.visualView.animate()
+            .alpha(if (isOpen || !currentConfig.layoutLocked) 1.0f else trig.alpha)
+            .setDuration(170L)
+            .start()
+    }
+
+    private fun updateTriggerPulseStates(running: Boolean, hasApprovals: Boolean, recording: Boolean) {
+        triggerHolders.values.forEach { holder ->
+            val isVoiceTrigger = holder.config.quickAction == EdgeQuickAction.VOICE_INPUT
+            val isTickerTrigger = holder.config.quickAction == EdgeQuickAction.TOGGLE_TICKER
+            val shouldPulse = (recording && isVoiceTrigger) || hasApprovals || (running && isTickerTrigger)
+            if (shouldPulse && holder.pulseAnimator == null) {
+                val anim = ObjectAnimator.ofPropertyValuesHolder(
+                    holder.visualView,
+                    PropertyValuesHolder.ofFloat(View.ALPHA, holder.config.alpha, 1f, holder.config.alpha)
+                ).apply {
+                    duration = if (recording && isVoiceTrigger) 650L else 1000L
+                    repeatCount = ObjectAnimator.INFINITE
+                    interpolator = DecelerateInterpolator()
+                    start()
+                }
+                holder.pulseAnimator = anim
+            } else if (!shouldPulse && holder.pulseAnimator != null) {
+                holder.pulseAnimator?.cancel()
+                holder.pulseAnimator = null
+                holder.visualView.alpha = if (EdgeWorkspaceBridge.isTriggerOpen(holder.config.id)) 1f else holder.config.alpha
+            }
+        }
+    }
+
+    /**
+     * Computes a generous invisible touch hitbox around thin edge handles (e.g. an 8dp slim bar
+     * gets a 38dp×56dp touch window flush against the edge) so fingers hit reliably on first tap
+     * while the visible handle stays razor-sleek.
+     */
+    private fun triggerHitboxDimensionsPx(trig: EdgeTriggerConfig): Pair<Int, Int> {
+        if (trig.shape == TriggerShape.BADGE) {
+            return WindowManager.LayoutParams.WRAP_CONTENT to WindowManager.LayoutParams.WRAP_CONTENT
+        }
+        val visW = dp(trig.widthDp)
+        val visH = dp(trig.heightDp)
+        if (trig.shape == TriggerShape.DIAMOND) {
+            val diag = (maxOf(visW, visH) * 1.44f).roundToInt().coerceAtLeast(dp(46))
+            return diag to diag
+        }
+        return when (trig.anchor) {
+            EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> maxOf(visW, dp(38)) to maxOf(visH, dp(56))
+            EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> maxOf(visW, dp(56)) to maxOf(visH, dp(38))
+            EdgeAnchor.FREE -> maxOf(visW, dp(44)) to maxOf(visH, dp(44))
+        }
+    }
+
+    private fun buildTriggerLayoutParams(trig: EdgeTriggerConfig, screenW: Int, screenH: Int): WindowManager.LayoutParams {
+        val (widthPx, heightPx) = triggerHitboxDimensionsPx(trig)
+        val estW = if (widthPx > 0) widthPx else dp(96)
+        val estH = if (heightPx > 0) heightPx else dp(44)
+        // Flush edge shapes hug the screen edge at 0px gap; classic floating shapes use a tiny 2dp inset
+        val edgeInset = if (trig.isFlushEdgeShape()) 0 else dp(2)
+
+        val (px, py) = when (trig.anchor) {
+            EdgeAnchor.LEFT -> edgeInset to ((screenH - estH) * trig.edgeOffsetFraction).roundToInt()
+            EdgeAnchor.RIGHT -> (screenW - estW - edgeInset) to ((screenH - estH) * trig.edgeOffsetFraction).roundToInt()
+            EdgeAnchor.TOP -> ((screenW - estW) * trig.edgeOffsetFraction).roundToInt() to (if (trig.isFlushEdgeShape()) 0 else dp(20))
+            EdgeAnchor.BOTTOM -> ((screenW - estW) * trig.edgeOffsetFraction).roundToInt() to (screenH - estH - (if (trig.isFlushEdgeShape()) 0 else dp(20)))
+            EdgeAnchor.FREE -> ((screenW - estW) * trig.freeXFraction).roundToInt() to ((screenH - estH) * trig.freeYFraction).roundToInt()
+        }
+
+        return WindowManager.LayoutParams(
+            widthPx,
+            heightPx,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = px.coerceIn(0, (screenW - estW).coerceAtLeast(0))
+            y = py.coerceIn(0, (screenH - estH).coerceAtLeast(0))
+        }
+    }
+
+    private fun flushCornerRadii(anchor: EdgeAnchor, radiusPx: Float): FloatArray = when (anchor) {
+        EdgeAnchor.LEFT -> floatArrayOf(0f, 0f, radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f)
+        EdgeAnchor.RIGHT -> floatArrayOf(radiusPx, radiusPx, 0f, 0f, 0f, 0f, radiusPx, radiusPx)
+        EdgeAnchor.TOP -> floatArrayOf(0f, 0f, 0f, 0f, radiusPx, radiusPx, radiusPx, radiusPx)
+        EdgeAnchor.BOTTOM -> floatArrayOf(radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f, 0f, 0f)
+        EdgeAnchor.FREE -> FloatArray(8) { radiusPx }
+    }
+
+    private fun buildTriggerBackground(
+        trig: EdgeTriggerConfig,
+        fillColor: Int,
+        strokeColor: Int,
+        isPanelOpen: Boolean,
+        editMode: Boolean
+    ): Drawable {
+        val activeBorder = when {
+            editMode -> palette.emerald
+            isPanelOpen -> Color.WHITE
+            else -> strokeColor
+        }
+        val strokeAlpha = if (isPanelOpen || editMode) 0.92f else 0.55f
+        val topSheen = lighten(fillColor, if (isPanelOpen) 0.22f else 0.12f)
+        val bottomDepth = darken(fillColor, 0.14f)
+
+        return when (trig.shape) {
+            TriggerShape.EDGE_ARC -> EdgeArcDrawable(
+                anchor = trig.anchor,
+                topColor = withAlpha(topSheen, if (isPanelOpen) 0.95f else 0.86f),
+                bottomColor = withAlpha(bottomDepth, if (isPanelOpen) 0.95f else 0.86f),
+                strokeColor = withAlpha(activeBorder, strokeAlpha),
+                strokeWidthPx = dpF(if (isPanelOpen || editMode) 1.5f else 1f)
+            )
+            TriggerShape.EDGE_SLIM_BAR, TriggerShape.EDGE_TAB -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topSheen, bottomDepth)
+            ).apply {
+                shape = GradientDrawable.RECTANGLE
+                val r = dpF(trig.cornerRadiusDp.coerceAtLeast(8).toFloat())
+                cornerRadii = flushCornerRadii(trig.anchor, r)
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(activeBorder, strokeAlpha))
+            }
+            TriggerShape.DOT -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topSheen, bottomDepth)
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(activeBorder, strokeAlpha))
+            }
+            TriggerShape.RING -> GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(withAlpha(if (isPanelOpen) fillColor else palette.surfaceDark, if (isPanelOpen) 0.34f else 0.72f))
+                setStroke(dp(3), if (editMode) palette.emerald else if (isPanelOpen) Color.WHITE else fillColor)
+            }
+            TriggerShape.PILL -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topSheen, bottomDepth)
+            ).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(trig.cornerRadiusDp.coerceAtLeast(10).toFloat())
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(activeBorder, strokeAlpha))
+            }
+            TriggerShape.ROUNDED_SQUARE -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topSheen, bottomDepth)
+            ).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(trig.cornerRadiusDp.coerceAtLeast(8).toFloat())
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(activeBorder, strokeAlpha))
+            }
+            TriggerShape.DIAMOND -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topSheen, bottomDepth)
+            ).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(6f)
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(activeBorder, strokeAlpha))
+            }
+            TriggerShape.BADGE -> GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(withAlpha(palette.surfaceElevated, 0.94f), withAlpha(palette.surfaceDark, 0.94f))
+            ).apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(trig.cornerRadiusDp.coerceAtLeast(14).toFloat())
+                setStroke(dp(if (isPanelOpen || editMode) 2 else 1), withAlpha(if (editMode) palette.emerald else fillColor, 0.85f))
+            }
+        }
+    }
+
+    private fun buildTriggerView(trig: EdgeTriggerConfig, isPanelOpen: Boolean, editMode: Boolean): Pair<View, View> {
+        val fillColor = parseColorSafe(trig.colorHex, palette.accentText)
+        val strokeColor = parseColorSafe(trig.borderColorHex, Color.WHITE)
+        val visual = FrameLayout(this).apply {
+            alpha = if (isPanelOpen || editMode) 1f else trig.alpha
+            elevation = if (trig.isFlushEdgeShape()) dpF(2f) else dpF(6f)
+            background = buildTriggerBackground(trig, fillColor, strokeColor, isPanelOpen, editMode)
+            if (trig.shape == TriggerShape.DIAMOND) rotation = 45f
+            if (trig.shape == TriggerShape.BADGE) setPadding(dp(10), dp(6), dp(12), dp(6))
+        }
+
+        val resolvedDrawable = EdgeIconCatalog.resolveTriggerDrawable(trig)
+        val iconTint = when (trig.shape) {
+            TriggerShape.RING, TriggerShape.BADGE -> lighten(fillColor, 0.24f)
+            else -> contrastIconTint(fillColor)
+        }
+
+        when {
+            EdgeIconCatalog.isCleanShapeOnly(trig) -> {
+                if (trig.shape == TriggerShape.EDGE_SLIM_BAR) {
+                    val isVert = trig.heightDp >= trig.widthDp
+                    val bar = View(this).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dpF(2f)
+                            setColor(withAlpha(Color.WHITE, 0.55f))
+                        }
+                    }
+                    val bw = if (isVert) dp(2) else (dp(trig.widthDp) * 0.45f).roundToInt().coerceAtLeast(dp(10))
+                    val bh = if (isVert) (dp(trig.heightDp) * 0.42f).roundToInt().coerceAtLeast(dp(12)) else dp(2)
+                    visual.addView(bar, FrameLayout.LayoutParams(bw, bh, Gravity.CENTER))
+                }
+            }
+            trig.shape == TriggerShape.BADGE -> {
+                val badgeRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (resolvedDrawable != null) {
+                    badgeRow.addView(ImageView(this).apply {
+                        setImageResource(resolvedDrawable)
+                        setColorFilter(iconTint, PorterDuff.Mode.SRC_IN)
+                        layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) }
+                    })
+                } else {
+                    badgeRow.addView(TextView(this).apply {
+                        text = trig.symbol
+                        setTextColor(iconTint)
+                        textSize = 11.5f
+                        setPadding(0, 0, dp(4), 0)
+                    })
+                }
+                badgeRow.addView(TextView(this).apply {
+                    text = trig.title
+                    setTextColor(palette.textPrimary)
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                visual.addView(badgeRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            }
+            resolvedDrawable != null -> {
+                val minSide = minOf(trig.widthDp, trig.heightDp)
+                val iconSizeDp = (minSide * 0.68f).roundToInt().coerceIn(10, 26)
+                val iv = ImageView(this).apply {
+                    setImageResource(resolvedDrawable)
+                    setColorFilter(iconTint, PorterDuff.Mode.SRC_IN)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    if (trig.shape == TriggerShape.DIAMOND) rotation = -45f
+                    if (trig.iconId == "geo_chevron" && trig.anchor == EdgeAnchor.LEFT) rotation = 180f
+                }
+                visual.addView(iv, FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER))
+            }
+            else -> {
+                val tv = TextView(this).apply {
+                    text = trig.symbol
+                    setTextColor(iconTint)
+                    textSize = if (minOf(trig.widthDp, trig.heightDp) <= 18) 9.5f else 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    if (trig.shape == TriggerShape.DIAMOND) rotation = -45f
+                }
+                visual.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            }
+        }
+
+        // Wrap visual handle inside a transparent touch-target container so even razor-thin edge bars
+        // are effortless to tap on the first try while remaining visually flush and minimal.
+        val touchContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+        }
+        val childGravity = when (trig.anchor) {
+            EdgeAnchor.LEFT -> Gravity.START or Gravity.CENTER_VERTICAL
+            EdgeAnchor.RIGHT -> Gravity.END or Gravity.CENTER_VERTICAL
+            EdgeAnchor.TOP -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            EdgeAnchor.BOTTOM -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            EdgeAnchor.FREE -> Gravity.CENTER
+        }
+        val childW = if (trig.shape == TriggerShape.BADGE) ViewGroup.LayoutParams.WRAP_CONTENT else dp(trig.widthDp)
+        val childH = if (trig.shape == TriggerShape.BADGE) ViewGroup.LayoutParams.WRAP_CONTENT else dp(trig.heightDp)
+        touchContainer.addView(visual, FrameLayout.LayoutParams(childW, childH, childGravity))
+        return touchContainer to visual
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachTriggerGestures(
+        view: View,
+        params: WindowManager.LayoutParams,
+        trig: EdgeTriggerConfig
+    ) {
+        val wm = windowManager ?: return
+        val dragSlop = dp(10).toFloat()
+        val swipeThreshold = dp(24).toFloat()
+
+        var startRawX = 0f
+        var startRawY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        var longPressed = false
+
+        val longPressRunnable = Runnable {
+            longPressed = true
+            performHaptic(strong = true)
+            // Long-press enters live Edit Mode and opens trigger editor directly
+            saveUpdatedConfig(currentConfig.copy(layoutLocked = false))
+            EdgeWorkspaceBridge.openEditStage(
+                context = this,
+                fallbackTriggerIds = listOf(trig.id),
+                editTriggerId = trig.id
+            )
+        }
+
+        view.setOnTouchListener { _, ev ->
+            val canDrag = !currentConfig.layoutLocked
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    triggerHolders[trig.id]?.snapAnimator?.cancel()
+                    startRawX = ev.rawX
+                    startRawY = ev.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                    longPressed = false
+                    mainHandler.postDelayed(longPressRunnable, 620L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - startRawX
+                    val dy = ev.rawY - startRawY
+                    if (!moved && hypot(dx.toDouble(), dy.toDouble()) > dragSlop) {
+                        moved = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                    }
+                    if (moved && !longPressed && canDrag) {
+                        val (sw, sh) = screenMetrics()
+                        val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
+                        val vw = view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(trig.widthDp)
+                        val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
+                        params.x = (startX + dx.roundToInt()).coerceIn(0, (sw - vw).coerceAtLeast(0))
+                        params.y = (startY + dy.roundToInt()).coerceIn(0, (sh - vh).coerceAtLeast(0))
+                        runCatching { wm.updateViewLayout(view, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (longPressed) return@setOnTouchListener true
+
+                    val dx = ev.rawX - startRawX
+                    val dy = ev.rawY - startRawY
+                    val isInwardSwipe = when (trig.anchor) {
+                        EdgeAnchor.LEFT -> dx > swipeThreshold && abs(dx) > abs(dy) * 1.3f
+                        EdgeAnchor.RIGHT -> dx < -swipeThreshold && abs(dx) > abs(dy) * 1.3f
+                        EdgeAnchor.TOP -> dy > swipeThreshold && abs(dy) > abs(dx) * 1.3f
+                        EdgeAnchor.BOTTOM -> dy < -swipeThreshold && abs(dy) > abs(dx) * 1.3f
+                        EdgeAnchor.FREE -> false
+                    }
+
+                    if (!moved || isInwardSwipe || !canDrag) {
+                        if (isInwardSwipe && canDrag) {
+                            animateTriggerPosition(trig.id, view, params, startX, startY)
+                        }
+                        if (!moved || isInwardSwipe) {
+                            performHaptic()
+                            onTriggerActivated(trig)
+                        }
+                    } else {
+                        persistMovedTriggerPosition(trig, view, params)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun animateTriggerPosition(
+        triggerId: String,
+        view: View,
+        params: WindowManager.LayoutParams,
+        targetX: Int,
+        targetY: Int
+    ) {
+        val wm = windowManager ?: return
+        val fromX = params.x
+        val fromY = params.y
+        if (fromX == targetX && fromY == targetY) return
+        val holder = triggerHolders[triggerId]
+        holder?.snapAnimator?.cancel()
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220L
+            interpolator = OvershootInterpolator(0.75f)
+            addUpdateListener { va ->
+                val f = va.animatedValue as Float
+                params.x = (fromX + (targetX - fromX) * f).roundToInt()
+                params.y = (fromY + (targetY - fromY) * f).roundToInt()
+                runCatching { wm.updateViewLayout(view, params) }
+            }
+            start()
+        }
+        holder?.snapAnimator = anim
+    }
+
+    private fun persistMovedTriggerPosition(
+        trig: EdgeTriggerConfig,
+        view: View,
+        params: WindowManager.LayoutParams
+    ) {
+        val (sw, sh) = screenMetrics()
+        val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
+        val vw = view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(trig.widthDp)
+        val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
+        val availW = (sw - vw).coerceAtLeast(1)
+        val availH = (sh - vh).coerceAtLeast(1)
+        val inset = if (trig.isFlushEdgeShape()) 0 else dp(2)
+
+        val updated = if (trig.snapToEdge && trig.anchor != EdgeAnchor.FREE) {
+            val dLeft = params.x
+            val dRight = (sw - vw - params.x).coerceAtLeast(0)
+            val dTop = params.y
+            val dBottom = (sh - vh - params.y).coerceAtLeast(0)
+            val minSide = minOf(dLeft, dRight, dTop, dBottom)
+            val newAnchor = when (minSide) {
+                dLeft -> EdgeAnchor.LEFT
+                dRight -> EdgeAnchor.RIGHT
+                dTop -> EdgeAnchor.TOP
+                else -> EdgeAnchor.BOTTOM
+            }
+            val newOffset = when (newAnchor) {
+                EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> (params.y.toFloat() / availH).coerceIn(0.05f, 0.95f)
+                EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> (params.x.toFloat() / availW).coerceIn(0.05f, 0.95f)
+                EdgeAnchor.FREE -> trig.edgeOffsetFraction
+            }
+            val snapX = when (newAnchor) {
+                EdgeAnchor.LEFT -> inset
+                EdgeAnchor.RIGHT -> (sw - vw - inset).coerceAtLeast(0)
+                else -> params.x
+            }
+            val snapY = when (newAnchor) {
+                EdgeAnchor.TOP -> if (trig.isFlushEdgeShape()) 0 else dp(20)
+                EdgeAnchor.BOTTOM -> (sh - vh - (if (trig.isFlushEdgeShape()) 0 else dp(20))).coerceAtLeast(0)
+                else -> params.y
+            }
+            animateTriggerPosition(trig.id, view, params, snapX, snapY)
+            trig.copy(anchor = newAnchor, edgeOffsetFraction = newOffset)
+        } else {
+            trig.copy(
+                anchor = EdgeAnchor.FREE,
+                freeXFraction = (params.x.toFloat() / availW).coerceIn(0f, 1f),
+                freeYFraction = (params.y.toFloat() / availH).coerceIn(0.04f, 0.94f)
+            )
+        }
+
+        val next = currentConfig.copy(
+            triggers = currentConfig.triggers.map { if (it.id == trig.id) updated else it }
+        )
+        saveUpdatedConfig(next)
+    }
+
+    private fun onTriggerActivated(trig: EdgeTriggerConfig) {
+        val action = trig.quickAction
+        if (action != null) {
+            executeQuickAction(action)
+            return
+        }
+        EdgeWorkspaceBridge.toggleTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
+    }
+
+    private fun executeQuickAction(action: EdgeQuickAction) {
+        val app = application as? ForgeMindApp ?: return
+        when (action) {
+            EdgeQuickAction.TOGGLE_TICKER -> toggleTickerEnabled()
+            EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> {
+                val nextLocked = !currentConfig.layoutLocked
+                saveUpdatedConfig(currentConfig.copy(layoutLocked = nextLocked))
+                if (!nextLocked) {
+                    val firstWindowIds = currentConfig.triggers.filter { it.enabled && it.quickAction == null }.map { it.id }
+                    EdgeWorkspaceBridge.openEditStage(this, firstWindowIds)
+                }
+            }
+            EdgeQuickAction.VOICE_INPUT -> toggleVoiceInput(app)
+            EdgeQuickAction.STOP_AGENT -> {
+                app.container.agentEngine.cancelRun()
+                showShortToast(getString(R.string.action_stop))
+            }
+            EdgeQuickAction.NEW_CHAT -> {
+                serviceScope.launch(Dispatchers.IO) {
+                    val provId = app.container.settingsRepo.activeProviderId.value
+                    val prov = app.container.settingsRepo.getProviderConfig(provId)
+                    val newSession = com.forgemind.app.data.db.ChatSessionEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        title = getString(R.string.floating_new_chat),
+                        providerId = prov.providerId,
+                        modelId = prov.modelId
+                    )
+                    app.container.db.sessionDao().upsert(newSession)
+                    app.container.settingsRepo.setActiveSessionId(newSession.id)
+                    activeSessionIdFlow.value = newSession.id
+                    withContext(Dispatchers.Main) { showShortToast(getString(R.string.floating_new_chat)) }
+                }
+            }
+            EdgeQuickAction.TOGGLE_TURBO -> {
+                app.container.browserController.setTurboMode(!app.container.browserController.turboModeEnabled.value)
+            }
+            EdgeQuickAction.TOGGLE_AUTO_SPEAK -> {
+                serviceScope.launch {
+                    val cur = app.container.settingsRepo.voiceSettings.value
+                    app.container.settingsRepo.saveVoiceSettings(cur.cycleAutoSpeakMode())
+                }
+            }
+            EdgeQuickAction.STOP_TTS -> app.container.ttsManager.stop()
+            EdgeQuickAction.COMPACT_CONTEXT -> {
+                val sid = activeSessionIdFlow.value ?: return
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching { app.container.agentEngine.compactSessionNow(sid) }
+                }
+            }
+            EdgeQuickAction.OPEN_CHAT -> openModuleWindow(EdgeModuleType.CHAT)
+            EdgeQuickAction.OPEN_FILES -> openModuleWindow(EdgeModuleType.FILES)
+            EdgeQuickAction.OPEN_TERMINAL -> openModuleWindow(EdgeModuleType.TERMINAL)
+            EdgeQuickAction.OPEN_BROWSER -> openModuleWindow(EdgeModuleType.BROWSER)
+            EdgeQuickAction.OPEN_SETTINGS -> openModuleWindow(EdgeModuleType.APP_SCREEN_PORTAL)
+            EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> openSettingsTabInApp("PROVIDERS")
+            EdgeQuickAction.OPEN_SETTINGS_MCP -> openSettingsTabInApp("MCP")
+            EdgeQuickAction.OPEN_SETTINGS_VOICE -> openSettingsTabInApp("VOICE")
+            EdgeQuickAction.OPEN_ASSISTANTS -> openModuleWindow(EdgeModuleType.ASSISTANTS_SKILLS)
+            EdgeQuickAction.OPEN_SKILLS -> openModuleWindow(EdgeModuleType.SKILLS_PROMPTS)
+            EdgeQuickAction.OPEN_MEMORY -> openModuleWindow(EdgeModuleType.MEMORY)
+            EdgeQuickAction.EXPORT_BACKUP, EdgeQuickAction.EXPORT_MARKDOWN ->
+                EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_EDGE_DESIGNER -> openSettingsTabInApp("EDGE_WORKSPACE")
+            EdgeQuickAction.SWITCH_TO_CLASSIC -> {
+                saveUpdatedConfig(currentConfig.copy(interfaceMode = AppInterfaceMode.CLASSIC))
+                EdgeWorkspaceBridge.closeAll()
+                startActivity(Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                })
+            }
+            EdgeQuickAction.CLOSE_ALL_WINDOWS -> EdgeWorkspaceBridge.closeAll()
+        }
+    }
+
+    private fun openModuleWindow(module: EdgeModuleType) {
+        val target = currentConfig.triggers.firstOrNull { it.enabled && it.quickAction == null && module in it.modules }
+            ?: currentConfig.triggers.firstOrNull { it.quickAction == null }
+        if (target != null) {
+            EdgeWorkspaceBridge.openTriggerWindow(this, target.id, currentConfig.allowMultiWindow)
+        } else {
+            openSettingsTabInApp("EDGE_WORKSPACE")
+        }
+    }
+
+    private fun toggleVoiceInput(app: ForgeMindApp) {
+        val recorder = app.container.audioRecorder
+        val stt = app.container.sttManager
+        val voice = app.container.settingsRepo.voiceSettings.value
+        if (!isRecordingVoice) {
+            app.container.ttsManager.onUserMicStarted()
+            val file = File(cacheDir, "edge_voice_${System.currentTimeMillis()}.wav")
+            val started = recorder.startRecording(file).isSuccess
+            if (started) {
+                isRecordingVoice = true
+                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
+                showShortToast(getString(R.string.edge_voice_listening))
+            } else {
+                app.container.ttsManager.onUserMicFinished()
+                showShortToast(getString(R.string.perm_mic_required))
+            }
+        } else {
+            isRecordingVoice = false
+            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
+            serviceScope.launch(Dispatchers.IO) {
+                val file = try {
+                    recorder.stopRecording()
+                } finally {
+                    app.container.ttsManager.onUserMicFinished()
+                }
+                if (file != null && file.exists() && file.length() > 512) {
+                    val result = if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
+                        val primary = stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                        if (primary.isFailure && SttFallbackPolicy.shouldTryCloudFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                            stt.transcribeCloudFallback(file, voice)
+                        } else primary
+                    } else {
+                        val primary = stt.transcribeAudioFile(file, voice)
+                        if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                            stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                        } else primary
+                    }
+                    runCatching { file.delete() }
+                    result.onSuccess { raw ->
+                        val cleaned = com.forgemind.app.voice.SttHallucinationFilter.clean(raw)
+                        if (cleaned.isNotBlank()) {
+                            val sid = activeSessionIdFlow.value
+                                ?: app.container.settingsRepo.getActiveSessionId()
+                                ?: app.container.db.sessionDao().getAll().firstOrNull()?.id
+                            if (!sid.isNullOrBlank()) {
+                                app.container.agentEngine.sendUserTurn(
+                                    sessionId = sid,
+                                    userText = cleaned,
+                                    attachments = emptyList(),
+                                    onReplyComplete = { reply ->
+                                        app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
+                                    }
+                                )
+                                withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
+                            }
+                        }
+                    }.onFailure { err ->
+                        withContext(Dispatchers.Main) { showShortToast(err.message ?: "STT error") }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun saveUpdatedConfig(cfg: EdgeWorkspaceConfig) {
+        currentConfig = cfg.normalized()
+        val app = application as? ForgeMindApp ?: return
+        serviceScope.launch { app.container.settingsRepo.saveEdgeWorkspaceConfig(currentConfig) }
+    }
+
+    private fun openSettingsTabInApp(tabName: String) {
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+            putExtra(MainActivity.EXTRA_OPEN_SECTION, "SETTINGS")
+            putExtra(MainActivity.EXTRA_OPEN_SETTINGS_TAB, tabName)
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers & Foreground Notification
+    // -------------------------------------------------------------------------
+
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun screenMetrics(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).roundToInt()
+
+    private fun dpF(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    private fun parseColorSafe(hex: String, fallback: Int): Int =
+        runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
+
+    private fun withAlpha(color: Int, alphaFraction: Float): Int {
+        val a = (alphaFraction.coerceIn(0f, 1f) * 255).roundToInt()
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
+    }
+
+    private fun lighten(color: Int, fraction: Float): Int =
+        ColorUtils.blendARGB(color, Color.WHITE, fraction.coerceIn(0f, 1f))
+
+    private fun darken(color: Int, fraction: Float): Int =
+        ColorUtils.blendARGB(color, Color.BLACK, fraction.coerceIn(0f, 1f))
+
+    private fun contrastIconTint(bgColor: Int): Int =
+        if (ColorUtils.calculateLuminance(bgColor) > 0.62) palette.bgDeep else Color.WHITE
+
+    private fun performHaptic(strong: Boolean = false) {
+        if (!currentConfig.hapticFeedback) return
+        runCatching {
+            val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            val ms = if (strong) 22L else 12L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createOneShot(ms, if (strong) VibrationEffect.DEFAULT_AMPLITUDE else 100))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(ms)
+            }
+        }
+    }
+
+    private fun showShortToast(msg: String) {
+        mainHandler.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.settings_tab_edge_workspace),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply { setShowBadge(false) }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun updateNotification() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openSettingsPending = PendingIntent.getActivity(
+            this, 101,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                putExtra(MainActivity.EXTRA_OPEN_SECTION, "SETTINGS")
+                putExtra(MainActivity.EXTRA_OPEN_SETTINGS_TAB, "EDGE_WORKSPACE")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val tickerPending = PendingIntent.getService(
+            this, 104,
+            Intent(this, EdgeWorkspaceService::class.java).apply { action = ACTION_TOGGLE_TICKER },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopPending = PendingIntent.getService(
+            this, 103,
+            Intent(this, EdgeWorkspaceService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val count = currentConfig.triggers.count { it.enabled }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_forgemind)
+            .setContentTitle(getString(R.string.settings_tab_edge_workspace))
+            .setContentText(getString(R.string.edge_notif_active_fmt, count))
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openSettingsPending)
+            .addAction(0, getString(R.string.edge_ticker_short), tickerPending)
+            .addAction(0, getString(R.string.action_stop), stopPending)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "forgemind_edge_workspace"
+        private const val NOTIFICATION_ID = 4109
+        const val ACTION_STOP = "com.forgemind.app.edge.STOP"
+        const val ACTION_CLOSE_ALL = "com.forgemind.app.edge.CLOSE_ALL"
+        const val ACTION_TOGGLE_TRIGGER = "com.forgemind.app.edge.TOGGLE_TRIGGER"
+        const val ACTION_OPEN_CHAT = "com.forgemind.app.edge.OPEN_CHAT"
+        const val ACTION_TOGGLE_TICKER = "com.forgemind.app.edge.TOGGLE_TICKER"
+        const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_TRIGGER_ID = "trigger_id"
+
+        @Volatile
+        private var activeInstance: EdgeWorkspaceService? = null
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning = _isRunning.asStateFlow()
+
+        private val _isTickerOverlayVisible = MutableStateFlow(false)
+        val isTickerOverlayVisible = _isTickerOverlayVisible.asStateFlow()
+
+        fun start(context: Context, sessionId: String? = null, openChatImmediately: Boolean = false) {
+            val intent = Intent(context, EdgeWorkspaceService::class.java).apply {
+                if (!sessionId.isNullOrBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+                if (openChatImmediately) action = ACTION_OPEN_CHAT
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, EdgeWorkspaceService::class.java).apply {
+                action = ACTION_STOP
+            })
+        }
+
+        fun toggle(context: Context, sessionId: String? = null) {
+            if (_isRunning.value) stop(context) else start(context, sessionId, openChatImmediately = true)
+        }
+    }
+}
