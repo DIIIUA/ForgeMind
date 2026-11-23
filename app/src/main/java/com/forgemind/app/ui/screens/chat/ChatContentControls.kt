@@ -20,6 +20,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import com.forgemind.app.R
+import com.forgemind.app.ui.theme.FmIcons
+import androidx.compose.foundation.layout.size
 
 val LocalChatSearchQuery = staticCompositionLocalOf { "" }
 val LocalChatSearchFocus = staticCompositionLocalOf<ChatSearchHit?> { null }
@@ -65,8 +67,8 @@ fun ChatSearchControls(query: String, onQuery: (String) -> Unit, hits: List<Chat
                 else stringResource(R.string.chat_search_match_fmt, index.coerceAtLeast(0) + 1, hits.size, suffix),
                 Modifier.weight(1f)
             )
-            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index - 1).mod(hits.size)]) }) { Text("↑") }
-            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index + 1).mod(hits.size)]) }) { Text("↓") }
+            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index - 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index + 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) }
         }
         hits.getOrNull(index)?.let { hit ->
             CompositionLocalProvider(LocalChatSearchQuery provides query) {

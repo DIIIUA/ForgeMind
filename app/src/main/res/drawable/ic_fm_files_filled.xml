@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ForgeMind icon set (Grok, 2026-11). Source: ic_fm_files_filled.svg. Tinted at use. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M 2.2 6.8 A 2.8 2.8 0 0 1 5 4 h 4.2 a 2.8 2.8 0 0 1 2.25 1.13 l 0.9 1.2 a 0.75 0.75 0 0 0 0.6 0.3 H 19 a 2.8 2.8 0 0 1 2.8 2.8 V 17 a 2.8 2.8 0 0 1 -2.8 2.8 H 5 A 2.8 2.8 0 0 1 2.2 17 V 6.8 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

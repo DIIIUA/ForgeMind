@@ -98,6 +98,7 @@ import com.forgemind.app.web.AgentBrowserController
 import kotlinx.coroutines.launch
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 @OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -430,11 +431,11 @@ fun PreviewScreen(vm: MainViewModel) {
                                         .padding(horizontal = 7.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "⚡",
-                                        fontSize = ForgeType.Caption,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary
+                                    Icon(
+                                        FmIcons.Turbo,
+                                        contentDescription = null,
+                                        tint = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                                 Box(

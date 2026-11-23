@@ -57,6 +57,7 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.ForgeSpace
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.InterFont
+import com.forgemind.app.ui.theme.FmIcons
 
 /*
  * ForgeKit — shared building blocks of the 2026-11 redesign.
@@ -95,7 +96,7 @@ fun ForgePageHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         ForgeIconButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            icon = FmIcons.Back,
             contentDescription = backDescription,
             onClick = onBack,
             size = ForgeSpace.Touch,
@@ -225,7 +226,7 @@ fun ForgeNavRow(
         }
         trailing()
         Icon(
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            FmIcons.ChevronRight,
             contentDescription = null,
             tint = ForgeColors.TextTertiary,
             modifier = Modifier.size(18.dp)
@@ -314,7 +315,7 @@ fun ForgeTextSetting(
         trailingIcon = {
             AnimatedVisibility(visible = dirty, enter = fadeIn(ForgeMotion.enter()), exit = fadeOut(ForgeMotion.exit())) {
                 ForgeIconButton(
-                    icon = androidx.compose.material.icons.Icons.Rounded.Check,
+                    icon = FmIcons.Check,
                     contentDescription = saveDescription,
                     onClick = { onCommit(draft) },
                     active = true,
@@ -445,7 +446,7 @@ fun ForgeSearchField(
             .padding(start = 14.dp, end = ForgeSpace.XXS),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Rounded.Search, contentDescription = null, tint = ForgeColors.TextTertiary, modifier = Modifier.size(20.dp))
+        Icon(FmIcons.Search, contentDescription = null, tint = ForgeColors.TextTertiary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f)) {
             if (query.isEmpty()) {
@@ -462,7 +463,7 @@ fun ForgeSearchField(
         }
         if (query.isNotEmpty()) {
             ForgeIconButton(
-                icon = Icons.Rounded.Close,
+                icon = FmIcons.Close,
                 contentDescription = clearDescription,
                 onClick = { onQueryChange("") },
                 size = 40.dp,

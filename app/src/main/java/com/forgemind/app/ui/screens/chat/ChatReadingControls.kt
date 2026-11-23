@@ -19,6 +19,8 @@ import com.forgemind.app.ui.theme.ForgeType
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
+import androidx.compose.foundation.layout.size
 
 @Stable
 class ChatReadingState(val listState: LazyListState) {
@@ -106,17 +108,17 @@ fun ChatReadingControls(
                 onClick = { scope.launch { state.follow = false; state.jump(0) } },
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
-            ) { Text("⇈", color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta) }
+            ) { androidx.compose.material3.Icon(FmIcons.JumpTop, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = { scope.launch { state.follow = false; state.jump(state.listState.firstVisibleItemIndex - 1) } },
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
-            ) { Text("↑", color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta) }
+            ) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = { scope.launch { state.follow = false; state.jump(state.listState.firstVisibleItemIndex + 1) } },
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
-            ) { Text("↓", color = ForgeColors.TextSecondary, fontSize = ForgeType.Meta) }
+            ) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = { settings = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),

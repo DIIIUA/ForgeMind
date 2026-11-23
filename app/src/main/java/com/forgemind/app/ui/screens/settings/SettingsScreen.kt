@@ -191,6 +191,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 private enum class SettingsTab(@StringRes val labelRes: Int) {
     PROVIDERS(R.string.settings_tab_providers),
@@ -413,42 +414,42 @@ private fun SettingsHub(
     val activeSsh = sshProfiles.firstOrNull { it.enabled && it.isDefault } ?: sshProfiles.firstOrNull { it.enabled }
 
     val rows = buildList {
-        add(HubRow(0, Icons.Rounded.AutoAwesome, stringResource(R.string.setup_title), stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() })
+        add(HubRow(0, FmIcons.AiSpark, stringResource(R.string.setup_title), stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() })
 
         val models = R.string.settings_group_models_only
-        add(HubRow(models, Icons.Rounded.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
-        add(HubRow(models, Icons.Rounded.SmartToy, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
+        add(HubRow(models, FmIcons.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
+        add(HubRow(models, FmIcons.Assistant, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
 
         val agent = R.string.settings_group_agent
-        add(HubRow(agent, Icons.Rounded.Security, stringResource(R.string.settings_tab_agent_permissions), stringResource(R.string.settings_row_agent_permissions_sub)) { onOpen(SettingsTab.AGENT_PERMISSIONS) })
-        add(HubRow(agent, Icons.Rounded.Compress, stringResource(R.string.settings_tab_agent_context), stringResource(R.string.settings_row_agent_context_sub)) { onOpen(SettingsTab.AGENT_CONTEXT) })
-        add(HubRow(agent, Icons.Rounded.EditNote, stringResource(R.string.settings_tab_agent_prompt), stringResource(R.string.settings_row_agent_prompt_sub)) { onOpen(SettingsTab.AGENT_PROMPT) })
-        add(HubRow(agent, Icons.Rounded.Schedule, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
+        add(HubRow(agent, FmIcons.Shield, stringResource(R.string.settings_tab_agent_permissions), stringResource(R.string.settings_row_agent_permissions_sub)) { onOpen(SettingsTab.AGENT_PERMISSIONS) })
+        add(HubRow(agent, FmIcons.Context, stringResource(R.string.settings_tab_agent_context), stringResource(R.string.settings_row_agent_context_sub)) { onOpen(SettingsTab.AGENT_CONTEXT) })
+        add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.settings_tab_agent_prompt), stringResource(R.string.settings_row_agent_prompt_sub)) { onOpen(SettingsTab.AGENT_PROMPT) })
+        add(HubRow(agent, FmIcons.Clock, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
 
         val tools = R.string.settings_group_tools
-        add(HubRow(tools, Icons.Rounded.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
+        add(HubRow(tools, FmIcons.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
             if (activeSsh != null) {
                 val sshOk = connectedSsh.contains(activeSsh.id)
                 ForgeBadge("SSH", if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
             }
         }) { onOpen(SettingsTab.ENVIRONMENTS) })
-        add(HubRow(tools, Icons.Rounded.Hub, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
+        add(HubRow(tools, FmIcons.Mcp, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
             if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
         }) { onOpen(SettingsTab.MCP) })
-        add(HubRow(tools, Icons.Rounded.Dns, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
-        add(HubRow(tools, Icons.Rounded.TravelExplore, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
-        add(HubRow(tools, Icons.Rounded.TouchApp, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
+        add(HubRow(tools, FmIcons.Server, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
+        add(HubRow(tools, FmIcons.WebSearch, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
+        add(HubRow(tools, FmIcons.ScreenControl, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
             ForgeBadge(
                 if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
                 if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.TextTertiary
             )
         }) { onOpen(SettingsTab.SCREEN_CONTROL) })
 
-        add(HubRow(R.string.settings_group_memory, Icons.Rounded.Psychology, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
-        add(HubRow(R.string.settings_group_voice, Icons.Rounded.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) { onOpen(SettingsTab.VOICE) })
+        add(HubRow(R.string.settings_group_memory, FmIcons.Memory, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
+        add(HubRow(R.string.settings_group_voice, FmIcons.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) { onOpen(SettingsTab.VOICE) })
 
         val ui = R.string.settings_group_interface
-        add(HubRow(ui, Icons.Rounded.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
+        add(HubRow(ui, FmIcons.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
             val isEdgeMode = edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
             val activeCount = edgeWorkspaceConfig.triggers.count { it.enabled }
             if (isEdgeWorkspaceRunning || isEdgeMode) {
@@ -458,7 +459,7 @@ private fun SettingsHub(
                 )
             }
         }) { onOpen(SettingsTab.EDGE_WORKSPACE) })
-        add(HubRow(ui, Icons.Rounded.Palette, stringResource(R.string.settings_tab_theme), stringResource(R.string.settings_row_theme_sub), trailing = {
+        add(HubRow(ui, FmIcons.Palette, stringResource(R.string.settings_tab_theme), stringResource(R.string.settings_row_theme_sub), trailing = {
             Box(
                 modifier = Modifier
                     .size(20.dp)
@@ -467,13 +468,13 @@ private fun SettingsHub(
                     .background(ForgeColors.AccentFill, CircleShape)
             )
         }) { onOpen(SettingsTab.THEME) })
-        add(HubRow(ui, Icons.Rounded.VerticalAlignBottom, stringResource(R.string.settings_tab_chat_reading), stringResource(R.string.settings_row_chat_reading_sub)) { onOpen(SettingsTab.CHAT_READING) })
-        add(HubRow(ui, Icons.Rounded.Language, stringResource(R.string.settings_language),
+        add(HubRow(ui, FmIcons.Reading, stringResource(R.string.settings_tab_chat_reading), stringResource(R.string.settings_row_chat_reading_sub)) { onOpen(SettingsTab.CHAT_READING) })
+        add(HubRow(ui, FmIcons.Language, stringResource(R.string.settings_language),
             if (activeLang == AppLanguage.SYSTEM) stringResource(R.string.settings_lang_system) else activeLang.displayName,
             onClick = onLanguage))
 
         val data = R.string.settings_group_data
-        add(HubRow(data, Icons.Rounded.FolderZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
+        add(HubRow(data, FmIcons.FileZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
         if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
             val (badgeText, badgeColor) = when (licenseState.status) {
                 com.forgemind.app.license.LicenseStatus.ACTIVE ->
@@ -482,7 +483,7 @@ private fun SettingsHub(
                 com.forgemind.app.license.LicenseStatus.INVALID -> stringResource(R.string.license_status_invalid) to ForgeColors.DangerRed
                 com.forgemind.app.license.LicenseStatus.NONE -> stringResource(R.string.license_badge_none) to ForgeColors.TextSecondary
             }
-            add(HubRow(data, Icons.Rounded.Key, stringResource(R.string.settings_tab_license), stringResource(R.string.settings_row_license_sub),
+            add(HubRow(data, FmIcons.Key, stringResource(R.string.settings_tab_license), stringResource(R.string.settings_row_license_sub),
                 trailing = { ForgeBadge(badgeText, badgeColor) }) { onOpen(SettingsTab.LICENSE) })
         }
     }

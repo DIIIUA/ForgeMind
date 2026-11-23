@@ -160,6 +160,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 private val uiJson = Json { ignoreUnknownKeys = true }
 
@@ -507,7 +508,13 @@ fun ChatMessageBubble(
     var showMessageMenu by remember(message.id) { mutableStateOf(false) }
     val contextAction: @Composable () -> Unit = {
         if (onExcludeContext != null) Box {
-            TextButton(onClick = { showMessageMenu = true }) { Text("⋮") }
+            ForgeIconButton(
+                icon = FmIcons.More,
+                contentDescription = stringResource(R.string.chat_more),
+                onClick = { showMessageMenu = true },
+                size = 40.dp,
+                iconSize = 20.dp
+            )
             DropdownMenu(expanded = showMessageMenu, onDismissRequest = { showMessageMenu = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.chat_msg_quote_ask)) }, onClick = { showMessageMenu = false; onQuoteText(message.content) })
                 DropdownMenuItem(text = { Text(stringResource(if (message.excludedFromContext) R.string.chat_msg_restore_context else R.string.chat_msg_exclude_context)) },

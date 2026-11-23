@@ -231,6 +231,7 @@ import com.forgemind.app.agent.QueuedInputMode
 import androidx.compose.material.icons.rounded.Schedule
 import com.forgemind.app.ui.components.ForgeFilledButton
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -544,7 +545,17 @@ fun ChatScreen(
                     iconSize = 20.dp
                 )
                 if (session != null && session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens.coerceAtLeast(0) >= contextWindow.toLong() * 9 / 10) {
-                    Text("⚠ $contextPct%", color = ForgeColors.DangerRed, modifier = Modifier.clickable { showCompactConfirmDialog = true })
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(ForgeRadius.ShapeS)
+                            .clickable { showCompactConfirmDialog = true }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Icon(FmIcons.Warning, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("$contextPct%", color = ForgeColors.DangerRed, fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 val ringDesc = stringResource(R.string.chat_context_ring_desc, contextPct)
                 Box(
@@ -2682,7 +2693,7 @@ private fun ChatDrawerContent(
                                 inlineFolderName = ""
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) { Text("+") }
+                        ) { Icon(FmIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     }
                 }
             },

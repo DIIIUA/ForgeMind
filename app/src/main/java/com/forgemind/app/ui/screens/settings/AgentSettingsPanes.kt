@@ -51,6 +51,7 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.ForgeSpace
 import com.forgemind.app.ui.theme.ForgeType
 import kotlinx.coroutines.delay
+import com.forgemind.app.ui.theme.FmIcons
 
 /*
  * The former "Web & Agent" page split into focused pages (2026-11 redesign).
@@ -185,7 +186,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
                 color = ForgeColors.AccentText,
                 modifier = Modifier.weight(1f)
             )
-            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp).rotate(arrow))
+            Icon(FmIcons.ChevronDown, null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp).rotate(arrow))
         }
         AnimatedVisibility(
             visible = expanded,

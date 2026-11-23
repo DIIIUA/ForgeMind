@@ -118,6 +118,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.FmIcons
 
 class MainActivity : ComponentActivity() {
     override fun onStop() {
@@ -666,11 +667,11 @@ private fun ForgeBottomNav(
                 val isSelected = selected == tab
                 val label = stringResource(tab.labelRes())
                 val icon = when (tab) {
-                    AppSection.CHAT -> if (isSelected) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline
-                    AppSection.FILES -> if (isSelected) Icons.Rounded.Folder else Icons.Outlined.Folder
-                    AppSection.TERMINAL -> Icons.Rounded.Terminal
-                    AppSection.PREVIEW -> if (isSelected) Icons.Rounded.Public else Icons.Outlined.Public
-                    AppSection.SETTINGS -> Icons.Rounded.Tune
+                    AppSection.CHAT -> if (isSelected) FmIcons.ChatFilled else FmIcons.Chat
+                    AppSection.FILES -> if (isSelected) FmIcons.FilesFilled else FmIcons.Files
+                    AppSection.TERMINAL -> if (isSelected) FmIcons.TerminalFilled else FmIcons.Terminal
+                    AppSection.PREVIEW -> if (isSelected) FmIcons.BrowserFilled else FmIcons.Browser
+                    AppSection.SETTINGS -> if (isSelected) FmIcons.SettingsFilled else FmIcons.Settings
                 }
                 Column(
                     modifier = Modifier
