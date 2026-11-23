@@ -19,3 +19,7 @@
 -keep class org.jcodings.** { *; }
 -dontwarn org.bouncycastle.**
 -dontwarn com.tom_roush.pdfbox.**
+# R8 8.13.19 merged ForgeIconButton into an unrelated class and emitted a method ART rejects
+# (VerifyError "copy-cat2 ... Long (Low Half)"). Keeping the shared controls file stops that merge.
+-keep class com.forgemind.app.ui.components.ForgeActionControlsKt { *; }
+-keep class com.forgemind.app.ui.components.ForgeKitKt { *; }

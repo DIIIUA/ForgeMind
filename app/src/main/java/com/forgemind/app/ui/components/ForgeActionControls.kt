@@ -51,21 +51,27 @@ fun ForgeIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
-    tint: Color = if (active) ForgeColors.AccentText else ForgeColors.TextSecondary,
-    activeColor: Color = ForgeColors.AccentText,
-    containerColor: Color = if (active) activeColor.copy(alpha = 0.16f) else Color.Transparent,
+    // Defaults are constants on purpose: computed Color defaults in this signature made R8 8.13.19
+    // emit a method that ART rejects (VerifyError "copy-cat2 … Long (Low Half)") on release builds.
+    tint: Color = Color.Unspecified,
+    activeColor: Color = Color.Unspecified,
+    containerColor: Color = Color.Unspecified,
     borderColor: Color = Color.Transparent,
     size: Dp = 40.dp,
     iconSize: Dp = 20.dp,
-    cornerRadius: Dp = size / 2
+    cornerRadius: Dp = Dp.Unspecified
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val accent = if (activeColor != Color.Unspecified) activeColor else ForgeColors.AccentText
+    val iconTint = if (tint != Color.Unspecified) tint else if (active) accent else ForgeColors.TextSecondary
+    val container = if (containerColor != Color.Unspecified) containerColor
+        else if (active) accent.copy(alpha = 0.16f) else Color.Transparent
+    val shape = RoundedCornerShape(if (cornerRadius == Dp.Unspecified) size / 2 else cornerRadius)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(containerColor, shape)
+            .background(container, shape)
             .then(if (borderColor != Color.Transparent) Modifier.border(1.dp, borderColor, shape) else Modifier)
             .then(
                 if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick)
@@ -75,7 +81,7 @@ fun ForgeIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) tint else ForgeColors.TextDisabled,
+            tint = if (enabled) iconTint else ForgeColors.TextDisabled,
             modifier = Modifier.size(iconSize)
         )
     }
