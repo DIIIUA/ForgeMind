@@ -135,11 +135,14 @@ class SettingsRepository(private val context: Context) {
             runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
         } ?: emptyList()
 
-        val storedTheme = prefs[Keys.UI_THEME_SETTINGS]?.let { raw ->
+        val storedThemeJson = prefs[Keys.UI_THEME_SETTINGS]
+        val storedTheme = storedThemeJson?.let { raw ->
             runCatching { json.decodeFromString<UiThemeSettings>(raw) }.getOrNull()
         }
-        val loadedTheme = storedTheme?.let { UiThemeSettings.migrateLegacyDefault(it) } ?: UiThemeSettings()
-        if (storedTheme != null && loadedTheme != storedTheme) {
+        val legacyThemeJson = storedThemeJson != null && UiThemeSettings.isLegacyJson(storedThemeJson)
+        val loadedTheme = storedTheme?.let { UiThemeSettings.migrateStored(it, legacyThemeJson) } ?: UiThemeSettings()
+        // A legacy save is rewritten once so it carries themeVersion and is never migrated again.
+        if (storedTheme != null && (loadedTheme != storedTheme || legacyThemeJson)) {
             context.dataStore.edit { it[Keys.UI_THEME_SETTINGS] = json.encodeToString(UiThemeSettings.serializer(), loadedTheme) }
         }
         _uiThemeSettings.value = loadedTheme

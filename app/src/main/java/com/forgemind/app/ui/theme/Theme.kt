@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.forgemind.app.R
+import com.forgemind.app.data.model.ThemePalettes
 import com.forgemind.app.data.model.UiThemeSettings
 import kotlin.math.roundToInt
 
@@ -30,36 +31,37 @@ import kotlin.math.roundToInt
  * Green, amber and red are reserved for statuses.
  */
 object ForgeColors {
-    var BgDeep by mutableStateOf(Color(0xFF0D0F13))
-    var SurfaceDark by mutableStateOf(Color(0xFF15181E))
-    var SurfaceCard by mutableStateOf(Color(0xFF1C2028))
-    var SurfaceElevated by mutableStateOf(Color(0xFF242933))
-    var SurfaceGlass by mutableStateOf(Color(0xFF181B22))
+    // Initial values are the Soft Graphite defaults; applyTheme() replaces them from the saved theme.
+    var BgDeep by mutableStateOf(Color(0xFF1E2025))
+    var SurfaceDark by mutableStateOf(Color(0xFF24272D))
+    var SurfaceCard by mutableStateOf(Color(0xFF2B2F36))
+    var SurfaceElevated by mutableStateOf(Color(0xFF33373E))
+    var SurfaceGlass by mutableStateOf(Color(0xFF282B31))
 
     /** Filled accent (send, allow, primary buttons) — white content on top. */
-    var AccentFill by mutableStateOf(Color(0xFF2B66DE))
+    var AccentFill by mutableStateOf(Color(0xFF4A6FA5))
     /** Accent for text, icons, rings and selected states. */
-    var AccentText by mutableStateOf(Color(0xFF7AA7FF))
+    var AccentText by mutableStateOf(Color(0xFF91A9CB))
     /** 16% accent wash for selected chips, nav indicator and icon tiles. */
-    var AccentTint by mutableStateOf(Color(0xFF7AA7FF).copy(alpha = 0.16f))
+    var AccentTint by mutableStateOf(Color(0xFF91A9CB).copy(alpha = 0.16f))
     /** Legacy name used across the app for accent text/icons. */
-    var AccentBlue by mutableStateOf(Color(0xFF7AA7FF))
+    var AccentBlue by mutableStateOf(Color(0xFF91A9CB))
     /** Legacy second accent; folded into the single accent. */
-    var AccentCyan by mutableStateOf(Color(0xFF7AA7FF))
+    var AccentCyan by mutableStateOf(Color(0xFF91A9CB))
 
     // Status colors only.
-    var AccentEmerald by mutableStateOf(Color(0xFF43D18C))
-    var AccentAmber by mutableStateOf(Color(0xFFF2B33D))
-    var DangerRed by mutableStateOf(Color(0xFFFF6B6B))
+    var AccentEmerald by mutableStateOf(Color(0xFF7FC79A))
+    var AccentAmber by mutableStateOf(Color(0xFFE3B565))
+    var DangerRed by mutableStateOf(Color(0xFFE58A8A))
 
-    var TextPrimary by mutableStateOf(Color(0xFFECEEF2))
-    var TextSecondary by mutableStateOf(Color(0xFFA3AAB8))
-    var TextTertiary by mutableStateOf(Color(0xFF858D9C))
-    var TextDisabled by mutableStateOf(Color(0xFF6A7180))
+    var TextPrimary by mutableStateOf(Color(0xFFD6DAE1))
+    var TextSecondary by mutableStateOf(Color(0xFFA4AAB5))
+    var TextTertiary by mutableStateOf(Color(0xFF9298A3))
+    var TextDisabled by mutableStateOf(Color(0xFF6E737C))
 
     /** Only the composer and code blocks get a visible border. */
-    var BorderSubtle by mutableStateOf(Color(0xFF2A2F39))
-    var BorderHighlight by mutableStateOf(Color(0xFF3A404C))
+    var BorderSubtle by mutableStateOf(Color(0xFF383C45))
+    var BorderHighlight by mutableStateOf(Color(0xFF474C56))
     val Divider = Color.White.copy(alpha = 0.06f)
 
     val DiffAddBg = Color(0xFF43D18C).copy(alpha = 0.10f)
@@ -150,6 +152,16 @@ object ForgeColors {
         val termText = parseHexColor(settings.terminalTextHex, Color(0xFFDCE2EA), 1f)
         val termPrompt = parseHexColor(settings.terminalPromptHex, Color(0xFF7AA7FF), 1f)
         val accentText = accentTextFor(accent)
+        val palette = ThemePalettes.resolve(settings)
+        val legacy = ThemePalettes.LEGACY
+
+        TextPrimary = parseHexColor(palette.textPrimary, parseHexColor(legacy.textPrimary, Color.White))
+        TextSecondary = parseHexColor(palette.textSecondary, parseHexColor(legacy.textSecondary, Color.Gray))
+        TextTertiary = parseHexColor(palette.textTertiary, parseHexColor(legacy.textTertiary, Color.Gray))
+        TextDisabled = parseHexColor(palette.textDisabled, parseHexColor(legacy.textDisabled, Color.Gray))
+        AccentEmerald = parseHexColor(palette.success, parseHexColor(legacy.success, Color.Green))
+        AccentAmber = parseHexColor(palette.warning, parseHexColor(legacy.warning, Color.Yellow))
+        DangerRed = parseHexColor(palette.danger, parseHexColor(legacy.danger, Color.Red))
 
         BgDeep = bg
         SurfaceDark = surf
@@ -229,11 +241,12 @@ fun ForgeMindTheme(content: @Composable () -> Unit) {
     val scheme = darkColorScheme(
         // M3 convention for dark themes: light primary with dark content keeps text buttons readable.
         primary = ForgeColors.AccentText,
-        onPrimary = Color(0xFF0B1630),
+        // Content on the light accent: the theme's own deepest background keeps the hue family.
+        onPrimary = ForgeColors.BgDeep.copy(alpha = 1f),
         primaryContainer = ForgeColors.AccentFill,
         onPrimaryContainer = Color.White,
         secondary = ForgeColors.AccentText,
-        onSecondary = Color(0xFF0B1630),
+        onSecondary = ForgeColors.BgDeep.copy(alpha = 1f),
         secondaryContainer = ForgeColors.AccentTint,
         onSecondaryContainer = ForgeColors.AccentText,
         tertiary = ForgeColors.AccentAmber,

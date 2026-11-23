@@ -708,41 +708,67 @@ data class WorkspaceFileItem(
     val createdAt: Long = lastModified
 )
 
+/**
+ * Defaults are the "Soft Graphite" comfort theme (2026-11 redesign): a dimmed neutral dark with a muted
+ * blue accent, tuned for long sessions without glare.
+ *
+ * Text and status colours are null when the preset's own palette applies (see [ThemePalettes]).
+ * Saves made before [CURRENT_THEME_VERSION] have no `themeVersion` key and are upgraded by [migrateStored].
+ */
 @Serializable
 data class UiThemeSettings(
-    val presetId: String = GRAPHITE_PRESET_ID,
-    val bgDeepHex: String = "#0D0F13",
-    val surfaceDarkHex: String = "#15181E",
+    val presetId: String = ThemePalettes.SOFT_GRAPHITE_ID,
+    val bgDeepHex: String = "#1E2025",
+    val surfaceDarkHex: String = "#24272D",
     val surfaceAlpha: Float = 1.0f,
-    val surfaceCardHex: String = "#1C2028",
+    val surfaceCardHex: String = "#2B2F36",
     val cardAlpha: Float = 1.0f,
-    val userBubbleHex: String = "#1E2A44",
+    val userBubbleHex: String = "#2E3A4D",
     val userBubbleAlpha: Float = 1.0f,
-    val aiBubbleHex: String = "#1C2028",
+    val aiBubbleHex: String = "#2B2F36",
     val aiBubbleAlpha: Float = 1.0f,
-    val accentHex: String = "#2B66DE",
+    val accentHex: String = "#4A6FA5",
     val accentAlpha: Float = 1.0f,
-    val borderHex: String = "#2A2F39",
+    val borderHex: String = "#383C45",
     val borderAlpha: Float = 1.0f,
-    val terminalPreset: String = "graphite",
-    val terminalBgHex: String = "#0B0D11",
+    val terminalPreset: String = "soft_graphite",
+    val terminalBgHex: String = "#1A1C20",
     val terminalBgAlpha: Float = 1.0f,
-    val terminalTextHex: String = "#DCE2EA",
-    val terminalPromptHex: String = "#7AA7FF"
+    val terminalTextHex: String = "#D6DAE1",
+    val terminalPromptHex: String = "#93B1E0",
+    val textPrimaryHex: String? = null,
+    val textSecondaryHex: String? = null,
+    val textTertiaryHex: String? = null,
+    val successHex: String? = null,
+    val warningHex: String? = null,
+    val dangerHex: String? = null,
+    val themeVersion: Int = CURRENT_THEME_VERSION
 ) {
     companion object {
         const val GRAPHITE_PRESET_ID = "forge_graphite"
+        const val CURRENT_THEME_VERSION = 2
+
+        /** Does a stored JSON predate [CURRENT_THEME_VERSION]? Old saves have no `themeVersion` key at all. */
+        fun isLegacyJson(raw: String): Boolean = !raw.contains("\"themeVersion\"")
 
         /**
-         * The pre-redesign default ("Classic Forge", never customised) is switched to Graphite once.
-         * Any preset or colour the user picked on purpose is kept as is.
+         * Upgrade a save written before the comfort themes, once.
+         * An untouched default (Graphite, or the older "Classic Forge") becomes Soft Graphite;
+         * any preset or colour the user picked on purpose is kept as is, including its text colours.
          */
-        fun migrateLegacyDefault(loaded: UiThemeSettings): UiThemeSettings {
+        fun migrateStored(loaded: UiThemeSettings, legacyJson: Boolean): UiThemeSettings {
+            if (!legacyJson) return loaded
             val untouchedClassic = loaded.presetId == "forge_default" &&
                 loaded.bgDeepHex.equals("#0B0F17", ignoreCase = true) &&
                 loaded.surfaceDarkHex.equals("#121826", ignoreCase = true) &&
                 loaded.accentHex.equals("#4F8CFF", ignoreCase = true)
-            return if (untouchedClassic) UiThemeSettings() else loaded
+            val untouchedGraphite = loaded.presetId == GRAPHITE_PRESET_ID &&
+                loaded.bgDeepHex.equals("#0D0F13", ignoreCase = true) &&
+                loaded.surfaceDarkHex.equals("#15181E", ignoreCase = true) &&
+                loaded.surfaceCardHex.equals("#1C2028", ignoreCase = true) &&
+                loaded.accentHex.equals("#2B66DE", ignoreCase = true) &&
+                loaded.terminalPreset == "graphite"
+            return if (untouchedClassic || untouchedGraphite) UiThemeSettings() else loaded
         }
     }
 }
