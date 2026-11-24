@@ -209,6 +209,7 @@ class EdgeWorkspaceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                rememberActive(this, false)
                 EdgeWorkspaceBridge.closeAll()
                 stopSelf()
                 return START_NOT_STICKY
@@ -246,9 +247,18 @@ class EdgeWorkspaceService : Service() {
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else 0
-        runCatching {
+        // After an app update the service starts from the package-replaced broadcast, where Android may
+        // refuse a microphone-type foreground service; data sync alone keeps the edge buttons alive.
+        val inForeground = runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+        }.isSuccess || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        }.isSuccess)
+        if (!inForeground) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+        rememberActive(this, true)
         return START_STICKY
     }
 
@@ -1635,7 +1645,24 @@ class EdgeWorkspaceService : Service() {
             }
         }
 
+        private const val RUNTIME_PREFS = "edge_workspace_runtime"
+        private const val KEY_ACTIVE = "service_active"
+
+        /** Whether the user left the edge buttons on; an app update kills the process without asking. */
+        private fun rememberActive(context: Context, active: Boolean) {
+            context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ACTIVE, active).apply()
+        }
+
+        /** Brings the edge buttons back after an app update if they were on before it. */
+        fun restoreAfterUpdate(context: Context) {
+            val wasActive = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
+            if (!wasActive) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) return
+            runCatching { start(context) }
+        }
+
         fun stop(context: Context) {
+            rememberActive(context, false)
             context.startService(Intent(context, EdgeWorkspaceService::class.java).apply {
                 action = ACTION_STOP
             })

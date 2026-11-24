@@ -1264,14 +1264,8 @@ internal fun EdgeTriggerEditorDialog(
             }
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Live Trigger Preview Stage
+          // The preview stays pinned above the list, so every change is visible at any scroll depth.
+          Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
                     color = ForgeColors.BgDeep,
                     shape = ForgeRadius.ShapeM,
@@ -1286,7 +1280,7 @@ internal fun EdgeTriggerEditorDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Живое превью точки", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText)
+                            Text("Превью кнопки и окна", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText)
                             Text(
                                 text = "${shapeTitleRu(draft.shape)} · ${draft.widthDp}×${draft.heightDp}dp · ${(draft.alpha * 100).roundToInt()}%",
                                 fontSize = ForgeType.Caption,
@@ -1301,8 +1295,19 @@ internal fun EdgeTriggerEditorDialog(
                         ) {
                             TriggerBadgeGlyph(trigger = draft, scaleFactor = 1.0f)
                         }
+                        if (!isActionMode) {
+                            Spacer(Modifier.width(12.dp))
+                            WindowMiniPreview(draft)
+                        }
                     }
                 }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
 
                 OutlinedTextField(
                     value = draft.title,
@@ -1682,6 +1687,7 @@ internal fun EdgeTriggerEditorDialog(
                     )
                 }
             }
+          }
         },
         confirmButton = {
             Button(
@@ -1771,3 +1777,41 @@ private fun quickActionTitleRu(a: EdgeQuickAction): String = when (a) {
     EdgeQuickAction.SWITCH_TO_CLASSIC -> "Классический режим"
     EdgeQuickAction.CLOSE_ALL_WINDOWS -> "Закрыть все окна"
 }
+
+/** Mini window in the editor preview: background, transparency, corner rounding and tabs. */
+@Composable
+private fun WindowMiniPreview(draft: EdgeTriggerConfig) {
+    val shape = RoundedCornerShape((draft.windowCornerRadiusDp * 0.5f).dp)
+    val accent = parseComposeColor(draft.colorHex)
+    Box(
+        modifier = Modifier
+            .size(width = 86.dp, height = 60.dp)
+            .clip(shape)
+            .background(parseComposeColor(draft.windowBgHex).copy(alpha = draft.windowAlpha))
+            .border(1.dp, ForgeColors.BorderSubtle, shape)
+    ) {
+        Column {
+            if (draft.showWindowHeader || draft.modules.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(12.dp).background(ForgeColors.SurfaceDark.copy(alpha = 0.92f)).padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(accent))
+                    draft.modules.take(4).forEachIndexed { i, _ ->
+                        Box(
+                            Modifier.width(12.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(if (i == 0) accent.copy(alpha = 0.8f) else ForgeColors.TextTertiary.copy(alpha = 0.5f))
+                        )
+                    }
+                }
+            }
+            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0.9f, 0.9f, 0.55f).forEach { w ->
+                    Box(Modifier.fillMaxWidth(w).height(3.dp).clip(RoundedCornerShape(2.dp)).background(ForgeColors.TextTertiary.copy(alpha = 0.35f)))
+                }
+            }
+        }
+    }
+}
+

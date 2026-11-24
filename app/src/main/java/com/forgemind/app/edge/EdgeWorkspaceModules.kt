@@ -116,6 +116,7 @@ import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
 import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.rememberUpdatedState
 
 /**
  * Callbacks provided by [EdgeWorkspaceActivity] so every full screen (Chat, Files, Terminal,
@@ -1335,7 +1336,13 @@ fun InAppAiTickerOverlay(
         val density = LocalDensity.current
         val maxHpx = constraints.maxHeight.coerceAtLeast(1)
         val stripHpx = with(density) { stripHeightDp.dp.roundToPx() }
-        val yPx = ((maxHpx - stripHpx).coerceAtLeast(0) * edgeCfg.tickerYFraction).roundToInt()
+        // Inside the app the strip lives between the chat header and the input field: placed by the raw
+        // screen fraction (as over other apps) it covered the header and swallowed taps on its buttons.
+        val topSafePx = with(density) { 100.dp.roundToPx() }
+        val bottomSafePx = with(density) { 230.dp.roundToPx() }
+        val bandPx = (maxHpx - stripHpx - topSafePx - bottomSafePx).coerceAtLeast(1)
+        val yPx = topSafePx + (bandPx * edgeCfg.tickerYFraction).roundToInt()
+        val currentBandPx by rememberUpdatedState(bandPx)
 
         AndroidView(
             factory = { ctx ->
@@ -1357,7 +1364,7 @@ fun InAppAiTickerOverlay(
                                     dragging = true
                                 }
                                 if (dragging) {
-                                    val deltaFrac = dy / maxHpx.toFloat().coerceAtLeast(1f)
+                                    val deltaFrac = dy / currentBandPx.toFloat().coerceAtLeast(1f)
                                     vm.updateTickerYFraction(startFrac + deltaFrac)
                                 }
                                 true
