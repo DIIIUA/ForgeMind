@@ -1,5 +1,7 @@
 package com.forgemind.app.edge
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
@@ -11,6 +13,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -110,14 +113,20 @@ class EdgeWorkspaceService : Service() {
 
     private var palette = OverlayPalette()
 
-    private data class TriggerHolder(
-        val config: EdgeTriggerConfig,
+    private class TriggerHolder(
+        var config: EdgeTriggerConfig,
         val view: View,
         val visualView: View,
         val params: WindowManager.LayoutParams,
         var pulseAnimator: ObjectAnimator? = null,
-        var snapAnimator: ValueAnimator? = null
-    )
+        var snapAnimator: ValueAnimator? = null,
+        /** A finger is on this button: never move or replace its window until it lifts. */
+        var touching: Boolean = false,
+        /** A config change arrived while the button was busy; apply it once the gesture or snap ends. */
+        var needsResync: Boolean = false
+    ) {
+        val busy: Boolean get() = touching || snapAnimator?.isRunning == true
+    }
 
     private val triggerHolders = LinkedHashMap<String, TriggerHolder>()
 
@@ -132,6 +141,37 @@ class EdgeWorkspaceService : Service() {
     private var lastRunningFlag: Boolean = false
     private var lastApprovalFlag: Boolean = false
     private var hasAnimatedInitialTriggers: Boolean = false
+    private var lastLayoutLocked: Boolean? = null
+    private var lastScreenSize: Pair<Int, Int>? = null
+
+    /**
+     * Everything that changes how an edge button looks. Its position fractions are applied in place,
+     * and the fields of the window it opens (size, place, split, colours) do not touch the button at all,
+     * so dragging or resizing a window no longer rebuilds its button.
+     */
+    private fun triggerVisualKey(t: EdgeTriggerConfig): EdgeTriggerConfig = t.copy(
+        edgeOffsetFraction = 0f,
+        freeXFraction = 0f,
+        freeYFraction = 0f,
+        snapToEdge = true,
+        presentation = WINDOW_KEY_DEFAULTS.presentation,
+        windowWidthPercent = 0,
+        windowHeightPercent = 0,
+        windowXFraction = 0f,
+        windowYFraction = 0f,
+        windowCornerRadiusDp = 0,
+        windowAlpha = 0f,
+        windowBgHex = "",
+        showWindowHeader = true,
+        frameless = true,
+        locked = false,
+        windowLayout = WINDOW_KEY_DEFAULTS.windowLayout,
+        splitRatio = 0f,
+        autoShowCondition = WINDOW_KEY_DEFAULTS.autoShowCondition,
+        customButtons = emptyList(),
+        customButtonColumns = 0,
+        portalSection = ""
+    )
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleHelper.wrapContext(newBase))
@@ -158,6 +198,7 @@ class EdgeWorkspaceService : Service() {
                 observeTheme(app)
                 observeConfig(app)
                 observeOpenWindows()
+                observeTouchZones()
                 observeAgentSignals(app)
             }
         }
@@ -256,8 +297,10 @@ class EdgeWorkspaceService : Service() {
             app.container.settingsRepo.edgeWorkspaceConfig.collectLatest { cfg ->
                 currentConfig = cfg
                 EdgeWorkspaceBridge.pruneToEnabled(cfg.triggers.filter { it.enabled }.map { it.id }.toSet())
-                rebuildTriggers(cfg, animateStagger = !hasAnimatedInitialTriggers)
-                hasAnimatedInitialTriggers = true
+                // Ticker sliders, drags and lock toggles save the config many times. Rebuilding every
+                // edge window for each save made all buttons flicker and the ticker stutter, so only
+                // the windows that actually changed are touched.
+                syncTriggers(cfg)
                 syncTickerOverlay(cfg, app)
                 updateNotification()
             }
@@ -270,6 +313,41 @@ class EdgeWorkspaceService : Service() {
                 triggerHolders.keys.forEach { tid ->
                     updateTriggerActiveVisual(tid, isOpen = tid in openIds)
                 }
+            }
+        }
+    }
+
+    private var touchZones: List<android.graphics.Rect> = emptyList()
+
+    private fun observeTouchZones() {
+        serviceScope.launch {
+            EdgeWorkspaceBridge.windowTouchZones.collectLatest { zones ->
+                touchZones = zones.values.toList()
+                applyTouchZones()
+            }
+        }
+    }
+
+    /**
+     * Edge buttons that cover a window's resize corner let touches fall through to the window and
+     * dim, so grabbing the corner resizes the window instead of opening another one.
+     */
+    private fun applyTouchZones() {
+        val wm = windowManager ?: return
+        val loc = IntArray(2)
+        val box = android.graphics.Rect()
+        triggerHolders.values.toList().forEach { h ->
+            val blocked = touchZones.isNotEmpty() && !h.touching && h.view.isAttachedToWindow && h.view.width > 0 && run {
+                h.view.getLocationOnScreen(loc)
+                box.set(loc[0], loc[1], loc[0] + h.view.width, loc[1] + h.view.height)
+                touchZones.any { android.graphics.Rect.intersects(it, box) }
+            }
+            val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            val flags = if (blocked) h.params.flags or notTouchable else h.params.flags and notTouchable.inv()
+            if (flags != h.params.flags) {
+                h.params.flags = flags
+                runCatching { wm.updateViewLayout(h.view, h.params) }
+                h.view.animate().alpha(if (blocked) 0.3f else 1f).setDuration(150L).start()
             }
         }
     }
@@ -495,12 +573,149 @@ class EdgeWorkspaceService : Service() {
 
     private fun removeAllTriggers() {
         val wm = windowManager ?: return
-        triggerHolders.values.forEach { holder ->
+        triggerHolders.values.toList().forEach { holder ->
             holder.pulseAnimator?.cancel()
-            holder.snapAnimator?.cancel()
+            holder.needsResync = false
+            stopSnap(holder)
             runCatching { wm.removeViewImmediate(holder.view) }
         }
         triggerHolders.clear()
+    }
+
+    /**
+     * Brings the edge windows in line with [cfg] while touching as little as possible: a moved button
+     * only gets new coordinates, a restyled one is rebuilt alone, and the lock toggle only repaints.
+     * A full rebuild happens only on start and when buttons are added, removed, enabled or disabled.
+     */
+    private fun syncTriggers(cfg: EdgeWorkspaceConfig) {
+        val enabled = cfg.triggers.filter { it.enabled }
+        if (!hasAnimatedInitialTriggers || enabled.map { it.id }.toSet() != triggerHolders.keys) {
+            rebuildTriggers(cfg, animateStagger = !hasAnimatedInitialTriggers)
+            hasAnimatedInitialTriggers = true
+            lastLayoutLocked = cfg.layoutLocked
+            lastScreenSize = screenMetrics()
+            return
+        }
+        val (sw, sh) = screenMetrics()
+        val editMode = !cfg.layoutLocked
+        enabled.forEach { t ->
+            val holder = triggerHolders[t.id] ?: return@forEach
+            when {
+                triggerVisualKey(holder.config) != triggerVisualKey(t) -> replaceTrigger(t, sw, sh, editMode)
+                holder.config != t -> {
+                    holder.config = t
+                    relayoutTrigger(holder, sw, sh)
+                }
+            }
+        }
+        if (lastLayoutLocked != cfg.layoutLocked) {
+            lastLayoutLocked = cfg.layoutLocked
+            triggerHolders.keys.toList().forEach { id ->
+                updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
+            }
+        }
+        mainHandler.post { applyTouchZones() }
+    }
+
+    /** Rebuilds one button in place; waits while a finger or a snap animation is on it. */
+    private fun replaceTrigger(trig: EdgeTriggerConfig, screenW: Int, screenH: Int, editMode: Boolean) {
+        val wm = windowManager ?: return
+        val old = triggerHolders[trig.id] ?: return
+        if (old.busy) {
+            old.needsResync = true
+            return
+        }
+        old.pulseAnimator?.cancel()
+        val isOpen = EdgeWorkspaceBridge.isTriggerOpen(trig.id)
+        val (touchView, visualView) = buildTriggerView(trig, isPanelOpen = isOpen, editMode = editMode)
+        val params = buildTriggerLayoutParams(trig, screenW, screenH)
+        attachTriggerGestures(touchView, params, trig.id)
+        runCatching { wm.removeViewImmediate(old.view) }
+        val added = runCatching { wm.addView(touchView, params) }.isSuccess
+        if (added) {
+            triggerHolders[trig.id] = TriggerHolder(trig, touchView, visualView, params)
+        } else {
+            triggerHolders.remove(trig.id)
+        }
+        // Resets the pulse bookkeeping so a running pulse restarts on the new view.
+        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+    }
+
+    /** Applies a change that waited for a gesture or a snap animation on this button to finish. */
+    private fun resyncTrigger(triggerId: String) {
+        val holder = triggerHolders[triggerId] ?: return
+        if (holder.busy) return
+        holder.needsResync = false
+        val target = currentConfig.triggers.firstOrNull { it.id == triggerId && it.enabled }
+        if (target == null) {
+            syncTriggers(currentConfig)
+            return
+        }
+        val (sw, sh) = screenMetrics()
+        if (triggerVisualKey(holder.config) != triggerVisualKey(target)) {
+            replaceTrigger(target, sw, sh, editMode = !currentConfig.layoutLocked)
+        } else {
+            holder.config = target
+            relayoutTrigger(holder, sw, sh)
+        }
+    }
+
+    /** Moves a button to the position its fractions describe on the current screen. */
+    private fun relayoutTrigger(holder: TriggerHolder, screenW: Int, screenH: Int) {
+        if (holder.busy) {
+            holder.needsResync = true
+            return
+        }
+        val wm = windowManager ?: return
+        val (hbW, hbH) = triggerHitboxDimensionsPx(holder.config)
+        val vw = holder.view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(96)
+        val vh = holder.view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(44)
+        val (x, y) = triggerPosition(holder.config, vw, vh, screenW, screenH)
+        if (x == holder.params.x && y == holder.params.y) return
+        holder.params.x = x
+        holder.params.y = y
+        runCatching { wm.updateViewLayout(holder.view, holder.params) }
+    }
+
+    /** Re-lays every button and the ticker after a rotation or any other change of screen size. */
+    private fun relayoutForScreen() {
+        val size = screenMetrics()
+        if (size == lastScreenSize) return
+        lastScreenSize = size
+        val (sw, sh) = size
+        triggerHolders.entries.toList().forEach { (id, holder) ->
+            stopSnap(holder)
+            when {
+                holder.touching -> holder.needsResync = true
+                holder.needsResync -> resyncTrigger(id)
+                else -> relayoutTrigger(holder, sw, sh)
+            }
+        }
+        (application as? ForgeMindApp)?.let { syncTickerOverlay(currentConfig, it) }
+        mainHandler.post { applyTouchZones() }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Posted so the service's display metrics already describe the new orientation.
+        mainHandler.post { relayoutForScreen() }
+    }
+
+    /**
+     * Where a button of [viewW]×[viewH] px sits for its anchor and fractions. Positions are stored as
+     * fractions, so the same layout works in portrait, landscape and split screen.
+     */
+    private fun triggerPosition(trig: EdgeTriggerConfig, viewW: Int, viewH: Int, screenW: Int, screenH: Int): Pair<Int, Int> {
+        val edgeInset = if (trig.isFlushEdgeShape()) 0 else dp(2)
+        val sideGap = if (trig.isFlushEdgeShape()) 0 else dp(20)
+        val (px, py) = when (trig.anchor) {
+            EdgeAnchor.LEFT -> edgeInset to ((screenH - viewH) * trig.edgeOffsetFraction).roundToInt()
+            EdgeAnchor.RIGHT -> (screenW - viewW - edgeInset) to ((screenH - viewH) * trig.edgeOffsetFraction).roundToInt()
+            EdgeAnchor.TOP -> ((screenW - viewW) * trig.edgeOffsetFraction).roundToInt() to sideGap
+            EdgeAnchor.BOTTOM -> ((screenW - viewW) * trig.edgeOffsetFraction).roundToInt() to (screenH - viewH - sideGap)
+            EdgeAnchor.FREE -> ((screenW - viewW) * trig.freeXFraction).roundToInt() to ((screenH - viewH) * trig.freeYFraction).roundToInt()
+        }
+        return px.coerceIn(0, (screenW - viewW).coerceAtLeast(0)) to py.coerceIn(0, (screenH - viewH).coerceAtLeast(0))
     }
 
     private fun rebuildTriggers(config: EdgeWorkspaceConfig, animateStagger: Boolean = false) {
@@ -515,7 +730,7 @@ class EdgeWorkspaceService : Service() {
             val isOpen = trig.id in openIds
             val (touchView, visualView) = buildTriggerView(trig, isPanelOpen = isOpen, editMode = !config.layoutLocked)
             val params = buildTriggerLayoutParams(trig, screenW, screenH)
-            attachTriggerGestures(touchView, params, trig)
+            attachTriggerGestures(touchView, params, trig.id)
             runCatching {
                 wm.addView(touchView, params)
                 triggerHolders[trig.id] = TriggerHolder(trig, touchView, visualView, params)
@@ -616,16 +831,7 @@ class EdgeWorkspaceService : Service() {
         val (widthPx, heightPx) = triggerHitboxDimensionsPx(trig)
         val estW = if (widthPx > 0) widthPx else dp(96)
         val estH = if (heightPx > 0) heightPx else dp(44)
-        // Flush edge shapes hug the screen edge at 0px gap; classic floating shapes use a tiny 2dp inset
-        val edgeInset = if (trig.isFlushEdgeShape()) 0 else dp(2)
-
-        val (px, py) = when (trig.anchor) {
-            EdgeAnchor.LEFT -> edgeInset to ((screenH - estH) * trig.edgeOffsetFraction).roundToInt()
-            EdgeAnchor.RIGHT -> (screenW - estW - edgeInset) to ((screenH - estH) * trig.edgeOffsetFraction).roundToInt()
-            EdgeAnchor.TOP -> ((screenW - estW) * trig.edgeOffsetFraction).roundToInt() to (if (trig.isFlushEdgeShape()) 0 else dp(20))
-            EdgeAnchor.BOTTOM -> ((screenW - estW) * trig.edgeOffsetFraction).roundToInt() to (screenH - estH - (if (trig.isFlushEdgeShape()) 0 else dp(20)))
-            EdgeAnchor.FREE -> ((screenW - estW) * trig.freeXFraction).roundToInt() to ((screenH - estH) * trig.freeYFraction).roundToInt()
-        }
+        val (px, py) = triggerPosition(trig, estW, estH, screenW, screenH)
 
         return WindowManager.LayoutParams(
             widthPx,
@@ -635,8 +841,8 @@ class EdgeWorkspaceService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = px.coerceIn(0, (screenW - estW).coerceAtLeast(0))
-            y = py.coerceIn(0, (screenH - estH).coerceAtLeast(0))
+            x = px
+            y = py
         }
     }
 
@@ -836,47 +1042,76 @@ class EdgeWorkspaceService : Service() {
         return touchContainer to visual
     }
 
+    /**
+     * Edge button gestures:
+     * - tap, or a quick swipe inward while the layout is locked, opens the button;
+     * - long press lifts the button (haptic + scale); keep the finger down and drag to move it, even
+     *   with the layout locked, release to drop it. Releasing without moving opens only this button's
+     *   editor;
+     * - in layout edit mode the button follows the finger at once, in every direction.
+     * Nothing here rebuilds windows mid-gesture: the drop is saved once, on release.
+     */
     @SuppressLint("ClickableViewAccessibility")
     private fun attachTriggerGestures(
         view: View,
         params: WindowManager.LayoutParams,
-        trig: EdgeTriggerConfig
+        triggerId: String
     ) {
         val wm = windowManager ?: return
-        val dragSlop = dp(10).toFloat()
+        val dragSlop = dp(8).toFloat()
         val swipeThreshold = dp(24).toFloat()
-
         var startRawX = 0f
         var startRawY = 0f
         var startX = 0
         var startY = 0
         var moved = false
-        var longPressed = false
+        var lifted = false
+        var dragging = false
 
-        val longPressRunnable = Runnable {
-            longPressed = true
+        fun holder() = triggerHolders[triggerId]
+
+        val liftRunnable = Runnable {
+            if (moved) return@Runnable
+            lifted = true
             performHaptic(strong = true)
-            // Long-press enters live Edit Mode and opens trigger editor directly
-            saveUpdatedConfig(currentConfig.copy(layoutLocked = false))
-            EdgeWorkspaceBridge.openEditStage(
-                context = this,
-                fallbackTriggerIds = listOf(trig.id),
-                editTriggerId = trig.id
-            )
+            holder()?.visualView?.animate()
+                ?.scaleX(1.14f)?.scaleY(1.14f)?.alpha(1f)
+                ?.setDuration(140L)
+                ?.setInterpolator(DecelerateInterpolator())
+                ?.start()
+        }
+
+        fun settleVisual() {
+            val h = holder() ?: return
+            h.visualView.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(200L)
+                .setInterpolator(OvershootInterpolator(1.4f))
+                .start()
+            updateTriggerActiveVisual(triggerId, isOpen = EdgeWorkspaceBridge.isTriggerOpen(triggerId))
+        }
+
+        fun finishGesture() {
+            val h = holder() ?: return
+            h.touching = false
+            if (h.needsResync) resyncTrigger(triggerId)
         }
 
         view.setOnTouchListener { _, ev ->
-            val canDrag = !currentConfig.layoutLocked
+            val trig = holder()?.config ?: return@setOnTouchListener false
+            val editMode = !currentConfig.layoutLocked
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    triggerHolders[trig.id]?.snapAnimator?.cancel()
+                    holder()?.touching = true
+                    holder()?.let { stopSnap(it) }
                     startRawX = ev.rawX
                     startRawY = ev.rawY
                     startX = params.x
                     startY = params.y
                     moved = false
-                    longPressed = false
-                    mainHandler.postDelayed(longPressRunnable, 620L)
+                    lifted = false
+                    dragging = false
+                    mainHandler.postDelayed(liftRunnable, LIFT_DELAY_MS)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -884,9 +1119,10 @@ class EdgeWorkspaceService : Service() {
                     val dy = ev.rawY - startRawY
                     if (!moved && hypot(dx.toDouble(), dy.toDouble()) > dragSlop) {
                         moved = true
-                        mainHandler.removeCallbacks(longPressRunnable)
+                        if (!lifted) mainHandler.removeCallbacks(liftRunnable)
+                        dragging = lifted || editMode
                     }
-                    if (moved && !longPressed && canDrag) {
+                    if (dragging) {
                         val (sw, sh) = screenMetrics()
                         val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
                         val vw = view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(trig.widthDp)
@@ -898,30 +1134,43 @@ class EdgeWorkspaceService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    mainHandler.removeCallbacks(longPressRunnable)
-                    if (longPressed) return@setOnTouchListener true
-
-                    val dx = ev.rawX - startRawX
-                    val dy = ev.rawY - startRawY
-                    val isInwardSwipe = when (trig.anchor) {
-                        EdgeAnchor.LEFT -> dx > swipeThreshold && abs(dx) > abs(dy) * 1.3f
-                        EdgeAnchor.RIGHT -> dx < -swipeThreshold && abs(dx) > abs(dy) * 1.3f
-                        EdgeAnchor.TOP -> dy > swipeThreshold && abs(dy) > abs(dx) * 1.3f
-                        EdgeAnchor.BOTTOM -> dy < -swipeThreshold && abs(dy) > abs(dx) * 1.3f
-                        EdgeAnchor.FREE -> false
-                    }
-
-                    if (!moved || isInwardSwipe || !canDrag) {
-                        if (isInwardSwipe && canDrag) {
-                            animateTriggerPosition(trig.id, view, params, startX, startY)
+                    mainHandler.removeCallbacks(liftRunnable)
+                    val cancelled = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                    holder()?.touching = false
+                    when {
+                        dragging -> {
+                            if (lifted) settleVisual()
+                            persistMovedTriggerPosition(trig, view, params)
                         }
-                        if (!moved || isInwardSwipe) {
+                        lifted -> {
+                            settleVisual()
+                            if (!cancelled) {
+                                performHaptic()
+                                EdgeWorkspaceBridge.openTriggerEditor(this, trig.id)
+                            }
+                        }
+                        cancelled -> Unit
+                        !moved -> {
                             performHaptic()
                             onTriggerActivated(trig)
                         }
-                    } else {
-                        persistMovedTriggerPosition(trig, view, params)
+                        else -> {
+                            val dx = ev.rawX - startRawX
+                            val dy = ev.rawY - startRawY
+                            val isInwardSwipe = when (trig.anchor) {
+                                EdgeAnchor.LEFT -> dx > swipeThreshold && abs(dx) > abs(dy) * 1.3f
+                                EdgeAnchor.RIGHT -> dx < -swipeThreshold && abs(dx) > abs(dy) * 1.3f
+                                EdgeAnchor.TOP -> dy > swipeThreshold && abs(dy) > abs(dx) * 1.3f
+                                EdgeAnchor.BOTTOM -> dy < -swipeThreshold && abs(dy) > abs(dx) * 1.3f
+                                EdgeAnchor.FREE -> false
+                            }
+                            if (isInwardSwipe) {
+                                performHaptic()
+                                onTriggerActivated(trig)
+                            }
+                        }
                     }
+                    finishGesture()
                     true
                 }
                 else -> false
@@ -941,7 +1190,7 @@ class EdgeWorkspaceService : Service() {
         val fromY = params.y
         if (fromX == targetX && fromY == targetY) return
         val holder = triggerHolders[triggerId]
-        holder?.snapAnimator?.cancel()
+        holder?.let { stopSnap(it) }
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 220L
             interpolator = OvershootInterpolator(0.75f)
@@ -951,9 +1200,26 @@ class EdgeWorkspaceService : Service() {
                 params.y = (fromY + (targetY - fromY) * f).roundToInt()
                 runCatching { wm.updateViewLayout(view, params) }
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    // Only a snap that finished on its own applies waiting changes; a stopped one was
+                    // detached first by [stopSnap].
+                    val h = triggerHolders[triggerId] ?: return
+                    if (h.snapAnimator !== animation) return
+                    h.snapAnimator = null
+                    if (h.needsResync) resyncTrigger(triggerId)
+                }
+            })
             start()
         }
         holder?.snapAnimator = anim
+    }
+
+    /** Stops a snap animation without letting its end listener apply anything. */
+    private fun stopSnap(holder: TriggerHolder) {
+        val anim = holder.snapAnimator ?: return
+        holder.snapAnimator = null
+        anim.cancel()
     }
 
     private fun persistMovedTriggerPosition(
@@ -967,7 +1233,6 @@ class EdgeWorkspaceService : Service() {
         val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
         val availW = (sw - vw).coerceAtLeast(1)
         val availH = (sh - vh).coerceAtLeast(1)
-        val inset = if (trig.isFlushEdgeShape()) 0 else dp(2)
 
         val updated = if (trig.snapToEdge && trig.anchor != EdgeAnchor.FREE) {
             val dLeft = params.x
@@ -986,16 +1251,9 @@ class EdgeWorkspaceService : Service() {
                 EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> (params.x.toFloat() / availW).coerceIn(0.05f, 0.95f)
                 EdgeAnchor.FREE -> trig.edgeOffsetFraction
             }
-            val snapX = when (newAnchor) {
-                EdgeAnchor.LEFT -> inset
-                EdgeAnchor.RIGHT -> (sw - vw - inset).coerceAtLeast(0)
-                else -> params.x
-            }
-            val snapY = when (newAnchor) {
-                EdgeAnchor.TOP -> if (trig.isFlushEdgeShape()) 0 else dp(20)
-                EdgeAnchor.BOTTOM -> (sh - vh - (if (trig.isFlushEdgeShape()) 0 else dp(20))).coerceAtLeast(0)
-                else -> params.y
-            }
+            val (snapX, snapY) = triggerPosition(
+                trig.copy(anchor = newAnchor, edgeOffsetFraction = newOffset), vw, vh, sw, sh
+            )
             animateTriggerPosition(trig.id, view, params, snapX, snapY)
             trig.copy(anchor = newAnchor, edgeOffsetFraction = newOffset)
         } else {
@@ -1195,7 +1453,11 @@ class EdgeWorkspaceService : Service() {
 
     private fun screenMetrics(): Pair<Int, Int> {
         val dm = resources.displayMetrics
-        return dm.widthPixels to dm.heightPixels
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        // Guards against metrics that lag one rotation behind the configuration.
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return if (landscape == (w >= h)) w to h else h to w
     }
 
     private fun dp(value: Int): Int =
@@ -1295,6 +1557,10 @@ class EdgeWorkspaceService : Service() {
     }
 
     companion object {
+        /** Hold time before a long press lifts an edge button for dragging. */
+        private const val LIFT_DELAY_MS = 450L
+        private val WINDOW_KEY_DEFAULTS = EdgeTriggerConfig(id = "key")
+
         private const val CHANNEL_ID = "forgemind_edge_workspace"
         private const val NOTIFICATION_ID = 4109
         const val ACTION_STOP = "com.forgemind.app.edge.STOP"

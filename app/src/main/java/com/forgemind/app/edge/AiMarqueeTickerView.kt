@@ -142,7 +142,9 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         this.backdropAlpha = backdropAlpha.coerceIn(0.15f, 0.90f)
         this.speedDpPerSec = speedDpPerSec.coerceIn(18f, 120f)
         this.textPaint.color = textColor
-        setFontSizeSpImmediate(fontSizeSp)
+        // Re-measuring the text resets the cached layout and the scroll mapping; only do it when the
+        // font really changed, so moving the speed or transparency slider never makes the line jump.
+        if (fontSizeSp.coerceIn(9f, 26f) != currentFontSizeSp) setFontSizeSpImmediate(fontSizeSp)
         invalidate()
     }
 

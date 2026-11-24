@@ -134,6 +134,8 @@ import io.github.rosemoe.sora.widget.CodeEditor
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.layout.fillMaxHeight
 
 private fun needsAllFilesAccessPermission(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
@@ -173,6 +175,7 @@ fun FilesScreen(
     val loading by vm.explorerLoading.collectAsState()
 
     val splitEnabled by vm.splitExplorerEnabled.collectAsState()
+    val splitSideBySide by vm.splitExplorerSideBySide.collectAsState()
     val secondEnv by vm.secondExplorerEnv.collectAsState()
     val secondPath by vm.secondExplorerPath.collectAsState()
     val secondItems by vm.secondExplorerItems.collectAsState()
@@ -316,7 +319,8 @@ fun FilesScreen(
 
                     if (activeTab != null) {
                         ForgeActionPill(
-                            text = "◫ " + stringResource(R.string.files_split_view_btn),
+                            text = stringResource(R.string.files_split_view_btn),
+                            icon = if (splitSideBySide) FmIcons.SplitV else FmIcons.SplitH,
                             active = splitEnabled,
                             minHeight = 30.dp,
                             horizontalPadding = 9.dp,
@@ -361,132 +365,139 @@ fun FilesScreen(
                 }
             }
         } else if (splitEnabled) {
-            ExplorerPane(
-                isSecondPane = false,
-                paneBadge = stringResource(R.string.files_split_pane_top),
-                paneBadgeColor = ForgeColors.AccentBlue,
-                splitEnabled = true,
-                onToggleSplit = { vm.toggleSplitExplorer() },
-                env = env,
-                path = path,
-                items = items,
-                loading = loading,
-                error = error,
-                safTreeUri = safTreeUri,
-                selectedSshId = explorerSshId,
-                enabledSsh = enabledSsh,
-                missingStoragePerm = missingStoragePerm,
-                fileClipboard = fileClipboard,
-                onGrantStoragePerm = { launchAllFilesAccessSettings(context) },
-                onSelectEnv = { selected ->
-                    missingStoragePerm = needsAllFilesAccessPermission()
-                    if (selected == WorkspaceEnvType.SAF && safTreeUri.isNullOrBlank()) {
+            val firstPane: @Composable (Modifier) -> Unit = { paneModifier ->
+                ExplorerPane(
+                    isSecondPane = false,
+                    paneBadge = stringResource(R.string.files_split_pane_top),
+                    paneBadgeColor = ForgeColors.AccentBlue,
+                    splitEnabled = true,
+                    splitSideBySide = splitSideBySide,
+                    onToggleSplit = { vm.toggleSplitExplorer() },
+                    env = env,
+                    path = path,
+                    items = items,
+                    loading = loading,
+                    error = error,
+                    safTreeUri = safTreeUri,
+                    selectedSshId = explorerSshId,
+                    enabledSsh = enabledSsh,
+                    missingStoragePerm = missingStoragePerm,
+                    fileClipboard = fileClipboard,
+                    onGrantStoragePerm = { launchAllFilesAccessSettings(context) },
+                    onSelectEnv = { selected ->
+                        missingStoragePerm = needsAllFilesAccessPermission()
+                        if (selected == WorkspaceEnvType.SAF && safTreeUri.isNullOrBlank()) {
+                            vm.prepareExplorerSafPick(forSecondPane = false)
+                            onPickSafFolderClick()
+                        } else {
+                            vm.selectExplorerEnv(selected)
+                        }
+                    },
+                    onPickSaf = {
                         vm.prepareExplorerSafPick(forSecondPane = false)
                         onPickSafFolderClick()
-                    } else {
-                        vm.selectExplorerEnv(selected)
-                    }
-                },
-                onPickSaf = {
-                    vm.prepareExplorerSafPick(forSecondPane = false)
-                    onPickSafFolderClick()
-                },
-                onShowInfo = { folderInfoEnv = env },
-                onSelectSshProfile = { vm.selectExplorerSshProfile(it) },
-                onNavigateUp = { vm.navigateExplorerUp() },
-                onUploadClick = {
-                    addSourceDialogSecondPane = false
-                },
-                onCreateNew = { isDir ->
-                    newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = false)
-                },
-                onRefresh = {
-                    missingStoragePerm = needsAllFilesAccessPermission()
-                    vm.refreshExplorer()
-                },
-                onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = false) },
-                onClearClipboard = { vm.clearFileClipboard() },
-                onOpenItem = { vm.openFileInEditor(it, inSecondPane = false) },
-                onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
-                onCopyToClipboard = { vm.copyOrCutToClipboard(it, isCut = false) },
-                onCutToClipboard = { vm.copyOrCutToClipboard(it, isCut = true) },
-                onTransferToOtherPane = { item, move ->
-                    vm.transferBetweenExplorerPanes(item, toSecondPane = true, move = move)
-                },
-                onTransferToEnv = { item, target, targetSsh ->
-                    vm.transferExplorerItem(item, target, targetSsh)
-                },
-                onDeleteItem = { vm.deleteExplorerItem(it) },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            )
-
-            HorizontalDivider(
-                thickness = 2.dp,
-                color = ForgeColors.AccentBlue.copy(alpha = 0.45f)
-            )
-
-            ExplorerPane(
-                isSecondPane = true,
-                paneBadge = stringResource(R.string.files_split_pane_bottom),
-                paneBadgeColor = ForgeColors.AccentEmerald,
-                splitEnabled = true,
-                onToggleSplit = null,
-                env = secondEnv,
-                path = secondPath,
-                items = secondItems,
-                loading = secondLoading,
-                error = secondError,
-                safTreeUri = safTreeUri,
-                selectedSshId = secondSshId,
-                enabledSsh = enabledSsh,
-                missingStoragePerm = missingStoragePerm,
-                fileClipboard = fileClipboard,
-                onGrantStoragePerm = { launchAllFilesAccessSettings(context) },
-                onSelectEnv = { selected ->
-                    missingStoragePerm = needsAllFilesAccessPermission()
-                    if (selected == WorkspaceEnvType.SAF && safTreeUri.isNullOrBlank()) {
+                    },
+                    onShowInfo = { folderInfoEnv = env },
+                    onSelectSshProfile = { vm.selectExplorerSshProfile(it) },
+                    onNavigateUp = { vm.navigateExplorerUp() },
+                    onUploadClick = {
+                        addSourceDialogSecondPane = false
+                    },
+                    onCreateNew = { isDir ->
+                        newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = false)
+                    },
+                    onRefresh = {
+                        missingStoragePerm = needsAllFilesAccessPermission()
+                        vm.refreshExplorer()
+                    },
+                    onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = false) },
+                    onClearClipboard = { vm.clearFileClipboard() },
+                    onOpenItem = { vm.openFileInEditor(it, inSecondPane = false) },
+                    onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
+                    onCopyToClipboard = { vm.copyOrCutToClipboard(it, isCut = false) },
+                    onCutToClipboard = { vm.copyOrCutToClipboard(it, isCut = true) },
+                    onTransferToOtherPane = { item, move ->
+                        vm.transferBetweenExplorerPanes(item, toSecondPane = true, move = move)
+                    },
+                    onTransferToEnv = { item, target, targetSsh ->
+                        vm.transferExplorerItem(item, target, targetSsh)
+                    },
+                    onDeleteItem = { vm.deleteExplorerItem(it) },
+                    modifier = paneModifier
+                )
+            }
+            val secondPane: @Composable (Modifier) -> Unit = { paneModifier ->
+                ExplorerPane(
+                    isSecondPane = true,
+                    paneBadge = stringResource(R.string.files_split_pane_bottom),
+                    paneBadgeColor = ForgeColors.AccentEmerald,
+                    splitEnabled = true,
+                    splitSideBySide = splitSideBySide,
+                    onToggleSplit = null,
+                    env = secondEnv,
+                    path = secondPath,
+                    items = secondItems,
+                    loading = secondLoading,
+                    error = secondError,
+                    safTreeUri = safTreeUri,
+                    selectedSshId = secondSshId,
+                    enabledSsh = enabledSsh,
+                    missingStoragePerm = missingStoragePerm,
+                    fileClipboard = fileClipboard,
+                    onGrantStoragePerm = { launchAllFilesAccessSettings(context) },
+                    onSelectEnv = { selected ->
+                        missingStoragePerm = needsAllFilesAccessPermission()
+                        if (selected == WorkspaceEnvType.SAF && safTreeUri.isNullOrBlank()) {
+                            vm.prepareExplorerSafPick(forSecondPane = true)
+                            onPickSafFolderClick()
+                        } else {
+                            vm.selectSecondExplorerEnv(selected)
+                        }
+                    },
+                    onPickSaf = {
                         vm.prepareExplorerSafPick(forSecondPane = true)
                         onPickSafFolderClick()
-                    } else {
-                        vm.selectSecondExplorerEnv(selected)
-                    }
-                },
-                onPickSaf = {
-                    vm.prepareExplorerSafPick(forSecondPane = true)
-                    onPickSafFolderClick()
-                },
-                onShowInfo = { folderInfoEnv = secondEnv },
-                onSelectSshProfile = { vm.selectSecondExplorerSshProfile(it) },
-                onNavigateUp = { vm.navigateSecondExplorerUp() },
-                onUploadClick = {
-                    addSourceDialogSecondPane = true
-                },
-                onCreateNew = { isDir ->
-                    newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = true)
-                },
-                onRefresh = {
-                    missingStoragePerm = needsAllFilesAccessPermission()
-                    vm.refreshSecondExplorer()
-                },
-                onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = true) },
-                onClearClipboard = { vm.clearFileClipboard() },
-                onOpenItem = { vm.openFileInEditor(it, inSecondPane = true) },
-                onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
-                onCopyToClipboard = { vm.copyOrCutToClipboard(it, isCut = false) },
-                onCutToClipboard = { vm.copyOrCutToClipboard(it, isCut = true) },
-                onTransferToOtherPane = { item, move ->
-                    vm.transferBetweenExplorerPanes(item, toSecondPane = false, move = move)
-                },
-                onTransferToEnv = { item, target, targetSsh ->
-                    vm.transferExplorerItem(item, target, targetSsh)
-                },
-                onDeleteItem = { vm.deleteExplorerItem(it) },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            )
+                    },
+                    onShowInfo = { folderInfoEnv = secondEnv },
+                    onSelectSshProfile = { vm.selectSecondExplorerSshProfile(it) },
+                    onNavigateUp = { vm.navigateSecondExplorerUp() },
+                    onUploadClick = {
+                        addSourceDialogSecondPane = true
+                    },
+                    onCreateNew = { isDir ->
+                        newItemDialog = NewExplorerItemRequest(isDir = isDir, inSecondPane = true)
+                    },
+                    onRefresh = {
+                        missingStoragePerm = needsAllFilesAccessPermission()
+                        vm.refreshSecondExplorer()
+                    },
+                    onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = true) },
+                    onClearClipboard = { vm.clearFileClipboard() },
+                    onOpenItem = { vm.openFileInEditor(it, inSecondPane = true) },
+                    onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
+                    onCopyToClipboard = { vm.copyOrCutToClipboard(it, isCut = false) },
+                    onCutToClipboard = { vm.copyOrCutToClipboard(it, isCut = true) },
+                    onTransferToOtherPane = { item, move ->
+                        vm.transferBetweenExplorerPanes(item, toSecondPane = false, move = move)
+                    },
+                    onTransferToEnv = { item, target, targetSsh ->
+                        vm.transferExplorerItem(item, target, targetSsh)
+                    },
+                    onDeleteItem = { vm.deleteExplorerItem(it) },
+                    modifier = paneModifier
+                )
+            }
+            if (splitSideBySide) {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    firstPane(Modifier.weight(1f).fillMaxHeight())
+                    VerticalDivider(thickness = 2.dp, color = ForgeColors.AccentBlue.copy(alpha = 0.45f))
+                    secondPane(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                firstPane(Modifier.weight(1f).fillMaxWidth())
+                HorizontalDivider(thickness = 2.dp, color = ForgeColors.AccentBlue.copy(alpha = 0.45f))
+                secondPane(Modifier.weight(1f).fillMaxWidth())
+            }
         } else {
             ExplorerPane(
                 isSecondPane = false,
@@ -648,6 +659,7 @@ private fun ExplorerPane(
     paneBadge: String?,
     paneBadgeColor: Color,
     splitEnabled: Boolean,
+    splitSideBySide: Boolean = false,
     onToggleSplit: (() -> Unit)?,
     env: WorkspaceEnvType,
     path: String,
@@ -760,7 +772,8 @@ private fun ExplorerPane(
 
                     if (onToggleSplit != null) {
                         ForgeActionPill(
-                            text = "◫ " + stringResource(R.string.files_split_view_btn),
+                            text = stringResource(R.string.files_split_view_btn),
+                            icon = if (splitSideBySide) FmIcons.SplitV else FmIcons.SplitH,
                             active = splitEnabled,
                             minHeight = 32.dp,
                             horizontalPadding = 10.dp,

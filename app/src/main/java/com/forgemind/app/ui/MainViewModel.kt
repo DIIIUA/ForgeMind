@@ -588,6 +588,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Dual-pane (2nd explorer window) & clipboard state
     private val _splitExplorerEnabled = MutableStateFlow(false)
     val splitExplorerEnabled: StateFlow<Boolean> = _splitExplorerEnabled.asStateFlow()
+    private val _splitExplorerSideBySide = MutableStateFlow(false)
+    /** Two file panes side by side (left | right) instead of one above the other. */
+    val splitExplorerSideBySide: StateFlow<Boolean> = _splitExplorerSideBySide.asStateFlow()
 
     private val _secondExplorerEnv = MutableStateFlow(WorkspaceEnvType.DEVICE_STORAGE)
     val secondExplorerEnv: StateFlow<WorkspaceEnvType> = _secondExplorerEnv.asStateFlow()
@@ -1651,8 +1654,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** "2 windows": first tap stacks two panes, second tap puts them side by side, third tap closes one. */
     fun toggleSplitExplorer() {
-        setSplitExplorerEnabled(!_splitExplorerEnabled.value)
+        when {
+            !_splitExplorerEnabled.value -> {
+                _splitExplorerSideBySide.value = false
+                setSplitExplorerEnabled(true)
+            }
+            !_splitExplorerSideBySide.value -> _splitExplorerSideBySide.value = true
+            else -> {
+                _splitExplorerSideBySide.value = false
+                setSplitExplorerEnabled(false)
+            }
+        }
     }
 
     fun selectExplorerEnv(env: WorkspaceEnvType) {

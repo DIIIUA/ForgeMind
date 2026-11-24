@@ -36,8 +36,29 @@ object EdgeWorkspaceBridge {
     private val _pendingQuickAction = MutableStateFlow<EdgeQuickAction?>(null)
     val pendingQuickAction: StateFlow<EdgeQuickAction?> = _pendingQuickAction.asStateFlow()
 
+    /**
+     * Screen rectangles of window controls (resize corners) that must win over edge buttons.
+     * Edge buttons are overlay windows above the stage, so a button's invisible touch area sitting on
+     * a window's corner swallowed the touch and opened its own window instead of resizing.
+     * Keyed "<triggerId>/<control>"; the service makes overlapping buttons pass touches through.
+     */
+    private val _windowTouchZones = MutableStateFlow<Map<String, android.graphics.Rect>>(emptyMap())
+    val windowTouchZones: StateFlow<Map<String, android.graphics.Rect>> = _windowTouchZones.asStateFlow()
+
+    fun setWindowTouchZone(key: String, rect: android.graphics.Rect) {
+        if (_windowTouchZones.value[key] == rect) return
+        _windowTouchZones.value = _windowTouchZones.value + (key to rect)
+    }
+
+    fun clearWindowTouchZones(triggerId: String) {
+        val prefix = "$triggerId/"
+        if (_windowTouchZones.value.keys.none { it.startsWith(prefix) }) return
+        _windowTouchZones.value = _windowTouchZones.value.filterKeys { !it.startsWith(prefix) }
+    }
+
     fun setStageVisible(visible: Boolean) {
         _isStageVisible.value = visible
+        if (!visible) _windowTouchZones.value = emptyMap()
     }
 
     fun isTriggerOpen(triggerId: String): Boolean = triggerId in _openTriggerIds.value
@@ -87,6 +108,15 @@ object EdgeWorkspaceBridge {
         if (!editTriggerId.isNullOrBlank()) {
             _pendingEditTriggerId.value = editTriggerId
         }
+        launchStage(context)
+    }
+
+    /**
+     * Opens only the editor of one edge button: no window of its own, and the layout stays locked.
+     * A long press used to open the window, the layout edit mode and the editor all at once.
+     */
+    fun openTriggerEditor(context: Context, triggerId: String) {
+        _pendingEditTriggerId.value = triggerId
         launchStage(context)
     }
 
