@@ -31,4 +31,16 @@
     <string name="settings_agent_limits_title">Лимиты</string>
     <string name="settings_agent_lists_title">Списки инструментов</string>
     <string name="settings_value_saved">Сохранено</string>
+    <string name="edge_state_on">Вкл</string>
+    <string name="edge_state_off">Выкл</string>
+    <string name="edge_state_recording">Запись</string>
+    <string name="edge_state_compacting">Сжимаю…</string>
+    <string name="edge_state_nothing_running">Нет задачи</string>
+    <string name="edge_state_reading">Читает</string>
+    <string name="edge_state_silent">Тихо</string>
+    <string name="edge_tts_off">Выкл</string>
+    <string name="edge_tts_streaming">Читает сразу</string>
+    <string name="edge_tts_after_reply">После ответа</string>
+    <string name="edge_new_actions_panel">Панель действий</string>
+    <string name="edge_new_window">Окно</string>
 </resources>

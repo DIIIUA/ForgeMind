@@ -134,27 +134,20 @@ class EdgeWorkspaceModelsTest {
     }
 
     @Test
-    fun `computeMinWindowDp scales safely for single, horizontal split, vertical split and grid`() {
+    fun `computeMinWindowDp uses the largest tab and ignores stored split layouts`() {
         val chatSingle = EdgeTriggerConfig(modules = listOf(EdgeModuleType.CHAT))
         val (chatW, chatH) = EdgeTriggerConfig.computeMinWindowDp(chatSingle, 400, 800)
         assertTrue(chatW >= 210)
         assertTrue(chatH >= 240)
 
-        val chatAndModelsHoriz = EdgeTriggerConfig(
-            modules = listOf(EdgeModuleType.CHAT, EdgeModuleType.MODEL_SWITCHER),
-            windowLayout = WindowSplitLayout.SPLIT_HORIZONTAL
-        )
-        val (splitW, splitH) = EdgeTriggerConfig.computeMinWindowDp(chatAndModelsHoriz, 400, 800)
-        assertTrue("Horizontal split min width should exceed single chat width", splitW > chatW)
-        assertTrue("Min width must never exceed screen viewport", splitW <= 400)
-        assertTrue(splitH <= 800)
-
-        val chatAndTermVert = EdgeTriggerConfig(
-            modules = listOf(EdgeModuleType.CHAT, EdgeModuleType.TERMINAL),
-            windowLayout = WindowSplitLayout.SPLIT_VERTICAL
-        )
-        val (_, vertH) = EdgeTriggerConfig.computeMinWindowDp(chatAndTermVert, 400, 800)
-        assertTrue("Vertical split min height should exceed single chat height", vertH > chatH)
+        val chatAndTermTabs = EdgeTriggerConfig(modules = listOf(EdgeModuleType.CHAT, EdgeModuleType.TERMINAL))
+        val chatAndTermOldSplit = chatAndTermTabs.copy(windowLayout = WindowSplitLayout.SPLIT_VERTICAL)
+        val tabs = EdgeTriggerConfig.computeMinWindowDp(chatAndTermTabs, 400, 800)
+        assertEquals("Windows are tabs only: an old split layout must not change the minimum", tabs,
+            EdgeTriggerConfig.computeMinWindowDp(chatAndTermOldSplit, 400, 800))
+        assertTrue("The largest tab sets the minimum width", tabs.first >= chatW)
+        assertTrue("Min width must never exceed screen viewport", tabs.first <= 400)
+        assertTrue(tabs.second <= 800)
     }
 
     @Test

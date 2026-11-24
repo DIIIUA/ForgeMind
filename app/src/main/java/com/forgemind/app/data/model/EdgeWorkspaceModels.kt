@@ -136,6 +136,8 @@ data class EdgeTriggerConfig(
      */
     val iconId: String = "auto",
     val enabled: Boolean = true,
+    /** False for windows opened by an "Open X" action: they live in the stage without a button on the edge. */
+    val showEdgeButton: Boolean = true,
 
     // Trigger placement & geometry
     val anchor: EdgeAnchor = EdgeAnchor.RIGHT,
@@ -253,46 +255,18 @@ data class EdgeTriggerConfig(
             maxViewportHeightDp: Int = 820
         ): Pair<Int, Int> {
             val mods = trigger.modules.ifEmpty { listOf(EdgeModuleType.CHAT) }
-            val headerAllowanceDp = if (trigger.showWindowHeader || (mods.size > 1 && trigger.windowLayout == WindowSplitLayout.TABS)) 34 else 14
-            val effectiveLayout = if (mods.size <= 1) WindowSplitLayout.TABS else trigger.windowLayout
-
-            val (rawW, rawH) = when (effectiveLayout) {
-                WindowSplitLayout.TABS -> {
-                    val w = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).first }
-                    val h = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).second } + headerAllowanceDp
-                    w to h
-                }
-                WindowSplitLayout.SPLIT_HORIZONTAL -> {
-                    val left = minModuleDp(mods[0], trigger.customButtonColumns)
-                    val right = mods.drop(1).fold(0 to 0) { acc, m ->
-                        val d = minModuleDp(m, trigger.customButtonColumns)
-                        maxOf(acc.first, d.first) to maxOf(acc.second, d.second)
-                    }
-                    (left.first + right.first + 10) to (maxOf(left.second, right.second) + headerAllowanceDp)
-                }
-                WindowSplitLayout.SPLIT_VERTICAL -> {
-                    val top = minModuleDp(mods[0], trigger.customButtonColumns)
-                    val bottom = mods.drop(1).fold(0 to 0) { acc, m ->
-                        val d = minModuleDp(m, trigger.customButtonColumns)
-                        maxOf(acc.first, d.first) to maxOf(acc.second, d.second)
-                    }
-                    maxOf(top.first, bottom.first) to (top.second + bottom.second + headerAllowanceDp + 10)
-                }
-                WindowSplitLayout.GRID -> {
-                    val cols = 2
-                    val rows = ((mods.size + cols - 1) / cols).coerceAtLeast(1)
-                    val cellW = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).first.coerceAtMost(180) }
-                    val cellH = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).second.coerceAtMost(185) }
-                    (cellW * cols + 10) to (cellH * rows + headerAllowanceDp + 10)
-                }
-            }
+            // Windows show their modules as tabs only, so the largest module sets the minimum. The stored
+            // windowLayout of old configs is ignored; splitting a view belongs to the module itself.
+            val headerAllowanceDp = if (trigger.showWindowHeader || mods.size > 1) 34 else 14
+            val rawW = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).first }
+            val rawH = mods.maxOf { minModuleDp(it, trigger.customButtonColumns).second } + headerAllowanceDp
             val safeMaxW = maxViewportWidthDp.coerceAtLeast(160)
             val safeMaxH = maxViewportHeightDp.coerceAtLeast(180)
             return rawW.coerceIn(140, safeMaxW) to rawH.coerceIn(150, safeMaxH)
         }
         fun functionButtonPanelTemplate(index: Int): EdgeTriggerConfig = EdgeTriggerConfig(
             id = UUID.randomUUID().toString(),
-            title = "Кнопки функций ${index + 1}",
+            title = "Действия ${index + 1}",
             symbol = "⌘",
             iconId = "geo_hexcore",
             anchor = EdgeAnchor.RIGHT,

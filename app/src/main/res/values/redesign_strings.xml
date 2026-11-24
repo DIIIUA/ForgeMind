@@ -31,4 +31,16 @@
     <string name="settings_agent_limits_title">Limits</string>
     <string name="settings_agent_lists_title">Tool lists</string>
     <string name="settings_value_saved">Saved</string>
+    <string name="edge_state_on">On</string>
+    <string name="edge_state_off">Off</string>
+    <string name="edge_state_recording">Recording</string>
+    <string name="edge_state_compacting">Compacting…</string>
+    <string name="edge_state_nothing_running">No task</string>
+    <string name="edge_state_reading">Reading</string>
+    <string name="edge_state_silent">Silent</string>
+    <string name="edge_tts_off">Off</string>
+    <string name="edge_tts_streaming">While writing</string>
+    <string name="edge_tts_after_reply">After reply</string>
+    <string name="edge_new_actions_panel">Actions panel</string>
+    <string name="edge_new_window">Window</string>
 </resources>

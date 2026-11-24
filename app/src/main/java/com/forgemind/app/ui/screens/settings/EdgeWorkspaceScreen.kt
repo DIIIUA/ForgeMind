@@ -119,7 +119,6 @@ import com.forgemind.app.data.model.EdgeWorkspaceConfig
 import com.forgemind.app.data.model.TriggerCondition
 import com.forgemind.app.data.model.TriggerShape
 import com.forgemind.app.data.model.WindowPresentation
-import com.forgemind.app.data.model.WindowSplitLayout
 import com.forgemind.app.edge.EdgeIconCatalog
 import com.forgemind.app.edge.EdgeWorkspaceBridge
 import com.forgemind.app.edge.EdgeWorkspaceService
@@ -637,25 +636,12 @@ fun EdgeWorkspaceSettingsPane(
                         onClick = { vm.saveEdgeWorkspaceConfig(config.copy(triggers = EdgeWorkspaceConfig.defaultTriggers())) },
                         modifier = Modifier.weight(1f)
                     )
-                    val activeSplitTrig = config.triggers.firstOrNull { it.id == "edge_split_chat_models" }
-                    val isSplitVert = activeSplitTrig?.windowLayout == WindowSplitLayout.SPLIT_VERTICAL
-                    val isSplitHoriz = activeSplitTrig?.windowLayout == WindowSplitLayout.SPLIT_HORIZONTAL
                     PresetTileButton(
-                        icon = if (isSplitHoriz) FmIcons.SplitV else FmIcons.SplitH,
-                        title = "2 окна: Чат + Модели",
-                        subtitle = when {
-                            isSplitVert -> "Сверху+Снизу · тап → Сбоку"
-                            isSplitHoriz -> "Слева+Справа · тап → Сверху"
-                            else -> "Вертикально (тап меняет)"
-                        },
+                        icon = FmIcons.Tabs,
+                        title = "Чат + Модели",
+                        subtitle = "Одно окно, две вкладки",
                         accent = ForgeColors.AccentCyan,
-                        onClick = {
-                            val nextLayout = when {
-                                isSplitVert -> WindowSplitLayout.SPLIT_HORIZONTAL
-                                else -> WindowSplitLayout.SPLIT_VERTICAL
-                            }
-                            vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.splitChatModelsPreset(config.interfaceMode, nextLayout))
-                        },
+                        onClick = { vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.splitChatModelsPreset(config.interfaceMode)) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1627,38 +1613,6 @@ internal fun EdgeTriggerEditorDialog(
                     HorizontalDivider(color = ForgeColors.Divider)
                     Text("Окно: комбинация, стиль и размер", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
 
-                    if (draft.modules.size > 1) {
-                        Text("Раскладка модулей внутри окна", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            WindowSplitLayout.entries.forEach { layout ->
-                                val lIcon = when (layout) {
-                                    WindowSplitLayout.TABS -> FmIcons.Tabs
-                                    WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
-                                    WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
-                                    WindowSplitLayout.GRID -> FmIcons.Grid
-                                }
-                                FilterChip(
-                                    selected = draft.windowLayout == layout,
-                                    onClick = { draft = draft.copy(windowLayout = layout) },
-                                    leadingIcon = { Icon(lIcon, null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text(layoutTitleRu(layout), fontSize = ForgeType.Caption) }
-                                )
-                            }
-                        }
-                        if (draft.windowLayout == WindowSplitLayout.SPLIT_HORIZONTAL || draft.windowLayout == WindowSplitLayout.SPLIT_VERTICAL) {
-                            Text(
-                                "Пропорция деления: ${(draft.splitRatio * 100).roundToInt()}% / ${100 - (draft.splitRatio * 100).roundToInt()}%",
-                                fontSize = ForgeType.Caption,
-                                color = ForgeColors.TextSecondary
-                            )
-                            Slider(
-                                value = draft.splitRatio,
-                                onValueChange = { draft = draft.copy(splitRatio = it) },
-                                valueRange = 0.28f..0.72f
-                            )
-                        }
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1760,13 +1714,6 @@ private fun shapeTitleRu(s: TriggerShape): String = when (s) {
     TriggerShape.RING -> "Кольцо"
     TriggerShape.DIAMOND -> "Ромб"
     TriggerShape.BADGE -> "Плашка"
-}
-
-private fun layoutTitleRu(l: WindowSplitLayout): String = when (l) {
-    WindowSplitLayout.TABS -> "Вкладки"
-    WindowSplitLayout.SPLIT_HORIZONTAL -> "Слева + Справа"
-    WindowSplitLayout.SPLIT_VERTICAL -> "Сверху + Снизу"
-    WindowSplitLayout.GRID -> "Сетка"
 }
 
 private fun presentationTitleRu(p: WindowPresentation): String = when (p) {

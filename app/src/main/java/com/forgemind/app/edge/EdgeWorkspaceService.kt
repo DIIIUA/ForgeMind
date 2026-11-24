@@ -79,6 +79,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import com.forgemind.app.data.model.AutoSpeakMode
 
 /**
  * Always-on overlay service for ForgeMind's Edge Workspace mode & global AI Marquee Ticker:
@@ -199,6 +200,7 @@ class EdgeWorkspaceService : Service() {
                 observeConfig(app)
                 observeOpenWindows()
                 observeTouchZones()
+                observeQuickActionStates(app)
                 observeAgentSignals(app)
             }
         }
@@ -588,7 +590,7 @@ class EdgeWorkspaceService : Service() {
      * A full rebuild happens only on start and when buttons are added, removed, enabled or disabled.
      */
     private fun syncTriggers(cfg: EdgeWorkspaceConfig) {
-        val enabled = cfg.triggers.filter { it.enabled }
+        val enabled = cfg.triggers.filter { it.enabled && it.showEdgeButton }
         if (!hasAnimatedInitialTriggers || enabled.map { it.id }.toSet() != triggerHolders.keys) {
             rebuildTriggers(cfg, animateStagger = !hasAnimatedInitialTriggers)
             hasAnimatedInitialTriggers = true
@@ -614,6 +616,7 @@ class EdgeWorkspaceService : Service() {
                 updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
             }
         }
+        refreshQuickActionVisuals()
         mainHandler.post { applyTouchZones() }
     }
 
@@ -627,7 +630,9 @@ class EdgeWorkspaceService : Service() {
         }
         old.pulseAnimator?.cancel()
         val isOpen = EdgeWorkspaceBridge.isTriggerOpen(trig.id)
-        val (touchView, visualView) = buildTriggerView(trig, isPanelOpen = isOpen, editMode = editMode)
+        val (touchView, visualView) = buildTriggerView(
+            trig, isPanelOpen = isOpen || quickActionIsOn(trig.quickAction), editMode = editMode
+        )
         val params = buildTriggerLayoutParams(trig, screenW, screenH)
         attachTriggerGestures(touchView, params, trig.id)
         runCatching { wm.removeViewImmediate(old.view) }
@@ -726,9 +731,11 @@ class EdgeWorkspaceService : Service() {
         val (screenW, screenH) = screenMetrics()
         val openIds = EdgeWorkspaceBridge.openTriggerIds.value
 
-        config.triggers.filter { it.enabled }.forEachIndexed { index, trig ->
+        config.triggers.filter { it.enabled && it.showEdgeButton }.forEachIndexed { index, trig ->
             val isOpen = trig.id in openIds
-            val (touchView, visualView) = buildTriggerView(trig, isPanelOpen = isOpen, editMode = !config.layoutLocked)
+            val (touchView, visualView) = buildTriggerView(
+                trig, isPanelOpen = isOpen || quickActionIsOn(trig.quickAction), editMode = !config.layoutLocked
+            )
             val params = buildTriggerLayoutParams(trig, screenW, screenH)
             attachTriggerGestures(touchView, params, trig.id)
             runCatching {
@@ -763,9 +770,56 @@ class EdgeWorkspaceService : Service() {
             .start()
     }
 
+    /** Toggle buttons on the edge light up while their function is on, instead of showing a toast. */
+    private fun quickActionIsOn(action: EdgeQuickAction?): Boolean {
+        val app = application as? ForgeMindApp ?: return false
+        return when (action) {
+            EdgeQuickAction.TOGGLE_TICKER -> currentConfig.tickerEnabled
+            EdgeQuickAction.TOGGLE_TURBO -> app.container.browserController.turboModeEnabled.value
+            EdgeQuickAction.TOGGLE_AUTO_SPEAK -> app.container.settingsRepo.voiceSettings.value.autoSpeakMode() != AutoSpeakMode.OFF
+            EdgeQuickAction.VOICE_INPUT -> app.container.audioRecorder.isRecording.value
+            else -> false
+        }
+    }
+
+    private val litQuickActions = HashMap<String, Boolean>()
+
+    private fun refreshQuickActionVisuals() {
+        triggerHolders.entries.toList().forEach { (id, holder) ->
+            val action = holder.config.quickAction ?: return@forEach
+            val on = quickActionIsOn(action)
+            if (litQuickActions[id] != on) {
+                litQuickActions[id] = on
+                updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
+            }
+        }
+    }
+
+    private fun observeQuickActionStates(app: ForgeMindApp) {
+        serviceScope.launch {
+            combine(
+                app.container.browserController.turboModeEnabled,
+                app.container.settingsRepo.voiceSettings,
+                app.container.audioRecorder.isRecording
+            ) { _, _, _ -> Unit }.collectLatest { refreshQuickActionVisuals() }
+        }
+    }
+
+    /** A short bounce acknowledges a one-shot action (stop, new chat, open) on the button itself. */
+    private fun flashTrigger(triggerId: String) {
+        val v = triggerHolders[triggerId]?.visualView ?: return
+        v.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90L).setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(2f)).start()
+            }
+            .start()
+    }
+
     private fun updateTriggerActiveVisual(triggerId: String, isOpen: Boolean) {
         val holder = triggerHolders[triggerId] ?: return
         val trig = holder.config
+        @Suppress("NAME_SHADOWING")
+        val isOpen = isOpen || quickActionIsOn(trig.quickAction)
         val fillColor = parseColorSafe(trig.colorHex, palette.accentText)
         val strokeColor = parseColorSafe(trig.borderColorHex, Color.WHITE)
         holder.visualView.background = buildTriggerBackground(
@@ -1273,6 +1327,7 @@ class EdgeWorkspaceService : Service() {
     private fun onTriggerActivated(trig: EdgeTriggerConfig) {
         val action = trig.quickAction
         if (action != null) {
+            flashTrigger(trig.id)
             executeQuickAction(action)
             return
         }
@@ -1294,7 +1349,6 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.VOICE_INPUT -> toggleVoiceInput(app)
             EdgeQuickAction.STOP_AGENT -> {
                 app.container.agentEngine.cancelRun()
-                showShortToast(getString(R.string.action_stop))
             }
             EdgeQuickAction.NEW_CHAT -> {
                 serviceScope.launch(Dispatchers.IO) {
@@ -1309,7 +1363,6 @@ class EdgeWorkspaceService : Service() {
                     app.container.db.sessionDao().upsert(newSession)
                     app.container.settingsRepo.setActiveSessionId(newSession.id)
                     activeSessionIdFlow.value = newSession.id
-                    withContext(Dispatchers.Main) { showShortToast(getString(R.string.floating_new_chat)) }
                 }
             }
             EdgeQuickAction.TOGGLE_TURBO -> {
@@ -1328,17 +1381,17 @@ class EdgeWorkspaceService : Service() {
                     runCatching { app.container.agentEngine.compactSessionNow(sid) }
                 }
             }
-            EdgeQuickAction.OPEN_CHAT -> openModuleWindow(EdgeModuleType.CHAT)
-            EdgeQuickAction.OPEN_FILES -> openModuleWindow(EdgeModuleType.FILES)
-            EdgeQuickAction.OPEN_TERMINAL -> openModuleWindow(EdgeModuleType.TERMINAL)
-            EdgeQuickAction.OPEN_BROWSER -> openModuleWindow(EdgeModuleType.BROWSER)
-            EdgeQuickAction.OPEN_SETTINGS -> openModuleWindow(EdgeModuleType.APP_SCREEN_PORTAL)
+            EdgeQuickAction.OPEN_CHAT -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_FILES -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_TERMINAL -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_BROWSER -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_SETTINGS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> openSettingsTabInApp("PROVIDERS")
             EdgeQuickAction.OPEN_SETTINGS_MCP -> openSettingsTabInApp("MCP")
             EdgeQuickAction.OPEN_SETTINGS_VOICE -> openSettingsTabInApp("VOICE")
-            EdgeQuickAction.OPEN_ASSISTANTS -> openModuleWindow(EdgeModuleType.ASSISTANTS_SKILLS)
-            EdgeQuickAction.OPEN_SKILLS -> openModuleWindow(EdgeModuleType.SKILLS_PROMPTS)
-            EdgeQuickAction.OPEN_MEMORY -> openModuleWindow(EdgeModuleType.MEMORY)
+            EdgeQuickAction.OPEN_ASSISTANTS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_SKILLS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_MEMORY -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.EXPORT_BACKUP, EdgeQuickAction.EXPORT_MARKDOWN ->
                 EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_EDGE_DESIGNER -> openSettingsTabInApp("EDGE_WORKSPACE")
@@ -1351,16 +1404,6 @@ class EdgeWorkspaceService : Service() {
                 })
             }
             EdgeQuickAction.CLOSE_ALL_WINDOWS -> EdgeWorkspaceBridge.closeAll()
-        }
-    }
-
-    private fun openModuleWindow(module: EdgeModuleType) {
-        val target = currentConfig.triggers.firstOrNull { it.enabled && it.quickAction == null && module in it.modules }
-            ?: currentConfig.triggers.firstOrNull { it.quickAction == null }
-        if (target != null) {
-            EdgeWorkspaceBridge.openTriggerWindow(this, target.id, currentConfig.allowMultiWindow)
-        } else {
-            openSettingsTabInApp("EDGE_WORKSPACE")
         }
     }
 

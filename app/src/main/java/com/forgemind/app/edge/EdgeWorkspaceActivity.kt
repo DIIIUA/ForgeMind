@@ -419,26 +419,37 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * "Open X" opens a window that shows only X. It used to open the first window that merely contained
+     * X, so "Settings" brought up a window with Memory and Browser tabs as well. Without such a window a
+     * stage-only one is made: it has no button on the screen edge.
+     */
     private fun openOrAddModuleWindow(module: EdgeModuleType, fallbackTitle: String) {
         val cfg = vm.edgeWorkspaceConfig.value
-        val existing = cfg.triggers.firstOrNull { it.quickAction == null && module in it.modules }
+        val existing = cfg.triggers.firstOrNull {
+            it.enabled && it.quickAction == null && it.modules == listOf(module) &&
+                (module != EdgeModuleType.APP_SCREEN_PORTAL || it.portalSection == "SETTINGS")
+        }
         if (existing != null) {
             EdgeWorkspaceBridge.openTriggerWindow(this, existing.id, cfg.allowMultiWindow)
-        } else {
-            val created = EdgeTriggerConfig(
-                id = "ephemeral_${module.name.lowercase()}",
-                title = fallbackTitle,
-                iconId = EdgeIconCatalog.iconIdForModule(module),
-                shape = TriggerShape.EDGE_SLIM_BAR,
-                widthDp = 8,
-                heightDp = 68,
-                windowWidthPercent = 94,
-                windowHeightPercent = 74,
-                modules = listOf(module)
-            )
-            vm.saveEdgeWorkspaceConfig(cfg.copy(triggers = cfg.triggers + created))
-            EdgeWorkspaceBridge.openTriggerWindow(this, created.id, cfg.allowMultiWindow)
+            return
         }
+        val id = "ephemeral_${module.name.lowercase()}"
+        val created = EdgeTriggerConfig(
+            id = id,
+            title = fallbackTitle,
+            iconId = EdgeIconCatalog.iconIdForModule(module),
+            showEdgeButton = false,
+            shape = TriggerShape.EDGE_SLIM_BAR,
+            widthDp = 8,
+            heightDp = 68,
+            windowWidthPercent = 94,
+            windowHeightPercent = 74,
+            modules = listOf(module),
+            portalSection = "SETTINGS"
+        )
+        vm.saveEdgeWorkspaceConfig(cfg.copy(triggers = cfg.triggers.filterNot { it.id == id } + created))
+        EdgeWorkspaceBridge.openTriggerWindow(this, created.id, cfg.allowMultiWindow)
     }
 
     private fun openMainAppSettings(tabName: String) {
@@ -686,7 +697,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     Icon(FmIcons.Grid, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("Кнопки", fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan)
+                                    Text(stringResource(R.string.edge_new_actions_panel), fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -708,7 +719,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     Icon(FmIcons.Add, null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text(stringResource(R.string.action_create), fontSize = ForgeType.Caption)
+                                    Text(stringResource(R.string.edge_new_window), fontSize = ForgeType.Caption)
                                 }
                                 Button(
                                     onClick = { vm.setEdgeLayoutLocked(true) },
@@ -822,8 +833,6 @@ private fun EdgeFloatingWindowCard(
     // re-measures it without recomposing the chat, terminal or file list inside, which made it lag.
     val curW: () -> Float = { if (isFullscreen) stageWidthPx.toFloat() else boxW.coerceIn(minWPx, stageWidthPx.toFloat()) }
     val curH: () -> Float = { if (isFullscreen) stageHeightPx.toFloat() else boxH.coerceIn(minHPx, stageHeightPx.toFloat()) }
-    val narrowLimitPx = with(density) { 320.dp.toPx() }
-    val isNarrowWindow by remember(narrowLimitPx, stageWidthPx, minWPx) { derivedStateOf { curW() < narrowLimitPx } }
     val latestTrigger by rememberUpdatedState(trigger)
     val latestOnUpdateTrigger by rememberUpdatedState(onUpdateTrigger)
 
@@ -834,7 +843,8 @@ private fun EdgeFloatingWindowCard(
         runCatching { Color(android.graphics.Color.parseColor(trigger.windowBgHex)) }.getOrDefault(ForgeColors.SurfaceDark)
     }
     val cornerDp = if (isFullscreen) 0.dp else trigger.windowCornerRadiusDp.dp
-    val showFramelessChrome = trigger.frameless && isLocked && !trigger.showWindowHeader
+    // Windows switch modules through header tabs only, so a window with several modules keeps its header.
+    val showFramelessChrome = trigger.frameless && isLocked && !trigger.showWindowHeader && trigger.modules.size <= 1
 
     fun persistGeometry() {
         interacting = false
@@ -926,7 +936,7 @@ private fun EdgeFloatingWindowCard(
                         }
 
                         // Compact module tab strip directly inside the slim bar when in TABS mode with 2+ modules
-                        if (trigger.modules.size > 1 && trigger.windowLayout == WindowSplitLayout.TABS) {
+                        if (trigger.modules.size > 1) {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
@@ -977,30 +987,6 @@ private fun EdgeFloatingWindowCard(
                             )
                         }
 
-                        // Quick split-layout cycle button (always visible when 2+ modules exist: tap again to switch Vertical <-> Horizontal <-> Grid <-> Tabs!)
-                        if (trigger.modules.size > 1) {
-                            val layoutIcon = when (trigger.windowLayout) {
-                                WindowSplitLayout.TABS -> FmIcons.Tabs
-                                WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
-                                WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
-                                WindowSplitLayout.GRID -> FmIcons.Grid
-                            }
-                            TinyWindowButton(
-                                icon = layoutIcon,
-                                tint = ForgeColors.AccentCyan,
-                                onClick = {
-                                    val cycle = listOf(
-                                        WindowSplitLayout.SPLIT_VERTICAL,
-                                        WindowSplitLayout.SPLIT_HORIZONTAL,
-                                        WindowSplitLayout.GRID,
-                                        WindowSplitLayout.TABS
-                                    )
-                                    val next = cycle[(cycle.indexOf(trigger.windowLayout) + 1) % cycle.size]
-                                    onUpdateTrigger(trigger.copy(windowLayout = next))
-                                }
-                            )
-                        }
-
                         if (!isLocked) {
                             TinyWindowButton(
                                 icon = FmIcons.Edit,
@@ -1037,258 +1023,16 @@ private fun EdgeFloatingWindowCard(
                         .clipToBounds()
                 ) {
                     val mods = trigger.modules.ifEmpty { listOf(EdgeModuleType.CHAT) }
-                    val hasWideFullModule = mods.any {
-                        it == EdgeModuleType.CHAT || it == EdgeModuleType.FILES ||
-                            it == EdgeModuleType.BROWSER || it == EdgeModuleType.APP_SCREEN_PORTAL
-                    }
-                    val effectiveLayout = when {
-                        mods.size <= 1 -> WindowSplitLayout.TABS
-                        trigger.windowLayout == WindowSplitLayout.SPLIT_HORIZONTAL && isNarrowWindow && hasWideFullModule ->
-                            WindowSplitLayout.SPLIT_VERTICAL
-                        else -> trigger.windowLayout
-                    }
-
-                    when (effectiveLayout) {
-                        WindowSplitLayout.TABS -> {
-                            val activeMod = mods[selectedTabIndex.coerceIn(0, mods.lastIndex)]
-                            EdgeModuleSurface(
-                                module = activeMod,
-                                trigger = trigger,
-                                vm = vm,
-                                callbacks = callbacks,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        WindowSplitLayout.SPLIT_HORIZONTAL -> {
-                            var rightSubIndex by remember(trigger.id, mods.size) { mutableIntStateOf(0) }
-                            val rightMods = mods.drop(1)
-                            val clampedRatio = splitRatio.coerceIn(0.28f, 0.72f)
-                            Row(modifier = Modifier.fillMaxSize().clipToBounds()) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(clampedRatio)
-                                        .fillMaxHeight()
-                                        .clipToBounds()
-                                ) {
-                                    EdgeModuleSurface(
-                                        module = mods[0],
-                                        trigger = trigger,
-                                        vm = vm,
-                                        callbacks = callbacks
-                                    )
-                                }
-
-                                // Draggable split divider (interactive in edit mode, crisp hairline when locked)
-                                Box(
-                                    modifier = Modifier
-                                        .width(if (!isLocked) 10.dp else 1.5.dp)
-                                        .fillMaxHeight()
-                                        .background(
-                                            if (!isLocked) ForgeColors.AccentEmerald.copy(alpha = 0.28f)
-                                            else ForgeColors.BorderSubtle
-                                        )
-                                        .then(
-                                            if (!isLocked) {
-                                                Modifier.pointerInput(trigger.id, stageWidthPx, minWPx) {
-                                                    detectDragGestures(
-                                                        onDragStart = { interacting = true },
-                                                        onDragEnd = { persistGeometry() },
-                                                        onDragCancel = { persistGeometry() }
-                                                    ) { change, drag ->
-                                                        change.consume()
-                                                        val delta = drag.x / curW().coerceAtLeast(1f)
-                                                        splitRatio = (splitRatio + delta).coerceIn(0.28f, 0.72f)
-                                                    }
-                                                }
-                                            } else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!isLocked) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(3.dp)
-                                                .height(34.dp)
-                                                .clip(CircleShape)
-                                                .background(ForgeColors.AccentEmerald)
-                                        )
-                                    }
-                                }
-
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f - clampedRatio)
-                                        .fillMaxHeight()
-                                        .clipToBounds()
-                                ) {
-                                    if (rightMods.size > 1) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(ForgeColors.SurfaceDark)
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            rightMods.forEachIndexed { idx, rm ->
-                                                val sel = idx == rightSubIndex.coerceIn(0, rightMods.lastIndex)
-                                                Text(
-                                                    text = edgeModuleShortTitle(rm),
-                                                    fontSize = ForgeType.Caption,
-                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (sel) accentColor else ForgeColors.TextSecondary,
-                                                    modifier = Modifier
-                                                        .clip(ForgeRadius.ShapeXS)
-                                                        .background(if (sel) accentColor.copy(alpha = 0.18f) else Color.Transparent)
-                                                        .clickable { rightSubIndex = idx }
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                                        EdgeModuleSurface(
-                                            module = rightMods[rightSubIndex.coerceIn(0, rightMods.lastIndex)],
-                                            trigger = trigger,
-                                            vm = vm,
-                                            callbacks = callbacks
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        WindowSplitLayout.SPLIT_VERTICAL -> {
-                            var bottomSubIndex by remember(trigger.id, mods.size) { mutableIntStateOf(0) }
-                            val bottomMods = mods.drop(1)
-                            val clampedRatio = splitRatio.coerceIn(0.28f, 0.72f)
-                            Column(modifier = Modifier.fillMaxSize().clipToBounds()) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(clampedRatio)
-                                        .fillMaxWidth()
-                                        .clipToBounds()
-                                ) {
-                                    EdgeModuleSurface(
-                                        module = mods[0],
-                                        trigger = trigger,
-                                        vm = vm,
-                                        callbacks = callbacks
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(if (!isLocked) 10.dp else 1.5.dp)
-                                        .background(
-                                            if (!isLocked) ForgeColors.AccentEmerald.copy(alpha = 0.28f)
-                                            else ForgeColors.BorderSubtle
-                                        )
-                                        .then(
-                                            if (!isLocked) {
-                                                Modifier.pointerInput(trigger.id, stageHeightPx, minHPx) {
-                                                    detectDragGestures(
-                                                        onDragStart = { interacting = true },
-                                                        onDragEnd = { persistGeometry() },
-                                                        onDragCancel = { persistGeometry() }
-                                                    ) { change, drag ->
-                                                        change.consume()
-                                                        val delta = drag.y / curH().coerceAtLeast(1f)
-                                                        splitRatio = (splitRatio + delta).coerceIn(0.28f, 0.72f)
-                                                    }
-                                                }
-                                            } else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!isLocked) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(36.dp)
-                                                .height(3.dp)
-                                                .clip(CircleShape)
-                                                .background(ForgeColors.AccentEmerald)
-                                        )
-                                    }
-                                }
-
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f - clampedRatio)
-                                        .fillMaxWidth()
-                                        .clipToBounds()
-                                ) {
-                                    if (bottomMods.size > 1) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(ForgeColors.SurfaceDark)
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            bottomMods.forEachIndexed { idx, bm ->
-                                                val sel = idx == bottomSubIndex.coerceIn(0, bottomMods.lastIndex)
-                                                Text(
-                                                    text = edgeModuleShortTitle(bm),
-                                                    fontSize = ForgeType.Caption,
-                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (sel) accentColor else ForgeColors.TextSecondary,
-                                                    modifier = Modifier
-                                                        .clip(ForgeRadius.ShapeXS)
-                                                        .background(if (sel) accentColor.copy(alpha = 0.18f) else Color.Transparent)
-                                                        .clickable { bottomSubIndex = idx }
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                                        EdgeModuleSurface(
-                                            module = bottomMods[bottomSubIndex.coerceIn(0, bottomMods.lastIndex)],
-                                            trigger = trigger,
-                                            vm = vm,
-                                            callbacks = callbacks
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        WindowSplitLayout.GRID -> {
-                            val gridRows = remember(mods) { mods.chunked(2) }
-                            Column(
-                                modifier = Modifier.fillMaxSize().clipToBounds(),
-                                verticalArrangement = Arrangement.spacedBy(1.5.dp)
-                            ) {
-                                gridRows.forEach { rowMods ->
-                                    Row(
-                                        modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
-                                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-                                    ) {
-                                        rowMods.forEach { mod ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight()
-                                                    .border(0.5.dp, ForgeColors.BorderSubtle.copy(alpha = 0.6f))
-                                                    .clipToBounds()
-                                            ) {
-                                                EdgeModuleSurface(
-                                                    module = mod,
-                                                    trigger = trigger,
-                                                    vm = vm,
-                                                    callbacks = callbacks
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // Windows show their modules as tabs only; splitting a view belongs to the module
+                    // itself (the file manager splits into two panes).
+                    val activeMod = mods[selectedTabIndex.coerceIn(0, mods.lastIndex)]
+                    EdgeModuleSurface(
+                        module = activeMod,
+                        trigger = trigger,
+                        vm = vm,
+                        callbacks = callbacks,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
 
@@ -1304,24 +1048,6 @@ private fun EdgeFloatingWindowCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (trigger.modules.size > 1) {
-                            val layoutIcon = when (trigger.windowLayout) {
-                                WindowSplitLayout.TABS -> FmIcons.Tabs
-                                WindowSplitLayout.SPLIT_HORIZONTAL -> FmIcons.SplitV
-                                WindowSplitLayout.SPLIT_VERTICAL -> FmIcons.SplitH
-                                WindowSplitLayout.GRID -> FmIcons.Grid
-                            }
-                            TinyWindowButton(layoutIcon, ForgeColors.AccentCyan) {
-                                val cycle = listOf(
-                                    WindowSplitLayout.SPLIT_VERTICAL,
-                                    WindowSplitLayout.SPLIT_HORIZONTAL,
-                                    WindowSplitLayout.GRID,
-                                    WindowSplitLayout.TABS
-                                )
-                                val next = cycle[(cycle.indexOf(trigger.windowLayout) + 1) % cycle.size]
-                                onUpdateTrigger(trigger.copy(windowLayout = next))
-                            }
-                        }
                         TinyWindowButton(FmIcons.Lock, ForgeColors.TextTertiary, onToggleLayoutEdit)
                         TinyWindowButton(
                             if (isFullscreen) FmIcons.Collapse else FmIcons.Expand,

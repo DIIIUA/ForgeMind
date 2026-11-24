@@ -115,6 +115,7 @@ import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
+import androidx.compose.ui.draw.alpha
 
 /**
  * Callbacks provided by [EdgeWorkspaceActivity] so every full screen (Chat, Files, Terminal,
@@ -969,9 +970,6 @@ private fun EdgeAgentControlPane(
     val isRunning by vm.isAgentRunning.collectAsState()
     val banner by vm.agentStatusBanner.collectAsState()
     val approvals by vm.pendingApprovals.collectAsState()
-    val turbo by vm.agentBrowserTurbo.collectAsState()
-    val voice by vm.voiceSettings.collectAsState()
-    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
 
     Column(
         modifier = Modifier
@@ -1031,48 +1029,18 @@ private fun EdgeAgentControlPane(
             )
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(
-                selected = turbo,
-                onClick = { vm.toggleAgentBrowserTurbo() },
-                leadingIcon = { Icon(FmIcons.Turbo, null, modifier = Modifier.size(15.dp)) },
-                label = { Text("Turbo", fontSize = ForgeType.Caption) },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = voice.autoSpeakMode() != AutoSpeakMode.OFF,
-                onClick = { vm.cycleAutoSpeakMode() },
-                leadingIcon = { Icon(FmIcons.Speaker, null, modifier = Modifier.size(15.dp)) },
-                label = { Text("TTS", fontSize = ForgeType.Caption) },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = edgeCfg.tickerEnabled,
-                onClick = { vm.toggleAiTicker() },
-                leadingIcon = { Icon(FmIcons.Ticker, null, modifier = Modifier.size(15.dp)) },
-                label = { Text(stringResource(R.string.edge_ticker_short), fontSize = ForgeType.Caption, maxLines = 1) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(
-                onClick = { onExecuteQuickAction(EdgeQuickAction.NEW_CHAT) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.floating_new_chat), fontSize = ForgeType.Caption, maxLines = 1)
-            }
-            OutlinedButton(
-                onClick = { onExecuteQuickAction(EdgeQuickAction.COMPACT_CONTEXT) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(FmIcons.Context, null, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.chat_menu_context), fontSize = ForgeType.Caption, maxLines = 1)
-            }
-        }
+        EdgeActionGrid(
+            actions = listOf(EdgeQuickAction.TOGGLE_TURBO, EdgeQuickAction.TOGGLE_AUTO_SPEAK, EdgeQuickAction.TOGGLE_TICKER),
+            columns = 3,
+            vm = vm,
+            onExecuteQuickAction = onExecuteQuickAction
+        )
+        EdgeActionGrid(
+            actions = listOf(EdgeQuickAction.NEW_CHAT, EdgeQuickAction.COMPACT_CONTEXT),
+            columns = 2,
+            vm = vm,
+            onExecuteQuickAction = onExecuteQuickAction
+        )
     }
 }
 
@@ -1127,7 +1095,11 @@ private fun EdgeQuickSettingsPane(
                     Switch(checked = turbo, onCheckedChange = { vm.toggleAgentBrowserTurbo() })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("TTS (${voice.autoSpeakMode().name})", fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
+                    Text(
+                        "${stringResource(R.string.edge_action_tts)}: ${autoSpeakModeLabel(voice.autoSpeakMode())}",
+                        fontSize = ForgeType.Meta,
+                        color = ForgeColors.TextPrimary
+                    )
                     OutlinedButton(onClick = { vm.cycleAutoSpeakMode() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(28.dp)) {
                         Text(stringResource(R.string.action_next), fontSize = ForgeType.Caption)
                     }
@@ -1160,22 +1132,87 @@ private fun EdgeQuickSettingsPane(
     }
 }
 
+/** What a quick-action button shows: lit while its function is on, dimmed when there is nothing to do. */
+private data class EdgeActionState(
+    val active: Boolean = false,
+    val available: Boolean = true,
+    val caption: String? = null
+)
+
+@Composable
+fun autoSpeakModeLabel(mode: AutoSpeakMode): String = when (mode) {
+    AutoSpeakMode.OFF -> stringResource(R.string.edge_tts_off)
+    AutoSpeakMode.STREAMING -> stringResource(R.string.edge_tts_streaming)
+    AutoSpeakMode.AFTER_REPLY -> stringResource(R.string.edge_tts_after_reply)
+}
+
 @Composable
 private fun EdgeCustomButtonsPane(
     trigger: EdgeTriggerConfig,
     vm: MainViewModel,
     onExecuteQuickAction: (EdgeQuickAction) -> Unit
 ) {
-    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
-    val cols = trigger.customButtonColumns.coerceIn(1, 4)
-    val rows = remember(trigger.customButtons, cols) { trigger.customButtons.chunked(cols) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ForgeColors.BgDeep)
             .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+            .padding(10.dp)
+    ) {
+        EdgeActionGrid(
+            actions = trigger.customButtons,
+            columns = trigger.customButtonColumns,
+            vm = vm,
+            onExecuteQuickAction = onExecuteQuickAction
+        )
+    }
+}
+
+/** Quick-action tiles that show their own state; the Actions tab and the Agent tab share them. */
+@Composable
+private fun EdgeActionGrid(
+    actions: List<EdgeQuickAction>,
+    columns: Int,
+    vm: MainViewModel,
+    onExecuteQuickAction: (EdgeQuickAction) -> Unit
+) {
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    val turbo by vm.agentBrowserTurbo.collectAsState()
+    val voice by vm.voiceSettings.collectAsState()
+    val recording by vm.isRecording.collectAsState()
+    val speaking by vm.isSpeakingTts.collectAsState()
+    val agentRunning by vm.isAgentRunning.collectAsState()
+    val compacting by vm.compactionBusy.collectAsState()
+    val cols = columns.coerceIn(1, 4)
+    val rows = remember(actions, cols) { actions.chunked(cols) }
+    val on = stringResource(R.string.edge_state_on)
+    val off = stringResource(R.string.edge_state_off)
+    val recordingLabel = stringResource(R.string.edge_state_recording)
+    val noTask = stringResource(R.string.edge_state_nothing_running)
+    val workingLabel = stringResource(R.string.edge_agent_working)
+    val readingLabel = stringResource(R.string.edge_state_reading)
+    val silentLabel = stringResource(R.string.edge_state_silent)
+    val compactingLabel = stringResource(R.string.edge_state_compacting)
+    val ttsLabel = autoSpeakModeLabel(voice.autoSpeakMode())
+
+    fun stateOf(action: EdgeQuickAction): EdgeActionState = when (action) {
+        EdgeQuickAction.TOGGLE_TURBO -> EdgeActionState(active = turbo, caption = if (turbo) on else off)
+        EdgeQuickAction.TOGGLE_TICKER -> EdgeActionState(active = edgeCfg.tickerEnabled, caption = if (edgeCfg.tickerEnabled) on else off)
+        EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> EdgeActionState(active = !edgeCfg.layoutLocked, caption = if (!edgeCfg.layoutLocked) on else off)
+        EdgeQuickAction.TOGGLE_AUTO_SPEAK -> EdgeActionState(active = voice.autoSpeakMode() != AutoSpeakMode.OFF, caption = ttsLabel)
+        EdgeQuickAction.VOICE_INPUT -> EdgeActionState(active = recording, caption = if (recording) recordingLabel else null)
+        EdgeQuickAction.STOP_AGENT -> EdgeActionState(available = agentRunning, caption = if (agentRunning) workingLabel else noTask)
+        EdgeQuickAction.STOP_TTS -> EdgeActionState(available = speaking, caption = if (speaking) readingLabel else silentLabel)
+        EdgeQuickAction.COMPACT_CONTEXT -> EdgeActionState(
+            active = compacting,
+            available = compacting || !agentRunning,
+            caption = if (compacting) compactingLabel else null
+        )
+        else -> EdgeActionState()
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         rows.forEach { rowActions ->
@@ -1183,36 +1220,36 @@ private fun EdgeCustomButtonsPane(
                 rowActions.forEach { action ->
                     val accent = runCatching { Color(android.graphics.Color.parseColor(EdgeIconCatalog.accentHexForAction(action))) }
                         .getOrDefault(ForgeColors.AccentText)
-                    val isActive = when (action) {
-                        EdgeQuickAction.TOGGLE_TICKER -> edgeCfg.tickerEnabled
-                        EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> !edgeCfg.layoutLocked
-                        else -> false
-                    }
+                    val state = stateOf(action)
                     Surface(
-                        color = if (isActive) accent.copy(alpha = 0.22f) else ForgeColors.SurfaceCard,
+                        color = if (state.active) accent.copy(alpha = 0.24f) else ForgeColors.SurfaceCard,
                         shape = ForgeRadius.ShapeS,
-                        border = BorderStroke(1.dp, if (isActive) accent else accent.copy(alpha = 0.32f)),
+                        border = BorderStroke(
+                            if (state.active) 1.5.dp else 1.dp,
+                            if (state.active) accent else ForgeColors.BorderSubtle
+                        ),
                         modifier = Modifier
                             .weight(1f)
+                            .alpha(if (state.available) 1f else 0.45f)
                             .clip(ForgeRadius.ShapeS)
-                            .clickable { onExecuteQuickAction(action) }
+                            .clickable(enabled = state.available) { onExecuteQuickAction(action) }
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(ForgeRadius.ShapeS)
-                                    .background(accent.copy(alpha = 0.18f)),
+                                    .background(accent.copy(alpha = if (state.active) 0.34f else 0.12f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = EdgeIconCatalog.composeIconForAction(action),
                                     contentDescription = null,
-                                    tint = accent,
+                                    tint = if (state.active) accent else accent.copy(alpha = 0.75f),
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -1221,6 +1258,15 @@ private fun EdgeCustomButtonsPane(
                                 fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.Medium,
                                 color = ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = state.caption ?: " ",
+                                fontSize = 11.sp,
+                                fontWeight = if (state.active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (state.active) accent else ForgeColors.TextTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center

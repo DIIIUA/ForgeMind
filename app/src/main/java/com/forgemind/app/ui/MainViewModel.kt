@@ -1564,7 +1564,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (next.autoSpeakMode() == com.forgemind.app.data.model.AutoSpeakMode.OFF) {
             c.ttsManager.stop()
         }
-        saveVoiceSettings(next)
+        // The button shows the mode; "voice settings saved" told nothing about what changed.
+        viewModelScope.launch { c.settingsRepo.saveVoiceSettings(next) }
     }
 
     fun speakMessage(messageId: String?, text: String) {
