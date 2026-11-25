@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -108,7 +110,31 @@ class SettingsRepository(private val context: Context) {
     private val _uiThemeSettings = MutableStateFlow(UiThemeSettings())
     val uiThemeSettings: StateFlow<UiThemeSettings> = _uiThemeSettings.asStateFlow()
 
-    private val _edgeWorkspaceConfig = MutableStateFlow(EdgeWorkspaceConfig())
+    private val edgeConfigMutex = Mutex()
+    @Volatile
+    private var edgeConfigDirtyInProcess: Boolean = false
+
+    private val edgePersistPrefs: SharedPreferences? by lazy {
+        runCatching {
+            context.getSharedPreferences("edge_workspace_persist", Context.MODE_PRIVATE)
+        }.getOrNull()
+    }
+
+    private fun readSynchronouslyPersistedEdgeConfig(): EdgeWorkspaceConfig? {
+        val raw = runCatching { edgePersistPrefs?.getString("edge_workspace_config_json", null) }.getOrNull()
+            ?: return null
+        return runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
+    }
+
+    private fun writeSynchronouslyPersistedEdgeConfig(encoded: String) {
+        runCatching {
+            edgePersistPrefs?.edit()?.putString("edge_workspace_config_json", encoded)?.apply()
+        }
+    }
+
+    private val _edgeWorkspaceConfig = MutableStateFlow(
+        readSynchronouslyPersistedEdgeConfig() ?: EdgeWorkspaceConfig()
+    )
     val edgeWorkspaceConfig: StateFlow<EdgeWorkspaceConfig> = _edgeWorkspaceConfig.asStateFlow()
 
     private val _connectionStripExpanded = MutableStateFlow(false)
@@ -148,9 +174,21 @@ class SettingsRepository(private val context: Context) {
         _uiThemeSettings.value = loadedTheme
         ForgeColors.applyTheme(loadedTheme)
 
-        _edgeWorkspaceConfig.value = prefs[Keys.EDGE_WORKSPACE_CONFIG]?.let { raw ->
-            runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
-        } ?: EdgeWorkspaceConfig()
+        edgeConfigMutex.withLock {
+            if (!edgeConfigDirtyInProcess) {
+                val fromMirror = readSynchronouslyPersistedEdgeConfig()
+                val fromDataStore = prefs[Keys.EDGE_WORKSPACE_CONFIG]?.let { raw ->
+                    runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
+                }
+                val resolved = fromMirror ?: fromDataStore ?: EdgeWorkspaceConfig()
+                _edgeWorkspaceConfig.value = resolved
+                if (fromMirror == null && fromDataStore != null) {
+                    writeSynchronouslyPersistedEdgeConfig(
+                        json.encodeToString(EdgeWorkspaceConfig.serializer(), fromDataStore)
+                    )
+                }
+            }
+        }
 
         val hiddenSet = prefs[Keys.HIDDEN_BUILTIN_PROVIDERS]?.let { raw ->
             runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
@@ -420,11 +458,31 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) {
-        val clean = config.normalized()
-        _edgeWorkspaceConfig.value = clean
-        context.dataStore.edit {
-            it[Keys.EDGE_WORKSPACE_CONFIG] = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
+        edgeConfigMutex.withLock {
+            val clean = config.normalized()
+            val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
+            edgeConfigDirtyInProcess = true
+            _edgeWorkspaceConfig.value = clean
+            writeSynchronouslyPersistedEdgeConfig(encoded)
+            context.dataStore.edit {
+                it[Keys.EDGE_WORKSPACE_CONFIG] = encoded
+            }
         }
+    }
+
+    suspend fun updateEdgeWorkspaceConfig(
+        transform: (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig
+    ): EdgeWorkspaceConfig = edgeConfigMutex.withLock {
+        val current = _edgeWorkspaceConfig.value
+        val clean = transform(current).normalized()
+        val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
+        edgeConfigDirtyInProcess = true
+        _edgeWorkspaceConfig.value = clean
+        writeSynchronouslyPersistedEdgeConfig(encoded)
+        context.dataStore.edit {
+            it[Keys.EDGE_WORKSPACE_CONFIG] = encoded
+        }
+        clean
     }
 
     suspend fun setConnectionStripExpanded(expanded: Boolean) {

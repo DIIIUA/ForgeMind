@@ -147,19 +147,42 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_tabs",
-            "AGENT BROWSER (MULTI-TAB PARALLEL BACKGROUND MODE): open multiple websites concurrently in background WebViews (up to 8 live windows), list all open AI windows, dump unified inspect/Markdown across all windows at once, switch the active window, or close unused windows. Open windows persist across app restarts and updates (use action='close_all' to clear all windows).",
+            "AGENT BROWSER (MULTI-TAB PARALLEL BACKGROUND MODE): open multiple websites concurrently in background WebViews (up to 20 live windows), list all open AI windows, dump unified inspect/Markdown across all windows at once, switch the active window, export/import/clear tab cookies (JSON/Netscape), or close unused windows. Open windows persist across app restarts and updates (use action='close_all' to clear all windows).",
             objSchema(
                 mapOf(
-                    "action" to strProp("open_parallel | list | new | switch | inspect_all | markdown_all | close | close_others | close_all"),
-                    "urls" to strArrayProp("Array of URLs to open simultaneously in the background when action='open_parallel' (up to 8 sites at once)"),
+                    "action" to strProp("open_parallel | list | new | switch | inspect_all | markdown_all | close | close_others | close_all | cookies_export | cookies_import | cookies_clear"),
+                    "urls" to strArrayProp("Array of URLs to open simultaneously in the background when action='open_parallel' (up to 20 sites at once)"),
                     "tab_ids" to strArrayProp("Optional readable window IDs for open_parallel (e.g. ['docs', 'pricing', 'github'])"),
-                    "tab_id" to strProp("Window ID (e.g. 'tab_1' or 'docs') for new / switch / close / close_others"),
-                    "url" to strProp("Optional URL to open when action='new'"),
+                    "tab_id" to strProp("Window ID (e.g. 'tab_1' or 'docs') for new / switch / close / close_others / cookies_*"),
+                    "url" to strProp("Optional URL to open when action='new' or domain URL override for cookies_*"),
                     "turbo" to boolProp("Optionally toggle shared ⚡ Turbo mode (true = ON with visible badge for user, false = OFF; omit to keep current choice)"),
                     "return_inspect" to boolProp("For open_parallel: immediately return indexed interactive elements [0..N] for each opened site (default true)"),
                     "return_markdown" to boolProp("For open_parallel: immediately return GFM Markdown layout for each opened site (default false)"),
                     "max_chars_per_tab" to intProp("Total character budget per window (min 120; caps both text/Markdown and interactive elements list, default 3500)"),
-                    "wait_seconds" to intProp("Load wait timeout in seconds (1..30, default 15)")
+                    "wait_seconds" to intProp("Load wait timeout in seconds (1..30, default 15)"),
+                    "format" to strProp("For cookies_export/cookies_import: 'json' | 'netscape' | 'auto'"),
+                    "cookies_data" to strProp("For cookies_import: cookie payload in JSON (Cookie-Editor/Playwright) or Netscape cookies.txt format"),
+                    "reload" to boolProp("For cookies_import: reload the target tab after applying cookies (default false)")
+                ),
+                listOf("action")
+            )
+        ),
+        spec(
+            "browser_agent_cookies",
+            "AGENT BROWSER COOKIES: export, import, or clear cookies for a background AI tab or URL in JSON (Cookie-Editor/EditThisCookie/Playwright) or Netscape cookies.txt format, with optional workspace file load/save.",
+            objSchema(
+                mapOf(
+                    "action" to strProp("export | import | clear"),
+                    "tab_id" to strProp("Background AI window ID (defaults to active window)"),
+                    "url" to strProp("Optional target URL/domain override (e.g. 'https://example.com')"),
+                    "format" to strProp("Format: 'json' | 'netscape' (export default 'json'; import default 'auto')"),
+                    "cookies_data" to strProp("Cookie payload to import (JSON array/object, Netscape cookies.txt, or Cookie header)"),
+                    "load_from_path" to strProp("Optional workspace file path to read cookies_data from during import"),
+                    "save_to_path" to strProp("Optional workspace file path to save exported cookies to disk"),
+                    "reload" to boolProp("Reload target tab after importing cookies (default false)"),
+                    "all_domains" to boolProp("For action='clear': clear cookies for all domains instead of only the tab domain (default false)"),
+                    "target_env" to envProp(),
+                    "server" to strProp("SSH server name or ID (when using load_from_path / save_to_path with termux_ssh)")
                 ),
                 listOf("action")
             )
@@ -629,8 +652,149 @@ internal class AppLeverTools(
                         ToolRunOutput("$msg\n${ctrl.listTabsSummary()}")
                     }
 
+                    "cookies_export" -> {
+                        val fmt = str("format") ?: "json"
+                        ctrl.exportCookies(
+                            forAgent = true,
+                            tabId = str("tab_id"),
+                            urlOverride = str("url"),
+                            format = fmt
+                        ).fold(
+                            onSuccess = { res ->
+                                ToolRunOutput(
+                                    "Exported ${res.count} cookie(s) [${res.format}] for tab [${res.tabId ?: "?"}] (${res.url}):\n" +
+                                        "Note: ${res.sharedJarNote}\n\n${res.data}"
+                                )
+                            },
+                            onFailure = { ToolRunOutput("cookies_export error: ${it.message}", isError = true) }
+                        )
+                    }
+
+                    "cookies_import" -> {
+                        val payload = str("cookies_data")
+                            ?: return ToolRunOutput("Pass 'cookies_data' for action='cookies_import'", isError = true)
+                        ctrl.importCookies(
+                            rawData = payload,
+                            forAgent = true,
+                            tabId = str("tab_id"),
+                            urlOverride = str("url"),
+                            format = str("format") ?: "auto",
+                            reloadTab = bool("reload", false)
+                        ).fold(
+                            onSuccess = { res ->
+                                ToolRunOutput(
+                                    "Imported ${res.importedCount} cookie(s) for domains [${res.domains.joinToString(", ")}] " +
+                                        "(tab [${res.tabId ?: "?"}], reloaded=${res.reloaded})."
+                                )
+                            },
+                            onFailure = { ToolRunOutput("cookies_import error: ${it.message}", isError = true) }
+                        )
+                    }
+
+                    "cookies_clear" -> {
+                        ctrl.clearCookies(
+                            forAgent = true,
+                            tabId = str("tab_id"),
+                            urlOverride = str("url"),
+                            clearAllDomains = bool("all_domains", false)
+                        ).fold(
+                            onSuccess = { ToolRunOutput(it) },
+                            onFailure = { ToolRunOutput("cookies_clear error: ${it.message}", isError = true) }
+                        )
+                    }
+
                     else -> ToolRunOutput(
-                        "Unknown browser_agent_tabs action: '$act'. Valid actions: open_parallel, list, new, switch, inspect_all, markdown_all, close, close_others, close_all.",
+                        "Unknown browser_agent_tabs action: '$act'. Valid actions: open_parallel, list, new, switch, inspect_all, markdown_all, close, close_others, close_all, cookies_export, cookies_import, cookies_clear.",
+                        isError = true
+                    )
+                }
+            }
+
+            "browser_agent_cookies" -> {
+                val ctrl = browserController ?: return ToolRunOutput("Browser controller is unavailable", isError = true)
+                val act = str("action")?.trim()?.lowercase()
+                    ?: return ToolRunOutput("Missing required parameter: action (export | import | clear)", isError = true)
+                val tabId = str("tab_id")
+                val urlOverride = str("url")
+                when (act) {
+                    "export", "get", "list" -> {
+                        val fmt = str("format") ?: "json"
+                        val savePath = str("save_to_path")?.trim()?.takeIf { it.isNotEmpty() }
+                        ctrl.exportCookies(
+                            forAgent = true,
+                            tabId = tabId,
+                            urlOverride = urlOverride,
+                            format = fmt
+                        ).fold(
+                            onSuccess = { res ->
+                                val savedNote = if (savePath != null) {
+                                    workspaceManager.writeFile(
+                                        env = resolveEnv(),
+                                        path = savePath,
+                                        content = res.data,
+                                        sessionId = sessionId,
+                                        messageId = "browser_cookies",
+                                        saveSnapshot = false,
+                                        internalProject = internalProject,
+                                        sshServer = str("server")
+                                    ).fold(
+                                        onSuccess = { "\n[Saved cookies to: $savePath]" },
+                                        onFailure = { "\n[Failed to save cookies to $savePath: ${it.message}]" }
+                                    )
+                                } else ""
+                                ToolRunOutput(
+                                    "Exported ${res.count} cookie(s) [${res.format}] for tab [${res.tabId ?: "?"}] (${res.url})\n" +
+                                        "Note: ${res.sharedJarNote}$savedNote\n\n${res.data}"
+                                )
+                            },
+                            onFailure = { ToolRunOutput("browser_agent_cookies export error: ${it.message}", isError = true) }
+                        )
+                    }
+
+                    "import", "set" -> {
+                        val loadPath = str("load_from_path")?.trim()?.takeIf { it.isNotEmpty() }
+                        val rawPayload = str("cookies_data")?.takeIf { it.isNotBlank() } ?: if (loadPath != null) {
+                            workspaceManager.readRawBytes(resolveEnv(), loadPath, internalProject, str("server")).fold(
+                                onSuccess = { it.toString(Charsets.UTF_8) },
+                                onFailure = {
+                                    return ToolRunOutput("Failed to read load_from_path '$loadPath': ${it.message}", isError = true)
+                                }
+                            )
+                        } else {
+                            return ToolRunOutput("Provide 'cookies_data' or 'load_from_path' for action='import'", isError = true)
+                        }
+                        ctrl.importCookies(
+                            rawData = rawPayload,
+                            forAgent = true,
+                            tabId = tabId,
+                            urlOverride = urlOverride,
+                            format = str("format") ?: "auto",
+                            reloadTab = bool("reload", false)
+                        ).fold(
+                            onSuccess = { res ->
+                                ToolRunOutput(
+                                    "Imported ${res.importedCount} cookie(s) for domains [${res.domains.joinToString(", ")}] " +
+                                        "(tab [${res.tabId ?: "?"}], reloaded=${res.reloaded})."
+                                )
+                            },
+                            onFailure = { ToolRunOutput("browser_agent_cookies import error: ${it.message}", isError = true) }
+                        )
+                    }
+
+                    "clear", "delete" -> {
+                        ctrl.clearCookies(
+                            forAgent = true,
+                            tabId = tabId,
+                            urlOverride = urlOverride,
+                            clearAllDomains = bool("all_domains", false)
+                        ).fold(
+                            onSuccess = { ToolRunOutput(it) },
+                            onFailure = { ToolRunOutput("browser_agent_cookies clear error: ${it.message}", isError = true) }
+                        )
+                    }
+
+                    else -> ToolRunOutput(
+                        "Unknown browser_agent_cookies action: '$act'. Valid actions: export, import, clear.",
                         isError = true
                     )
                 }

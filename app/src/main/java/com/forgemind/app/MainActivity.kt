@@ -365,8 +365,103 @@ class MainActivity : ComponentActivity() {
         else vm.showToast(getString(R.string.perm_mic_required))
     }
 
+    private fun isExplicitClassicLaunch(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.action == Intent.ACTION_SEND) return true
+        if (intent.getBooleanExtra(EXTRA_START_SETUP_WIZARD, false)) return true
+        if (intent.getBooleanExtra(EXTRA_FORCE_CLASSIC, false)) return true
+        if (!intent.getStringExtra(EXTRA_OPEN_SECTION).isNullOrBlank()) return true
+        if (!intent.getStringExtra(EXTRA_OPEN_SETTINGS_TAB).isNullOrBlank()) return true
+        if (!intent.getStringExtra(EXTRA_EDIT_EDGE_TRIGGER_ID).isNullOrBlank()) return true
+        return false
+    }
+
+    private fun finishWithoutAnimation() {
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    private fun tryZeroFlashEdgeLaunch(intent: Intent?): Boolean {
+        if (isExplicitClassicLaunch(intent)) return false
+        val app = application as? ForgeMindApp ?: return false
+        val edgeCfg = app.container.settingsRepo.edgeWorkspaceConfig.value
+        if (edgeCfg.interfaceMode != AppInterfaceMode.EDGE_WIDGETS || !edgeCfg.hideAppOnLaunch) return false
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        if (!canOverlay) return false
+        val setupPrefs = getSharedPreferences("forgemind_setup", Context.MODE_PRIVATE)
+        val setupProgress = com.forgemind.app.setup.SetupProgress.restore(
+            setupPrefs.getString("step", null),
+            setupPrefs.getString("disposition", null),
+            setupPrefs.getString("mode", null)
+        )
+        if (setupProgress.opensAutomatically) return false
+        val tutorialCompleted = setupPrefs.getBoolean("edge_tutorial_completed", false)
+        EdgeWorkspaceService.start(this, null)
+        if (!tutorialCompleted) {
+            // Launch tutorial while MainActivity is still TOP foreground so Android 15/16 BAL always allows it
+            com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
+        }
+        finishWithoutAnimation()
+        return true
+    }
+
+    private fun applyPostWizardMode() {
+        val cfg = vm.edgeWorkspaceConfig.value
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            Settings.canDrawOverlays(this)
+        val tutorialRequested = com.forgemind.app.edge.EdgeWorkspaceBridge.showButtonsTutorial.value
+        when (cfg.interfaceMode) {
+            AppInterfaceMode.EDGE_WIDGETS -> {
+                forceClassicState.value = false
+                lastAutoHiddenNonce = edgeLaunchNonce.value
+                if (canOverlay) {
+                    EdgeWorkspaceService.start(this, vm.currentSession.value?.id)
+                    if (tutorialRequested) {
+                        // Start EdgeWorkspaceActivity BEFORE finishing MainActivity so HyperOS/Android 15+ BAL never blocks it
+                        com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
+                    }
+                    // Finish MainActivity cleanly so the transparent tutorial sits over the real desktop
+                    // and the next launcher tap runs through the zero-flash translucent path.
+                    finishWithoutAnimation()
+                } else {
+                    com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
+                    com.forgemind.app.edge.EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+                    vm.showToast(getString(R.string.setup_overlay_permission_required_toast))
+                }
+            }
+            AppInterfaceMode.BOTH -> {
+                if (canOverlay) {
+                    EdgeWorkspaceService.start(this, vm.currentSession.value?.id)
+                    if (tutorialRequested) {
+                        // Collapse Classic UI onto the desktop for the live buttons tutorial, then reopen Classic on finish/skip
+                        com.forgemind.app.edge.EdgeWorkspaceBridge.armReopenClassicAfterTutorial()
+                        com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
+                        finishWithoutAnimation()
+                    }
+                } else {
+                    com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
+                    com.forgemind.app.edge.EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+                    vm.showToast(getString(R.string.setup_overlay_permission_required_toast))
+                }
+            }
+            AppInterfaceMode.CLASSIC -> {
+                com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
+                com.forgemind.app.edge.EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Zero-flash translucent fast path: when Buttons-only mode is configured, never flash the
+        // Classic UI at all — start/keep edge buttons (and tutorial if uncompleted) and exit instantly.
+        if (tryZeroFlashEdgeLaunch(intent)) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { setTranslucent(false) }
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -399,20 +494,28 @@ class MainActivity : ComponentActivity() {
                     forceClassic,
                     launchNonce
                 ) {
-                    if (
-                        settingsLoaded &&
-                        !showSetup &&
-                        !forceClassic &&
-                        edgeConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
-                    ) {
+                    if (settingsLoaded && !showSetup) {
                         val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                             Settings.canDrawOverlays(this@MainActivity)
-                        if (canOverlay) {
-                            EdgeWorkspaceService.start(this@MainActivity, vm.currentSession.value?.id)
-                            if (edgeConfig.hideAppOnLaunch && lastAutoHiddenNonce != launchNonce) {
-                                lastAutoHiddenNonce = launchNonce
-                                moveTaskToBack(true)
+                        when (edgeConfig.interfaceMode) {
+                            AppInterfaceMode.EDGE_WIDGETS -> {
+                                if (!forceClassic && canOverlay) {
+                                    EdgeWorkspaceService.start(this@MainActivity, vm.currentSession.value?.id)
+                                    if (edgeConfig.hideAppOnLaunch && lastAutoHiddenNonce != launchNonce) {
+                                        lastAutoHiddenNonce = launchNonce
+                                        if (!vm.setupWizard.edgeTutorialCompleted.value) {
+                                            com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this@MainActivity)
+                                        }
+                                        finishWithoutAnimation()
+                                    }
+                                }
                             }
+                            AppInterfaceMode.BOTH -> {
+                                if (canOverlay && !EdgeWorkspaceService.isRunning.value) {
+                                    EdgeWorkspaceService.start(this@MainActivity, vm.currentSession.value?.id)
+                                }
+                            }
+                            AppInterfaceMode.CLASSIC -> Unit
                         }
                     }
                 }
@@ -434,6 +537,7 @@ class MainActivity : ComponentActivity() {
                     containerColor = ForgeColors.BgDeep,
                     bottomBar = {
                         if (!showSetup) androidx.compose.foundation.layout.Column {
+                            com.forgemind.app.ui.components.BrowserHumanActionBanner(vm)
                             if (section != AppSection.CHAT) com.forgemind.app.ui.components.AgentRunPanel(vm)
                             ForgeBottomNav(
                                 selected = section,
@@ -458,7 +562,8 @@ class MainActivity : ComponentActivity() {
                                 onPickSafFolder = { pickSafDirectory.launch(null) },
                                 onExportZip = { createZipBackup.launch("forgemind_backup.zip") },
                                 onImportZip = { pickZipRestore.launch(arrayOf("application/zip", "application/octet-stream")) },
-                                onLanguageChanged = { recreate() }
+                                onLanguageChanged = { recreate() },
+                                onFinished = { applyPostWizardMode() }
                             ) else androidx.compose.material3.CircularProgressIndicator(
                                 modifier = Modifier.align(androidx.compose.ui.Alignment.Center))
                         } else AnimatedContent(
@@ -557,7 +662,13 @@ class MainActivity : ComponentActivity() {
                                     onImportZip = { pickZipRestore.launch(arrayOf("application/zip", "application/octet-stream")) },
                                     onPickSafFolder = { pickSafDirectory.launch(null) },
                                     onLanguageChanged = { recreate() },
-                                    onHideToDesktop = { moveTaskToBack(true) }
+                                    onHideToDesktop = {
+                                        if (vm.edgeWorkspaceConfig.value.interfaceMode == AppInterfaceMode.EDGE_WIDGETS) {
+                                            finishWithoutAnimation()
+                                        } else {
+                                            moveTaskToBack(true)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -579,6 +690,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (tryZeroFlashEdgeLaunch(intent)) {
+            return
+        }
         handleIncomingShareIntent(intent)
         handleEdgeNavigationIntent(intent, isNewLaunch = false)
     }
@@ -586,6 +700,11 @@ class MainActivity : ComponentActivity() {
     private fun handleEdgeNavigationIntent(intent: Intent?, isNewLaunch: Boolean) {
         if (intent == null) return
         if (intent.action == Intent.ACTION_SEND) {
+            forceClassicState.value = true
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_START_SETUP_WIZARD, false)) {
+            vm.setupWizard.resetForFirstRun()
             forceClassicState.value = true
             return
         }
@@ -636,6 +755,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_SECTION = "extra_open_section"
         const val EXTRA_OPEN_SETTINGS_TAB = "extra_open_settings_tab"
         const val EXTRA_EDIT_EDGE_TRIGGER_ID = "extra_edit_edge_trigger_id"
+        const val EXTRA_START_SETUP_WIZARD = "extra_start_setup_wizard"
     }
 
 }

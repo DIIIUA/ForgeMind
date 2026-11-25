@@ -4,15 +4,17 @@ import kotlinx.serialization.Serializable
 import java.util.UUID
 
 /**
- * Two equal top-level UI modes of ForgeMind:
+ * Top-level launch & UI modes of ForgeMind:
  * - CLASSIC: standard full-screen ForgeMind activity with bottom navigation.
- * - EDGE_WIDGETS: invisible-on-desktop transparent workspace driven by sleek edge triggers
- *   and full-featured frameless multi-window / split panels.
+ * - EDGE_WIDGETS: tapping the launcher icon starts the floating edge buttons and hides the classic shell
+ *   (classic settings can still be opened anytime from the buttons or notification).
+ * - BOTH: tapping the launcher icon starts both the floating edge buttons AND keeps the classic shell open.
  */
 @Serializable
 enum class AppInterfaceMode {
     CLASSIC,
-    EDGE_WIDGETS
+    EDGE_WIDGETS,
+    BOTH
 }
 
 @Serializable
@@ -119,7 +121,8 @@ enum class EdgeQuickAction {
     EXPORT_MARKDOWN,
     OPEN_EDGE_DESIGNER,
     SWITCH_TO_CLASSIC,
-    CLOSE_ALL_WINDOWS
+    CLOSE_ALL_WINDOWS,
+    TOGGLE_DOCK_BUTTONS
 }
 
 @Serializable
@@ -220,6 +223,10 @@ data class EdgeTriggerConfig(
     fun isFlushEdgeShape(): Boolean =
         shape == TriggerShape.EDGE_SLIM_BAR || shape == TriggerShape.EDGE_TAB || shape == TriggerShape.EDGE_ARC
 
+    /** True for the mandatory master dock trigger that hides/reveals all other buttons on screen. */
+    fun isMasterDock(): Boolean =
+        id == EdgeWorkspaceConfig.MASTER_DOCK_ID || quickAction == EdgeQuickAction.TOGGLE_DOCK_BUTTONS
+
     companion object {
         fun sanitizeHex(raw: String, fallback: String): String {
             val cleaned = raw.trim().removePrefix("#")
@@ -319,6 +326,8 @@ data class EdgeWorkspaceConfig(
     val tickerFontSizeSp: Float = 18f,
     /** Translucent backdrop alpha for the marquee strip (0.15..0.88). */
     val tickerAlpha: Float = 0.52f,
+    /** When true, only the mandatory master dock button stays on screen; all other edge buttons are hidden inside it. */
+    val buttonsCollapsed: Boolean = false,
     val triggers: List<EdgeTriggerConfig> = defaultTriggers()
 ) {
     fun normalized(): EdgeWorkspaceConfig = copy(
@@ -326,25 +335,73 @@ data class EdgeWorkspaceConfig(
         tickerSpeedDpPerSec = tickerSpeedDpPerSec.coerceIn(20f, 110f),
         tickerFontSizeSp = tickerFontSizeSp.coerceIn(9f, 24f),
         tickerAlpha = tickerAlpha.coerceIn(0.15f, 0.88f),
-        triggers = triggers.map { it.normalized() }
+        triggers = ensureMasterDock(triggers.map { it.normalized() })
     )
 
     companion object {
+        const val MASTER_DOCK_ID = "edge_master_dock"
+
+        /**
+         * Mandatory always-on master dock button: tapping hides all other edge buttons into it,
+         * and tapping again flies them smoothly back out to their saved positions.
+         */
+        fun defaultMasterDockTrigger(): EdgeTriggerConfig = EdgeTriggerConfig(
+            id = MASTER_DOCK_ID,
+            title = "Все кнопки",
+            symbol = "❖",
+            iconId = "geo_aperture",
+            enabled = true,
+            showEdgeButton = true,
+            anchor = EdgeAnchor.RIGHT,
+            edgeOffsetFraction = 0.19f,
+            shape = TriggerShape.EDGE_TAB,
+            widthDp = 24,
+            heightDp = 46,
+            cornerRadiusDp = 14,
+            colorHex = "#6366F1",
+            borderColorHex = "#E0E7FF",
+            alpha = 0.90f,
+            quickAction = EdgeQuickAction.TOGGLE_DOCK_BUTTONS,
+            modules = listOf(EdgeModuleType.CHAT)
+        )
+
+        /** Guarantees exactly one mandatory, enabled, visible master dock trigger in every config. */
+        fun ensureMasterDock(list: List<EdgeTriggerConfig>): List<EdgeTriggerConfig> {
+            val existing = list.firstOrNull { it.isMasterDock() }
+            val master = (existing ?: defaultMasterDockTrigger()).copy(
+                id = MASTER_DOCK_ID,
+                enabled = true,
+                showEdgeButton = true,
+                quickAction = EdgeQuickAction.TOGGLE_DOCK_BUTTONS
+            ).normalized()
+            val others = list.filterNot { it.isMasterDock() }
+            return listOf(master) + others
+        }
+
+        /**
+         * Ergonomic default layout designed around natural thumb reach (19%..64% height),
+         * clear icon recognition over bare stripes, and zero conflict with top notification shade or
+         * bottom system Back-gesture zones:
+         * - Right edge (primary thumb hemisphere): Master Dock (hide/fly-out all buttons),
+         *   Models/MCP/Settings, Chat (center-thumb), Workspace (Browser/Files/Terminal).
+         * - Left edge (control hemisphere): AI Streaming Ticker toggle, Quick Actions & Button Builder Hub.
+         */
         fun defaultTriggers(): List<EdgeTriggerConfig> = listOf(
+            defaultMasterDockTrigger(),
             EdgeTriggerConfig(
                 id = "edge_chat_drawer",
-                title = "Чат",
+                title = "Чат ИИ",
                 symbol = "●",
-                iconId = "none",
+                iconId = "chat",
                 anchor = EdgeAnchor.RIGHT,
-                edgeOffsetFraction = 0.28f,
-                shape = TriggerShape.EDGE_SLIM_BAR,
-                widthDp = 8,
-                heightDp = 76,
-                cornerRadiusDp = 10,
+                edgeOffsetFraction = 0.48f,
+                shape = TriggerShape.EDGE_TAB,
+                widthDp = 24,
+                heightDp = 68,
+                cornerRadiusDp = 12,
                 colorHex = "#2B66DE",
                 borderColorHex = "#7AA7FF",
-                alpha = 0.82f,
+                alpha = 0.88f,
                 presentation = WindowPresentation.EDGE_DRAWER,
                 windowWidthPercent = 94,
                 windowHeightPercent = 76,
@@ -355,88 +412,89 @@ data class EdgeWorkspaceConfig(
             ),
             EdgeTriggerConfig(
                 id = "edge_tools_deck",
-                title = "Модели и инструменты",
+                title = "Модели и Настройки",
                 symbol = "⋮",
-                iconId = "geo_dots3",
+                iconId = "settings",
                 anchor = EdgeAnchor.RIGHT,
-                edgeOffsetFraction = 0.47f,
+                edgeOffsetFraction = 0.33f,
                 shape = TriggerShape.EDGE_TAB,
-                widthDp = 14,
-                heightDp = 58,
+                widthDp = 22,
+                heightDp = 54,
                 cornerRadiusDp = 12,
                 colorHex = "#7AA7FF",
                 borderColorHex = "#DCE8FF",
-                alpha = 0.78f,
+                alpha = 0.84f,
                 presentation = WindowPresentation.FLOATING_WINDOW,
                 windowWidthPercent = 92,
-                windowHeightPercent = 66,
+                windowHeightPercent = 70,
                 windowXFraction = 0.04f,
-                windowYFraction = 0.16f,
+                windowYFraction = 0.14f,
                 windowLayout = WindowSplitLayout.TABS,
                 modules = listOf(
                     EdgeModuleType.MODEL_SWITCHER,
                     EdgeModuleType.MCP_PLUGINS,
-                    EdgeModuleType.ASSISTANTS_SKILLS,
-                    EdgeModuleType.QUICK_SETTINGS
+                    EdgeModuleType.QUICK_SETTINGS,
+                    EdgeModuleType.APP_SCREEN_PORTAL
                 )
             ),
             EdgeTriggerConfig(
                 id = "edge_terminal_files",
-                title = "Терминал и файлы",
+                title = "Браузер, Файлы и Терминал",
                 symbol = "‹",
-                iconId = "geo_chevron",
+                iconId = "terminal",
                 anchor = EdgeAnchor.RIGHT,
-                edgeOffsetFraction = 0.65f,
+                edgeOffsetFraction = 0.64f,
                 shape = TriggerShape.EDGE_ARC,
-                widthDp = 14,
-                heightDp = 68,
+                widthDp = 22,
+                heightDp = 62,
                 cornerRadiusDp = 14,
                 colorHex = "#43D18C",
                 borderColorHex = "#B7F5D4",
-                alpha = 0.78f,
+                alpha = 0.84f,
                 presentation = WindowPresentation.FLOATING_WINDOW,
                 windowWidthPercent = 94,
-                windowHeightPercent = 70,
+                windowHeightPercent = 74,
                 windowXFraction = 0.03f,
-                windowYFraction = 0.15f,
+                windowYFraction = 0.13f,
                 modules = listOf(
-                    EdgeModuleType.TERMINAL,
-                    EdgeModuleType.FILES
+                    EdgeModuleType.BROWSER,
+                    EdgeModuleType.FILES,
+                    EdgeModuleType.TERMINAL
                 )
             ),
             EdgeTriggerConfig(
                 id = "edge_agent_control",
-                title = "Агент и действия",
-                symbol = "│",
-                iconId = "geo_line",
+                title = "Пульт и кнопки",
+                symbol = "⌘",
+                iconId = "tune",
                 anchor = EdgeAnchor.LEFT,
-                edgeOffsetFraction = 0.44f,
-                shape = TriggerShape.EDGE_SLIM_BAR,
-                widthDp = 8,
-                heightDp = 68,
-                cornerRadiusDp = 10,
+                edgeOffsetFraction = 0.50f,
+                shape = TriggerShape.EDGE_TAB,
+                widthDp = 22,
+                heightDp = 62,
+                cornerRadiusDp = 12,
                 colorHex = "#F2B33D",
                 borderColorHex = "#FFE3A3",
-                alpha = 0.82f,
+                alpha = 0.86f,
                 presentation = WindowPresentation.EDGE_DRAWER,
-                windowWidthPercent = 88,
-                windowHeightPercent = 58,
-                windowXFraction = 0.06f,
+                windowWidthPercent = 90,
+                windowHeightPercent = 60,
+                windowXFraction = 0.05f,
                 windowYFraction = 0.18f,
                 autoShowCondition = TriggerCondition.ON_APPROVAL,
                 modules = listOf(
-                    EdgeModuleType.AGENT_CONTROL,
-                    EdgeModuleType.CUSTOM_BUTTONS
+                    EdgeModuleType.CUSTOM_BUTTONS,
+                    EdgeModuleType.AGENT_CONTROL
                 ),
                 customButtons = listOf(
                     EdgeQuickAction.VOICE_INPUT,
-                    EdgeQuickAction.STOP_AGENT,
                     EdgeQuickAction.NEW_CHAT,
-                    EdgeQuickAction.TOGGLE_TURBO,
-                    EdgeQuickAction.TOGGLE_AUTO_SPEAK,
-                    EdgeQuickAction.TOGGLE_TICKER,
+                    EdgeQuickAction.STOP_AGENT,
                     EdgeQuickAction.TOGGLE_LAYOUT_EDIT,
-                    EdgeQuickAction.OPEN_SETTINGS
+                    EdgeQuickAction.OPEN_EDGE_DESIGNER,
+                    EdgeQuickAction.OPEN_SETTINGS,
+                    EdgeQuickAction.TOGGLE_TICKER,
+                    EdgeQuickAction.SWITCH_TO_CLASSIC
                 ),
                 customButtonColumns = 2
             ),
@@ -446,14 +504,14 @@ data class EdgeWorkspaceConfig(
                 symbol = "→",
                 iconId = "ticker",
                 anchor = EdgeAnchor.LEFT,
-                edgeOffsetFraction = 0.24f,
+                edgeOffsetFraction = 0.34f,
                 shape = TriggerShape.EDGE_TAB,
-                widthDp = 16,
-                heightDp = 46,
+                widthDp = 22,
+                heightDp = 50,
                 cornerRadiusDp = 12,
                 colorHex = "#38BDF8",
                 borderColorHex = "#BAE6FD",
-                alpha = 0.80f,
+                alpha = 0.84f,
                 quickAction = EdgeQuickAction.TOGGLE_TICKER,
                 modules = listOf(EdgeModuleType.CHAT)
             )
@@ -462,10 +520,12 @@ data class EdgeWorkspaceConfig(
         fun splitChatModelsPreset(
             currentMode: AppInterfaceMode = AppInterfaceMode.EDGE_WIDGETS,
             layout: WindowSplitLayout = WindowSplitLayout.SPLIT_VERTICAL
-        ): EdgeWorkspaceConfig =
-            EdgeWorkspaceConfig(
+        ): EdgeWorkspaceConfig {
+            val defaults = defaultTriggers().associateBy { it.id }
+            return EdgeWorkspaceConfig(
                 interfaceMode = currentMode,
-                triggers = listOf(
+                triggers = listOfNotNull(
+                    defaultMasterDockTrigger(),
                     EdgeTriggerConfig(
                         id = "edge_split_chat_models",
                         title = "Чат + Модели",
@@ -492,16 +552,19 @@ data class EdgeWorkspaceConfig(
                             EdgeModuleType.MODEL_SWITCHER
                         )
                     ),
-                    defaultTriggers()[3],
-                    defaultTriggers()[4]
+                    defaults["edge_agent_control"],
+                    defaults["edge_ai_ticker"]
                 )
             )
+        }
 
-        fun minimalPreset(currentMode: AppInterfaceMode = AppInterfaceMode.EDGE_WIDGETS): EdgeWorkspaceConfig =
-            EdgeWorkspaceConfig(
+        fun minimalPreset(currentMode: AppInterfaceMode = AppInterfaceMode.EDGE_WIDGETS): EdgeWorkspaceConfig {
+            val defaults = defaultTriggers().associateBy { it.id }
+            return EdgeWorkspaceConfig(
                 interfaceMode = currentMode,
-                triggers = listOf(
-                    defaultTriggers()[0],
+                triggers = listOfNotNull(
+                    defaultMasterDockTrigger(),
+                    defaults["edge_chat_drawer"],
                     EdgeTriggerConfig(
                         id = "edge_min_hub",
                         title = "Центр управления",
@@ -540,6 +603,7 @@ data class EdgeWorkspaceConfig(
                     )
                 )
             )
+        }
 
         fun commandCenterPreset(currentMode: AppInterfaceMode = AppInterfaceMode.EDGE_WIDGETS): EdgeWorkspaceConfig =
             EdgeWorkspaceConfig(
@@ -591,7 +655,7 @@ data class EdgeWorkspaceConfig(
         fun blankPreset(currentMode: AppInterfaceMode = AppInterfaceMode.EDGE_WIDGETS): EdgeWorkspaceConfig =
             EdgeWorkspaceConfig(
                 interfaceMode = currentMode,
-                triggers = emptyList()
+                triggers = listOf(defaultMasterDockTrigger())
             )
     }
 }

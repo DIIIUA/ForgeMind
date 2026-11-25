@@ -102,6 +102,8 @@ class TermuxBridge(private val context: Context) {
 
     private val profileMutexes = ConcurrentHashMap<String, Mutex>()
     private val cachedSessions = ConcurrentHashMap<String, Pair<Int, Session>>()
+    private val localSshdEnsureMutex = Mutex()
+    private val lastLocalSshdAttemptMs = ConcurrentHashMap<Int, Long>()
     private val _connectedProfileIds = MutableStateFlow<Set<String>>(emptySet())
     val connectedProfileIds: StateFlow<Set<String>> = _connectedProfileIds.asStateFlow()
 
@@ -243,6 +245,67 @@ class TermuxBridge(private val context: Context) {
 
     fun hasTermuxPermission(): Boolean =
         context.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED
+
+    private fun isLocalTcpPortOpen(port: Int, timeoutMs: Int = 350): Boolean {
+        if (port !in 1..65535) return false
+        return runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Ensures the local Termux OpenSSH daemon (`sshd`) is listening on the configured local profile
+     * port(s) without opening the Termux UI. Instant no-op (<2ms) when already listening.
+     */
+    suspend fun ensureLocalTermuxSshdRunning(
+        targetPort: Int? = null,
+        force: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isTermuxInstalled() || !hasTermuxPermission()) return@withContext false
+        val localProfiles = allProfiles.filter {
+            it.enabled && isLocalDeviceProfile(it) && isLocalHost(it.host) && !it.useCloudflareAccess
+        }
+        val ports = buildList {
+            if (targetPort != null && targetPort in 1..65535) add(targetPort)
+            localProfiles.forEach { p -> if (p.port in 1..65535) add(p.port) }
+        }.distinct()
+        if (ports.isEmpty()) return@withContext false
+
+        var anyReady = false
+        for (port in ports) {
+            if (isLocalTcpPortOpen(port)) {
+                anyReady = true
+                continue
+            }
+            val started = localSshdEnsureMutex.withLock {
+                if (isLocalTcpPortOpen(port)) return@withLock true
+                val now = System.currentTimeMillis()
+                val prev = lastLocalSshdAttemptMs[port] ?: 0L
+                if (!force && now - prev < LOCAL_SSHD_ENSURE_COOLDOWN_MS) return@withLock false
+                lastLocalSshdAttemptMs[port] = now
+
+                val cmd = buildStartSshdCommand(port)
+                runCatching {
+                    runViaTermuxIntent(cmd, "/data/data/com.termux/files/home", timeoutSeconds = 8)
+                }
+                repeat(10) {
+                    if (isLocalTcpPortOpen(port, timeoutMs = 250)) return@withLock true
+                    kotlinx.coroutines.delay(250)
+                }
+                isLocalTcpPortOpen(port, timeoutMs = 300)
+            }
+            if (started) {
+                anyReady = true
+                val updated = _sshReachability.value.toMutableMap()
+                localProfiles.filter { it.port == port }.forEach { updated[it.id] = true }
+                _sshReachability.value = updated
+            }
+        }
+        anyReady
+    }
 
     fun isSshConnected(serverHint: String? = null): Boolean {
         if (serverHint.isNullOrBlank()) {
@@ -592,7 +655,26 @@ class TermuxBridge(private val context: Context) {
         }
         val session = jsch.getSession(user, host, dialPort)
         configureSession(session, effective)
-        cancellableBlockingIo({ session.disconnect() }) { session.connect(12_000) }
+        try {
+            cancellableBlockingIo({ session.disconnect() }) { session.connect(12_000) }
+        } catch (firstErr: Exception) {
+            if (firstErr is CancellationException) throw firstErr
+            val canAutoStartLocal = isLocalDeviceProfile(profile) &&
+                isLocalHost(host) &&
+                !effective.useCloudflareAccess &&
+                isTermuxInstalled() &&
+                hasTermuxPermission()
+            if (!canAutoStartLocal || !ensureLocalTermuxSshdRunning(targetPort = dialPort, force = true)) {
+                throw firstErr
+            }
+            runCatching { session.disconnect() }
+            val retrySession = jsch.getSession(user, host, dialPort)
+            configureSession(retrySession, effective)
+            cancellableBlockingIo({ retrySession.disconnect() }) { retrySession.connect(12_000) }
+            cachedSessions[profile.id] = hash to retrySession
+            refreshConnectionStates()
+            return retrySession
+        }
         cachedSessions[profile.id] = hash to session
         refreshConnectionStates()
         return session
@@ -717,7 +799,25 @@ class TermuxBridge(private val context: Context) {
     }
 
     companion object {
+        private const val LOCAL_SSHD_ENSURE_COOLDOWN_MS = 45_000L
+
         fun shellSingleQuote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"
+
+        /** Safe, idempotent local Termux sshd launcher used only when the configured loopback port is closed. */
+        internal fun buildStartSshdCommand(port: Int): String {
+            val safePort = port.coerceIn(1, 65535)
+            return """
+                export HOME=/data/data/com.termux/files/home
+                export PREFIX=/data/data/com.termux/files/usr
+                export PATH="${'$'}PREFIX/bin:/system/bin"
+                if command -v sshd >/dev/null 2>&1; then
+                  if [ ! -f "${'$'}PREFIX/etc/ssh/ssh_host_ed25519_key" ] && [ ! -f "${'$'}PREFIX/etc/ssh/ssh_host_rsa_key" ]; then
+                    ssh-keygen -A >/dev/null 2>&1 || true
+                  fi
+                  sshd -p $safePort >/dev/null 2>&1 || sshd >/dev/null 2>&1 || true
+                fi
+            """.trimIndent()
+        }
 
         fun defaultTermuxProfile(): SshProfileEntity = SshProfileEntity(
             id = "default_termux",

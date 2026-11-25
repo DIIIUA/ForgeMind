@@ -63,6 +63,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -160,6 +161,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val edgeWorkspaceConfig: StateFlow<EdgeWorkspaceConfig> = c.settingsRepo.edgeWorkspaceConfig
     private val _pendingSettingsTab = MutableStateFlow<String?>(null)
     val pendingSettingsTab: StateFlow<String?> = _pendingSettingsTab.asStateFlow()
+    private val _navigationRequests = kotlinx.coroutines.flow.MutableSharedFlow<Pair<AppSection, String?>>(extraBufferCapacity = 16)
+    val navigationRequests: kotlinx.coroutines.flow.SharedFlow<Pair<AppSection, String?>> = _navigationRequests.asSharedFlow()
     private val _pendingEditEdgeTriggerId = MutableStateFlow<String?>(null)
     val pendingEditEdgeTriggerId: StateFlow<String?> = _pendingEditEdgeTriggerId.asStateFlow()
 
@@ -169,26 +172,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateEdgeWorkspaceConfig(transform: (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig) {
+        viewModelScope.launch {
+            c.settingsRepo.updateEdgeWorkspaceConfig(transform)
+        }
+    }
+
     fun toggleAiTicker() {
-        val cur = edgeWorkspaceConfig.value
-        saveEdgeWorkspaceConfig(cur.copy(tickerEnabled = !cur.tickerEnabled))
+        updateEdgeWorkspaceConfig { it.copy(tickerEnabled = !it.tickerEnabled) }
     }
 
     fun setEdgeLayoutLocked(locked: Boolean) {
-        val cur = edgeWorkspaceConfig.value
-        if (cur.layoutLocked != locked) {
-            saveEdgeWorkspaceConfig(cur.copy(layoutLocked = locked))
+        updateEdgeWorkspaceConfig { cur ->
+            if (cur.layoutLocked == locked) cur else cur.copy(layoutLocked = locked)
         }
     }
 
     fun updateTickerFontSize(sp: Float) {
-        val cur = edgeWorkspaceConfig.value
-        saveEdgeWorkspaceConfig(cur.copy(tickerFontSizeSp = sp.coerceIn(11f, 24f)))
+        updateEdgeWorkspaceConfig { it.copy(tickerFontSizeSp = sp.coerceIn(11f, 24f)) }
     }
 
     fun updateTickerYFraction(yFraction: Float) {
-        val cur = edgeWorkspaceConfig.value
-        saveEdgeWorkspaceConfig(cur.copy(tickerYFraction = yFraction.coerceIn(0.02f, 0.92f)))
+        updateEdgeWorkspaceConfig { it.copy(tickerYFraction = yFraction.coerceIn(0.02f, 0.92f)) }
     }
 
     /**
@@ -215,6 +220,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettingsTab(tabName: String) {
+        _pendingSettingsTab.value = tabName
+        c.selectedSection.value = AppSection.SETTINGS
+        _navigationRequests.tryEmit(AppSection.SETTINGS to tabName)
+    }
+
+    /** Sets the target settings tab without re-emitting a window-navigation event (used by EdgeWorkspaceActivity). */
+    fun setPendingSettingsTabOnly(tabName: String) {
         _pendingSettingsTab.value = tabName
     }
 
@@ -300,6 +312,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val userBrowserCanGoBack: StateFlow<Boolean> = c.browserController.userCanGoBack
     val userBrowserCanGoForward: StateFlow<Boolean> = c.browserController.userCanGoForward
     val userBrowserConsole: StateFlow<List<String>> = c.browserController.userConsoleLogs
+    val browserTabThumbnails: StateFlow<Map<String, android.graphics.Bitmap>> = c.browserController.tabThumbnails
+    val browserHumanActionNeeded: StateFlow<com.forgemind.app.web.HumanActionNotice?> = c.browserController.humanActionNeeded
 
     val activeSessions = c.db.sessionDao().observeByArchive(false)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -715,6 +729,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSection(section: AppSection) {
         c.selectedSection.value = section
+        _navigationRequests.tryEmit(section to null)
         if (section == AppSection.FILES) {
             refreshExplorer()
             if (_splitExplorerEnabled.value) {
@@ -1077,7 +1092,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 autoContextWindow = true,
                 modelContextOverrides = cleanedOverrides
             )
-            val resolvedCtx = baseAuto.resolveContextWindowForModel(cleanModel, scannedCtx)
+            val resolvedCtx = baseAuto.resolveContextWindowForModel(
+                targetModelId = cleanModel,
+                scannedContextLength = scannedCtx,
+                preferStoredCurrent = false
+            )
             val saved = if (baseAuto.modelId == cleanModel || cleanModel.isEmpty()) {
                 baseAuto.copy(contextWindow = resolvedCtx)
             } else {
@@ -2250,6 +2269,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.browserController.closeAgentTab(tabId)
     }
 
+    fun closeOtherAgentBrowserTabs() {
+        c.browserController.closeOtherAgentTabs()
+    }
+
+    fun closeOtherUserBrowserTabs() {
+        c.browserController.closeOtherUserTabs()
+    }
+
+    fun openAgentBrowserForHumanAction(tabId: String) {
+        c.browserController.switchAgentTab(tabId)
+        c.browserController.setAgentMode(true)
+        c.browserController.clearHumanActionNeeded(tabId)
+        selectSection(AppSection.PREVIEW)
+    }
+
+    fun dismissBrowserHumanAction() {
+        c.browserController.clearHumanActionNeeded()
+    }
+
     fun openBrowserUrl(url: String, forAgent: Boolean = false) {
         val clean = url.trim()
         if (clean.isBlank()) {
@@ -2754,8 +2792,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         probeProvidersHealth()
         viewModelScope.launch {
             if (helperAutoUpgradeAttempted.compareAndSet(false, true)) {
-                runCatching { com.forgemind.app.setup.TermuxHelperSetup.upgradeIfOutdated(getApplication()) }
+                runCatching { com.forgemind.app.setup.TermuxHelperSetup.ensureRunningOnLaunch(getApplication()) }
+            } else {
+                runCatching { com.forgemind.app.setup.TermuxHelperSetup.ensureRunningOnLaunch(getApplication(), force = false) }
             }
+            runCatching { c.termuxBridge.ensureLocalTermuxSshdRunning() }
             val enabledServers = c.db.mcpServerDao().getAll().filter { it.enabled }
             // On-demand MCP: do NOT auto-probe MCP servers during general indicator refresh.
             // Each MCP server is only checked when the user taps Test or the model explicitly queries it.
@@ -2797,6 +2838,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun isTermuxIntentReady(): Boolean =
         c.termuxBridge.isTermuxInstalled() && c.termuxBridge.hasTermuxPermission()
+
+    fun isTermuxBridgeReady(): Boolean = c.termuxBridge.hasDirectTerminal()
 
     fun decodeMcpTools(raw: String): List<McpToolInfo> =
         c.mcpManager.decodeTools(raw)

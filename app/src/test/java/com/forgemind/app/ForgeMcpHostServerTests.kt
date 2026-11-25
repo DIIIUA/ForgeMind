@@ -91,7 +91,7 @@ class ForgeMcpHostServerTests {
                 assertEquals(200, resp.code)
                 val root = Json.parseToJsonElement(resp.body!!.string()).jsonObject
                 assertEquals("true", root["ok"]?.jsonPrimitive?.content)
-                assertEquals(67, root["toolsCount"]?.jsonPrimitive?.int)
+                assertEquals(68, root["toolsCount"]?.jsonPrimitive?.int)
             }
 
             val (srv, tools) = clientManager.connectDynamicServer(
@@ -100,13 +100,14 @@ class ForgeMcpHostServerTests {
                 transport = McpTransport.STREAMABLE_HTTP
             ).getOrThrow()
 
-            assertEquals(67, tools.size)
+            assertEquals(68, tools.size)
             val toolNames = tools.map { it.name }.toSet()
             assertTrue("screen_read_windows" in toolNames)
             assertTrue("screen_act_batch" in toolNames)
             assertTrue("screen_capture" in toolNames)
             assertTrue("web_scrape_site" in toolNames)
             assertTrue("browser_agent_tabs" in toolNames)
+            assertTrue("browser_agent_cookies" in toolNames)
             assertTrue("browser_agent_batch" in toolNames)
             assertTrue("browser_agent_markdown" in toolNames)
 
@@ -162,7 +163,7 @@ class ForgeMcpHostServerTests {
                 headersJson = """{"Authorization":"Bearer $secret"}"""
             ).getOrThrow()
 
-            val expectedSafeCount = 67 - AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS.size
+            val expectedSafeCount = 68 - AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS.size
             assertEquals(expectedSafeCount, tools.size)
             assertFalse(tools.any { it.name == "run_command" })
             assertFalse(tools.any { it.name == "file_write" })

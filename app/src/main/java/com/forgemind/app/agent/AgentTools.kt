@@ -525,7 +525,7 @@ class AgentToolRegistry(
                 !settings.autoApproveBrowserJs
             }
 
-            normalized == "browser_agent_markdown" && hasNonBlankSavePath(argsJson) -> {
+            (normalized == "browser_agent_markdown" || normalized == "browser_agent_cookies") && hasNonBlankSavePath(argsJson) -> {
                 !(settings.autoApproveSafe && settings.autoApproveBrowser && settings.autoApproveFileWrite)
             }
 

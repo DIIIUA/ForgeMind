@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.ui.res.stringResource
+import com.forgemind.app.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -102,6 +104,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -280,24 +283,24 @@ fun EdgeWorkspaceSettingsPane(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     InterfaceModeCard(
-                        title = "Классика",
-                        subtitle = "Обычное окно",
+                        title = stringResource(R.string.edge_mode_classic_title),
+                        subtitle = stringResource(R.string.edge_mode_classic_short),
                         icon = FmIcons.Smartphone,
                         selected = config.interfaceMode == AppInterfaceMode.CLASSIC,
                         onClick = {
-                            vm.saveEdgeWorkspaceConfig(config.copy(interfaceMode = AppInterfaceMode.CLASSIC))
+                            vm.updateEdgeWorkspaceConfig { it.copy(interfaceMode = AppInterfaceMode.CLASSIC) }
                         },
                         modifier = Modifier.weight(1f)
                     )
                     InterfaceModeCard(
-                        title = "Краевые виджеты",
-                        subtitle = "Прозрачный стол",
+                        title = stringResource(R.string.edge_mode_edge_title),
+                        subtitle = stringResource(R.string.edge_mode_edge_short),
                         icon = FmIcons.Layers,
                         selected = config.interfaceMode == AppInterfaceMode.EDGE_WIDGETS,
                         onClick = {
-                            vm.saveEdgeWorkspaceConfig(config.copy(interfaceMode = AppInterfaceMode.EDGE_WIDGETS))
+                            vm.updateEdgeWorkspaceConfig { it.copy(interfaceMode = AppInterfaceMode.EDGE_WIDGETS, hideAppOnLaunch = true) }
                             if (!canDrawOverlays) {
                                 requestOverlayPermission()
                             } else if (!serviceRunning) {
@@ -305,6 +308,48 @@ fun EdgeWorkspaceSettingsPane(
                             }
                         },
                         modifier = Modifier.weight(1f)
+                    )
+                    InterfaceModeCard(
+                        title = stringResource(R.string.edge_mode_both_title),
+                        subtitle = stringResource(R.string.edge_mode_both_short),
+                        icon = FmIcons.SplitH,
+                        selected = config.interfaceMode == AppInterfaceMode.BOTH,
+                        onClick = {
+                            vm.updateEdgeWorkspaceConfig { it.copy(interfaceMode = AppInterfaceMode.BOTH) }
+                            if (!canDrawOverlays) {
+                                requestOverlayPermission()
+                            } else if (!serviceRunning) {
+                                EdgeWorkspaceService.start(context, vm.currentSession.value?.id)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (!canDrawOverlays) {
+                            requestOverlayPermission()
+                        } else {
+                            if (!serviceRunning) {
+                                EdgeWorkspaceService.start(context, vm.currentSession.value?.id)
+                            }
+                            com.forgemind.app.edge.EdgeWorkspaceBridge.armButtonsTutorial()
+                            com.forgemind.app.edge.EdgeWorkspaceBridge.closeAll()
+                            com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(context)
+                        }
+                    },
+                    shape = ForgeRadius.ShapeM,
+                    border = BorderStroke(1.dp, ForgeColors.AccentCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(FmIcons.Help, contentDescription = null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.edge_tutorial_replay_btn),
+                        fontSize = ForgeType.Caption,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForgeColors.AccentCyan
                     )
                 }
 
@@ -451,11 +496,13 @@ fun EdgeWorkspaceSettingsPane(
                         if (!canDrawOverlays) {
                             requestOverlayPermission()
                         } else {
-                            vm.setEdgeLayoutLocked(false)
+                            vm.updateEdgeWorkspaceConfig { it.copy(layoutLocked = false, buttonsCollapsed = false) }
                             if (!serviceRunning) {
                                 EdgeWorkspaceService.start(context, vm.currentSession.value?.id)
                             }
-                            val windowIds = config.triggers.filter { it.enabled && it.quickAction == null }.map { it.id }
+                            val windowIds = config.triggers
+                                .filter { it.enabled && it.showEdgeButton && it.quickAction == null }
+                                .map { it.id }
                             EdgeWorkspaceBridge.openEditStage(context, windowIds)
                         }
                     },
@@ -602,7 +649,7 @@ fun EdgeWorkspaceSettingsPane(
                     )
                 }
                 EdgeDesktopMiniPreview(
-                    triggers = config.triggers.filter { it.enabled },
+                    triggers = config.triggers.filter { it.enabled && it.showEdgeButton },
                     isLive = serviceRunning,
                     pulseAlpha = pulseAlpha,
                     onTapTrigger = { trig ->
@@ -675,13 +722,16 @@ fun EdgeWorkspaceSettingsPane(
         }
 
         // 4. Trigger & Window List + Create Button
+        val visibleEdgeTriggers = remember(config.triggers) {
+            config.triggers.filter { it.showEdgeButton }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Точки и окна (${config.triggers.size})",
+                text = "Точки и окна (${visibleEdgeTriggers.size})",
                 fontSize = ForgeType.Title,
                 fontWeight = FontWeight.SemiBold,
                 color = ForgeColors.TextPrimary
@@ -690,7 +740,7 @@ fun EdgeWorkspaceSettingsPane(
                 OutlinedButton(
                     onClick = {
                         isCreatingNew = true
-                        editingTrigger = EdgeTriggerConfig.functionButtonPanelTemplate(config.triggers.size)
+                        editingTrigger = EdgeTriggerConfig.functionButtonPanelTemplate(visibleEdgeTriggers.size)
                     },
                     shape = ForgeRadius.ShapeM,
                     border = BorderStroke(1.dp, ForgeColors.AccentCyan.copy(alpha = 0.6f)),
@@ -705,7 +755,7 @@ fun EdgeWorkspaceSettingsPane(
                         isCreatingNew = true
                         editingTrigger = EdgeTriggerConfig(
                             id = UUID.randomUUID().toString(),
-                            title = "Новое окно ${config.triggers.size + 1}",
+                            title = "Новое окно ${visibleEdgeTriggers.size + 1}",
                             symbol = "◆",
                             iconId = "geo_prism",
                             shape = TriggerShape.EDGE_TAB,
@@ -713,7 +763,7 @@ fun EdgeWorkspaceSettingsPane(
                             heightDp = 64,
                             cornerRadiusDp = 12,
                             anchor = EdgeAnchor.RIGHT,
-                            edgeOffsetFraction = (0.20f + (config.triggers.size % 6) * 0.12f).coerceAtMost(0.88f)
+                            edgeOffsetFraction = (0.20f + (visibleEdgeTriggers.size % 6) * 0.12f).coerceAtMost(0.88f)
                         )
                     },
                     shape = ForgeRadius.ShapeM,
@@ -727,7 +777,7 @@ fun EdgeWorkspaceSettingsPane(
             }
         }
 
-        if (config.triggers.isEmpty()) {
+        if (visibleEdgeTriggers.isEmpty()) {
             Surface(
                 color = ForgeColors.SurfaceCard,
                 shape = ForgeRadius.ShapeM,
@@ -742,10 +792,11 @@ fun EdgeWorkspaceSettingsPane(
                 )
             }
         } else {
-            config.triggers.forEach { trig ->
+            visibleEdgeTriggers.forEach { trig ->
                 EdgeTriggerSummaryCard(
                     trigger = trig,
                     onToggleEnabled = { enabled ->
+                        if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
                         vm.saveEdgeWorkspaceConfig(
                             config.copy(triggers = config.triggers.map { if (it.id == trig.id) it.copy(enabled = enabled) else it })
                         )
@@ -755,6 +806,7 @@ fun EdgeWorkspaceSettingsPane(
                         editingTrigger = trig
                     },
                     onDuplicate = {
+                        if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
                         val copy = trig.copy(
                             id = UUID.randomUUID().toString(),
                             title = "${trig.title} (копия)",
@@ -763,6 +815,7 @@ fun EdgeWorkspaceSettingsPane(
                         vm.saveEdgeWorkspaceConfig(config.copy(triggers = config.triggers + copy))
                     },
                     onDelete = {
+                        if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
                         vm.saveEdgeWorkspaceConfig(config.copy(triggers = config.triggers.filterNot { it.id == trig.id }))
                     }
                 )
@@ -1215,19 +1268,38 @@ private fun EdgeTriggerSummaryCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Switch(
-                checked = trigger.enabled,
-                onCheckedChange = onToggleEnabled,
-                modifier = Modifier.scale(0.84f)
-            )
-            IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                Icon(FmIcons.Edit, contentDescription = "Edit", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
-            }
-            IconButton(onClick = onDuplicate, modifier = Modifier.size(32.dp)) {
-                Icon(FmIcons.Copy, contentDescription = "Duplicate", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                Icon(FmIcons.Delete, contentDescription = "Delete", tint = ForgeColors.DangerRed, modifier = Modifier.size(17.dp))
+            if (trigger.isMasterDock()) {
+                Surface(
+                    color = accent.copy(alpha = 0.16f),
+                    shape = ForgeRadius.ShapeXS,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = stringResource(R.string.edge_master_dock_required_badge),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(FmIcons.Edit, contentDescription = "Edit", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
+                }
+            } else {
+                Switch(
+                    checked = trigger.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.scale(0.84f)
+                )
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(FmIcons.Edit, contentDescription = "Edit", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(32.dp)) {
+                    Icon(FmIcons.Copy, contentDescription = "Duplicate", tint = ForgeColors.TextSecondary, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(FmIcons.Delete, contentDescription = "Delete", tint = ForgeColors.DangerRed, modifier = Modifier.size(17.dp))
+                }
             }
         }
     }
@@ -1423,7 +1495,22 @@ internal fun EdgeTriggerEditorDialog(
 
                 HorizontalDivider(color = ForgeColors.Divider)
 
-                // Trigger Click Behavior: Open Window vs Instant Action
+                // Trigger Click Behavior: Open Window vs Instant Action (locked for mandatory master dock)
+                if (draft.isMasterDock()) {
+                    Surface(
+                        color = ForgeColors.AccentTint,
+                        shape = ForgeRadius.ShapeS,
+                        border = BorderStroke(1.dp, ForgeColors.AccentText.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.edge_tut_btn_dock_desc),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                } else {
                 Text("Что делает нажатие", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -1449,7 +1536,7 @@ internal fun EdgeTriggerEditorDialog(
                 if (isActionMode) {
                     Text("Мгновенное действие", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        EdgeQuickAction.entries.forEach { act ->
+                        EdgeQuickAction.entries.filterNot { it == EdgeQuickAction.TOGGLE_DOCK_BUTTONS }.forEach { act ->
                             FilterChip(
                                 selected = draft.quickAction == act,
                                 onClick = { draft = draft.copy(quickAction = act) },
@@ -1521,6 +1608,7 @@ internal fun EdgeTriggerEditorDialog(
                             steps = 2
                         )
                     }
+                }
                 }
 
                 HorizontalDivider(color = ForgeColors.Divider)
@@ -1602,17 +1690,38 @@ internal fun EdgeTriggerEditorDialog(
                     onValueChange = { draft = draft.copy(heightDp = it.roundToInt()) },
                     valueRange = 5f..160f
                 )
-                Text("Прозрачность: ${(draft.alpha * 100).roundToInt()}% · Позиция вдоль края: ${(draft.edgeOffsetFraction * 100).roundToInt()}%", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                Text(
+                    if (draft.anchor == EdgeAnchor.FREE) {
+                        "Прозрачность: ${(draft.alpha * 100).roundToInt()}% · Свободная позиция: X ${(draft.freeXFraction * 100).roundToInt()}% / Y ${(draft.freeYFraction * 100).roundToInt()}%"
+                    } else {
+                        "Прозрачность: ${(draft.alpha * 100).roundToInt()}% · Позиция вдоль края: ${(draft.edgeOffsetFraction * 100).roundToInt()}%"
+                    },
+                    fontSize = ForgeType.Caption,
+                    color = ForgeColors.TextSecondary
+                )
                 Slider(
                     value = draft.alpha,
                     onValueChange = { draft = draft.copy(alpha = it) },
                     valueRange = 0.15f..1.0f
                 )
-                Slider(
-                    value = draft.edgeOffsetFraction,
-                    onValueChange = { draft = draft.copy(edgeOffsetFraction = it) },
-                    valueRange = 0.05f..0.95f
-                )
+                if (draft.anchor == EdgeAnchor.FREE) {
+                    Slider(
+                        value = draft.freeXFraction,
+                        onValueChange = { draft = draft.copy(freeXFraction = it, snapToEdge = false) },
+                        valueRange = 0.0f..1.0f
+                    )
+                    Slider(
+                        value = draft.freeYFraction,
+                        onValueChange = { draft = draft.copy(freeYFraction = it, snapToEdge = false) },
+                        valueRange = 0.04f..0.94f
+                    )
+                } else {
+                    Slider(
+                        value = draft.edgeOffsetFraction,
+                        onValueChange = { draft = draft.copy(edgeOffsetFraction = it) },
+                        valueRange = 0.05f..0.95f
+                    )
+                }
 
                 if (!isActionMode) {
                     HorizontalDivider(color = ForgeColors.Divider)
@@ -1776,6 +1885,7 @@ private fun quickActionTitleRu(a: EdgeQuickAction): String = when (a) {
     EdgeQuickAction.OPEN_EDGE_DESIGNER -> "Настройка интерфейса"
     EdgeQuickAction.SWITCH_TO_CLASSIC -> "Классический режим"
     EdgeQuickAction.CLOSE_ALL_WINDOWS -> "Закрыть все окна"
+    EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> "Скрыть / показать кнопки"
 }
 
 /** Mini window in the editor preview: background, transparency, corner rounding and tabs. */

@@ -16,6 +16,7 @@ import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.llm.LlmHttpFactory
 import com.forgemind.app.mcp.McpClientManager
 import com.forgemind.app.web.AgentBrowserController
+import com.forgemind.app.web.BrowserCookieCodec
 import com.forgemind.app.web.WebScraperEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -535,5 +536,234 @@ class SiteScraperAndTurboBrowserTests {
         val rawOnlyTasker = "net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.MyAccessibilityService"
         assertEquals(null, ForgeAccessibilityService.computeRebindServiceStrings(rawOnlyTasker, pkg, cls))
         assertEquals(null, ForgeAccessibilityService.computeRebindServiceStrings("", pkg, cls))
+    }
+
+    @Test
+    fun `cookie codec parses and round-trips JSON, Netscape cookies_txt, and cleans WebView UA`() {
+        // 1) JSON array (Cookie-Editor / Playwright style)
+        val jsonPayload = """
+            [
+              {
+                "name": "session_id",
+                "value": "tok_abc123",
+                "domain": ".example.com",
+                "path": "/app",
+                "secure": true,
+                "httpOnly": true,
+                "expirationDate": 1893456000,
+                "sameSite": "lax"
+              },
+              {
+                "name": "theme",
+                "value": "dark",
+                "domain": "example.com"
+              }
+            ]
+        """.trimIndent()
+        val parsedJson = BrowserCookieCodec.parseCookies(jsonPayload, format = "auto")
+        assertEquals(2, parsedJson.size)
+        assertEquals("session_id", parsedJson[0].name)
+        assertEquals(".example.com", parsedJson[0].domain)
+        assertEquals("/app", parsedJson[0].path)
+        assertTrue(parsedJson[0].secure)
+        assertTrue(parsedJson[0].httpOnly)
+        assertEquals(1893456000L, parsedJson[0].expiresEpochSec)
+        assertEquals("Lax", parsedJson[0].sameSite)
+
+        val setCookieHdr = BrowserCookieCodec.toSetCookieHeader(parsedJson[0])
+        assertTrue(setCookieHdr.startsWith("session_id=tok_abc123; Path=/app; Domain=.example.com; Expires="))
+        assertTrue(setCookieHdr.contains("; Secure"))
+        assertTrue(setCookieHdr.contains("; HttpOnly"))
+        assertTrue(setCookieHdr.contains("; SameSite=Lax"))
+        assertEquals("https://example.com/app", BrowserCookieCodec.resolveTargetUrl(parsedJson[0]))
+
+        // 2) Netscape round-trip including #HttpOnly_
+        val netscapeText = BrowserCookieCodec.formatAsNetscape(parsedJson)
+        assertTrue(netscapeText.contains("# Netscape HTTP Cookie File"))
+        assertTrue(netscapeText.contains("#HttpOnly_.example.com\tTRUE\t/app\tTRUE\t1893456000\tsession_id\ttok_abc123"))
+        assertTrue(netscapeText.contains("example.com\tFALSE\t/\tFALSE\t0\ttheme\tdark"))
+
+        val reparsedNetscape = BrowserCookieCodec.parseCookies(netscapeText, format = "auto")
+        assertEquals(2, reparsedNetscape.size)
+        assertTrue(reparsedNetscape[0].httpOnly)
+        assertEquals(".example.com", reparsedNetscape[0].domain)
+        assertEquals("tok_abc123", reparsedNetscape[0].value)
+        assertFalse(reparsedNetscape[1].httpOnly)
+
+        // 3) Simple key-value JSON map + Cookie header fallback using tab URL
+        val simpleMap = BrowserCookieCodec.parseCookies(
+            """{"csrftoken":"xyz","lang":"ru"}""",
+            format = "auto",
+            fallbackUrl = "https://private.portal.org/feed"
+        )
+        assertEquals(2, simpleMap.size)
+        assertEquals("private.portal.org", simpleMap[0].domain)
+
+        val rawHdr = BrowserCookieCodec.parseCookies(
+            "Cookie: a=1; b=two=2",
+            format = "auto",
+            fallbackUrl = "https://sub.site.io/dashboard"
+        )
+        assertEquals(2, rawHdr.size)
+        assertEquals("two=2", rawHdr[1].value)
+        assertEquals("sub.site.io", rawHdr[1].domain)
+
+        // 4) Clean WebView UA strips '; wv' and 'Version/4.0' without touching Chrome version
+        val androidWvUa =
+            "Mozilla/5.0 (Linux; Android 15; 25100RA69G Build/AQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36"
+        val cleanedUa = BrowserCookieCodec.cleanWebViewUserAgent(androidWvUa)
+        assertFalse(cleanedUa.contains("; wv"))
+        assertFalse(cleanedUa.contains("Version/4.0"))
+        assertTrue(cleanedUa.contains("Chrome/131.0.6778.135 Mobile Safari/537.36"))
+
+        // 5) Intent fallback URL extraction
+        val intentUri = "intent://open#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fexample.org%2Fpage;end"
+        assertEquals("https://example.org/page", AgentBrowserController.extractIntentFallbackUrl(intentUri))
+    }
+
+    @Test
+    fun `agent browser supports 20 parallel tabs before eviction and cookie save_to_path honors approval rules`() = runTest {
+        val tempDir = Files.createTempDirectory("fm_20_tabs_test").toFile()
+        try {
+            val fakeCtx = object : ContextWrapper(null) {
+                override fun getFilesDir(): File = tempDir
+            }
+            val ctrl = AgentBrowserController(fakeCtx)
+            assertEquals(20, AgentBrowserController.MAX_AGENT_TABS)
+
+            for (i in 2..20) {
+                ctrl.createOrSelectTab(requestedTabId = "src_$i", initialUrl = "https://site$i.example.org", makeActive = false, recordAction = false)
+            }
+            assertEquals(20, ctrl.agentTabs.value.size)
+            assertTrue(ctrl.agentTabs.value.any { it.id == "tab_1" })
+            assertTrue(ctrl.agentTabs.value.any { it.id == "src_20" })
+
+            // 21st tab evicts oldest non-active tab and stays capped at 20
+            ctrl.createOrSelectTab(requestedTabId = "src_21", initialUrl = "https://site21.example.org", makeActive = true, recordAction = false)
+            assertEquals(20, ctrl.agentTabs.value.size)
+            assertTrue(ctrl.agentTabs.value.any { it.id == "src_21" })
+            assertFalse(ctrl.agentTabs.value.any { it.id == "src_2" })
+
+            // Approval rules for browser_agent_cookies
+            val bridge = TermuxBridge(fakeCtx)
+            val registry = AgentToolRegistry(
+                workspaceManager = WorkspaceManager(fakeCtx, bridge, EmptySnapshotDao()),
+                termuxBridge = bridge,
+                mcpManager = McpClientManager(EmptyMcpDao(), bridge, tempDir),
+                webScraper = WebScraperEngine(fakeCtx),
+                browserController = ctrl
+            )
+            val browserNoWrite = AgentSettings(
+                autoApproveAll = false,
+                autoApproveSafe = true,
+                autoApproveBrowser = true,
+                autoApproveFileWrite = false
+            )
+            assertFalse(registry.requiresApproval("browser_agent_cookies", """{"action":"export"}""", browserNoWrite))
+            assertTrue(
+                registry.requiresApproval(
+                    "browser_agent_cookies",
+                    """{"action":"export","save_to_path":"cookies.json"}""",
+                    browserNoWrite
+                )
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `human verification gate detector and RSS Atom Discourse JSON parsers work cleanly`() = runTest {
+        // 1) Human verification gate detection (reports gate honestly without bypassing)
+        assertTrue(
+            AgentBrowserController.detectHumanVerificationGate(
+                url = "https://forum.example.org/t/123",
+                title = "Just a moment...",
+                bodySample = "Checking if the site connection is secure. Verify you are human."
+            ) != null
+        )
+        assertTrue(
+            AgentBrowserController.detectHumanVerificationGate(
+                url = "https://site.ru/topic",
+                title = "Проверка безопасности",
+                bodySample = "Подтвердите, что вы человек, чтобы продолжить."
+            ) != null
+        )
+        assertEquals(
+            null,
+            AgentBrowserController.detectHumanVerificationGate(
+                url = "https://docs.example.org/guide",
+                title = "Installation Guide",
+                bodySample = "Welcome to the official documentation. Follow these steps to install."
+            )
+        )
+        val prompt = AgentBrowserController.formatHumanActionPrompt("tab_2", "https://forum.example.org", "Cloudflare")
+        assertTrue(prompt.contains("[HUMAN_ACTION_REQUIRED]"))
+        assertTrue(prompt.contains("Do NOT attempt to bypass"))
+
+        // 2) RSS 2.0 & Atom feed parsing
+        val rssXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel>
+              <title>Dev Forum Feed</title>
+              <description>Latest threads</description>
+              <item>
+                <title>Android 16 WebView Tips</title>
+                <link>https://forum.example.org/t/101</link>
+                <pubDate>Tue, 24 Nov 2026 07:00:00 GMT</pubDate>
+                <description><![CDATA[<p>Use <b>clean UA</b> and proper lifecycle.</p>]]></description>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val rssMd = WebScraperEngine.parseRssOrAtomToMarkdown(rssXml, "https://forum.example.org/latest.rss")
+        assertTrue(rssMd != null && rssMd.contains("# Dev Forum Feed"))
+        assertTrue(rssMd!!.contains("[Android 16 WebView Tips](https://forum.example.org/t/101)"))
+        assertTrue(rssMd.contains("Use clean UA and proper lifecycle."))
+
+        val atomXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Atom Releases</title>
+              <entry>
+                <title>v2.0 Released</title>
+                <link rel="alternate" href="https://example.org/releases/2.0"/>
+                <updated>2026-11-24T08:00:00Z</updated>
+                <author><name>Alice</name></author>
+                <summary>Major performance upgrade.</summary>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val atomMd = WebScraperEngine.parseRssOrAtomToMarkdown(atomXml, "https://example.org/atom.xml")
+        assertTrue(atomMd != null && atomMd.contains("# Atom Releases"))
+        assertTrue(atomMd!!.contains("[v2.0 Released](https://example.org/releases/2.0)"))
+        assertTrue(atomMd.contains("Alice"))
+
+        // 3) Discourse JSON topic & topic_list parsing
+        val discourseTopicJson = """
+            {
+              "title": "How to configure MCP",
+              "post_stream": {
+                "posts": [
+                  {"post_number": 1, "username": "architect", "created_at": "2026-11-24T06:00:00Z", "cooked": "<p>Enable local <code>MCP</code> host.</p>"},
+                  {"post_number": 2, "username": "helper", "created_at": "2026-11-24T06:15:00Z", "cooked": "<p>Works great!</p>"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val topicMd = WebScraperEngine.parseDiscourseJsonToMarkdown(discourseTopicJson, "https://meta.example.org/t/mcp/42.json")
+        assertTrue(topicMd != null && topicMd.contains("# How to configure MCP"))
+        assertTrue(topicMd!!.contains("### #1 · @architect"))
+        assertTrue(topicMd.contains("`MCP`"))
+        assertTrue(topicMd.contains("### #2 · @helper"))
+
+        // 4) Alternate feed discovery in HTML <head>
+        val htmlDoc = Jsoup.parse(
+            """<html><head><link rel="alternate" type="application/rss+xml" title="Forum RSS" href="/latest.rss"/></head><body>Hi</body></html>""",
+            "https://meta.example.org/t/mcp/42"
+        )
+        val feeds = WebScraperEngine.discoverAlternateFeeds(htmlDoc)
+        assertEquals(1, feeds.size)
+        assertEquals("Forum RSS", feeds[0].first)
+        assertEquals("https://meta.example.org/latest.rss", feeds[0].second)
     }
 }

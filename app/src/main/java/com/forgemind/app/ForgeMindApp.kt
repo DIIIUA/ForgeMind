@@ -197,6 +197,15 @@ class ForgeMindApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    fun persistEdgeWorkspaceUpdate(
+        transform: (com.forgemind.app.data.model.EdgeWorkspaceConfig) -> com.forgemind.app.data.model.EdgeWorkspaceConfig
+    ) {
+        if (!this::container.isInitialized) return
+        appScope.launch {
+            container.settingsRepo.updateEdgeWorkspaceConfig(transform)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         com.forgemind.app.accessibility.ForgeAccessibilityService.registerAppContext(applicationContext)
@@ -256,6 +265,17 @@ class ForgeMindApp : Application() {
                 container.termuxBridge.updateProfiles(updatedList)
             }
             container.termuxBridge.updateMcpServers(container.db.mcpServerDao().getAll())
+            // Silently wake configured local Termux helper & sshd in background after reboot/kill
+            appScope.launch {
+                runCatching {
+                    com.forgemind.app.setup.TermuxHelperSetup.ensureRunningOnLaunch(applicationContext)
+                }
+            }
+            appScope.launch {
+                runCatching {
+                    container.termuxBridge.ensureLocalTermuxSshdRunning()
+                }
+            }
         }
     }
 

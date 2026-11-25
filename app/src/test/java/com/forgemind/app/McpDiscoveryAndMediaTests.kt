@@ -276,9 +276,9 @@ class McpDiscoveryAndMediaTests {
             assertFalse("Base context must not preload MCP instructions", envDesc.contains("SECRET_SERVER_INSTRUCTIONS_ONLY_ON_DEMAND"))
             assertFalse("Base context must not preload MCP tool names", envDesc.contains("secret_mcp_tool"))
 
-            // 2) Outgoing LLM tool specs must stay strictly built-in (67), NOT bloated by MCP schemas
+            // 2) Outgoing LLM tool specs must stay strictly built-in (68), NOT bloated by MCP schemas
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
-            assertEquals(67, specs.size)
+            assertEquals(68, specs.size)
             assertFalse(specs.any { it.name.contains("secret_mcp_tool") })
 
             // 2b) Calling mcp_list_servers() with no args reveals configured server names only on demand

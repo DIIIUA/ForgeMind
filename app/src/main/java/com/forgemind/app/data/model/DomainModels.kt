@@ -322,7 +322,8 @@ data class ProviderConfig(
 
     fun resolveContextWindowForModel(
         targetModelId: String = modelId,
-        scannedContextLength: Int? = null
+        scannedContextLength: Int? = null,
+        preferStoredCurrent: Boolean = true
     ): Int {
         val key = targetModelId.trim()
         modelContextOverrides[key]?.takeIf { it >= 1024 }?.let { return it }
@@ -330,7 +331,7 @@ data class ProviderConfig(
             return contextWindow.coerceAtLeast(1024)
         }
         scannedContextLength?.takeIf { it >= 1024 }?.let { return it }
-        if (key == modelId.trim() && contextWindow >= 1024) return contextWindow
+        if (preferStoredCurrent && key == modelId.trim() && contextWindow >= 1024) return contextWindow
         return ContextWindowResolver.inferContextWindow(
             modelId = key,
             providerType = ProviderType.fromId(providerId),
@@ -362,6 +363,8 @@ object ContextWindowResolver {
     )
 
     fun formatTokensShort(tokens: Int): String = when {
+        tokens in 1_000_000..1_055_000 -> "1M"
+        tokens in 2_000_000..2_110_000 -> "2M"
         tokens >= 1_000_000 && tokens % 1_000_000 == 0 -> "${tokens / 1_000_000}M"
         tokens >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", tokens / 1_000_000.0)
         tokens in 130_000..132_000 -> "128K"

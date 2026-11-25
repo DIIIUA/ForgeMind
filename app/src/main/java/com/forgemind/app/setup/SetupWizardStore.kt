@@ -11,6 +11,11 @@ class SetupWizardStore(context: Context) {
         prefs.getString("step", null), prefs.getString("disposition", null), prefs.getString("mode", null)))
     val progress = _progress.asStateFlow()
 
+    private val _edgeTutorialCompleted = MutableStateFlow(
+        prefs.getBoolean("edge_tutorial_completed", false)
+    )
+    val edgeTutorialCompleted = _edgeTutorialCompleted.asStateFlow()
+
     private fun save(value: SetupProgress) {
         prefs.edit().putString("step", value.step.name)
             .putString("disposition", value.disposition.name).putString("mode", value.mode.name).apply()
@@ -22,6 +27,32 @@ class SetupWizardStore(context: Context) {
     fun complete() = save(_progress.value.complete())
     fun reopen() = save(_progress.value.reopen())
     fun mode(mode: SetupMode) = save(_progress.value.copy(mode = mode))
+
+    fun markEdgeTutorialCompleted() {
+        prefs.edit().putBoolean("edge_tutorial_completed", true).apply()
+        _edgeTutorialCompleted.value = true
+    }
+
+    fun resetEdgeTutorial() {
+        prefs.edit().putBoolean("edge_tutorial_completed", false).apply()
+        _edgeTutorialCompleted.value = false
+    }
+
+    /** Resets only local wizard/tutorial flags to simulate a clean first launch without erasing user data. */
+    fun resetForFirstRun() {
+        prefs.edit()
+            .putString("step", SetupStep.WELCOME.name)
+            .putString("disposition", SetupDisposition.ACTIVE.name)
+            .putBoolean("edge_tutorial_completed", false)
+            .apply()
+        _edgeTutorialCompleted.value = false
+        _progress.value = SetupProgress(
+            step = SetupStep.WELCOME,
+            disposition = SetupDisposition.ACTIVE,
+            mode = _progress.value.mode
+        )
+    }
+
     val preparationAttempted get() = prefs.getBoolean("termux_preparation_attempted", false)
     fun recordPreparationAttempt() {
         check(prefs.edit().putBoolean("termux_preparation_attempted", true).commit())

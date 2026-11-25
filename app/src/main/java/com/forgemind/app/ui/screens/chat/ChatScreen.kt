@@ -790,12 +790,12 @@ fun ChatScreen(
                                 needsKey -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_add_key_cta),
                                     action = stringResource(R.string.nav_settings),
-                                    onClick = { vm.selectSection(AppSection.SETTINGS) }
+                                    onClick = { vm.openSettingsTab("PROVIDERS") }
                                 )
                                 needsSetup -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_setup_lan_cta),
                                     action = stringResource(R.string.nav_settings),
-                                    onClick = { vm.selectSection(AppSection.SETTINGS) }
+                                    onClick = { vm.openSettingsTab("PROVIDERS") }
                                 )
                                 safTreeUri.isNullOrBlank() -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_saf_not_connected),
@@ -1362,7 +1362,7 @@ fun ChatScreen(
             },
             onOpenSettings = {
                 showModelSheet = false
-                vm.selectSection(AppSection.SETTINGS)
+                vm.openSettingsTab("PROVIDERS")
             },
             onDismiss = { showModelSheet = false }
         )

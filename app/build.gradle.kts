@@ -33,8 +33,8 @@ android {
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
         buildConfigField("boolean", "PLAY_STORE_BUILD", isPlayStoreBuild.toString())
-        versionCode = 14
-        versionName = "0.2.12-alpha"
+        versionCode = 15
+        versionName = "0.2.13-alpha"
 
         testInstrumentationRunner = if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"

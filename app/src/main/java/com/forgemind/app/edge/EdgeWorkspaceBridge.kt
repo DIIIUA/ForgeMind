@@ -36,6 +36,53 @@ object EdgeWorkspaceBridge {
     private val _pendingQuickAction = MutableStateFlow<EdgeQuickAction?>(null)
     val pendingQuickAction: StateFlow<EdgeQuickAction?> = _pendingQuickAction.asStateFlow()
 
+    private val _showButtonsTutorial = MutableStateFlow(false)
+    val showButtonsTutorial: StateFlow<Boolean> = _showButtonsTutorial.asStateFlow()
+
+    @Volatile
+    private var reopenClassicAfterTutorial: Boolean = false
+
+    fun armReopenClassicAfterTutorial() {
+        reopenClassicAfterTutorial = true
+    }
+
+    fun consumeReopenClassicAfterTutorial(): Boolean {
+        val v = reopenClassicAfterTutorial
+        reopenClassicAfterTutorial = false
+        return v
+    }
+
+    /** Live on-screen pixel centers (x, y) of each currently rendered edge button from [EdgeWorkspaceService]. */
+    private val _liveButtonCenters = MutableStateFlow<Map<String, Pair<Float, Float>>>(emptyMap())
+    val liveButtonCenters: StateFlow<Map<String, Pair<Float, Float>>> = _liveButtonCenters.asStateFlow()
+
+    fun updateLiveButtonCenters(centers: Map<String, Pair<Float, Float>>) {
+        if (_liveButtonCenters.value != centers) {
+            _liveButtonCenters.value = centers
+        }
+    }
+
+    fun armButtonsTutorial() {
+        _showButtonsTutorial.value = true
+    }
+
+    fun openButtonsTutorial(context: Context) {
+        _showButtonsTutorial.value = true
+        launchStage(context)
+    }
+
+    fun dismissButtonsTutorial() {
+        _showButtonsTutorial.value = false
+    }
+
+    fun clearReopenClassicAfterTutorial() {
+        reopenClassicAfterTutorial = false
+    }
+
+    fun openSetupWizardStage(context: Context) {
+        launchStage(context)
+    }
+
     /**
      * Screen rectangles of window controls (resize corners) that must win over edge buttons.
      * Edge buttons are overlay windows above the stage, so a button's invisible touch area sitting on
@@ -94,7 +141,9 @@ object EdgeWorkspaceBridge {
             listOf(triggerId)
         }
         _openTriggerIds.value = next
-        launchStage(context)
+        if (!_isStageVisible.value) {
+            launchStage(context)
+        }
     }
 
     fun openEditStage(
@@ -164,7 +213,9 @@ object EdgeWorkspaceBridge {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_NO_USER_ACTION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
                 )
             }
             context.startActivity(intent)

@@ -24,21 +24,30 @@ internal fun BrowserPage(
                 FrameLayout(context).apply {
                     clipChildren = true
                     clipToPadding = true
+                    val wv = controller.acquireAttachedWebView(forAgent = forAgent, tabId = tabId)
                     addView(
-                        controller.acquireAttachedWebView(forAgent = forAgent, tabId = tabId),
+                        wv,
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                     )
+                    wv.requestLayout()
+                    wv.invalidate()
                 }
             },
             onRelease = { host ->
-                // A replacement host may already own this or another tab. Never
-                // detach by mode/tab id here, and never destroy persistent pages.
+                // Capture a fresh thumbnail while the WebView is still attached and laid out,
+                // then detach cleanly without destroying persistent pages.
+                controller.captureTabThumbnail(forAgent = forAgent, tabId = tabId)
                 host.removeAllViews()
             },
-            update = {}
+            update = { host ->
+                val child = host.getChildAt(0)
+                if (child != null && (child.width <= 0 || child.height <= 0)) {
+                    child.requestLayout()
+                }
+            }
         )
     }
 }

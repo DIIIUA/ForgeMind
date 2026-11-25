@@ -33,6 +33,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import org.jsoup.parser.Parser
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -161,7 +162,52 @@ class WebScraperEngine(
                 }
             }
 
-            if (!fetched.isHtml && mode.lowercase() == "markdown") {
+            val modeNorm = mode.trim().lowercase()
+            val trimmedBody = htmlOrText.trimStart()
+            val ctLower = fetched.contentType.lowercase()
+
+            // 1) Official RSS / Atom XML feeds (auto-detected or mode='feed')
+            val looksLikeFeedXml = ctLower.contains("rss") ||
+                ctLower.contains("atom") ||
+                trimmedBody.startsWith("<rss", ignoreCase = true) ||
+                trimmedBody.startsWith("<feed", ignoreCase = true) ||
+                (trimmedBody.startsWith("<?xml", ignoreCase = true) &&
+                    (trimmedBody.contains("<rss", ignoreCase = true) ||
+                        trimmedBody.contains("<feed", ignoreCase = true) ||
+                        trimmedBody.contains("<channel>", ignoreCase = true)))
+
+            if (looksLikeFeedXml || modeNorm == "feed") {
+                val feedMd = parseRssOrAtomToMarkdown(htmlOrText, fetched.finalUrl)
+                    ?: parseDiscourseJsonToMarkdown(htmlOrText, fetched.finalUrl)
+                if (!feedMd.isNullOrBlank()) {
+                    return@runCatching buildString {
+                        appendLine("URL: ${fetched.finalUrl}")
+                        appendLine("Format: Official Feed / API")
+                        appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
+                        appendLine(feedMd.take(maxChars))
+                        append("</external_content>")
+                    }
+                }
+            }
+
+            // 2) Official JSON endpoints (e.g. Discourse forum topic/category .json)
+            val looksLikeJson = ctLower.contains("json") ||
+                fetched.finalUrl.substringBefore('?').endsWith(".json", ignoreCase = true) ||
+                (trimmedBody.startsWith("{") && !fetched.isHtml)
+            if (looksLikeJson && modeNorm in setOf("markdown", "feed", "text")) {
+                val discourseMd = parseDiscourseJsonToMarkdown(htmlOrText, fetched.finalUrl)
+                if (!discourseMd.isNullOrBlank()) {
+                    return@runCatching buildString {
+                        appendLine("URL: ${fetched.finalUrl}")
+                        appendLine("Format: Discourse JSON API")
+                        appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
+                        appendLine(discourseMd.take(maxChars))
+                        append("</external_content>")
+                    }
+                }
+            }
+
+            if (!fetched.isHtml && modeNorm == "markdown") {
                 return@runCatching buildString {
                     appendLine("URL: ${fetched.finalUrl}")
                     appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
@@ -172,7 +218,13 @@ class WebScraperEngine(
 
             val doc = Jsoup.parse(htmlOrText, fetched.finalUrl)
             val title = doc.title().trim()
-            val bodyOut = when (mode.lowercase()) {
+            val discoveredFeeds = discoverAlternateFeeds(doc)
+            val gateReason = AgentBrowserController.detectHumanVerificationGate(
+                url = fetched.finalUrl,
+                title = title,
+                bodySample = doc.body()?.text()?.take(1200).orEmpty()
+            )
+            val bodyOut = when (modeNorm) {
                 "html" -> {
                     val target = if (!cssSelector.isNullOrBlank()) doc.select(cssSelector).outerHtml() else doc.body().html()
                     target.take(maxChars)
@@ -212,6 +264,12 @@ class WebScraperEngine(
             buildString {
                 appendLine("URL: ${fetched.finalUrl}")
                 if (title.isNotBlank()) appendLine("Title: $title")
+                if (discoveredFeeds.isNotEmpty()) {
+                    appendLine("Official Feeds: " + discoveredFeeds.take(4).joinToString(" | ") { (label, href) -> "[$label]($href)" })
+                }
+                if (gateReason != null) {
+                    appendLine("[HUMAN_ACTION_REQUIRED] Page is gated by $gateReason. Do not bypass; try an official RSS/Atom/JSON feed or open via browser_agent_navigate so the user can verify manually.")
+                }
                 appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
                 appendLine(bodyOut.ifBlank { "(Empty text output)" })
                 append("</external_content>")
@@ -485,7 +543,10 @@ class WebScraperEngine(
                 "User-Agent",
                 "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             )
-            .header("Accept", "text/markdown,text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8")
+            .header(
+                "Accept",
+                "text/markdown,text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.7"
+            )
             .header("Accept-Language", "en-US,en;q=0.9")
             .apply { LlmHttpFactory.applyCustomHeaders(this, headersJson) }
             .build()
@@ -1039,6 +1100,182 @@ class WebScraperEngine(
                 return inlineNodesToMarkdown(el).trim()
             }
             return sb.toString()
+        }
+
+        /**
+         * Discovers official RSS / Atom / JSON feeds declared via `<link rel="alternate">` in HTML head.
+         */
+        fun discoverAlternateFeeds(doc: Document): List<Pair<String, String>> {
+            val out = mutableListOf<Pair<String, String>>()
+            val seen = linkedSetOf<String>()
+            for (link in doc.select("link[rel~=alternate][href]")) {
+                val type = link.attr("type").lowercase()
+                if (!type.contains("rss") && !type.contains("atom") && !type.contains("feed+json")) continue
+                val abs = link.attr("abs:href").trim()
+                if (!abs.startsWith("http") || !seen.add(abs)) continue
+                val label = link.attr("title").trim().ifBlank {
+                    when {
+                        type.contains("atom") -> "Atom Feed"
+                        type.contains("json") -> "JSON Feed"
+                        else -> "RSS Feed"
+                    }
+                }
+                out += label to abs
+            }
+            return out
+        }
+
+        /**
+         * Parses an RSS 2.0 or Atom XML feed into clean structured Markdown for agent consumption.
+         */
+        fun parseRssOrAtomToMarkdown(xml: String, feedUrl: String, maxItems: Int = 40): String? {
+            val trimmed = xml.trim()
+            if (trimmed.isEmpty()) return null
+            val doc = runCatching { Jsoup.parse(trimmed, feedUrl, Parser.xmlParser()) }.getOrNull() ?: return null
+            val rssItems = doc.select("channel > item")
+            if (rssItems.isNotEmpty()) {
+                val feedTitle = doc.selectFirst("channel > title")?.text()?.trim().orEmpty()
+                val feedDesc = doc.selectFirst("channel > description")?.text()?.trim().orEmpty()
+                return buildString {
+                    appendLine("# ${feedTitle.ifBlank { "RSS Feed" }}")
+                    if (feedDesc.isNotBlank()) appendLine("> $feedDesc")
+                    appendLine()
+                    rssItems.take(maxItems).forEachIndexed { i, item ->
+                        val title = item.selectFirst("title")?.text()?.trim().orEmpty().ifBlank { "(Untitled)" }
+                        val link = item.selectFirst("link")?.text()?.trim().orEmpty()
+                        val date = item.selectFirst("pubDate")?.text()?.trim()
+                            ?: item.selectFirst("dc|date")?.text()?.trim().orEmpty()
+                        val author = item.selectFirst("author")?.text()?.trim()
+                            ?: item.selectFirst("dc|creator")?.text()?.trim().orEmpty()
+                        val rawDesc = item.selectFirst("content|encoded")?.text()
+                            ?: item.selectFirst("description")?.text().orEmpty()
+                        val snippet = if (rawDesc.contains('<')) {
+                            Jsoup.parseBodyFragment(rawDesc).text().trim()
+                        } else rawDesc.trim()
+
+                        append("${i + 1}. ")
+                        if (link.isNotBlank()) append("**[$title]($link)**") else append("**$title**")
+                        val meta = listOfNotNull(
+                            author.takeIf { it.isNotBlank() },
+                            date.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) append(" _($meta)_")
+                        appendLine()
+                        if (snippet.isNotBlank()) {
+                            appendLine("   ${snippet.replace(Regex("\\s+"), " ").take(420)}")
+                        }
+                    }
+                }.trim()
+            }
+
+            val atomEntries = doc.select("feed > entry")
+            if (atomEntries.isNotEmpty()) {
+                val feedTitle = doc.selectFirst("feed > title")?.text()?.trim().orEmpty()
+                val feedSub = doc.selectFirst("feed > subtitle")?.text()?.trim().orEmpty()
+                return buildString {
+                    appendLine("# ${feedTitle.ifBlank { "Atom Feed" }}")
+                    if (feedSub.isNotBlank()) appendLine("> $feedSub")
+                    appendLine()
+                    atomEntries.take(maxItems).forEachIndexed { i, entry ->
+                        val title = entry.selectFirst("title")?.text()?.trim().orEmpty().ifBlank { "(Untitled)" }
+                        val link = entry.selectFirst("link[rel=alternate]")?.attr("href")?.trim()?.ifBlank { null }
+                            ?: entry.selectFirst("link[href]")?.attr("href")?.trim().orEmpty()
+                        val date = entry.selectFirst("updated")?.text()?.trim()
+                            ?: entry.selectFirst("published")?.text()?.trim().orEmpty()
+                        val author = entry.selectFirst("author > name")?.text()?.trim().orEmpty()
+                        val rawSummary = entry.selectFirst("summary")?.text()
+                            ?: entry.selectFirst("content")?.text().orEmpty()
+                        val snippet = if (rawSummary.contains('<')) {
+                            Jsoup.parseBodyFragment(rawSummary).text().trim()
+                        } else rawSummary.trim()
+
+                        append("${i + 1}. ")
+                        if (link.isNotBlank()) append("**[$title]($link)**") else append("**$title**")
+                        val meta = listOfNotNull(
+                            author.takeIf { it.isNotBlank() },
+                            date.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) append(" _($meta)_")
+                        appendLine()
+                        if (snippet.isNotBlank()) {
+                            appendLine("   ${snippet.replace(Regex("\\s+"), " ").take(420)}")
+                        }
+                    }
+                }.trim()
+            }
+            return null
+        }
+
+        /**
+         * Parses official Discourse forum JSON endpoints (`topic.json` with `post_stream.posts`, or
+         * `latest.json` / `c/...json` with `topic_list.topics`) into clean Markdown.
+         */
+        fun parseDiscourseJsonToMarkdown(jsonText: String, sourceUrl: String, maxItems: Int = 35): String? {
+            val trimmed = jsonText.trim()
+            if (!trimmed.startsWith("{")) return null
+            val root = runCatching { LlmHttpFactory.json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+                ?: return null
+
+            // 1) Discourse Topic JSON (`post_stream.posts`)
+            val postStream = runCatching { root["post_stream"]?.jsonObject }.getOrNull()
+            val posts = runCatching { postStream?.get("posts")?.jsonArray }.getOrNull()
+            if (posts != null && posts.isNotEmpty()) {
+                val topicTitle = (root["title"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "Forum Topic" }
+                return buildString {
+                    appendLine("# $topicTitle")
+                    appendLine("Source: $sourceUrl")
+                    appendLine()
+                    posts.take(maxItems).forEachIndexed { idx, el ->
+                        val p = runCatching { el.jsonObject }.getOrNull() ?: return@forEachIndexed
+                        val user = (p["username"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "user" }
+                        val created = (p["created_at"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val postNum = (p["post_number"] as? JsonPrimitive)?.contentOrNull ?: (idx + 1).toString()
+                        val cooked = (p["cooked"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val bodyMd = if (cooked.isNotBlank()) {
+                            val frag = Jsoup.parse(cooked, sourceUrl)
+                            documentToRichMarkdown(frag, includeNav = false).trim()
+                        } else ""
+                        appendLine("### #$postNum · @$user${if (created.isNotBlank()) " ($created)" else ""}")
+                        if (bodyMd.isNotBlank()) appendLine(bodyMd)
+                        appendLine()
+                    }
+                }.trim()
+            }
+
+            // 2) Discourse Topic List JSON (`topic_list.topics`)
+            val topicList = runCatching { root["topic_list"]?.jsonObject }.getOrNull()
+            val topics = runCatching { topicList?.get("topics")?.jsonArray }.getOrNull()
+            if (topics != null && topics.isNotEmpty()) {
+                val baseOrigin = runCatching {
+                    val u = URI(sourceUrl)
+                    "${u.scheme}://${u.host}" + if (u.port > 0 && u.port != 80 && u.port != 443) ":${u.port}" else ""
+                }.getOrDefault("")
+                return buildString {
+                    appendLine("# Forum Topics")
+                    appendLine("Source: $sourceUrl")
+                    appendLine()
+                    topics.take(maxItems).forEachIndexed { idx, el ->
+                        val t = runCatching { el.jsonObject }.getOrNull() ?: return@forEachIndexed
+                        val id = (t["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val slug = (t["slug"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val title = (t["title"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "(Untitled)" }
+                        val postsCount = (t["posts_count"] as? JsonPrimitive)?.contentOrNull
+                        val views = (t["views"] as? JsonPrimitive)?.contentOrNull
+                        val link = if (baseOrigin.isNotBlank() && id.isNotBlank()) {
+                            "$baseOrigin/t/${slug.ifBlank { "topic" }}/$id.json"
+                        } else ""
+                        append("${idx + 1}. ")
+                        if (link.isNotBlank()) append("**[$title]($link)**") else append("**$title**")
+                        val stats = listOfNotNull(
+                            postsCount?.let { "$it posts" },
+                            views?.let { "$it views" }
+                        ).joinToString(", ")
+                        if (stats.isNotBlank()) append(" _($stats)_")
+                        appendLine()
+                    }
+                }.trim()
+            }
+            return null
         }
     }
 }

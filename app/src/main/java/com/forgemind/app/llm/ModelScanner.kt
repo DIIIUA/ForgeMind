@@ -418,7 +418,7 @@ class ModelScanner(
             .removeSuffix("/v1")
             .removeSuffix("/api/v1")
         val map = LinkedHashMap<String, Int>()
-        // 1) LM Studio `/api/v0/models` (reports loaded_context_length & max_context_length)
+        // 1) LM Studio / Quintessentia `/api/v0/models` (reports loaded_context_length, max_context_length, native_context_length)
         runCatching {
             val body = executeAuthedGet(httpClient, "$root/api/v0/models", config, firstKey, ProviderAuthMode.BEARER)
             val arr = LlmHttpFactory.json.parseToJsonElement(body).jsonObject["data"]?.jsonArray
@@ -427,6 +427,7 @@ class ModelScanner(
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val ctx = obj["loaded_context_length"]?.jsonPrimitive?.intOrNull
                     ?: obj["max_context_length"]?.jsonPrimitive?.intOrNull
+                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
                 if (id.isNotEmpty() && ctx != null && ctx >= 1024) {
                     map[id] = ctx
                 }
@@ -439,16 +440,19 @@ class ModelScanner(
                 val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
                 val nCtx = obj["default_generation_settings"]?.jsonObject?.get("n_ctx")?.jsonPrimitive?.intOrNull
                     ?: obj["n_ctx"]?.jsonPrimitive?.intOrNull
+                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
                 if (nCtx != null && nCtx >= 1024) {
                     map["*"] = nCtx
                 }
             }
         }
-        // 3) KoboldCpp `/api/extra/true_max_context_length`
+        // 3) KoboldCpp / Quintessentia `/api/extra/true_max_context_length`
         if (map.isEmpty()) {
             runCatching {
                 val body = executeAuthedGet(httpClient, "$root/api/extra/true_max_context_length", config, firstKey, ProviderAuthMode.BEARER)
-                val v = LlmHttpFactory.json.parseToJsonElement(body).jsonObject["value"]?.jsonPrimitive?.intOrNull
+                val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
+                val v = obj["value"]?.jsonPrimitive?.intOrNull
+                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
                 if (v != null && v >= 1024) {
                     map["*"] = v
                 }
@@ -681,6 +685,7 @@ class ModelScanner(
                             name = name,
                             contextLength = m["inputTokenLimit"]?.jsonPrimitive?.intOrNull
                                 ?: m["context_length"]?.jsonPrimitive?.intOrNull
+                                ?: m["native_context_length"]?.jsonPrimitive?.intOrNull
                         )
                     }
                 )
@@ -701,6 +706,7 @@ class ModelScanner(
                     ?: obj["context_length"]?.jsonPrimitive?.intOrNull
                     ?: obj["max_model_len"]?.jsonPrimitive?.intOrNull
                     ?: obj["max_context_length"]?.jsonPrimitive?.intOrNull
+                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
                     ?: obj["n_ctx"]?.jsonPrimitive?.intOrNull
                     ?: obj["context_window"]?.jsonPrimitive?.intOrNull
                     ?: obj["num_ctx"]?.jsonPrimitive?.intOrNull

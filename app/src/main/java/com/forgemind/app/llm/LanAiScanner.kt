@@ -343,6 +343,7 @@ class LanAiScanner {
                     ?: item["context_length"]?.jsonPrimitive?.intOrNull
                     ?: item["max_model_len"]?.jsonPrimitive?.intOrNull
                     ?: item["max_context_length"]?.jsonPrimitive?.intOrNull
+                    ?: item["native_context_length"]?.jsonPrimitive?.intOrNull
                     ?: item["n_ctx"]?.jsonPrimitive?.intOrNull
                     ?: item["context_window"]?.jsonPrimitive?.intOrNull
                 if (ctx != null && ctx >= 1024) {
@@ -368,6 +369,7 @@ class LanAiScanner {
                 val id = m["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 val ctx = m["loaded_context_length"]?.jsonPrimitive?.intOrNull
                     ?: m["max_context_length"]?.jsonPrimitive?.intOrNull
+                    ?: m["native_context_length"]?.jsonPrimitive?.intOrNull
                 if (ctx != null && ctx >= 1024) {
                     map[id] = ctx
                 }
@@ -392,6 +394,7 @@ class LanAiScanner {
             if (!resp.isSuccessful) return null
             val obj = LlmHttpFactory.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
             obj["value"]?.jsonPrimitive?.intOrNull?.takeIf { it >= 1024 }
+                ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull?.takeIf { it >= 1024 }
         }
     }.getOrNull()
 

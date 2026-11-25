@@ -236,8 +236,12 @@ fun SettingsScreen(
     LaunchedEffect(pendingSettingsTab) {
         val requested = pendingSettingsTab
         if (!requested.isNullOrBlank()) {
-            SettingsTab.entries.firstOrNull { it.name.equals(requested, ignoreCase = true) }?.let {
-                activeTab = it
+            if (requested == "__ROOT__") {
+                activeTab = null
+            } else {
+                SettingsTab.entries.firstOrNull { it.name.equals(requested, ignoreCase = true) }?.let {
+                    activeTab = it
+                }
             }
             vm.consumePendingSettingsTab()
         }
@@ -450,11 +454,16 @@ private fun SettingsHub(
 
         val ui = R.string.settings_group_interface
         add(HubRow(ui, FmIcons.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
-            val isEdgeMode = edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.EDGE_WIDGETS
+            val isEdgeMode = edgeWorkspaceConfig.interfaceMode != AppInterfaceMode.CLASSIC
             val activeCount = edgeWorkspaceConfig.triggers.count { it.enabled }
             if (isEdgeWorkspaceRunning || isEdgeMode) {
+                val badgeText = when {
+                    isEdgeWorkspaceRunning -> "ON · $activeCount"
+                    edgeWorkspaceConfig.interfaceMode == AppInterfaceMode.BOTH -> "BOTH · $activeCount"
+                    else -> "EDGE · $activeCount"
+                }
                 ForgeBadge(
-                    if (isEdgeWorkspaceRunning) "ON · $activeCount" else "EDGE · $activeCount",
+                    badgeText,
                     if (isEdgeWorkspaceRunning) ForgeColors.AccentEmerald else ForgeColors.AccentText
                 )
             }

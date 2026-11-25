@@ -34,18 +34,20 @@ class EdgeWorkspaceModelsTest {
         assertTrue(defaultCfg.allowMultiWindow)
         assertTrue(defaultCfg.layoutLocked)
         assertFalse(defaultCfg.tickerEnabled)
-        assertEquals(5, defaultCfg.triggers.size)
+        assertEquals(6, defaultCfg.triggers.size)
+        assertTrue(defaultCfg.triggers.first().isMasterDock())
         assertTrue(defaultCfg.triggers.any { it.autoShowCondition == TriggerCondition.ON_APPROVAL })
         assertTrue(defaultCfg.triggers.any { it.quickAction == EdgeQuickAction.TOGGLE_TICKER })
         assertTrue(defaultCfg.triggers.all { it.isFlushEdgeShape() })
 
         val splitPreset = EdgeWorkspaceConfig.splitChatModelsPreset(AppInterfaceMode.EDGE_WIDGETS).normalized()
         assertEquals(AppInterfaceMode.EDGE_WIDGETS, splitPreset.interfaceMode)
-        assertEquals(WindowSplitLayout.SPLIT_VERTICAL, splitPreset.triggers.first().windowLayout)
-        assertEquals(listOf(EdgeModuleType.CHAT, EdgeModuleType.MODEL_SWITCHER), splitPreset.triggers.first().modules)
+        val splitCard = splitPreset.triggers.first { it.id == "edge_split_chat_models" }
+        assertEquals(WindowSplitLayout.SPLIT_VERTICAL, splitCard.windowLayout)
+        assertEquals(listOf(EdgeModuleType.CHAT, EdgeModuleType.MODEL_SWITCHER), splitCard.modules)
 
         val splitHoriz = EdgeWorkspaceConfig.splitChatModelsPreset(AppInterfaceMode.EDGE_WIDGETS, WindowSplitLayout.SPLIT_HORIZONTAL).normalized()
-        assertEquals(WindowSplitLayout.SPLIT_HORIZONTAL, splitHoriz.triggers.first().windowLayout)
+        assertEquals(WindowSplitLayout.SPLIT_HORIZONTAL, splitHoriz.triggers.first { it.id == "edge_split_chat_models" }.windowLayout)
 
         val fnPanel = EdgeTriggerConfig.functionButtonPanelTemplate(0).normalized()
         assertEquals(listOf(EdgeModuleType.CUSTOM_BUTTONS), fnPanel.modules)
@@ -53,14 +55,16 @@ class EdgeWorkspaceModelsTest {
 
         val minimal = EdgeWorkspaceConfig.minimalPreset(AppInterfaceMode.EDGE_WIDGETS).normalized()
         assertEquals(AppInterfaceMode.EDGE_WIDGETS, minimal.interfaceMode)
-        assertEquals(2, minimal.triggers.size)
+        assertEquals(3, minimal.triggers.size)
+        assertTrue(minimal.triggers.any { it.isMasterDock() })
 
         val commandCenter = EdgeWorkspaceConfig.commandCenterPreset(AppInterfaceMode.EDGE_WIDGETS).normalized()
-        assertEquals(7, commandCenter.triggers.size)
+        assertEquals(8, commandCenter.triggers.size)
         assertTrue(commandCenter.triggers.any { it.quickAction == EdgeQuickAction.VOICE_INPUT })
 
         val blank = EdgeWorkspaceConfig.blankPreset(AppInterfaceMode.EDGE_WIDGETS).normalized()
-        assertTrue(blank.triggers.isEmpty())
+        assertEquals(1, blank.triggers.size)
+        assertTrue(blank.triggers.single().isMasterDock())
     }
 
     @Test
@@ -196,15 +200,16 @@ class EdgeWorkspaceModelsTest {
         assertTrue(decoded.tickerEnabled)
         assertEquals(42f, decoded.tickerSpeedDpPerSec, 0.01f)
         assertEquals(16f, decoded.tickerFontSizeSp, 0.01f)
-        assertEquals(2, decoded.triggers.size)
+        assertEquals(3, decoded.triggers.size)
+        assertTrue(decoded.triggers[0].isMasterDock())
 
-        val split = decoded.triggers[0]
+        val split = decoded.triggers.first { it.id == "custom_split" }
         assertEquals(TriggerShape.EDGE_ARC, split.shape)
         assertTrue(split.isFlushEdgeShape())
         assertEquals(WindowSplitLayout.SPLIT_HORIZONTAL, split.windowLayout)
         assertEquals(0.65f, split.splitRatio, 0.001f)
 
-        val tickerBtn = decoded.triggers[1]
+        val tickerBtn = decoded.triggers.first { it.id == "ticker_btn" }
         assertEquals(EdgeQuickAction.TOGGLE_TICKER, tickerBtn.quickAction)
     }
 
@@ -224,9 +229,11 @@ class EdgeWorkspaceModelsTest {
             }
         """.trimIndent()
         val decoded = json.decodeFromString<EdgeWorkspaceConfig>(legacyJson).normalized()
-        assertEquals(1, decoded.triggers.size)
+        assertEquals(2, decoded.triggers.size)
+        assertTrue(decoded.triggers.first().isMasterDock())
+        assertFalse(decoded.buttonsCollapsed)
         assertTrue(decoded.layoutLocked)
-        val trig = decoded.triggers[0]
+        val trig = decoded.triggers.first { it.id == "legacy_1" }
         assertEquals(EdgeIconCatalog.ID_AUTO, trig.iconId)
         assertNotNull(EdgeIconCatalog.resolveTriggerDrawable(trig))
         assertNotNull(EdgeIconCatalog.resolveTriggerComposeIcon(trig))
@@ -260,5 +267,70 @@ class EdgeWorkspaceModelsTest {
             "Hello world · Second line",
             AiMarqueeTickerView.sanitizeForTicker("### **Hello** `world`\nSecond line")
         )
+    }
+
+    @Test
+    fun `BOTH launch mode and unique free button positions round-trip without resetting to center`() {
+        val customBtn = EdgeTriggerConfig(
+            id = "custom_pos_btn",
+            title = "Unique Spot",
+            iconId = "chat",
+            anchor = EdgeAnchor.FREE,
+            snapToEdge = false,
+            freeXFraction = 0.23f,
+            freeYFraction = 0.77f
+        )
+        val cfg = EdgeWorkspaceConfig(
+            interfaceMode = AppInterfaceMode.BOTH,
+            triggers = EdgeWorkspaceConfig.defaultTriggers() + customBtn
+        ).normalized()
+
+        val encoded = json.encodeToString(cfg)
+        val decoded = json.decodeFromString<EdgeWorkspaceConfig>(encoded).normalized()
+        assertEquals(AppInterfaceMode.BOTH, decoded.interfaceMode)
+        val restored = decoded.triggers.single { it.id == "custom_pos_btn" }
+        assertEquals(EdgeAnchor.FREE, restored.anchor)
+        assertFalse(restored.snapToEdge)
+        assertEquals(0.23f, restored.freeXFraction, 0.0001f)
+        assertEquals(0.77f, restored.freeYFraction, 0.0001f)
+
+        // Default triggers stay in ergonomic thumb zone (master dock at 0.19, primary buttons 0.30..0.70)
+        val defaults = EdgeWorkspaceConfig.defaultTriggers()
+        assertTrue(defaults.filterNot { it.isMasterDock() }.all { it.edgeOffsetFraction in 0.30f..0.70f })
+        assertTrue(defaults.all { !EdgeIconCatalog.isCleanShapeOnly(it) })
+        assertTrue(defaults.any { EdgeModuleType.APP_SCREEN_PORTAL in it.modules })
+        assertTrue(defaults.any { EdgeQuickAction.OPEN_EDGE_DESIGNER in it.customButtons })
+    }
+
+    @Test
+    fun `mandatory master dock trigger is always enforced and preserves user customization`() {
+        val customizedMaster = EdgeWorkspaceConfig.defaultMasterDockTrigger().copy(
+            enabled = false,
+            showEdgeButton = false,
+            quickAction = null,
+            anchor = EdgeAnchor.LEFT,
+            colorHex = "#FF6B6B",
+            edgeOffsetFraction = 0.72f
+        )
+        val duplicateMaster = EdgeTriggerConfig(
+            id = "dup_dock",
+            quickAction = EdgeQuickAction.TOGGLE_DOCK_BUTTONS
+        )
+        val cfg = EdgeWorkspaceConfig(
+            buttonsCollapsed = true,
+            triggers = listOf(customizedMaster, duplicateMaster)
+        ).normalized()
+
+        val docks = cfg.triggers.filter { it.isMasterDock() }
+        assertEquals(1, docks.size)
+        val master = docks.single()
+        assertEquals(EdgeWorkspaceConfig.MASTER_DOCK_ID, master.id)
+        assertTrue(master.enabled)
+        assertTrue(master.showEdgeButton)
+        assertEquals(EdgeQuickAction.TOGGLE_DOCK_BUTTONS, master.quickAction)
+        assertEquals(EdgeAnchor.LEFT, master.anchor)
+        assertEquals("#FF6B6B", master.colorHex)
+        assertEquals(0.72f, master.edgeOffsetFraction, 0.0001f)
+        assertTrue(cfg.buttonsCollapsed)
     }
 }

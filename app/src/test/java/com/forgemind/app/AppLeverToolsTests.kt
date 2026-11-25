@@ -67,7 +67,7 @@ class AppLeverToolsTests {
     }
 
     @Test
-    fun `tool registry exposes 67 unique built-in tools including schedules`() = runTest {
+    fun `tool registry exposes 68 unique built-in tools including schedules and browser cookies`() = runTest {
         val tempDir = Files.createTempDirectory("forgemind_tools_spec_test").toFile()
         try {
             val bridge = TermuxBridge(ContextWrapper(null))
@@ -83,8 +83,8 @@ class AppLeverToolsTests {
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
             val names = specs.map { it.name }
 
-            assertEquals(67, names.size)
-            assertEquals(67, names.toSet().size)
+            assertEquals(68, names.size)
+            assertEquals(68, names.toSet().size)
             assertTrue("schedule_manage" in names)
             assertNotEquals(registry.approvalFingerprint("file_read","""{"target_env":"internal"}"""),
                 registry.approvalFingerprint("file_read","""{"target_env":"termux_ssh","server":"different"}"""))
@@ -98,7 +98,7 @@ class AppLeverToolsTests {
             val expectedLevers = listOf(
                 "file_info", "file_move", "snapshot_list", "snapshot_restore",
                 "editor_open_file", "editor_list_tabs", "preview_server_control",
-                "browser_agent_tabs", "browser_agent_navigate", "browser_agent_inspect", "browser_agent_markdown",
+                "browser_agent_tabs", "browser_agent_cookies", "browser_agent_navigate", "browser_agent_inspect", "browser_agent_markdown",
                 "browser_agent_act", "browser_agent_batch",
                 "browser_agent_eval_js", "browser_agent_screenshot", "browser_agent_mode",
                 "terminal_list_tabs", "terminal_open_tab", "terminal_send",

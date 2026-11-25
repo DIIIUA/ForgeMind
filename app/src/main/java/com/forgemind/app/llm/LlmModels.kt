@@ -359,7 +359,7 @@ object LlmHttpFactory {
             val total = c["total_credits"]?.jsonPrimitive?.content?.toDoubleOrNull()
             val usage = c["total_usage"]?.jsonPrimitive?.content?.toDoubleOrNull()
             if (total != null && usage != null) {
-                val rem = (total - usage).coerceAtLeast(0.0)
+                val rem = total - usage
                 parts += String.format(java.util.Locale.US, "кредиты аккаунта: осталось \$%.4f (из \$%.2f)", rem, total)
             }
         }

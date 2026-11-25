@@ -29,10 +29,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 
 class OpenAiCompatibleClient(
-    private val client: OkHttpClient = LlmHttpFactory.streamingClient,
-    private val inFlightWaitCapMs: Long = 125_000L,
-    private val inFlightProbeIntervalMs: Long = 15_000L,
-    private val quickRetryBaseMs: Long = 1200L
+    private val client: OkHttpClient = LlmHttpFactory.streamingClient
 ) : LlmClient {
 
     override fun streamChat(
@@ -62,20 +59,14 @@ class OpenAiCompatibleClient(
         var savedToolsBeforeImageFallback = includeTools
         var savedReasoningBeforeImageFallback = includeReasoning
         var stripImages = false
-        var compactToolsForBudget = false
-        var compactImagesForBudget = false
         var lastError: LlmStreamEvent.Error? = null
         var recoveredOutput: Int? = null
         var contextRecoveryAttempts = 0
-        var creditRecoveryAttempts = 0
-        var inFlightWaitedMs = 0L
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
             if (keyIdx > 0 && !config.autoRotateKeys) break
             if (keyIdx > 0) {
                 emit(LlmStreamEvent.StatusNote("Ротация API-ключа (${keyIdx + 1}/${keyPool.size})..."))
-                creditRecoveryAttempts = 0
-                inFlightWaitedMs = 0L
             }
 
             var attempts = 0
@@ -84,22 +75,11 @@ class OpenAiCompatibleClient(
                 var emittedContent = false
                 var shouldRotateKey = false
                 var shouldRetrySameKey = false
-                var retryDelayOverrideMs: Long? = null
-                var pendingInFlightSleepMs: Long? = null
-                var pendingInFlightCapMs = 0L
 
-                val baseWireMessages = if (!includeTools && tools.isNotEmpty()) {
-                    LlmHttpFactory.downgradeWireMessagesForTextTools(
-                        messages,
-                        if (compactToolsForBudget) emptyList() else tools
-                    )
+                val effectiveMessages = if (!includeTools && tools.isNotEmpty()) {
+                    LlmHttpFactory.downgradeWireMessagesForTextTools(messages, tools)
                 } else {
                     messages
-                }
-                val effectiveMessages = if (compactImagesForBudget && !stripImages) {
-                    LlmHttpFactory.keepOnlyLatestImage(baseWireMessages)
-                } else {
-                    baseWireMessages
                 }
                 val hasImagesInRequest = !stripImages && effectiveMessages.any { m ->
                     m.role == LlmRole.USER && m.attachments.any { it.kind == AttachmentKind.IMAGE }
@@ -111,8 +91,7 @@ class OpenAiCompatibleClient(
                     tools = if (includeTools) tools else emptyList(),
                     includeStreamOptions = includeStreamOptions,
                     includeReasoning = includeReasoning,
-                    stripImages = stripImages,
-                    compactImages = compactImagesForBudget
+                    stripImages = stripImages
                 )
 
                 var bodyJson = ContextBudgetRecovery.capped(uncappedBody, recoveredOutput, false)
@@ -161,71 +140,6 @@ class OpenAiCompatibleClient(
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     shouldRetrySameKey = true
                                     return@use
-                                }
-                            }
-                            // Graceful recovery on HTTP 402 (OpenRouter in_flight_budget_exhausted / weight_exceeds_budget / "can only afford N tokens")
-                            if (ContextBudgetRecovery.isCreditBudgetError(code, errText)) {
-                                val isInFlight = ContextBudgetRecovery.isInFlightBudgetError(code, errText)
-                                val isWeightError = ContextBudgetRecovery.isWeightExceedsBudgetError(code, errText)
-                                val requested = listOf("max_tokens", "max_completion_tokens", "max_output_tokens")
-                                    .firstNotNullOfOrNull { bodyJson[it]?.jsonPrimitive?.intOrNull }
-                                    ?: config.maxTokens.coerceAtLeast(0)
-                                val nextLimit = ContextBudgetRecovery.creditOutputLimit(
-                                    error = errText,
-                                    requested = requested,
-                                    attempt = creditRecoveryAttempts + 1
-                                )
-                                val canShrinkOutput = nextLimit != null && (requested <= 0 || nextLimit < requested)
-                                val canTrimTools = (isInFlight || isWeightError) && includeTools && tools.size > 6 && !compactToolsForBudget
-                                val canCompactImages = (isInFlight || isWeightError) && hasImagesInRequest && !compactImagesForBudget
-                                if (creditRecoveryAttempts < 6 && (canShrinkOutput || canTrimTools || canCompactImages)) {
-                                    creditRecoveryAttempts++
-                                    if (canShrinkOutput) {
-                                        recoveredOutput = nextLimit
-                                    }
-                                    val targetOut = recoveredOutput ?: nextLimit ?: 256
-                                    if (canCompactImages && (!canShrinkOutput || targetOut <= 1024)) {
-                                        compactImagesForBudget = true
-                                        if (canTrimTools) {
-                                            compactToolsForBudget = true
-                                            includeTools = false
-                                        }
-                                        emit(LlmStreamEvent.StatusNote("OpenRouter 402 (вес запроса): сжимаю изображение и снижаю лимит вывода до $targetOut..."))
-                                    } else if (canTrimTools && targetOut <= 512) {
-                                        compactToolsForBudget = true
-                                        includeTools = false
-                                        emit(LlmStreamEvent.StatusNote("OpenRouter 402 (бюджет): уменьшаю лимит вывода до $targetOut и облегчаю схемы инструментов..."))
-                                    } else if (isInFlight) {
-                                        emit(LlmStreamEvent.StatusNote("OpenRouter 402 (in-flight бюджет): уменьшаю лимит вывода до $targetOut токенов..."))
-                                    } else {
-                                        emit(LlmStreamEvent.StatusNote("Лимит резерва вывода (HTTP $code); уменьшаю max_tokens до $targetOut..."))
-                                    }
-                                    retryDelayOverrideMs = if (isWeightError && !isInFlight) {
-                                        minOf(quickRetryBaseMs, 250L)
-                                    } else {
-                                        quickRetryBaseMs * creditRecoveryAttempts.coerceAtMost(3)
-                                    }
-                                    attempts = (attempts - 1).coerceAtLeast(0)
-                                    shouldRetrySameKey = true
-                                    return@use
-                                }
-                                if (isInFlight) {
-                                    val retryAfterSec = ContextBudgetRecovery.parseRetryAfterSeconds(
-                                        response.header("Retry-After"),
-                                        errText
-                                    ) ?: 60
-                                    val capMs = minOf(retryAfterSec * 1000L, inFlightWaitCapMs)
-                                    val remainingBudgetMs = capMs - inFlightWaitedMs
-                                    if (remainingBudgetMs > 0L) {
-                                        if (recoveredOutput == null || recoveredOutput!! > 512) {
-                                            recoveredOutput = 512
-                                        }
-                                        pendingInFlightSleepMs = minOf(inFlightProbeIntervalMs, remainingBudgetMs)
-                                        pendingInFlightCapMs = capMs
-                                        attempts = (attempts - 1).coerceAtLeast(0)
-                                        shouldRetrySameKey = true
-                                        return@use
-                                    }
                                 }
                             }
                             // Multi-stage image-input recovery: first relax routing/tools so official vision endpoints can handle the image;
@@ -287,12 +201,8 @@ class OpenAiCompatibleClient(
                                 return@use
                             }
                             val finalErrMessage = if (code == 402 && isOpenRouter) {
-                                val diagParts = buildList {
-                                    recoveredOutput?.let { add("пробовали max_tokens=$it") }
-                                    if (inFlightWaitedMs > 0L) add("ждали ${inFlightWaitedMs / 1000L}с")
-                                    LlmHttpFactory.fetchOpenRouterAccountSummary(httpClient, config, apiKey)?.let { add(it) }
-                                }
-                                val diagSuffix = if (diagParts.isNotEmpty()) " [${diagParts.joinToString("; ")}]" else ""
+                                val diag = LlmHttpFactory.fetchOpenRouterAccountSummary(httpClient, config, apiKey)
+                                val diagSuffix = if (!diag.isNullOrBlank()) " [$diag]" else ""
                                 "$providerTitle HTTP $code$diagSuffix: $errText"
                             } else {
                                 "$providerTitle HTTP $code: $errText"
@@ -445,22 +355,7 @@ class OpenAiCompatibleClient(
                 } catch (e: StreamEmbeddedException) {
                     val msg = e.message ?: "Stream error"
                     val rawErr = e.rawPayload.ifBlank { msg }
-                    if (!emittedContent && ContextBudgetRecovery.isCreditBudgetError(e.code, rawErr) && creditRecoveryAttempts < 3) {
-                        val requested = listOf("max_tokens", "max_completion_tokens", "max_output_tokens")
-                            .firstNotNullOfOrNull { bodyJson[it]?.jsonPrimitive?.intOrNull }
-                            ?: config.maxTokens.coerceAtLeast(0)
-                        val nextLimit = ContextBudgetRecovery.creditOutputLimit(rawErr, requested, creditRecoveryAttempts + 1)
-                        if (nextLimit != null) {
-                            creditRecoveryAttempts++
-                            recoveredOutput = nextLimit
-                            if (ContextBudgetRecovery.isInFlightBudgetError(e.code, rawErr)) {
-                                retryDelayOverrideMs = if (creditRecoveryAttempts == 1) 2200L else 3600L
-                            }
-                            emit(LlmStreamEvent.StatusNote("Сервер ограничил бюджет ответа; повторяю с лимитом $nextLimit токенов..."))
-                            attempts = (attempts - 1).coerceAtLeast(0)
-                            shouldRetrySameKey = true
-                        }
-                    } else if (!emittedContent && hasImagesInRequest && ContextBudgetRecovery.isImageInputUnsupportedError(e.code, rawErr)) {
+                    if (!emittedContent && hasImagesInRequest && ContextBudgetRecovery.isImageInputUnsupportedError(e.code, rawErr)) {
                         if (!triedImageWithoutExtras && (includeTools || (includeReasoning && bodyJson.containsKey("reasoning")))) {
                             savedToolsBeforeImageFallback = includeTools
                             savedReasoningBeforeImageFallback = includeReasoning
@@ -512,26 +407,8 @@ class OpenAiCompatibleClient(
                 }
 
                 if (shouldRotateKey) continue@keyLoop
-                if (pendingInFlightSleepMs != null) {
-                    var left = pendingInFlightSleepMs!!
-                    val step = if (left >= 3000L) 3000L else left
-                    while (left > 0L) {
-                        val totalLeftSec = ((pendingInFlightCapMs - inFlightWaitedMs).coerceAtLeast(0L) + 999L) / 1000L
-                        val nextProbeSec = ((left + 999L) / 1000L).coerceAtLeast(1L)
-                        emit(
-                            LlmStreamEvent.StatusNote(
-                                "OpenRouter 402 (очередь in-flight): повтор через ${nextProbeSec}с (макс. ожидание ${totalLeftSec}с, можно нажать Стоп)..."
-                            )
-                        )
-                        val chunk = minOf(step, left)
-                        delay(chunk)
-                        left -= chunk
-                        inFlightWaitedMs += chunk
-                    }
-                    continue
-                }
                 if (shouldRetrySameKey) {
-                    delay(retryDelayOverrideMs ?: (750L * attempts.coerceAtLeast(1)))
+                    delay(750L * attempts.coerceAtLeast(1))
                     continue
                 }
                 break

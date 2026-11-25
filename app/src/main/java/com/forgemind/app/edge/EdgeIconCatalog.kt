@@ -165,6 +165,7 @@ object EdgeIconCatalog {
         EdgeQuickAction.OPEN_EDGE_DESIGNER -> "tune"
         EdgeQuickAction.SWITCH_TO_CLASSIC -> "layers"
         EdgeQuickAction.CLOSE_ALL_WINDOWS -> "close"
+        EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> "geo_aperture"
     }
 
     /** Returns null when user selected [ID_NONE] (clean flush shape) or [ID_TEXT] (custom symbol). */
@@ -247,6 +248,7 @@ object EdgeIconCatalog {
         EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> "#43D18C"
         EdgeQuickAction.OPEN_TERMINAL, EdgeQuickAction.OPEN_FILES -> "#43D18C"
         EdgeQuickAction.OPEN_EDGE_DESIGNER, EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> "#7AA7FF"
+        EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> "#6366F1"
         else -> "#7AA7FF"
     }
 }

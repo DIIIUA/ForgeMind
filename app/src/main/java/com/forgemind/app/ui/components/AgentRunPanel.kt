@@ -1,16 +1,110 @@
 package com.forgemind.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
 import com.forgemind.app.ui.MainViewModel
+import com.forgemind.app.ui.theme.FmIcons
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.web.BrowserCookieCodec
+
+/** Human-in-the-loop banner shown when an agent browser tab hits a human verification gate. */
+@Composable
+fun BrowserHumanActionBanner(
+    vm: MainViewModel,
+    onOpenTab: ((String) -> Unit)? = null
+) {
+    val notice by vm.browserHumanActionNeeded.collectAsState()
+    val current = notice ?: return
+    val host = remember(current.url) {
+        BrowserCookieCodec.extractHost(current.url).ifBlank { current.url.take(40) }
+    }
+    Surface(
+        color = ForgeColors.AccentAmber.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.55f)),
+        shape = ForgeRadius.ShapeS,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                FmIcons.Warning,
+                contentDescription = null,
+                tint = ForgeColors.AccentAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.browser_human_action_title),
+                    fontSize = ForgeType.Caption,
+                    fontWeight = FontWeight.Bold,
+                    color = ForgeColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "[${current.tabId}] $host · ${current.reason}",
+                    fontSize = ForgeType.Caption,
+                    color = ForgeColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = {
+                    if (onOpenTab != null) {
+                        onOpenTab(current.tabId)
+                    } else {
+                        vm.openAgentBrowserForHumanAction(current.tabId)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ForgeColors.AccentAmber,
+                    contentColor = Color(0xFF1A1200)
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.browser_human_action_open_tab),
+                    fontSize = ForgeType.Caption,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(
+                onClick = { vm.dismissBrowserHumanAction() },
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    FmIcons.Close,
+                    contentDescription = stringResource(R.string.action_cancel),
+                    tint = ForgeColors.TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
 
 /** The run belongs to the application; waiting for approval must be visible in every section. */
 @Composable

@@ -6,12 +6,77 @@ import android.util.Base64
 import com.forgemind.app.bridge.TermuxDaemonApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 object TermuxHelperSetup {
     const val VERSION = "1.0.2"
     const val ROOT = "/data/data/com.termux/files/home/.local/share/forgemind-helper"
+
+    private val ensureMutex = Mutex()
+    private val lastEnsureAttemptMs = AtomicLong(0L)
+    private const val ENSURE_COOLDOWN_MS = 45_000L
+
+    /**
+     * Silently ensures the already-configured Termux helper daemon is alive when ForgeMind launches
+     * (e.g. after a phone reboot or Termux process kill), without opening Termux UI or touching
+     * unconfigured installations.
+     */
+    suspend fun ensureRunningOnLaunch(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        if (!TermuxDaemonApi.configured(context)) return@withContext false
+        if (context.checkSelfPermission("com.termux.permission.RUN_COMMAND") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return@withContext false
+        }
+        val config = runCatching { TermuxDaemonApi.config(context) }.getOrNull() ?: return@withContext false
+        val api = TermuxDaemonApi(config, readTimeoutMs = 1000)
+        val runningVersion = runCatching { api.info().getString("version") }.getOrNull()
+        if (runningVersion == VERSION) return@withContext true
+
+        ensureMutex.withLock {
+            val recheck = runCatching { api.info().getString("version") }.getOrNull()
+            if (recheck == VERSION) return@withLock true
+            val now = System.currentTimeMillis()
+            if (!force && now - lastEnsureAttemptMs.get() < ENSURE_COOLDOWN_MS) return@withLock false
+            lastEnsureAttemptMs.set(now)
+
+            if (recheck != null) {
+                // Running an older helper version -> safe hot-upgrade
+                return@withLock runCatching { prepare(context); true }.getOrDefault(false)
+            }
+
+            // Helper was previously configured, just not currently running -> launch silently in background
+            val startIntent = Intent("com.termux.RUN_COMMAND").apply {
+                setClassName("com.termux", "com.termux.app.RunCommandService")
+                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/python")
+                putExtra(
+                    "com.termux.RUN_COMMAND_ARGUMENTS",
+                    arrayOf("$ROOT/versions/$VERSION/helper.py", "--root", ROOT, "--port", config.port.toString())
+                )
+                putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+                putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+                putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "ForgeMind helper")
+            }
+            val dispatched = runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(startIntent)
+                else context.startService(startIntent)
+                true
+            }.getOrDefault(false)
+            if (dispatched) {
+                repeat(10) {
+                    delay(350)
+                    if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) {
+                        return@withLock true
+                    }
+                }
+            }
+            // If this version's helper.py wasn't deployed yet on disk, fall back to full prepare()
+            runCatching { prepare(context); true }.getOrDefault(false)
+        }
+    }
 
     suspend fun upgradeIfOutdated(context: Context): Boolean = withContext(Dispatchers.IO) {
         if (!TermuxDaemonApi.configured(context)) return@withContext false

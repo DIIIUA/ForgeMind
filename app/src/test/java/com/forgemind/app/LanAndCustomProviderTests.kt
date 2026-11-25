@@ -311,4 +311,38 @@ class LanAndCustomProviderTests {
         assertTrue(ordered.any { it.providerId == customLan.providerId })
         assertTrue(ordered.any { it.providerId == customExt.providerId })
     }
+
+    @Test
+    fun `ModelScanner reads Quintessentia native_context_length when context_length is null and Auto resets stale 4K`() {
+        val payload = """
+            {
+              "object": "list",
+              "data": [
+                {
+                  "id": "qwen-mythos-9b-v2",
+                  "object": "model",
+                  "owned_by": "quintessentia-lan",
+                  "context_length": null,
+                  "native_context_length": 1048576,
+                  "context_limit_enforced": false,
+                  "max_model_len": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.forgemind.app.llm.ModelScanner.parseOpenAiModelsJson(payload, ProviderType.LLAMA_CPP)
+        assertEquals(1, parsed.size)
+        assertEquals(1_048_576, parsed.first().contextLength)
+        assertEquals("1M", com.forgemind.app.data.model.ContextWindowResolver.formatTokensShort(1_048_576))
+
+        val staleCfg = ProviderConfig(
+            providerId = ProviderType.LLAMA_CPP.id,
+            modelId = "qwen-mythos-9b-v2",
+            contextWindow = 4_096,
+            autoContextWindow = true,
+            categoryOverride = ProviderCategory.LOCAL_LAN
+        )
+        assertEquals(1_048_576, staleCfg.resolveContextWindowForModel("qwen-mythos-9b-v2", parsed.first().contextLength, preferStoredCurrent = false))
+        assertEquals(16_384, staleCfg.resolveContextWindowForModel("qwen-mythos-9b-v2", null, preferStoredCurrent = false))
+    }
 }

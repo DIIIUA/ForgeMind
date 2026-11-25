@@ -297,7 +297,7 @@ fun EdgeModuleSurface(
             AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
                 EdgeModelsInfoPane(
                     vm = vm,
-                    onOpenFullProviders = { inlineSettingsTab = "PROVIDERS" }
+                    onOpenFullProviders = { callbacks.onOpenSettingsTabInline("PROVIDERS") }
                 )
             }
         }
@@ -306,7 +306,7 @@ fun EdgeModuleSurface(
             AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
                 EdgeMcpPane(
                     vm = vm,
-                    onOpenFullMcp = { inlineSettingsTab = "MCP" }
+                    onOpenFullMcp = { callbacks.onOpenSettingsTabInline("MCP") }
                 )
             }
         }
@@ -342,7 +342,7 @@ fun EdgeModuleSurface(
             AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
                 EdgeQuickSettingsPane(
                     vm = vm,
-                    onOpenSettingsTab = { inlineSettingsTab = it }
+                    onOpenSettingsTab = { callbacks.onOpenSettingsTabInline(it) }
                 )
             }
         }
@@ -1199,6 +1199,7 @@ private fun EdgeActionGrid(
     fun stateOf(action: EdgeQuickAction): EdgeActionState = when (action) {
         EdgeQuickAction.TOGGLE_TURBO -> EdgeActionState(active = turbo, caption = if (turbo) on else off)
         EdgeQuickAction.TOGGLE_TICKER -> EdgeActionState(active = edgeCfg.tickerEnabled, caption = if (edgeCfg.tickerEnabled) on else off)
+        EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> EdgeActionState(active = !edgeCfg.buttonsCollapsed, caption = if (!edgeCfg.buttonsCollapsed) on else off)
         EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> EdgeActionState(active = !edgeCfg.layoutLocked, caption = if (!edgeCfg.layoutLocked) on else off)
         EdgeQuickAction.TOGGLE_AUTO_SPEAK -> EdgeActionState(active = voice.autoSpeakMode() != AutoSpeakMode.OFF, caption = ttsLabel)
         EdgeQuickAction.VOICE_INPUT -> EdgeActionState(active = recording, caption = if (recording) recordingLabel else null)
@@ -1310,6 +1311,7 @@ fun edgeQuickActionLabel(action: EdgeQuickAction): String = when (action) {
     EdgeQuickAction.OPEN_EDGE_DESIGNER -> stringResource(R.string.edge_action_customize_ui)
     EdgeQuickAction.SWITCH_TO_CLASSIC -> stringResource(R.string.edge_mode_classic_title)
     EdgeQuickAction.CLOSE_ALL_WINDOWS -> stringResource(R.string.edge_action_close_all)
+    EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> stringResource(R.string.edge_action_toggle_dock)
 }
 
 /**

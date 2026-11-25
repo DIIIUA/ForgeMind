@@ -35,6 +35,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -143,7 +144,12 @@ class EdgeWorkspaceService : Service() {
     private var lastApprovalFlag: Boolean = false
     private var hasAnimatedInitialTriggers: Boolean = false
     private var lastLayoutLocked: Boolean? = null
+    private var lastButtonsCollapsed: Boolean? = null
     private var lastScreenSize: Pair<Int, Int>? = null
+    private var flightOverlayView: FrameLayout? = null
+    private var flightAnimator: ValueAnimator? = null
+    private var flightLandingCleanup: (() -> Unit)? = null
+    private var pendingSyncAfterFlight: Boolean = false
 
     /**
      * Everything that changes how an edge button looks. Its position fractions are applied in place,
@@ -191,6 +197,7 @@ class EdgeWorkspaceService : Service() {
 
         val app = application as? ForgeMindApp
         if (app != null) {
+            currentConfig = app.container.settingsRepo.edgeWorkspaceConfig.value
             serviceScope.launch {
                 app.container.settingsRepo.loadAll()
                 applyThemeToPalette(app.container.settingsRepo.uiThemeSettings.value)
@@ -242,18 +249,34 @@ class EdgeWorkspaceService : Service() {
         if (!targetSession.isNullOrBlank()) {
             activeSessionIdFlow.value = targetSession
         }
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else 0
-        // After an app update the service starts from the package-replaced broadcast, where Android may
-        // refuse a microphone-type foreground service; data sync alone keeps the edge buttons alive.
-        val inForeground = runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
-        }.isSuccess || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        }.isSuccess)
+        // Android 15/16 enforces a 6-hour limit on dataSync foreground services and crashes them with
+        // ForegroundServiceDidNotStopInTimeException. Use SPECIAL_USE on API 34+ for persistent
+        // user-enabled overlay buttons, falling back cleanly if microphone is disallowed on restart.
+        val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), primaryType)
+            }.isSuccess || runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            }.isSuccess
+        } else {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else 0
+            runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+            }.isSuccess || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }.isSuccess)
+        }
         if (!inForeground) {
             stopSelf()
             return START_NOT_STICKY
@@ -262,12 +285,18 @@ class EdgeWorkspaceService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Defensive handler for Android 15+ FGS timeouts so the process is never force-crashed.
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         _isTickerOverlayVisible.value = false
         (application as? ForgeMindApp)?.container?.ttsManager?.onUserMicFinished()
+        cancelFlightAnimation()
         removeTickerOverlay()
         removeAllTriggers()
         serviceScope.cancel()
@@ -592,6 +621,42 @@ class EdgeWorkspaceService : Service() {
             runCatching { wm.removeViewImmediate(holder.view) }
         }
         triggerHolders.clear()
+        EdgeWorkspaceBridge.updateLiveButtonCenters(emptyMap())
+    }
+
+    private fun publishLiveButtonCenters() {
+        val centers = LinkedHashMap<String, Pair<Float, Float>>(triggerHolders.size)
+        val loc = IntArray(2)
+        triggerHolders.forEach { (id, holder) ->
+            val v = holder.visualView
+            if (v.isAttachedToWindow && v.width > 0 && v.height > 0) {
+                v.getLocationOnScreen(loc)
+                centers[id] = (loc[0] + v.width / 2f) to (loc[1] + v.height / 2f)
+            } else {
+                val (hbW, hbH) = triggerHitboxDimensionsPx(holder.config)
+                val vw = holder.view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(44)
+                val vh = holder.view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(44)
+                val visW = dp(holder.config.widthDp).coerceAtMost(vw)
+                val visH = dp(holder.config.heightDp).coerceAtMost(vh)
+                val cx = when (holder.config.anchor) {
+                    EdgeAnchor.LEFT -> holder.params.x + visW / 2f
+                    EdgeAnchor.RIGHT -> holder.params.x + vw - visW / 2f
+                    else -> holder.params.x + vw / 2f
+                }
+                val cy = when (holder.config.anchor) {
+                    EdgeAnchor.TOP -> holder.params.y + visH / 2f
+                    EdgeAnchor.BOTTOM -> holder.params.y + vh - visH / 2f
+                    else -> holder.params.y + vh / 2f
+                }
+                centers[id] = cx to cy
+            }
+        }
+        EdgeWorkspaceBridge.updateLiveButtonCenters(centers)
+    }
+
+    private fun visibleEdgeTriggers(cfg: EdgeWorkspaceConfig): List<EdgeTriggerConfig> {
+        val allEdge = cfg.triggers.filter { it.enabled && it.showEdgeButton }
+        return if (cfg.buttonsCollapsed) allEdge.filter { it.isMasterDock() } else allEdge
     }
 
     /**
@@ -600,11 +665,29 @@ class EdgeWorkspaceService : Service() {
      * A full rebuild happens only on start and when buttons are added, removed, enabled or disabled.
      */
     private fun syncTriggers(cfg: EdgeWorkspaceConfig) {
-        val enabled = cfg.triggers.filter { it.enabled && it.showEdgeButton }
+        if (flightAnimator?.isRunning == true || flightOverlayView != null) {
+            if (lastButtonsCollapsed != null && lastButtonsCollapsed != cfg.buttonsCollapsed) {
+                lastButtonsCollapsed = cfg.buttonsCollapsed
+                animateDockTransition(cfg, collapsing = cfg.buttonsCollapsed)
+            } else {
+                pendingSyncAfterFlight = true
+            }
+            return
+        }
+        val prevCollapsed = lastButtonsCollapsed
+        if (hasAnimatedInitialTriggers && prevCollapsed != null && prevCollapsed != cfg.buttonsCollapsed) {
+            lastButtonsCollapsed = cfg.buttonsCollapsed
+            lastLayoutLocked = cfg.layoutLocked
+            lastScreenSize = screenMetrics()
+            animateDockTransition(cfg, collapsing = cfg.buttonsCollapsed)
+            return
+        }
+        val enabled = visibleEdgeTriggers(cfg)
         if (!hasAnimatedInitialTriggers || enabled.map { it.id }.toSet() != triggerHolders.keys) {
             rebuildTriggers(cfg, animateStagger = !hasAnimatedInitialTriggers)
             hasAnimatedInitialTriggers = true
             lastLayoutLocked = cfg.layoutLocked
+            lastButtonsCollapsed = cfg.buttonsCollapsed
             lastScreenSize = screenMetrics()
             return
         }
@@ -626,8 +709,12 @@ class EdgeWorkspaceService : Service() {
                 updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
             }
         }
+        lastButtonsCollapsed = cfg.buttonsCollapsed
         refreshQuickActionVisuals()
-        mainHandler.post { applyTouchZones() }
+        mainHandler.post {
+            applyTouchZones()
+            publishLiveButtonCenters()
+        }
     }
 
     /** Rebuilds one button in place; waits while a finger or a snap animation is on it. */
@@ -654,6 +741,7 @@ class EdgeWorkspaceService : Service() {
         }
         // Resets the pulse bookkeeping so a running pulse restarts on the new view.
         updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+        mainHandler.post { publishLiveButtonCenters() }
     }
 
     /** Applies a change that waited for a gesture or a snap animation on this button to finish. */
@@ -690,6 +778,7 @@ class EdgeWorkspaceService : Service() {
         holder.params.x = x
         holder.params.y = y
         runCatching { wm.updateViewLayout(holder.view, holder.params) }
+        mainHandler.post { publishLiveButtonCenters() }
     }
 
     /** Re-lays every button and the ticker after a rotation or any other change of screen size. */
@@ -737,11 +826,12 @@ class EdgeWorkspaceService : Service() {
         val wm = windowManager ?: return
         if (!Settings.canDrawOverlays(this)) return
 
+        cancelFlightAnimation()
         removeAllTriggers()
         val (screenW, screenH) = screenMetrics()
         val openIds = EdgeWorkspaceBridge.openTriggerIds.value
 
-        config.triggers.filter { it.enabled && it.showEdgeButton }.forEachIndexed { index, trig ->
+        visibleEdgeTriggers(config).forEachIndexed { index, trig ->
             val isOpen = trig.id in openIds
             val (touchView, visualView) = buildTriggerView(
                 trig, isPanelOpen = isOpen || quickActionIsOn(trig.quickAction), editMode = !config.layoutLocked
@@ -750,7 +840,11 @@ class EdgeWorkspaceService : Service() {
             attachTriggerGestures(touchView, params, trig.id)
             runCatching {
                 wm.addView(touchView, params)
-                triggerHolders[trig.id] = TriggerHolder(trig, touchView, visualView, params)
+                val holder = TriggerHolder(trig, touchView, visualView, params)
+                triggerHolders[trig.id] = holder
+                if (trig.shape == TriggerShape.BADGE) {
+                    touchView.post { relayoutTrigger(holder, screenW, screenH) }
+                }
                 if (animateStagger) {
                     animateTriggerEntry(visualView, trig, delayMs = index * 40L)
                 }
@@ -758,6 +852,481 @@ class EdgeWorkspaceService : Service() {
         }
 
         updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+        mainHandler.post { publishLiveButtonCenters() }
+    }
+
+    private fun toggleButtonsCollapsed(forceExpanded: Boolean = false) {
+        val nextCollapsed = if (forceExpanded) false else !currentConfig.buttonsCollapsed
+        if (nextCollapsed == currentConfig.buttonsCollapsed) return
+        performHaptic(strong = false)
+        val nextCfg = currentConfig.copy(buttonsCollapsed = nextCollapsed).normalized()
+        currentConfig = nextCfg
+        lastButtonsCollapsed = nextCollapsed
+        animateDockTransition(nextCfg, collapsing = nextCollapsed)
+        val app = application as? ForgeMindApp ?: return
+        app.persistEdgeWorkspaceUpdate { cur -> cur.copy(buttonsCollapsed = nextCollapsed) }
+    }
+
+    private fun cancelFlightAnimation() {
+        val anim = flightAnimator
+        flightAnimator = null
+        anim?.cancel()
+        val cleanup = flightLandingCleanup
+        flightLandingCleanup = null
+        cleanup?.invoke()
+        val overlay = flightOverlayView
+        flightOverlayView = null
+        if (overlay != null) {
+            runCatching { windowManager?.removeViewImmediate(overlay) }
+        }
+    }
+
+    private fun triggerVisualRectOnScreen(
+        holder: TriggerHolder,
+        screenW: Int,
+        screenH: Int
+    ): android.graphics.RectF {
+        val v = holder.visualView
+        if (v.isAttachedToWindow && v.width > 0 && v.height > 0) {
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            return android.graphics.RectF(
+                loc[0].toFloat(),
+                loc[1].toFloat(),
+                (loc[0] + v.width).toFloat(),
+                (loc[1] + v.height).toFloat()
+            )
+        }
+        val trig = holder.config
+        val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
+        val vw = holder.view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(44)
+        val vh = holder.view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(44)
+        val visW = if (trig.shape == TriggerShape.BADGE) dp(92) else dp(trig.widthDp).coerceAtMost(vw)
+        val visH = if (trig.shape == TriggerShape.BADGE) dp(32) else dp(trig.heightDp).coerceAtMost(vh)
+        val left = when (trig.anchor) {
+            EdgeAnchor.LEFT -> holder.params.x.toFloat()
+            EdgeAnchor.RIGHT -> (holder.params.x + vw - visW).toFloat()
+            else -> (holder.params.x + (vw - visW) / 2f)
+        }
+        val top = when (trig.anchor) {
+            EdgeAnchor.TOP -> holder.params.y.toFloat()
+            EdgeAnchor.BOTTOM -> (holder.params.y + vh - visH).toFloat()
+            else -> (holder.params.y + (vh - visH) / 2f)
+        }
+        return android.graphics.RectF(
+            left.coerceIn(0f, (screenW - visW).coerceAtLeast(0).toFloat()),
+            top.coerceIn(0f, (screenH - visH).coerceAtLeast(0).toFloat()),
+            (left + visW).coerceAtMost(screenW.toFloat()),
+            (top + visH).coerceAtMost(screenH.toFloat())
+        )
+    }
+
+    private fun computeArcControlPoint(
+        x0: Float,
+        y0: Float,
+        x2: Float,
+        y2: Float,
+        screenW: Float,
+        screenH: Float
+    ): Pair<Float, Float> {
+        val midX = (x0 + x2) * 0.5f
+        val midY = (y0 + y2) * 0.5f
+        val dx = x2 - x0
+        val dy = y2 - y0
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+        val nx = -dy / dist
+        val ny = dx / dist
+        val toCenterX = screenW * 0.5f - midX
+        val toCenterY = screenH * 0.5f - midY
+        val sign = if (nx * toCenterX + ny * toCenterY >= 0f) 1f else -1f
+        val curveMag = (dist * 0.22f).coerceIn(dpF(20f), dpF(76f))
+        return (midX + nx * sign * curveMag) to (midY + ny * sign * curveMag)
+    }
+
+    private fun animateMasterDockPulse(holder: TriggerHolder, collapsed: Boolean) {
+        val visual = holder.visualView
+        visual.animate().cancel()
+        visual.animate()
+            .scaleX(1.20f)
+            .scaleY(1.20f)
+            .setDuration(95L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                visual.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(250L)
+                    .setInterpolator(OvershootInterpolator(1.8f))
+                    .start()
+            }
+            .start()
+        val inner = (visual as? ViewGroup)?.getChildAt(0)
+        if (inner != null && holder.config.shape != TriggerShape.BADGE) {
+            val baseRot = if (holder.config.shape == TriggerShape.DIAMOND) -45f else 0f
+            val targetRot = baseRot + if (collapsed) 0f else 45f
+            inner.animate()
+                .rotation(targetRot)
+                .setDuration(280L)
+                .setInterpolator(OvershootInterpolator(1.25f))
+                .start()
+        }
+        updateTriggerActiveVisual(holder.config.id, isOpen = false)
+    }
+
+    private fun buildFlightOverlayLayoutParams(): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+    private fun setHolderTouchable(holder: TriggerHolder, touchable: Boolean) {
+        val wm = windowManager ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val nextFlags = if (touchable) holder.params.flags and flag.inv() else holder.params.flags or flag
+        if (nextFlags != holder.params.flags) {
+            holder.params.flags = nextFlags
+            runCatching { wm.updateViewLayout(holder.view, holder.params) }
+        }
+    }
+
+    private fun removeTriggerHolder(id: String) {
+        val wm = windowManager ?: return
+        val holder = triggerHolders.remove(id) ?: return
+        holder.pulseAnimator?.cancel()
+        holder.needsResync = false
+        stopSnap(holder)
+        runCatching { wm.removeViewImmediate(holder.view) }
+    }
+
+    /**
+     * Plays a silky 60/120fps GPU arc-flight animation on a transient non-touchable overlay canvas:
+     * - [collapsing] == true: all other edge buttons arc smoothly into the master dock and disappear.
+     * - [collapsing] == false: all other edge buttons burst out of the master dock along curved paths
+     *   and land seamlessly onto their exact saved screen positions.
+     */
+    private fun animateDockTransition(cfg: EdgeWorkspaceConfig, collapsing: Boolean) {
+        val wm = windowManager ?: return
+        if (!Settings.canDrawOverlays(this)) return
+
+        cancelFlightAnimation()
+        pendingSyncAfterFlight = false
+
+        val (screenW, screenH) = screenMetrics()
+        val editMode = !cfg.layoutLocked
+        val openIds = EdgeWorkspaceBridge.openTriggerIds.value
+
+        // Guarantee master dock exists on screen
+        val masterTrig = cfg.triggers.firstOrNull { it.isMasterDock() } ?: EdgeWorkspaceConfig.defaultMasterDockTrigger()
+        var masterHolder = triggerHolders[masterTrig.id]
+        if (masterHolder == null) {
+            val (touchView, visualView) = buildTriggerView(
+                masterTrig, isPanelOpen = !collapsing, editMode = editMode
+            )
+            val params = buildTriggerLayoutParams(masterTrig, screenW, screenH)
+            attachTriggerGestures(touchView, params, masterTrig.id)
+            runCatching {
+                wm.addView(touchView, params)
+                masterHolder = TriggerHolder(masterTrig, touchView, visualView, params)
+                triggerHolders[masterTrig.id] = masterHolder!!
+            }
+        } else {
+            masterHolder.config = masterTrig
+        }
+        val activeMaster = masterHolder ?: return
+        animateMasterDockPulse(activeMaster, collapsed = collapsing)
+
+        val satellites = cfg.triggers.filter { it.enabled && it.showEdgeButton && !it.isMasterDock() }
+        if (satellites.isEmpty()) {
+            triggerHolders.keys.filterNot { it == masterTrig.id }.toList().forEach { removeTriggerHolder(it) }
+            publishLiveButtonCenters()
+            return
+        }
+
+        val flightCanvas = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        data class FlightItem(
+            val trigger: EdgeTriggerConfig,
+            val ghost: View,
+            val baseAlpha: Float,
+            val x0: Float,
+            val y0: Float,
+            val cx: Float,
+            val cy: Float,
+            val x2: Float,
+            val y2: Float,
+            val delayMs: Long,
+            var landed: Boolean = false
+        )
+
+        if (collapsing) {
+            // Snapshot exact live screen rects of every satellite before removing their windows
+            val snapshots = satellites.mapNotNull { trig ->
+                val h = triggerHolders[trig.id] ?: return@mapNotNull null
+                trig to triggerVisualRectOnScreen(h, screenW, screenH)
+            }
+            if (snapshots.isEmpty()) {
+                triggerHolders.keys.filterNot { it == masterTrig.id }.toList().forEach { removeTriggerHolder(it) }
+                publishLiveButtonCenters()
+                return
+            }
+
+            val addedCanvas = runCatching { wm.addView(flightCanvas, buildFlightOverlayLayoutParams()) }.isSuccess
+            if (!addedCanvas) {
+                triggerHolders.keys.filterNot { it == masterTrig.id }.toList().forEach { removeTriggerHolder(it) }
+                publishLiveButtonCenters()
+                return
+            }
+            flightOverlayView = flightCanvas
+
+            flightCanvas.post {
+                if (flightOverlayView !== flightCanvas) return@post
+                val overlayLoc = IntArray(2)
+                flightCanvas.getLocationOnScreen(overlayLoc)
+                val ox = overlayLoc[0].toFloat()
+                val oy = overlayLoc[1].toFloat()
+
+                val hubRect = triggerVisualRectOnScreen(activeMaster, screenW, screenH)
+                val hubCx = hubRect.centerX() - ox
+                val hubCy = hubRect.centerY() - oy
+
+                // Sort farthest first so outer buttons catch up and converge smoothly into the master hub
+                val ordered = snapshots.sortedByDescending { (_, r) ->
+                    hypot((r.centerX() - hubRect.centerX()).toDouble(), (r.centerY() - hubRect.centerY()).toDouble())
+                }
+                val staggerStep = if (ordered.size > 1) (96L / (ordered.size - 1)).coerceAtMost(24L) else 0L
+                val itemDur = 270f
+
+                val items = ordered.mapIndexed { idx, (trig, rect) ->
+                    val isOpen = trig.id in openIds || quickActionIsOn(trig.quickAction)
+                    val ghost = buildTriggerVisual(trig, isPanelOpen = isOpen, editMode = editMode)
+                    val gw = rect.width().roundToInt().coerceAtLeast(dp(6))
+                    val gh = rect.height().roundToInt().coerceAtLeast(dp(6))
+                    val lp = FrameLayout.LayoutParams(gw, gh, Gravity.TOP or Gravity.START)
+                    val x0 = rect.left - ox
+                    val y0 = rect.top - oy
+                    val x2 = hubCx - gw * 0.5f
+                    val y2 = hubCy - gh * 0.5f
+                    val (cpx, cpy) = computeArcControlPoint(x0, y0, x2, y2, screenW.toFloat(), screenH.toFloat())
+                    ghost.translationX = x0
+                    ghost.translationY = y0
+                    ghost.pivotX = gw * 0.5f
+                    ghost.pivotY = gh * 0.5f
+                    val baseAlpha = if (isOpen || editMode) 1f else trig.alpha
+                    ghost.alpha = baseAlpha
+                    flightCanvas.addView(ghost, lp)
+                    FlightItem(trig, ghost, baseAlpha, x0, y0, cpx, cpy, x2, y2, delayMs = idx * staggerStep)
+                }
+
+                // Remove real satellite windows now that pixel-matched ghosts are on screen
+                triggerHolders.keys.filterNot { it == masterTrig.id }.toList().forEach { removeTriggerHolder(it) }
+
+                val totalMs = (itemDur.toLong() + (items.maxOfOrNull { it.delayMs } ?: 0L)).coerceAtLeast(240L)
+                val accel = AccelerateInterpolator(1.55f)
+                flightLandingCleanup = {
+                    triggerHolders.keys.filterNot { it == masterTrig.id }.toList().forEach { removeTriggerHolder(it) }
+                    publishLiveButtonCenters()
+                }
+                val anim = ValueAnimator.ofFloat(0f, totalMs.toFloat()).apply {
+                    duration = totalMs
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener { va ->
+                        val elapsed = va.animatedValue as Float
+                        items.forEach { it ->
+                            val p = ((elapsed - it.delayMs) / itemDur).coerceIn(0f, 1f)
+                            val u = accel.getInterpolation(p)
+                            val inv = 1f - u
+                            val bx = inv * inv * it.x0 + 2f * inv * u * it.cx + u * u * it.x2
+                            val by = inv * inv * it.y0 + 2f * inv * u * it.cy + u * u * it.y2
+                            it.ghost.translationX = bx
+                            it.ghost.translationY = by
+                            val scale = 1f - 0.80f * u
+                            it.ghost.scaleX = scale
+                            it.ghost.scaleY = scale
+                            val fadeP = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                            it.ghost.alpha = it.baseAlpha * (1f - fadeP)
+                        }
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (flightAnimator === animation) flightAnimator = null
+                            val cleanup = flightLandingCleanup
+                            flightLandingCleanup = null
+                            cleanup?.invoke()
+                            if (flightOverlayView === flightCanvas) {
+                                flightOverlayView = null
+                                runCatching { wm.removeViewImmediate(flightCanvas) }
+                            }
+                            if (pendingSyncAfterFlight) {
+                                pendingSyncAfterFlight = false
+                                syncTriggers(currentConfig)
+                            }
+                        }
+                    })
+                }
+                flightAnimator = anim
+                anim.start()
+            }
+        } else {
+            // Expanding: create real satellite windows hidden (alpha=0, non-touchable) at their targets first
+            val newlyAddedIds = mutableListOf<String>()
+            satellites.forEach { trig ->
+                if (triggerHolders[trig.id] == null) {
+                    val isOpen = trig.id in openIds
+                    val (touchView, visualView) = buildTriggerView(
+                        trig, isPanelOpen = isOpen || quickActionIsOn(trig.quickAction), editMode = editMode
+                    )
+                    touchView.alpha = 0f
+                    val params = buildTriggerLayoutParams(trig, screenW, screenH).apply {
+                        flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    }
+                    attachTriggerGestures(touchView, params, trig.id)
+                    runCatching {
+                        wm.addView(touchView, params)
+                        val holder = TriggerHolder(trig, touchView, visualView, params)
+                        triggerHolders[trig.id] = holder
+                        newlyAddedIds += trig.id
+                        if (trig.shape == TriggerShape.BADGE) {
+                            touchView.post { relayoutTrigger(holder, screenW, screenH) }
+                        }
+                    }
+                }
+            }
+
+            fun revealAllSatellites() {
+                satellites.forEach { trig ->
+                    val h = triggerHolders[trig.id] ?: return@forEach
+                    h.view.alpha = 1f
+                    setHolderTouchable(h, touchable = true)
+                }
+                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+                applyTouchZones()
+                publishLiveButtonCenters()
+            }
+
+            val addedCanvas = runCatching { wm.addView(flightCanvas, buildFlightOverlayLayoutParams()) }.isSuccess
+            if (!addedCanvas) {
+                revealAllSatellites()
+                return
+            }
+            flightOverlayView = flightCanvas
+            flightLandingCleanup = { revealAllSatellites() }
+
+            flightCanvas.post {
+                if (flightOverlayView !== flightCanvas) return@post
+                val overlayLoc = IntArray(2)
+                flightCanvas.getLocationOnScreen(overlayLoc)
+                val ox = overlayLoc[0].toFloat()
+                val oy = overlayLoc[1].toFloat()
+
+                val hubRect = triggerVisualRectOnScreen(activeMaster, screenW, screenH)
+                val hubCx = hubRect.centerX() - ox
+                val hubCy = hubRect.centerY() - oy
+
+                val targetPairs = satellites.mapNotNull { trig ->
+                    val h = triggerHolders[trig.id] ?: return@mapNotNull null
+                    trig to triggerVisualRectOnScreen(h, screenW, screenH)
+                }
+                // Sort nearest first for a lively cascading burst outward from the master button
+                val ordered = targetPairs.sortedBy { (_, r) ->
+                    hypot((r.centerX() - hubRect.centerX()).toDouble(), (r.centerY() - hubRect.centerY()).toDouble())
+                }
+                val staggerStep = if (ordered.size > 1) (115L / (ordered.size - 1)).coerceAtMost(28L) else 0L
+                val itemDur = 360f
+
+                val items = ordered.mapIndexed { idx, (trig, rect) ->
+                    val isOpen = trig.id in openIds || quickActionIsOn(trig.quickAction)
+                    val ghost = buildTriggerVisual(trig, isPanelOpen = isOpen, editMode = editMode)
+                    val gw = rect.width().roundToInt().coerceAtLeast(dp(6))
+                    val gh = rect.height().roundToInt().coerceAtLeast(dp(6))
+                    val lp = FrameLayout.LayoutParams(gw, gh, Gravity.TOP or Gravity.START)
+                    val x0 = hubCx - gw * 0.5f
+                    val y0 = hubCy - gh * 0.5f
+                    val x2 = rect.left - ox
+                    val y2 = rect.top - oy
+                    val (cpx, cpy) = computeArcControlPoint(x0, y0, x2, y2, screenW.toFloat(), screenH.toFloat())
+                    ghost.translationX = x0
+                    ghost.translationY = y0
+                    ghost.pivotX = gw * 0.5f
+                    ghost.pivotY = gh * 0.5f
+                    ghost.scaleX = 0.20f
+                    ghost.scaleY = 0.20f
+                    ghost.alpha = 0f
+                    val baseAlpha = if (isOpen || editMode) 1f else trig.alpha
+                    flightCanvas.addView(ghost, lp)
+                    FlightItem(trig, ghost, baseAlpha, x0, y0, cpx, cpy, x2, y2, delayMs = idx * staggerStep)
+                }
+
+                val totalMs = (itemDur.toLong() + (items.maxOfOrNull { it.delayMs } ?: 0L)).coerceAtLeast(320L)
+                val posInterp = OvershootInterpolator(0.75f)
+                val scaleInterp = OvershootInterpolator(1.15f)
+
+                val anim = ValueAnimator.ofFloat(0f, totalMs.toFloat()).apply {
+                    duration = totalMs
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener { va ->
+                        val elapsed = va.animatedValue as Float
+                        items.forEach { it ->
+                            val p = ((elapsed - it.delayMs) / itemDur).coerceIn(0f, 1f)
+                            if (p >= 1f) {
+                                if (!it.landed) {
+                                    it.landed = true
+                                    it.ghost.visibility = View.INVISIBLE
+                                    triggerHolders[it.trigger.id]?.let { h ->
+                                        h.view.alpha = 1f
+                                        setHolderTouchable(h, touchable = true)
+                                    }
+                                }
+                                return@forEach
+                            }
+                            if (p <= 0f) return@forEach
+                            val u = posInterp.getInterpolation(p)
+                            val inv = 1f - u
+                            val bx = inv * inv * it.x0 + 2f * inv * u * it.cx + u * u * it.x2
+                            val by = inv * inv * it.y0 + 2f * inv * u * it.cy + u * u * it.y2
+                            it.ghost.translationX = bx
+                            it.ghost.translationY = by
+                            val sc = 0.20f + 0.80f * scaleInterp.getInterpolation(p)
+                            it.ghost.scaleX = sc
+                            it.ghost.scaleY = sc
+                            it.ghost.alpha = it.baseAlpha * (p / 0.35f).coerceIn(0f, 1f)
+                        }
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (flightAnimator === animation) flightAnimator = null
+                            val cleanup = flightLandingCleanup
+                            flightLandingCleanup = null
+                            cleanup?.invoke()
+                            if (flightOverlayView === flightCanvas) {
+                                flightOverlayView = null
+                                runCatching { wm.removeViewImmediate(flightCanvas) }
+                            }
+                            if (pendingSyncAfterFlight) {
+                                pendingSyncAfterFlight = false
+                                syncTriggers(currentConfig)
+                            }
+                        }
+                    })
+                }
+                flightAnimator = anim
+                anim.start()
+            }
+        }
     }
 
     private fun animateTriggerEntry(view: View, trig: EdgeTriggerConfig, delayMs: Long) {
@@ -788,6 +1357,7 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.TOGGLE_TURBO -> app.container.browserController.turboModeEnabled.value
             EdgeQuickAction.TOGGLE_AUTO_SPEAK -> app.container.settingsRepo.voiceSettings.value.autoSpeakMode() != AutoSpeakMode.OFF
             EdgeQuickAction.VOICE_INPUT -> app.container.audioRecorder.isRecording.value
+            EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> !currentConfig.buttonsCollapsed
             else -> false
         }
     }
@@ -998,7 +1568,7 @@ class EdgeWorkspaceService : Service() {
         }
     }
 
-    private fun buildTriggerView(trig: EdgeTriggerConfig, isPanelOpen: Boolean, editMode: Boolean): Pair<View, View> {
+    private fun buildTriggerVisual(trig: EdgeTriggerConfig, isPanelOpen: Boolean, editMode: Boolean): FrameLayout {
         val fillColor = parseColorSafe(trig.colorHex, palette.accentText)
         val strokeColor = parseColorSafe(trig.borderColorHex, Color.WHITE)
         val visual = FrameLayout(this).apply {
@@ -1014,6 +1584,7 @@ class EdgeWorkspaceService : Service() {
             TriggerShape.RING, TriggerShape.BADGE -> lighten(fillColor, 0.24f)
             else -> contrastIconTint(fillColor)
         }
+        val dockExtraRot = if (trig.isMasterDock() && !currentConfig.buttonsCollapsed) 45f else 0f
 
         when {
             EdgeIconCatalog.isCleanShapeOnly(trig) -> {
@@ -1067,8 +1638,12 @@ class EdgeWorkspaceService : Service() {
                     setImageResource(resolvedDrawable)
                     setColorFilter(iconTint, PorterDuff.Mode.SRC_IN)
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    if (trig.shape == TriggerShape.DIAMOND) rotation = -45f
-                    if (trig.iconId == "geo_chevron" && trig.anchor == EdgeAnchor.LEFT) rotation = 180f
+                    val baseRot = when {
+                        trig.shape == TriggerShape.DIAMOND -> -45f
+                        trig.iconId == "geo_chevron" && trig.anchor == EdgeAnchor.LEFT -> 180f
+                        else -> 0f
+                    }
+                    rotation = baseRot + dockExtraRot
                 }
                 visual.addView(iv, FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER))
             }
@@ -1080,11 +1655,16 @@ class EdgeWorkspaceService : Service() {
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    if (trig.shape == TriggerShape.DIAMOND) rotation = -45f
+                    rotation = (if (trig.shape == TriggerShape.DIAMOND) -45f else 0f) + dockExtraRot
                 }
                 visual.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             }
         }
+        return visual
+    }
+
+    private fun buildTriggerView(trig: EdgeTriggerConfig, isPanelOpen: Boolean, editMode: Boolean): Pair<View, View> {
+        val visual = buildTriggerVisual(trig, isPanelOpen, editMode)
 
         // Wrap visual handle inside a transparent touch-target container so even razor-thin edge bars
         // are effortless to tap on the first try while remaining visually flush and minimal.
@@ -1298,12 +1878,22 @@ class EdgeWorkspaceService : Service() {
         val availW = (sw - vw).coerceAtLeast(1)
         val availH = (sh - vh).coerceAtLeast(1)
 
-        val updated = if (trig.snapToEdge && trig.anchor != EdgeAnchor.FREE) {
-            val dLeft = params.x
-            val dRight = (sw - vw - params.x).coerceAtLeast(0)
-            val dTop = params.y
-            val dBottom = (sh - vh - params.y).coerceAtLeast(0)
-            val minSide = minOf(dLeft, dRight, dTop, dBottom)
+        val dLeft = params.x.coerceAtLeast(0)
+        val dRight = (sw - vw - params.x).coerceAtLeast(0)
+        val dTop = params.y.coerceAtLeast(0)
+        val dBottom = (sh - vh - params.y).coerceAtLeast(0)
+        val minSide = minOf(dLeft, dRight, dTop, dBottom)
+        val edgeSnapBandPx = dp(52)
+
+        // If the user explicitly drops a button well inside the screen (>52dp from any edge),
+        // preserve that exact free position instead of snapping it back to the edge/center!
+        val shouldSnapToEdge = when {
+            !trig.snapToEdge -> false
+            trig.anchor == EdgeAnchor.FREE -> minSide <= dp(24)
+            else -> minSide <= edgeSnapBandPx
+        }
+
+        val updated = if (shouldSnapToEdge) {
             val newAnchor = when (minSide) {
                 dLeft -> EdgeAnchor.LEFT
                 dRight -> EdgeAnchor.RIGHT
@@ -1315,29 +1905,37 @@ class EdgeWorkspaceService : Service() {
                 EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> (params.x.toFloat() / availW).coerceIn(0.05f, 0.95f)
                 EdgeAnchor.FREE -> trig.edgeOffsetFraction
             }
-            val (snapX, snapY) = triggerPosition(
-                trig.copy(anchor = newAnchor, edgeOffsetFraction = newOffset), vw, vh, sw, sh
+            val candidate = trig.copy(
+                anchor = newAnchor,
+                edgeOffsetFraction = newOffset,
+                freeXFraction = (params.x.toFloat() / availW).coerceIn(0f, 1f),
+                freeYFraction = (params.y.toFloat() / availH).coerceIn(0.04f, 0.94f),
+                snapToEdge = true
             )
+            val (snapX, snapY) = triggerPosition(candidate, vw, vh, sw, sh)
             animateTriggerPosition(trig.id, view, params, snapX, snapY)
-            trig.copy(anchor = newAnchor, edgeOffsetFraction = newOffset)
+            candidate
         } else {
             trig.copy(
                 anchor = EdgeAnchor.FREE,
+                snapToEdge = false,
                 freeXFraction = (params.x.toFloat() / availW).coerceIn(0f, 1f),
                 freeYFraction = (params.y.toFloat() / availH).coerceIn(0.04f, 0.94f)
             )
         }
 
-        val next = currentConfig.copy(
-            triggers = currentConfig.triggers.map { if (it.id == trig.id) updated else it }
-        )
-        saveUpdatedConfig(next)
+        // Update local holder immediately so subsequent gestures or resyncs never see stale coordinates
+        triggerHolders[trig.id]?.config = updated
+        saveUpdatedTrigger(updated)
+        mainHandler.postDelayed({ publishLiveButtonCenters() }, 240L)
     }
 
     private fun onTriggerActivated(trig: EdgeTriggerConfig) {
         val action = trig.quickAction
         if (action != null) {
-            flashTrigger(trig.id)
+            if (action != EdgeQuickAction.TOGGLE_DOCK_BUTTONS) {
+                flashTrigger(trig.id)
+            }
             executeQuickAction(action)
             return
         }
@@ -1347,12 +1945,16 @@ class EdgeWorkspaceService : Service() {
     private fun executeQuickAction(action: EdgeQuickAction) {
         val app = application as? ForgeMindApp ?: return
         when (action) {
+            EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> toggleButtonsCollapsed()
             EdgeQuickAction.TOGGLE_TICKER -> toggleTickerEnabled()
             EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> {
                 val nextLocked = !currentConfig.layoutLocked
-                saveUpdatedConfig(currentConfig.copy(layoutLocked = nextLocked))
+                val nextCollapsed = if (!nextLocked) false else currentConfig.buttonsCollapsed
+                saveUpdatedConfig(currentConfig.copy(layoutLocked = nextLocked, buttonsCollapsed = nextCollapsed))
                 if (!nextLocked) {
-                    val firstWindowIds = currentConfig.triggers.filter { it.enabled && it.quickAction == null }.map { it.id }
+                    val firstWindowIds = currentConfig.triggers
+                        .filter { it.enabled && it.showEdgeButton && it.quickAction == null }
+                        .map { it.id }
                     EdgeWorkspaceBridge.openEditStage(this, firstWindowIds)
                 }
             }
@@ -1396,15 +1998,15 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.OPEN_TERMINAL -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_BROWSER -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_SETTINGS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
-            EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> openSettingsTabInApp("PROVIDERS")
-            EdgeQuickAction.OPEN_SETTINGS_MCP -> openSettingsTabInApp("MCP")
-            EdgeQuickAction.OPEN_SETTINGS_VOICE -> openSettingsTabInApp("VOICE")
+            EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_SETTINGS_MCP -> EdgeWorkspaceBridge.requestQuickAction(this, action)
+            EdgeQuickAction.OPEN_SETTINGS_VOICE -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_ASSISTANTS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_SKILLS -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_MEMORY -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.EXPORT_BACKUP, EdgeQuickAction.EXPORT_MARKDOWN ->
                 EdgeWorkspaceBridge.requestQuickAction(this, action)
-            EdgeQuickAction.OPEN_EDGE_DESIGNER -> openSettingsTabInApp("EDGE_WORKSPACE")
+            EdgeQuickAction.OPEN_EDGE_DESIGNER -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.SWITCH_TO_CLASSIC -> {
                 saveUpdatedConfig(currentConfig.copy(interfaceMode = AppInterfaceMode.CLASSIC))
                 EdgeWorkspaceBridge.closeAll()
@@ -1481,19 +2083,21 @@ class EdgeWorkspaceService : Service() {
         }
     }
 
+    private fun saveUpdatedTrigger(updated: EdgeTriggerConfig) {
+        val norm = updated.normalized()
+        currentConfig = currentConfig.copy(
+            triggers = currentConfig.triggers.map { if (it.id == norm.id) norm else it }
+        ).normalized()
+        val app = application as? ForgeMindApp ?: return
+        app.persistEdgeWorkspaceUpdate { cur ->
+            cur.copy(triggers = cur.triggers.map { if (it.id == norm.id) norm else it })
+        }
+    }
+
     private fun saveUpdatedConfig(cfg: EdgeWorkspaceConfig) {
         currentConfig = cfg.normalized()
         val app = application as? ForgeMindApp ?: return
-        serviceScope.launch { app.container.settingsRepo.saveEdgeWorkspaceConfig(currentConfig) }
-    }
-
-    private fun openSettingsTabInApp(tabName: String) {
-        startActivity(Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
-            putExtra(MainActivity.EXTRA_OPEN_SECTION, "SETTINGS")
-            putExtra(MainActivity.EXTRA_OPEN_SETTINGS_TAB, tabName)
-        })
+        app.persistEdgeWorkspaceUpdate { currentConfig }
     }
 
     // -------------------------------------------------------------------------
@@ -1505,6 +2109,13 @@ class EdgeWorkspaceService : Service() {
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
     private fun screenMetrics(): Pair<Int, Int> {
+        val wm = windowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val bounds = runCatching { wm.currentWindowMetrics.bounds }.getOrNull()
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
+        }
         val dm = resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
@@ -1596,7 +2207,7 @@ class EdgeWorkspaceService : Service() {
             Intent(this, EdgeWorkspaceService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val count = currentConfig.triggers.count { it.enabled }
+        val count = currentConfig.triggers.count { it.enabled && it.showEdgeButton }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_forgemind)
             .setContentTitle(getString(R.string.settings_tab_edge_workspace))

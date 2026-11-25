@@ -23,3 +23,8 @@
 # (VerifyError "copy-cat2 ... Long (Low Half)"). Keeping the shared controls file stops that merge.
 -keep class com.forgemind.app.ui.components.ForgeActionControlsKt { *; }
 -keep class com.forgemind.app.ui.components.ForgeKitKt { *; }
+# ONNX Runtime JNI resolves TensorInfo, OnnxJavaType, OnnxTensor, MapInfo, SequenceInfo, etc. via FindClass/GetMethodID.
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+# SPAKE2 JNI native bindings used by Local ADB wireless pairing.
+-keep class io.github.muntashirakon.crypto.spake2.** { *; }

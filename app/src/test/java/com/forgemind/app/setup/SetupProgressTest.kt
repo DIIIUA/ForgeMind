@@ -42,8 +42,8 @@ class SetupProgressTest {
         assertEquals(SetupStep.WELCOME, state.step)
         assertEquals(SetupMode.AUTOMATIC, SetupProgress.restore("ENVIRONMENT", "ACTIVE", "AUTOMATIC").mode)
     }
-    @Test fun termuxAndPermissionsComeBeforeModels() {
-        assertEquals(listOf(SetupStep.WELCOME, SetupStep.ENVIRONMENT, SetupStep.PERMISSIONS, SetupStep.MODELS),
+    @Test fun permissionsAndTermuxComeBeforeModels() {
+        assertEquals(listOf(SetupStep.WELCOME, SetupStep.PERMISSIONS, SetupStep.ENVIRONMENT, SetupStep.MODELS),
             SetupStep.entries.take(4))
     }
 }

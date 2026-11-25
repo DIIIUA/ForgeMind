@@ -1,6 +1,12 @@
 package com.forgemind.app.ui.screens.preview
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -12,13 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +39,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,24 +49,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,17 +67,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import com.forgemind.app.R
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -91,14 +91,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.forgemind.app.R
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.components.ForgeIconButton
-import com.forgemind.app.ui.theme.ForgeColors
-import com.forgemind.app.web.AgentBrowserController
-import kotlinx.coroutines.launch
-import com.forgemind.app.ui.theme.ForgeType
-import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeRadius
+import com.forgemind.app.ui.theme.ForgeType
+import com.forgemind.app.web.AgentBrowserController
+import com.forgemind.app.web.AgentBrowserTabInfo
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -127,6 +129,7 @@ fun PreviewScreen(vm: MainViewModel) {
     val userCanGoBack by vm.userBrowserCanGoBack.collectAsState()
     val userCanGoForward by vm.userBrowserCanGoForward.collectAsState()
     val userConsole by vm.userBrowserConsole.collectAsState()
+    val tabThumbnails by vm.browserTabThumbnails.collectAsState()
 
     val previewPort by vm.previewPort.collectAsState()
 
@@ -140,7 +143,6 @@ fun PreviewScreen(vm: MainViewModel) {
     val modeAccent = if (watchAgent) ForgeColors.AccentEmerald else ForgeColors.AccentBlue
 
     val activeUrl = if (watchAgent) agentUrl else userUrl
-    val pageTitle = if (watchAgent) agentTitle else userTitle
     val isLoading = if (watchAgent) agentLoading else userLoading
     val loadProgress = if (watchAgent) agentProgress else userProgress
     val canGoBack = if (watchAgent) agentCanGoBack else userCanGoBack
@@ -151,6 +153,8 @@ fun PreviewScreen(vm: MainViewModel) {
     var urlInput by remember { mutableStateOf("") }
     var isUrlFocused by remember { mutableStateOf(false) }
     var showTurboInfoDialog by remember { mutableStateOf(false) }
+    var showTabsGrid by remember { mutableStateOf(false) }
+    var showCookiesDialog by remember { mutableStateOf(false) }
     // "none", "agent", or "console"
     var activeDrawer by remember { mutableStateOf("none") }
     var lastDrawer by remember { mutableStateOf("agent") }
@@ -158,14 +162,8 @@ fun PreviewScreen(vm: MainViewModel) {
         lastDrawer = activeDrawer
     }
 
-    var tabsExpanded by remember { mutableStateOf(currentTabs.size > 1) }
-    var manualCollapseTabCount by remember(watchAgent) { mutableIntStateOf(-1) }
-    LaunchedEffect(watchAgent, currentTabs.size) {
-        if (currentTabs.size > 1 && currentTabs.size != manualCollapseTabCount) {
-            tabsExpanded = true
-        } else if (currentTabs.size <= 1 && manualCollapseTabCount != -2) {
-            tabsExpanded = false
-        }
+    BackHandler(enabled = showTabsGrid) {
+        showTabsGrid = false
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "agentBrowserPulse")
@@ -192,16 +190,28 @@ fun PreviewScreen(vm: MainViewModel) {
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return
+        showTabsGrid = false
         vm.openBrowserUrl(trimmed, forAgent = watchAgent)
     }
 
     fun openNewTabForCurrentMode() {
+        vm.browserController.captureTabThumbnail(forAgent = watchAgent, tabId = activeTabId)
         if (watchAgent) {
             vm.createNewAgentBrowserTab()
         } else {
             vm.browserController.createOrSelectUserTab()
         }
         urlInput = ""
+        showTabsGrid = false
+    }
+
+    fun toggleTabsGrid() {
+        if (!showTabsGrid) {
+            vm.browserController.captureTabThumbnail(forAgent = watchAgent, tabId = activeTabId)
+            showTabsGrid = true
+        } else {
+            showTabsGrid = false
+        }
     }
 
     val agentHasLiveActivity = agentUrl.isNotBlank() ||
@@ -220,7 +230,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // 1. Address & History Bar
+                // 1. Address, History, Home & Compact Tab-Count Switcher Button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -323,10 +333,37 @@ fun PreviewScreen(vm: MainViewModel) {
                         size = 33.dp,
                         iconSize = 17.dp,
                         onClick = {
+                            showTabsGrid = false
                             urlInput = ""
                             vm.openBrowserUrl("", forAgent = watchAgent)
                         }
                     )
+
+                    // Compact Chrome-style square tab-count button (opens preview tile grid on tap; never auto-opens)
+                    Surface(
+                        color = if (showTabsGrid) modeAccent.copy(alpha = 0.24f) else ForgeColors.SurfaceCard,
+                        shape = ForgeRadius.ShapeS,
+                        border = BorderStroke(
+                            width = if (showTabsGrid || currentTabs.size > 1) 1.5.dp else 1.dp,
+                            color = if (showTabsGrid || currentTabs.size > 1) modeAccent else ForgeColors.BorderHighlight
+                        ),
+                        modifier = Modifier
+                            .size(33.dp)
+                            .clip(ForgeRadius.ShapeS)
+                            .clickable { toggleTabsGrid() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = currentTabs.size.coerceAtLeast(1).toString(),
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (currentTabs.size >= 10) 11.sp else 12.sp,
+                                color = if (showTabsGrid || currentTabs.size > 1) modeAccent else ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
                 // 2. Crisp Single-Row Segmented Mode Switcher + Compact Utility Toolbar
@@ -353,7 +390,10 @@ fun PreviewScreen(vm: MainViewModel) {
                                         if (mySelected) ForgeColors.AccentBlue.copy(alpha = 0.22f)
                                         else Color.Transparent
                                     )
-                                    .clickable { vm.setAgentBrowserMode(false) }
+                                    .clickable {
+                                        vm.browserController.captureTabThumbnail(forAgent = watchAgent, tabId = activeTabId)
+                                        vm.setAgentBrowserMode(false)
+                                    }
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -376,7 +416,10 @@ fun PreviewScreen(vm: MainViewModel) {
                                         if (agentSelected) ForgeColors.AccentEmerald.copy(alpha = 0.22f)
                                         else Color.Transparent
                                     )
-                                    .clickable { vm.setAgentBrowserMode(true) }
+                                    .clickable {
+                                        vm.browserController.captureTabThumbnail(forAgent = watchAgent, tabId = activeTabId)
+                                        vm.setAgentBrowserMode(true)
+                                    }
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -413,6 +456,42 @@ fun PreviewScreen(vm: MainViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // Compact Cookies import/export pill
+                        Surface(
+                            color = if (showCookiesDialog) modeAccent.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
+                            shape = ForgeRadius.ShapeS,
+                            border = BorderStroke(
+                                1.dp,
+                                if (showCookiesDialog) modeAccent.copy(alpha = 0.55f) else ForgeColors.BorderSubtle
+                            ),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(ForgeRadius.ShapeS)
+                                .clickable { showCookiesDialog = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    FmIcons.Key,
+                                    contentDescription = stringResource(R.string.browser_cookies_btn),
+                                    tint = if (showCookiesDialog) modeAccent else ForgeColors.TextSecondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.browser_cookies_btn),
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = ForgeType.Caption,
+                                    color = if (showCookiesDialog) modeAccent else ForgeColors.TextPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
                         // Compact ⚡ Turbo toggle + info pill
                         Surface(
                             color = if (agentTurbo) ForgeColors.AccentAmber.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
@@ -518,7 +597,10 @@ fun PreviewScreen(vm: MainViewModel) {
                             modifier = Modifier
                                 .height(28.dp)
                                 .clip(ForgeRadius.ShapeS)
-                                .clickable { vm.startStaticPreviewServer(openInBrowser = true) }
+                                .clickable {
+                                    showTabsGrid = false
+                                    vm.startStaticPreviewServer(openInBrowser = true)
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 7.dp),
@@ -544,312 +626,11 @@ fun PreviewScreen(vm: MainViewModel) {
                         }
                     }
                 }
-
-                // 3. Collapsible Vertical Column Tabs ("столбиком") Directly Underneath Mode Switcher
-                val activeTabInfo = remember(currentTabs, activeTabId) {
-                    currentTabs.firstOrNull { it.id == activeTabId } ?: currentTabs.firstOrNull()
-                }
-                val headerDomain = remember(activeTabInfo?.url, activeUrl) {
-                    formatTabDomainPreview(activeTabInfo?.url ?: activeUrl)
-                }
-                val headerTitle = (activeTabInfo?.title?.takeIf { it.isNotBlank() } ?: pageTitle)
-                    .ifBlank { headerDomain.ifBlank { stringResource(R.string.browser_empty_tab_label) } }
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Surface(
-                        color = ForgeColors.SurfaceCard.copy(alpha = 0.90f),
-                        shape = if (tabsExpanded) {
-                            RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-                        } else {
-                            ForgeRadius.ShapeS
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (tabsExpanded) modeAccent.copy(alpha = 0.45f) else ForgeColors.BorderSubtle
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(ForgeRadius.ShapeS)
-                            .clickable {
-                                val next = !tabsExpanded
-                                tabsExpanded = next
-                                manualCollapseTabCount = if (!next) currentTabs.size else -2
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.browser_tabs_column_fmt, currentTabs.size.coerceAtLeast(1)),
-                                fontFamily = FontFamily.SansSerif,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = ForgeType.Caption,
-                                color = modeAccent,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(12.dp)
-                                    .background(ForgeColors.BorderSubtle)
-                            )
-
-                            if (isLoading) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .graphicsLayer { alpha = liveDotAlpha }
-                                        .background(ForgeColors.AccentAmber, CircleShape)
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = headerTitle,
-                                    fontFamily = FontFamily.SansSerif,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = ForgeType.Caption,
-                                    color = ForgeColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (headerDomain.isNotBlank() && headerDomain != headerTitle) {
-                                    Text(
-                                        text = "· $headerDomain",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = ForgeType.Caption,
-                                        color = ForgeColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            if (currentTabs.size < maxTabsLimit) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(ForgeRadius.ShapeXS)
-                                        .background(modeAccent.copy(alpha = 0.16f))
-                                        .clickable { openNewTabForCurrentMode() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        FmIcons.Add,
-                                        contentDescription = stringResource(R.string.browser_new_tab_btn),
-                                        tint = modeAccent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-
-                            Icon(
-                                imageVector = if (tabsExpanded) {
-                                    FmIcons.ChevronUp
-                                } else {
-                                    FmIcons.ChevronDown
-                                },
-                                contentDescription = null,
-                                tint = ForgeColors.TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = tabsExpanded,
-                        enter = expandVertically(tween(180)) + fadeIn(tween(140)),
-                        exit = shrinkVertically(tween(140)) + fadeOut(tween(100))
-                    ) {
-                        Surface(
-                            color = ForgeColors.BgDeep.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 9.dp, bottomEnd = 9.dp),
-                            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp)
-                        ) {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 196.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                items(
-                                    items = currentTabs,
-                                    key = { "${if (watchAgent) "agent" else "user"}_${it.id}" }
-                                ) { tab ->
-                                    val isSelected = tab.id == activeTabId
-                                    val tabDomain = remember(tab.url) { formatTabDomainPreview(tab.url) }
-                                    val rowTitle = tab.title.ifBlank {
-                                        tabDomain.ifBlank { stringResource(R.string.browser_empty_tab_label) }
-                                    }
-                                    val monoSubtitle = buildString {
-                                        if (watchAgent) {
-                                            append("[${tab.id}] ")
-                                        }
-                                        append(if (tab.url.isNotBlank()) tabDomain.ifBlank { tab.url } else "—")
-                                        if (tab.isLoading) {
-                                            append(" · ${tab.progress}%")
-                                        }
-                                    }
-
-                                    Surface(
-                                        color = if (isSelected) {
-                                            modeAccent.copy(alpha = 0.14f)
-                                        } else {
-                                            ForgeColors.SurfaceCard.copy(alpha = 0.65f)
-                                        },
-                                        shape = ForgeRadius.ShapeXS,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isSelected) modeAccent.copy(alpha = 0.45f) else Color.Transparent
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(ForgeRadius.ShapeXS)
-                                            .clickable {
-                                                if (watchAgent) {
-                                                    vm.switchAgentBrowserTab(tab.id)
-                                                } else {
-                                                    vm.browserController.switchUserTab(tab.id)
-                                                }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 4.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            // 3.dp Left Accent Bar on active tab
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(3.dp)
-                                                    .height(28.dp)
-                                                    .clip(ForgeRadius.ShapeXS)
-                                                    .background(if (isSelected) modeAccent else Color.Transparent)
-                                            )
-
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(1.dp)
-                                            ) {
-                                                Text(
-                                                    text = rowTitle,
-                                                    fontFamily = FontFamily.SansSerif,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = ForgeType.Meta,
-                                                    color = if (isSelected) {
-                                                        ForgeColors.TextPrimary
-                                                    } else {
-                                                        ForgeColors.TextPrimary.copy(alpha = 0.86f)
-                                                    },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    if (tab.isLoading) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(5.dp)
-                                                                .graphicsLayer { alpha = liveDotAlpha }
-                                                                .background(ForgeColors.AccentAmber, CircleShape)
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = monoSubtitle,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontSize = ForgeType.Caption,
-                                                        color = if (tab.isLoading) {
-                                                            ForgeColors.AccentAmber
-                                                        } else if (isSelected) {
-                                                            modeAccent.copy(alpha = 0.95f)
-                                                        } else {
-                                                            ForgeColors.TextSecondary
-                                                        },
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(24.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable {
-                                                        if (watchAgent) {
-                                                            vm.closeAgentBrowserTab(tab.id)
-                                                        } else {
-                                                            vm.browserController.closeUserTab(tab.id)
-                                                        }
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    FmIcons.Close,
-                                                    contentDescription = null,
-                                                    tint = ForgeColors.TextSecondary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (currentTabs.size < maxTabsLimit) {
-                                    item(key = "new_tab_action_row") {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(ForgeRadius.ShapeXS)
-                                                .clickable { openNewTabForCurrentMode() }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                FmIcons.Add,
-                                                contentDescription = null,
-                                                tint = modeAccent,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.browser_new_tab_btn),
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = ForgeType.Caption,
-                                                color = modeAccent
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
         AnimatedVisibility(
-            visible = watchAgent,
+            visible = watchAgent && !showTabsGrid,
             enter = expandVertically(tween(200)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
         ) {
@@ -860,13 +641,13 @@ fun PreviewScreen(vm: MainViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .graphicsLayer { alpha = liveDotAlpha }
                             .background(ForgeColors.AccentEmerald, CircleShape)
                     )
@@ -983,6 +764,48 @@ fun PreviewScreen(vm: MainViewModel) {
                     modifier = Modifier.fillMaxSize()
                 )
             }
+
+            // Compact Square-Tiles Tab Switcher Overlay (only shown on user tap)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showTabsGrid,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BrowserTabsGridOverlay(
+                    tabs = currentTabs,
+                    activeTabId = activeTabId,
+                    maxTabsLimit = maxTabsLimit,
+                    isAgentMode = watchAgent,
+                    modeAccent = modeAccent,
+                    liveDotAlpha = liveDotAlpha,
+                    thumbnails = tabThumbnails,
+                    onSelectTab = { tabId ->
+                        if (watchAgent) {
+                            vm.switchAgentBrowserTab(tabId)
+                        } else {
+                            vm.browserController.switchUserTab(tabId)
+                        }
+                        showTabsGrid = false
+                    },
+                    onCloseTab = { tabId ->
+                        if (watchAgent) {
+                            vm.closeAgentBrowserTab(tabId)
+                        } else {
+                            vm.browserController.closeUserTab(tabId)
+                        }
+                    },
+                    onNewTab = { openNewTabForCurrentMode() },
+                    onCloseOthers = {
+                        if (watchAgent) {
+                            vm.closeOtherAgentBrowserTabs()
+                        } else {
+                            vm.closeOtherUserBrowserTabs()
+                        }
+                    },
+                    onDismiss = { showTabsGrid = false }
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -1097,6 +920,17 @@ fun PreviewScreen(vm: MainViewModel) {
         }
     }
 
+    if (showCookiesDialog) {
+        BrowserCookiesDialog(
+            controller = vm.browserController,
+            forAgent = watchAgent,
+            tabId = activeTabId,
+            activeUrl = activeUrl,
+            modeAccent = modeAccent,
+            onDismiss = { showCookiesDialog = false }
+        )
+    }
+
     if (showTurboInfoDialog) {
         AlertDialog(
             onDismissRequest = { showTurboInfoDialog = false },
@@ -1182,6 +1016,651 @@ fun PreviewScreen(vm: MainViewModel) {
             }
         )
     }
+}
+
+@Composable
+private fun BrowserTabsGridOverlay(
+    tabs: List<AgentBrowserTabInfo>,
+    activeTabId: String,
+    maxTabsLimit: Int,
+    isAgentMode: Boolean,
+    modeAccent: Color,
+    liveDotAlpha: Float,
+    thumbnails: Map<String, Bitmap>,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    onCloseOthers: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = ForgeColors.BgDeep.copy(alpha = 0.97f),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Grid header bar
+            Surface(color = ForgeColors.SurfaceDark) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(modeAccent, CircleShape)
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isAgentMode) R.string.browser_tabs_grid_title_agent else R.string.browser_tabs_grid_title_my,
+                            tabs.size,
+                            maxTabsLimit
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = ForgeType.Meta,
+                        color = ForgeColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (tabs.size < maxTabsLimit) {
+                        Surface(
+                            color = modeAccent.copy(alpha = 0.18f),
+                            shape = ForgeRadius.ShapeS,
+                            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clip(ForgeRadius.ShapeS)
+                                .clickable { onNewTab() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    FmIcons.Add,
+                                    contentDescription = null,
+                                    tint = modeAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.browser_new_tab_btn),
+                                    fontSize = ForgeType.Caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = modeAccent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    if (tabs.size > 1) {
+                        Surface(
+                            color = ForgeColors.SurfaceCard,
+                            shape = ForgeRadius.ShapeS,
+                            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                            modifier = Modifier
+                                .clip(ForgeRadius.ShapeS)
+                                .clickable { onCloseOthers() }
+                        ) {
+                            Text(
+                                text = stringResource(R.string.browser_tabs_close_others),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.TextSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(ForgeRadius.ShapeS)
+                            .background(ForgeColors.SurfaceCard)
+                            .clickable { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            FmIcons.Close,
+                            contentDescription = stringResource(R.string.action_cancel),
+                            tint = ForgeColors.TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = ForgeColors.BorderSubtle)
+
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 148.dp),
+                contentPadding = PaddingValues(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                items(
+                    items = tabs,
+                    key = { "${if (isAgentMode) "agent" else "user"}_${it.id}" }
+                ) { tab ->
+                    val thumbKey = AgentBrowserController.tabThumbnailKey(isAgentMode, tab.id)
+                    val thumbnail = thumbnails[thumbKey]
+                    TabSquarePreviewCard(
+                        tab = tab,
+                        isSelected = tab.id == activeTabId,
+                        isAgentMode = isAgentMode,
+                        modeAccent = modeAccent,
+                        liveDotAlpha = liveDotAlpha,
+                        thumbnail = thumbnail,
+                        onSelect = { onSelectTab(tab.id) },
+                        onClose = { onCloseTab(tab.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabSquarePreviewCard(
+    tab: AgentBrowserTabInfo,
+    isSelected: Boolean,
+    isAgentMode: Boolean,
+    modeAccent: Color,
+    liveDotAlpha: Float,
+    thumbnail: Bitmap?,
+    onSelect: () -> Unit,
+    onClose: () -> Unit
+) {
+    val tabDomain = remember(tab.url) { formatTabDomainPreview(tab.url) }
+    val cardTitle = tab.title.ifBlank {
+        tabDomain.ifBlank { stringResource(R.string.browser_empty_tab_label) }
+    }
+    val cardShape = RoundedCornerShape(12.dp)
+
+    Surface(
+        color = ForgeColors.SurfaceCard,
+        shape = cardShape,
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) modeAccent else ForgeColors.BorderSubtle
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(0.92f)
+            .clip(cardShape)
+            .clickable { onSelect() }
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Compact card title bar + close button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isSelected) modeAccent.copy(alpha = 0.16f) else ForgeColors.SurfaceDark
+                    )
+                    .padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (tab.isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .graphicsLayer { alpha = liveDotAlpha }
+                            .background(ForgeColors.AccentAmber, CircleShape)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isAgentMode) FmIcons.AiSpark else FmIcons.Browser,
+                        contentDescription = null,
+                        tint = if (isSelected) modeAccent else ForgeColors.TextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+
+                Text(
+                    text = cardTitle,
+                    fontSize = ForgeType.Caption,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ForgeColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable { onClose() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        FmIcons.Close,
+                        contentDescription = null,
+                        tint = ForgeColors.TextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
+            // Visual page preview area
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(ForgeColors.BgDeep)
+            ) {
+                val safeBmp = thumbnail?.takeIf { !it.isRecycled }
+                if (safeBmp != null) {
+                    Image(
+                        bitmap = safeBmp.asImageBitmap(),
+                        contentDescription = cardTitle,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        modeAccent.copy(alpha = 0.10f),
+                                        ForgeColors.BgDeep
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isAgentMode) FmIcons.AiSpark else FmIcons.Browser,
+                                contentDescription = null,
+                                tint = modeAccent.copy(alpha = 0.55f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = tabDomain.ifBlank { stringResource(R.string.browser_empty_tab_label) },
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = ForgeColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                // Bottom domain / tab_id badge scrim
+                val badgeText = buildString {
+                    if (isAgentMode) append("[${tab.id}] ")
+                    append(tabDomain.ifBlank { "—" })
+                    if (tab.isLoading) append(" · ${tab.progress}%")
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Color(0xC80D1117))
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = if (tab.isLoading) ForgeColors.AccentAmber else Color(0xFFE6EDF3),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (tab.isLoading) {
+                    LinearProgressIndicator(
+                        progress = { (tab.progress / 100f).coerceIn(0.08f, 1f) },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = modeAccent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserCookiesDialog(
+    controller: AgentBrowserController,
+    forAgent: Boolean,
+    tabId: String,
+    activeUrl: String,
+    modeAccent: Color,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var targetUrl by remember(activeUrl) { mutableStateOf(activeUrl) }
+    var selectedFormat by remember { mutableStateOf("json") }
+    var cookieText by remember { mutableStateOf("") }
+    var reloadAfterImport by remember { mutableStateOf(true) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun runExport(fmt: String) {
+        scope.launch {
+            busy = true
+            statusText = null
+            controller.exportCookies(
+                forAgent = forAgent,
+                tabId = tabId,
+                urlOverride = targetUrl.trim().takeIf { it.isNotEmpty() },
+                format = fmt
+            ).fold(
+                onSuccess = { res ->
+                    cookieText = res.data
+                    statusIsError = false
+                    statusText = if (res.count == 0) {
+                        "${res.domain}: 0 cookies"
+                    } else {
+                        "${res.domain}: ${res.count} cookies (${res.format.uppercase()})"
+                    }
+                },
+                onFailure = { err ->
+                    statusIsError = true
+                    statusText = err.message ?: "Export error"
+                }
+            )
+            busy = false
+        }
+    }
+
+    LaunchedEffect(tabId, activeUrl) {
+        if (activeUrl.isNotBlank()) {
+            runExport(selectedFormat)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(FmIcons.Key, null, tint = modeAccent, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "${stringResource(R.string.browser_cookies_title)} · [$tabId]",
+                    fontSize = ForgeType.Title,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Target URL field
+                Surface(
+                    color = ForgeColors.BgDeep,
+                    shape = ForgeRadius.ShapeS,
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
+                        if (targetUrl.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.browser_cookies_url_hint),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.TextSecondary
+                            )
+                        }
+                        BasicTextField(
+                            value = targetUrl,
+                            onValueChange = { targetUrl = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontSize = ForgeType.Caption,
+                                fontFamily = FontFamily.Monospace,
+                                color = ForgeColors.TextPrimary
+                            ),
+                            cursorBrush = SolidColor(modeAccent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Format toggle (JSON / Netscape) + Export + Copy
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("json" to "JSON", "netscape" to "Netscape").forEach { (fmt, label) ->
+                        val active = selectedFormat == fmt
+                        Surface(
+                            color = if (active) modeAccent.copy(alpha = 0.22f) else ForgeColors.SurfaceCard,
+                            shape = ForgeRadius.ShapeXS,
+                            border = BorderStroke(1.dp, if (active) modeAccent else ForgeColors.BorderSubtle),
+                            modifier = Modifier
+                                .clip(ForgeRadius.ShapeXS)
+                                .clickable {
+                                    selectedFormat = fmt
+                                    if (targetUrl.isNotBlank()) runExport(fmt)
+                                }
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = ForgeType.Caption,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) modeAccent else ForgeColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Surface(
+                        color = ForgeColors.SurfaceCard,
+                        shape = ForgeRadius.ShapeXS,
+                        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                        modifier = Modifier
+                            .clip(ForgeRadius.ShapeXS)
+                            .clickable(enabled = !busy) { runExport(selectedFormat) }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.browser_cookies_export),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = ForgeColors.SurfaceCard,
+                        shape = ForgeRadius.ShapeXS,
+                        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                        modifier = Modifier
+                            .clip(ForgeRadius.ShapeXS)
+                            .clickable(enabled = cookieText.isNotBlank()) {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Cookies", cookieText))
+                                Toast.makeText(context, R.string.toast_copied_clipboard, Toast.LENGTH_SHORT).show()
+                            }
+                    ) {
+                        Icon(
+                            FmIcons.Copy,
+                            contentDescription = stringResource(R.string.browser_cookies_copy),
+                            tint = ForgeColors.TextPrimary,
+                            modifier = Modifier.padding(5.dp).size(14.dp)
+                        )
+                    }
+                }
+
+                // Cookie JSON / Netscape editor box
+                Surface(
+                    color = ForgeColors.BgDeep,
+                    shape = ForgeRadius.ShapeS,
+                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 210.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(9.dp)
+                    ) {
+                        if (cookieText.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.browser_cookies_hint),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.TextSecondary
+                            )
+                        }
+                        BasicTextField(
+                            value = cookieText,
+                            onValueChange = { cookieText = it },
+                            textStyle = TextStyle(
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = ForgeColors.TextPrimary,
+                                lineHeight = 15.sp
+                            ),
+                            cursorBrush = SolidColor(modeAccent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { reloadAfterImport = !reloadAfterImport }
+                ) {
+                    Checkbox(
+                        checked = reloadAfterImport,
+                        onCheckedChange = { reloadAfterImport = it },
+                        colors = CheckboxDefaults.colors(checkedColor = modeAccent),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.browser_cookies_reload_after),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.TextSecondary
+                    )
+                }
+
+                if (!statusText.isNullOrBlank()) {
+                    Text(
+                        text = statusText.orEmpty(),
+                        fontSize = ForgeType.Caption,
+                        color = if (statusIsError) ForgeColors.DangerRed else modeAccent,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    enabled = !busy && targetUrl.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            controller.clearCookies(
+                                forAgent = forAgent,
+                                tabId = tabId,
+                                urlOverride = targetUrl.trim().takeIf { it.isNotEmpty() },
+                                clearAllDomains = false
+                            ).fold(
+                                onSuccess = { msg ->
+                                    cookieText = ""
+                                    statusIsError = false
+                                    statusText = msg
+                                },
+                                onFailure = { err ->
+                                    statusIsError = true
+                                    statusText = err.message ?: "Clear error"
+                                }
+                            )
+                            busy = false
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.browser_cookies_clear),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.DangerRed
+                    )
+                }
+                Button(
+                    enabled = !busy && cookieText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = modeAccent),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            controller.importCookies(
+                                rawData = cookieText,
+                                forAgent = forAgent,
+                                tabId = tabId,
+                                urlOverride = targetUrl.trim().takeIf { it.isNotEmpty() },
+                                format = "auto",
+                                reloadTab = reloadAfterImport
+                            ).fold(
+                                onSuccess = { res ->
+                                    statusIsError = false
+                                    statusText = "OK: ${res.importedCount} cookies (${res.domains.joinToString(", ")})"
+                                },
+                                onFailure = { err ->
+                                    statusIsError = true
+                                    statusText = err.message ?: "Import error"
+                                }
+                            )
+                            busy = false
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.browser_cookies_import),
+                        fontSize = ForgeType.Caption,
+                        color = Color.Black,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel), fontSize = ForgeType.Caption)
+            }
+        }
+    )
 }
 
 private fun formatTabDomainPreview(rawUrl: String): String {

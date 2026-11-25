@@ -16,4 +16,13 @@ class TermuxRoutePolicyTest {
         val bridge = TermuxBridge(android.content.ContextWrapper(null))
         assertFalse(bridge.isLocalDeviceProfile(TermuxBridge.defaultTermuxProfile().copy(name="Termux",host="remote.example")))
     }
+    @Test fun localSshdAutoStartCommandIsSafeAndHonorsPort() {
+        val cmd = TermuxBridge.buildStartSshdCommand(2222)
+        assertTrue(cmd.contains("command -v sshd"))
+        assertTrue(cmd.contains("sshd -p 2222"))
+        assertFalse(cmd.contains(".bashrc"))
+        assertFalse(cmd.contains("apt-get"))
+        val clamped = TermuxBridge.buildStartSshdCommand(99999)
+        assertTrue(clamped.contains("sshd -p 65535"))
+    }
 }

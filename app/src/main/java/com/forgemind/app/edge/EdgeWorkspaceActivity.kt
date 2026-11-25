@@ -109,6 +109,7 @@ import com.forgemind.app.data.model.TriggerShape
 import com.forgemind.app.data.model.WindowPresentation
 import com.forgemind.app.data.model.WindowSplitLayout
 import com.forgemind.app.i18n.LocaleHelper
+import com.forgemind.app.ui.AppSection
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.components.ChatImageGalleryHelper
 import com.forgemind.app.ui.screens.settings.EdgeTriggerEditorDialog
@@ -382,15 +383,26 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             EdgeQuickAction.STOP_TTS -> vm.stopSpeaking()
             EdgeQuickAction.COMPACT_CONTEXT -> vm.compactContextNow()
             EdgeQuickAction.TOGGLE_TICKER -> vm.toggleAiTicker()
-            EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> vm.setEdgeLayoutLocked(!cfg.layoutLocked)
+            EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> {
+                vm.updateEdgeWorkspaceConfig { it.copy(buttonsCollapsed = !it.buttonsCollapsed) }
+            }
+            EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> {
+                val nextLocked = !cfg.layoutLocked
+                vm.updateEdgeWorkspaceConfig {
+                    it.copy(
+                        layoutLocked = nextLocked,
+                        buttonsCollapsed = if (!nextLocked) false else it.buttonsCollapsed
+                    )
+                }
+            }
             EdgeQuickAction.OPEN_CHAT -> openOrAddModuleWindow(EdgeModuleType.CHAT, getString(R.string.nav_chat))
             EdgeQuickAction.OPEN_FILES -> openOrAddModuleWindow(EdgeModuleType.FILES, getString(R.string.nav_files))
             EdgeQuickAction.OPEN_TERMINAL -> openOrAddModuleWindow(EdgeModuleType.TERMINAL, getString(R.string.nav_terminal))
             EdgeQuickAction.OPEN_BROWSER -> openOrAddModuleWindow(EdgeModuleType.BROWSER, getString(R.string.nav_browser))
-            EdgeQuickAction.OPEN_SETTINGS -> openOrAddModuleWindow(EdgeModuleType.APP_SCREEN_PORTAL, getString(R.string.nav_settings))
-            EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> openMainAppSettings("PROVIDERS")
-            EdgeQuickAction.OPEN_SETTINGS_MCP -> openMainAppSettings("MCP")
-            EdgeQuickAction.OPEN_SETTINGS_VOICE -> openMainAppSettings("VOICE")
+            EdgeQuickAction.OPEN_SETTINGS -> openSettingsWindow(null)
+            EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> openSettingsWindow("PROVIDERS")
+            EdgeQuickAction.OPEN_SETTINGS_MCP -> openSettingsWindow("MCP")
+            EdgeQuickAction.OPEN_SETTINGS_VOICE -> openSettingsWindow("VOICE")
             EdgeQuickAction.OPEN_ASSISTANTS -> openOrAddModuleWindow(EdgeModuleType.ASSISTANTS_SKILLS, getString(R.string.chat_menu_assistants))
             EdgeQuickAction.OPEN_SKILLS -> openOrAddModuleWindow(EdgeModuleType.SKILLS_PROMPTS, "Скиллы и инструкции")
             EdgeQuickAction.OPEN_MEMORY -> openOrAddModuleWindow(EdgeModuleType.MEMORY, getString(R.string.chat_menu_memory))
@@ -402,7 +414,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 awaitingSystemPickerState.value = true
                 createMarkdownExport.launch("forgemind_chat.md")
             }
-            EdgeQuickAction.OPEN_EDGE_DESIGNER -> openMainAppSettings("EDGE_WORKSPACE")
+            EdgeQuickAction.OPEN_EDGE_DESIGNER -> openSettingsWindow("EDGE_WORKSPACE")
             EdgeQuickAction.SWITCH_TO_CLASSIC -> {
                 vm.saveEdgeWorkspaceConfig(cfg.copy(interfaceMode = AppInterfaceMode.CLASSIC))
                 EdgeWorkspaceBridge.closeAll()
@@ -435,6 +447,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             return
         }
         val id = "ephemeral_${module.name.lowercase()}"
+        val cascade = if (EdgeWorkspaceBridge.openTriggerIds.value.isNotEmpty()) 0.02f else 0f
         val created = EdgeTriggerConfig(
             id = id,
             title = fallbackTitle,
@@ -443,22 +456,27 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             shape = TriggerShape.EDGE_SLIM_BAR,
             widthDp = 8,
             heightDp = 68,
+            presentation = WindowPresentation.FLOATING_WINDOW,
             windowWidthPercent = 94,
-            windowHeightPercent = 74,
+            windowHeightPercent = 78,
+            windowXFraction = (0.03f + cascade).coerceAtMost(0.08f),
+            windowYFraction = (0.08f + cascade).coerceAtMost(0.14f),
             modules = listOf(module),
             portalSection = "SETTINGS"
         )
-        vm.saveEdgeWorkspaceConfig(cfg.copy(triggers = cfg.triggers.filterNot { it.id == id } + created))
+        vm.updateEdgeWorkspaceConfig { cur ->
+            cur.copy(triggers = cur.triggers.filterNot { it.id == id } + created)
+        }
         EdgeWorkspaceBridge.openTriggerWindow(this, created.id, cfg.allowMultiWindow)
     }
 
-    private fun openMainAppSettings(tabName: String) {
-        startActivity(Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
-            putExtra(MainActivity.EXTRA_OPEN_SECTION, "SETTINGS")
-            putExtra(MainActivity.EXTRA_OPEN_SETTINGS_TAB, tabName)
-        })
+    /**
+     * Opens Settings (optionally jumping directly to [tabName] like "PROVIDERS", "MCP", "VOICE",
+     * "EDGE_WORKSPACE") right inside a floating window — never hijacking the screen with Classic mode.
+     */
+    private fun openSettingsWindow(tabName: String? = null) {
+        vm.setPendingSettingsTabOnly(tabName?.takeIf { it.isNotBlank() } ?: "__ROOT__")
+        openOrAddModuleWindow(EdgeModuleType.APP_SCREEN_PORTAL, getString(R.string.nav_settings))
     }
 
     private fun finishWithoutAnimation() {
@@ -521,7 +539,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             onPickUploadSource = { src -> launchAttachmentPick(src, PickTarget.EXPLORER) },
             onLanguageChanged = { recreate() },
             onExecuteQuickAction = { executeQuickAction(it) },
-            onOpenSettingsTabInline = { tab -> openMainAppSettings(tab) },
+            onOpenSettingsTabInline = { tab -> openSettingsWindow(tab) },
             onHideToDesktop = {
                 EdgeWorkspaceBridge.closeAll()
                 finishWithoutAnimation()
@@ -531,6 +549,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         setContent {
             ForgeMindTheme {
                 val edgeConfig by vm.edgeWorkspaceConfig.collectAsState()
+                val setupProgress by vm.setupWizard.progress.collectAsState()
+                val settingsLoaded by vm.settingsLoaded.collectAsState()
+                val showSetupWizard = setupProgress.opensAutomatically
+                val showButtonsTutorial by EdgeWorkspaceBridge.showButtonsTutorial.collectAsState()
                 val openIds by EdgeWorkspaceBridge.openTriggerIds.collectAsState()
                 val pendingEditId by EdgeWorkspaceBridge.pendingEditTriggerId.collectAsState()
                 val pendingQuickAction by EdgeWorkspaceBridge.pendingQuickAction.collectAsState()
@@ -539,11 +561,33 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
                 var editingTrigger by remember { mutableStateOf<EdgeTriggerConfig?>(null) }
                 var isCreatingNew by remember { mutableStateOf(false) }
+                var pendingOpenClassicAfterTutorial by remember { mutableStateOf(false) }
+
+                LaunchedEffect(showButtonsTutorial) {
+                    if (showButtonsTutorial && vm.edgeWorkspaceConfig.value.buttonsCollapsed) {
+                        vm.updateEdgeWorkspaceConfig { it.copy(buttonsCollapsed = false) }
+                    }
+                }
 
                 LaunchedEffect(pendingQuickAction) {
                     val act = pendingQuickAction ?: return@LaunchedEffect
                     EdgeWorkspaceBridge.consumePendingQuickAction()
                     executeQuickAction(act)
+                }
+
+                // Any in-window navigation (e.g. Chat -> Model Picker -> API Keys, Settings, Browser, Terminal, Files)
+                // opens a floating window right here in windowed mode even if there is no edge button for it.
+                LaunchedEffect(vm) {
+                    vm.navigationRequests.collect { (targetSection, settingsTab) ->
+                        if (!EdgeWorkspaceBridge.isStageVisible.value) return@collect
+                        when (targetSection) {
+                            AppSection.SETTINGS -> openSettingsWindow(settingsTab)
+                            AppSection.CHAT -> openOrAddModuleWindow(EdgeModuleType.CHAT, getString(R.string.nav_chat))
+                            AppSection.FILES -> openOrAddModuleWindow(EdgeModuleType.FILES, getString(R.string.nav_files))
+                            AppSection.TERMINAL -> openOrAddModuleWindow(EdgeModuleType.TERMINAL, getString(R.string.nav_terminal))
+                            AppSection.PREVIEW -> openOrAddModuleWindow(EdgeModuleType.BROWSER, getString(R.string.nav_browser))
+                        }
+                    }
                 }
 
                 LaunchedEffect(pendingEditId, edgeConfig.triggers) {
@@ -570,17 +614,40 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     openIds.mapNotNull { id -> edgeConfig.triggers.firstOrNull { it.id == id } }
                 }
 
-                // Auto-dismiss transparent stage when all windows are closed and not editing
+                // Auto-dismiss transparent stage when all windows are closed and neither wizard nor tutorial is active
                 val awaitingSystemPicker by awaitingSystemPickerState
-                LaunchedEffect(openTriggers.size, edgeConfig.layoutLocked, editingTrigger, pendingQuickAction, pendingEditId, awaitingSystemPicker) {
-                    if (openTriggers.isEmpty() && edgeConfig.layoutLocked && editingTrigger == null &&
-                        pendingQuickAction == null && pendingEditId == null && !awaitingSystemPicker
+                LaunchedEffect(
+                    openIds.size,
+                    edgeConfig.layoutLocked,
+                    editingTrigger,
+                    pendingQuickAction,
+                    pendingEditId,
+                    awaitingSystemPicker,
+                    showSetupWizard,
+                    showButtonsTutorial
+                ) {
+                    if (openIds.isEmpty() && edgeConfig.layoutLocked && editingTrigger == null &&
+                        pendingQuickAction == null && pendingEditId == null && !awaitingSystemPicker &&
+                        !showSetupWizard && !showButtonsTutorial
                     ) {
                         finishWithoutAnimation()
                     }
                 }
 
-                BackHandler {
+                BackHandler(enabled = !showSetupWizard) {
+                    if (showButtonsTutorial) {
+                        vm.setupWizard.markEdgeTutorialCompleted()
+                        EdgeWorkspaceBridge.dismissButtonsTutorial()
+                        val reopenClassic = pendingOpenClassicAfterTutorial || EdgeWorkspaceBridge.consumeReopenClassicAfterTutorial()
+                        pendingOpenClassicAfterTutorial = false
+                        if (reopenClassic) {
+                            startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                            })
+                        }
+                        return@BackHandler
+                    }
                     val top = openTriggers.lastOrNull()
                     if (top != null) {
                         EdgeWorkspaceBridge.closeTrigger(top.id)
@@ -590,68 +657,154 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     }
                 }
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .imePadding()
-                ) {
-                    val stageW = constraints.maxWidth.coerceAtLeast(1)
-                    val stageH = constraints.maxHeight.coerceAtLeast(1)
-                    val density = LocalDensity.current
-                    val stageWDp = with(density) { stageW.toDp().value }.roundToInt()
-                    val stageHDp = with(density) { stageH.toDp().value }.roundToInt()
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val fullStageW = constraints.maxWidth.coerceAtLeast(1)
+                    val fullStageH = constraints.maxHeight.coerceAtLeast(1)
 
-                    // Tap on transparent background dismisses windows only when locked (never in edit mode)
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                if (!edgeConfig.layoutLocked) Color.Black.copy(alpha = 0.24f)
-                                else Color.Transparent
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding()
+                    ) {
+                        val stageW = constraints.maxWidth.coerceAtLeast(1)
+                        val stageH = constraints.maxHeight.coerceAtLeast(1)
+                        val density = LocalDensity.current
+                        val stageWDp = with(density) { stageW.toDp().value }.roundToInt()
+                        val stageHDp = with(density) { stageH.toDp().value }.roundToInt()
+
+                        // Tap on transparent background dismisses windows only when locked (never in edit/wizard/tutorial)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    when {
+                                        showSetupWizard -> Color.Black.copy(alpha = 0.48f)
+                                        !edgeConfig.layoutLocked -> Color.Black.copy(alpha = 0.24f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (edgeConfig.layoutLocked && !showSetupWizard && !showButtonsTutorial) {
+                                        EdgeWorkspaceBridge.closeAll()
+                                        finishWithoutAnimation()
+                                    }
+                                }
+                        )
+
+                        // Render every open frameless window in Z-order
+                        openTriggers.forEach { trig ->
+                            EdgeFloatingWindowCard(
+                                trigger = trig,
+                                globalLocked = edgeConfig.layoutLocked,
+                                stageWidthPx = stageW,
+                                stageHeightPx = stageH,
+                                stageWidthDp = stageWDp,
+                                stageHeightDp = stageHDp,
+                                vm = vm,
+                                callbacks = callbacks,
+                                onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
+                                onUpdateTrigger = { updated ->
+                                    val norm = updated.normalized()
+                                    vm.updateEdgeWorkspaceConfig { cur ->
+                                        cur.copy(
+                                            triggers = cur.triggers.map { if (it.id == norm.id) norm else it }
+                                        )
+                                    }
+                                },
+                                onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
+                                onOpenEditor = {
+                                    isCreatingNew = false
+                                    editingTrigger = trig
+                                },
+                                onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
                             )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
+                        }
+
+                        // Setup Wizard right inside the windowed / floating stage!
+                        if (showSetupWizard) {
+                            Surface(
+                                color = ForgeColors.BgDeep,
+                                shape = ForgeRadius.ShapeL,
+                                border = BorderStroke(1.2.dp, ForgeColors.AccentText.copy(alpha = 0.45f)),
+                                shadowElevation = 18.dp,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .fillMaxWidth(0.96f)
+                                    .fillMaxHeight(0.92f)
                             ) {
-                                if (edgeConfig.layoutLocked) {
-                                    EdgeWorkspaceBridge.closeAll()
-                                    finishWithoutAnimation()
+                                if (settingsLoaded) {
+                                    com.forgemind.app.ui.screens.settings.SetupWizardScreen(
+                                        vm = vm,
+                                        onPickSafFolder = { pickSafDirectory.launch(null) },
+                                        onExportZip = {
+                                            awaitingSystemPickerState.value = true
+                                            createZipBackup.launch("forgemind_backup.zip")
+                                        },
+                                        onImportZip = {
+                                            awaitingSystemPickerState.value = true
+                                            pickZipRestore.launch(arrayOf("application/zip", "application/octet-stream"))
+                                        },
+                                        onLanguageChanged = { recreate() },
+                                        onFinished = {
+                                            val cfg = vm.edgeWorkspaceConfig.value
+                                            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                                                android.provider.Settings.canDrawOverlays(this@EdgeWorkspaceActivity)
+                                            when (cfg.interfaceMode) {
+                                                AppInterfaceMode.EDGE_WIDGETS -> {
+                                                    EdgeWorkspaceBridge.closeAll()
+                                                    if (canOverlay) {
+                                                        EdgeWorkspaceService.start(this@EdgeWorkspaceActivity, vm.currentSession.value?.id)
+                                                    } else {
+                                                        EdgeWorkspaceBridge.dismissButtonsTutorial()
+                                                        vm.showToast(getString(R.string.setup_overlay_permission_required_toast))
+                                                    }
+                                                }
+                                                AppInterfaceMode.BOTH -> {
+                                                    if (canOverlay) {
+                                                        EdgeWorkspaceService.start(this@EdgeWorkspaceActivity, vm.currentSession.value?.id)
+                                                        if (EdgeWorkspaceBridge.showButtonsTutorial.value) {
+                                                            // Let the user finish the visual buttons tutorial before bringing Classic up
+                                                            pendingOpenClassicAfterTutorial = true
+                                                            EdgeWorkspaceBridge.closeAll()
+                                                        } else {
+                                                            startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                                putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                                                            })
+                                                        }
+                                                    } else {
+                                                        EdgeWorkspaceBridge.dismissButtonsTutorial()
+                                                        startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                                                        })
+                                                    }
+                                                }
+                                                AppInterfaceMode.CLASSIC -> {
+                                                    EdgeWorkspaceBridge.dismissButtonsTutorial()
+                                                    EdgeWorkspaceBridge.closeAll()
+                                                    startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                        putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                                                    })
+                                                }
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        androidx.compose.material3.CircularProgressIndicator()
+                                    }
                                 }
                             }
-                    )
+                        }
 
-                    // Render every open frameless window in Z-order
-                    openTriggers.forEach { trig ->
-                        EdgeFloatingWindowCard(
-                            trigger = trig,
-                            globalLocked = edgeConfig.layoutLocked,
-                            stageWidthPx = stageW,
-                            stageHeightPx = stageH,
-                            stageWidthDp = stageWDp,
-                            stageHeightDp = stageHDp,
-                            vm = vm,
-                            callbacks = callbacks,
-                            onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
-                            onUpdateTrigger = { updated ->
-                                val norm = updated.normalized()
-                                vm.saveEdgeWorkspaceConfig(
-                                    edgeConfig.copy(
-                                        triggers = edgeConfig.triggers.map { if (it.id == norm.id) norm else it }
-                                    )
-                                )
-                            },
-                            onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
-                            onOpenEditor = {
-                                isCreatingNew = false
-                                editingTrigger = trig
-                            },
-                            onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
-                        )
-                    }
-
-                    // Bottom floating Edit/Confirm bar visible only during Layout Customization Mode
+                        // Bottom floating Edit/Confirm bar visible only during Layout Customization Mode
                     AnimatedVisibility(
                         visible = !edgeConfig.layoutLocked,
                         enter = fadeIn(),
@@ -741,10 +894,63 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     // Fallback in-app ticker if service ticker isn't already drawn globally
                     InAppAiTickerOverlay(vm = vm)
 
+                    // Human-in-the-loop browser verification handoff banner inside windowed mode
+                    if (!showSetupWizard && !showButtonsTutorial) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 6.dp)
+                        ) {
+                            com.forgemind.app.ui.components.BrowserHumanActionBanner(
+                                vm = vm,
+                                onOpenTab = { tabId ->
+                                    vm.browserController.switchAgentTab(tabId)
+                                    vm.browserController.setAgentMode(true)
+                                    vm.browserController.clearHumanActionNeeded(tabId)
+                                    openOrAddModuleWindow(EdgeModuleType.BROWSER, getString(R.string.nav_browser))
+                                }
+                            )
+                        }
+                    }
+
                     ForgeTopDismissibleSnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
+                    }
+
+                    // Full-screen interactive coach-mark tutorial with animated arrows aimed at live edge button centers
+                    if (!showSetupWizard && showButtonsTutorial) {
+                        val liveCenters by EdgeWorkspaceBridge.liveButtonCenters.collectAsState()
+                        EdgeButtonsTutorialOverlay(
+                            triggers = edgeConfig.triggers,
+                            liveButtonCenters = liveCenters,
+                            stageWidthPx = fullStageW,
+                            stageHeightPx = fullStageH,
+                            onOpenChatDemo = {
+                                pendingOpenClassicAfterTutorial = false
+                                EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+                                executeQuickAction(EdgeQuickAction.OPEN_CHAT)
+                            },
+                            onOpenDesigner = {
+                                pendingOpenClassicAfterTutorial = false
+                                EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+                                executeQuickAction(EdgeQuickAction.OPEN_EDGE_DESIGNER)
+                            },
+                            onComplete = {
+                                vm.setupWizard.markEdgeTutorialCompleted()
+                                EdgeWorkspaceBridge.dismissButtonsTutorial()
+                                val reopenClassic = pendingOpenClassicAfterTutorial || EdgeWorkspaceBridge.consumeReopenClassicAfterTutorial()
+                                pendingOpenClassicAfterTutorial = false
+                                if (reopenClassic) {
+                                    startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                        putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                                    })
+                                }
+                            }
+                        )
+                    }
                 }
 
                 editingTrigger?.let { target ->
@@ -754,12 +960,14 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                         onDismiss = { editingTrigger = null },
                         onSave = { saved ->
                             val clean = saved.normalized()
-                            val nextTriggers = if (edgeConfig.triggers.any { it.id == clean.id }) {
-                                edgeConfig.triggers.map { if (it.id == clean.id) clean else it }
-                            } else {
-                                edgeConfig.triggers + clean
+                            vm.updateEdgeWorkspaceConfig { cur ->
+                                val nextTriggers = if (cur.triggers.any { it.id == clean.id }) {
+                                    cur.triggers.map { if (it.id == clean.id) clean else it }
+                                } else {
+                                    cur.triggers + clean
+                                }
+                                cur.copy(triggers = nextTriggers)
                             }
-                            vm.saveEdgeWorkspaceConfig(edgeConfig.copy(triggers = nextTriggers))
                             // A new button opens its window so its content can be seen; editing an
                             // existing one leaves the windows as they were.
                             if (clean.quickAction == null && isCreatingNew) {

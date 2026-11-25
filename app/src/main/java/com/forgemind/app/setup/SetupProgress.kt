@@ -1,6 +1,6 @@
 package com.forgemind.app.setup
 
-enum class SetupStep { WELCOME, ENVIRONMENT, PERMISSIONS, MODELS, MCP, VOICE, AGENT, APPEARANCE, REVIEW }
+enum class SetupStep { WELCOME, PERMISSIONS, ENVIRONMENT, MODELS, MCP, VOICE, AGENT, APPEARANCE, REVIEW }
 enum class SetupMode { MANUAL, AUTOMATIC }
 enum class SetupDisposition { ACTIVE, DEFERRED, COMPLETED }
 
