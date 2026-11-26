@@ -1,10 +1,14 @@
 package com.forgemind.app
 
+import com.forgemind.app.agent.AgentEngine
 import com.forgemind.app.agent.ContextHistoryPolicy
 import com.forgemind.app.data.db.ChatMessageEntity
+import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.ProviderConfig
+import com.forgemind.app.data.model.ToolCallInfo
 import com.forgemind.app.llm.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -74,5 +78,114 @@ class ContextControlsTests {
         assertTrue(sys.contains("скрыто более ранних сообщений: 3"))
         assertTrue(sys.contains("First original goal"))
         assertTrue(sys.contains("Second constraint"))
+    }
+
+    @Test fun defaultSettingsPreserveFullHistoryPrefixAndDisableToolFolding() {
+        val defaults = AgentSettings()
+        assertTrue(defaults.preserveFullHistoryPrefix)
+        assertFalse(defaults.collapseOldToolResults)
+
+        val upgraded = LlmHttpFactory.json.decodeFromString<AgentSettings>("{}")
+        assertTrue(upgraded.preserveFullHistoryPrefix)
+        assertFalse(upgraded.collapseOldToolResults)
+    }
+
+    @Test fun safeCompactionSplitIndexSupportsZeroKeepTail() {
+        val msgs = listOf(
+            msg(0, "USER", "u0"),
+            msg(1, "ASSISTANT", "a1"),
+            msg(2, "USER", "u2"),
+            msg(3, "ASSISTANT", "a3")
+        )
+        assertEquals(msgs.size, AgentEngine.safeCompactionSplitIndex(msgs, 0))
+        assertEquals(0, AgentEngine.safeCompactionSplitIndex(msgs, 4))
+        assertEquals(2, AgentEngine.safeCompactionSplitIndex(msgs, 2))
+    }
+
+    @Test fun fullHistoryModePreservesByteStableKvCachePrefixAcrossManyToolTurns() {
+        val history = mutableListOf<ChatMessageEntity>()
+        var order = 0
+        history += msg(order++, "USER", "Analyze all 12 modules")
+
+        var prevWire: List<LlmWireMessage>? = null
+        for (step in 1..12) {
+            val callId = "call_$step"
+            val tc = ToolCallInfo(id = callId, name = "file_read", argumentsJson = "{\"path\":\"m$step.kt\"}")
+            history += ChatMessageEntity(
+                id = "a_$step",
+                sessionId = "test",
+                orderIndex = order++,
+                role = "ASSISTANT",
+                content = "",
+                toolCallsJson = LlmHttpFactory.json.encodeToString(listOf(tc))
+            )
+            history += ChatMessageEntity(
+                id = "t_$step",
+                sessionId = "test",
+                orderIndex = order++,
+                role = "TOOL",
+                content = "module_$step:" + "X".repeat(9000),
+                toolCallId = callId,
+                toolName = "file_read"
+            )
+
+            // preserveFullHistoryPrefix = true forces limit = 0 and foldOldTools = false
+            val sel = ContextHistoryPolicy.select(history, limit = 0, foldOldTools = false, keepRecentTools = 8)
+            assertEquals(0, sel.omittedMessages)
+            assertEquals(0, sel.foldedToolResults)
+            assertEquals(history, sel.messages)
+
+            val wire = AgentEngine.buildWireHistory(
+                systemPrompt = "STABLE_SYS_PROMPT",
+                compactedSummary = "",
+                messages = sel.messages,
+                pinnedUserTurns = emptyList(),
+                omittedMessages = sel.omittedMessages
+            )
+            if (prevWire != null) {
+                assertTrue(wire.size > prevWire.size)
+                assertEquals("KV-cache prefix mutated at tool turn $step", prevWire, wire.take(prevWire.size))
+            }
+            prevWire = wire
+        }
+    }
+
+    @Test fun compactedHistoryReplacesOldTurnsWithStableSummaryAndPreservesPrefixAfterCompaction() {
+        val fullBranch = mutableListOf(
+            msg(0, "USER", "Old step 0"),
+            msg(1, "ASSISTANT", "Old reply 1"),
+            msg(2, "USER", "Old step 2"),
+            msg(3, "ASSISTANT", "Old reply 3"),
+            msg(4, "USER", "Post-compaction question 1"),
+            msg(5, "ASSISTANT", "Post-compaction answer 1"),
+            msg(6, "USER", "Post-compaction question 2")
+        )
+        val compactedUpToOrder = 4
+        val summary = "Compacted summary covering orders 0..3."
+
+        fun buildPostCompactionWire(branch: List<ChatMessageEntity>): List<LlmWireMessage> {
+            val active = branch.filter { it.orderIndex >= compactedUpToOrder }
+            val sel = ContextHistoryPolicy.select(active, limit = 0, foldOldTools = false, keepRecentTools = 8)
+            val pinned = AgentEngine.recentCompactedUserTurns(branch, compactedUpToOrder)
+            return AgentEngine.buildWireHistory(
+                systemPrompt = "STABLE_SYS_PROMPT",
+                compactedSummary = summary,
+                messages = sel.messages,
+                pinnedUserTurns = pinned,
+                omittedMessages = sel.omittedMessages
+            )
+        }
+
+        val wireTurn1 = buildPostCompactionWire(fullBranch)
+        assertTrue(wireTurn1.first().content.contains("[СЖАТАЯ ПАМЯТЬ ПРЕДЫДУЩЕГО ДИАЛОГА]\n$summary"))
+        assertFalse(wireTurn1.drop(1).any { it.content.contains("Old reply") })
+        assertEquals("Post-compaction question 1", wireTurn1[1].content)
+
+        fullBranch += msg(7, "ASSISTANT", "Post-compaction answer 2")
+        fullBranch += msg(8, "USER", "Post-compaction question 3")
+        val wireTurn2 = buildPostCompactionWire(fullBranch)
+
+        assertTrue(wireTurn2.size > wireTurn1.size)
+        assertEquals("Post-compaction KV-cache prefix must stay byte-stable across turns", wireTurn1, wireTurn2.take(wireTurn1.size))
     }
 }

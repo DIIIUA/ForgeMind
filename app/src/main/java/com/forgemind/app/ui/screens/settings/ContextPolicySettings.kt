@@ -28,13 +28,32 @@ fun ContextPolicySettings(value: AgentSettings, providers: Map<String, ProviderC
         label = { Text(stringResource(R.string.context_policy_model_id_label)) }, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = value.compactCustomPrompt, onValueChange = { onChange(value.copy(compactCustomPrompt = it)) },
         label = { Text(stringResource(R.string.context_policy_prompt_label)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
-    Text(stringResource(R.string.context_policy_keep_messages_fmt, value.compactKeepMessages))
-    Slider(value = value.compactKeepMessages.toFloat(), onValueChange = { onChange(value.copy(compactKeepMessages = it.toInt())) }, valueRange = 4f..100f, steps = 95)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(stringResource(R.string.context_policy_collapse_tools), modifier = Modifier.weight(1f))
-        Switch(checked = value.collapseOldToolResults, onCheckedChange = { onChange(value.copy(collapseOldToolResults = it)) })
+    val keepLabel = if (value.compactKeepMessages <= 0) {
+        stringResource(R.string.context_policy_keep_messages_zero)
+    } else {
+        stringResource(R.string.context_policy_keep_messages_fmt, value.compactKeepMessages)
     }
-    Text(stringResource(R.string.context_policy_keep_tools_fmt, value.keepRecentToolResults))
-    Slider(value = value.keepRecentToolResults.toFloat(), onValueChange = { onChange(value.copy(keepRecentToolResults = it.toInt())) }, valueRange = 1f..100f, steps = 98)
+    Text(keepLabel)
+    Slider(
+        value = value.compactKeepMessages.coerceIn(0, 100).toFloat(),
+        onValueChange = { onChange(value.copy(compactKeepMessages = it.toInt().coerceIn(0, 100))) },
+        valueRange = 0f..100f,
+        steps = 99
+    )
+    if (!value.preserveFullHistoryPrefix) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(stringResource(R.string.context_policy_collapse_tools), modifier = Modifier.weight(1f))
+            Switch(checked = value.collapseOldToolResults, onCheckedChange = { onChange(value.copy(collapseOldToolResults = it)) })
+        }
+        if (value.collapseOldToolResults) {
+            Text(stringResource(R.string.context_policy_keep_tools_fmt, value.keepRecentToolResults))
+            Slider(
+                value = value.keepRecentToolResults.coerceIn(1, 100).toFloat(),
+                onValueChange = { onChange(value.copy(keepRecentToolResults = it.toInt().coerceIn(1, 100))) },
+                valueRange = 1f..100f,
+                steps = 98
+            )
+        }
+    }
     Text(stringResource(R.string.context_policy_note))
 }

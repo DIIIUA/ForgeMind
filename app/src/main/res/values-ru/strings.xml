@@ -902,7 +902,7 @@
     <string name="context_policy_current_provider">Текущий провайдер</string>
     <string name="context_policy_model_id_label">ID модели сжатия (пусто — текущая)</string>
     <string name="context_policy_prompt_label">Инструкция для сжатия</string>
-    <string name="context_policy_keep_messages_fmt">Оставлять последних сообщений: %1$d</string>
+    <string name="context_policy_keep_messages_fmt">При сжатии оставлять последних сообщений: %1$d</string>
     <string name="context_policy_collapse_tools">Сокращать старый вывод инструментов</string>
     <string name="context_policy_keep_tools_fmt">Полных результатов инструментов: %1$d</string>
     <string name="context_policy_note">Оригиналы остаются в истории. Ошибка модели не заменяет память усечённым текстом.</string>
@@ -1253,4 +1253,9 @@
     <string name="edge_action_toggle_dock">Скрыть / показать кнопки</string>
     <string name="edge_master_dock_required_badge">Обязательная</string>
     <string name="edge_tut_btn_dock_desc">Главная кнопка: одно нажатие прячет в неё все остальные кнопки, освобождая экран, а повторное — выпускает их обратно на свои места. Зажми, чтобы перенести куда угодно.</string>
+    <string name="settings_preserve_full_history">Бесконечная история — не резать сообщения (∞)</string>
+    <string name="settings_preserve_full_history_sub">Все сообщения и ответы инструментов остаются нетронутыми, чтобы KV-кэш префикса не перепрефиливался заново; после сжатия вместо старых ходов передаётся сжатая память.</string>
+    <string name="context_policy_keep_messages_zero">При сжатии оставлять последних сообщений: 0 (сжимать всё в сводку)</string>
+    <string name="context_dlg_infinite_active">Включён режим ∞ (без обрезки): сообщения не вырезаются (KV-кэш сохранён). После сжатия вместо старых сообщений передаётся сжатая память.</string>
+    <string name="context_dlg_unlimited_btn">∞ Без лимита (0)</string>
 </resources>

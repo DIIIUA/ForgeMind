@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Сховати / показати кнопки</string>
     <string name="edge_master_dock_required_badge">Обов\'язкова</string>
     <string name="edge_tut_btn_dock_desc">Головна кнопка: одне натискання ховає в неї всі інші кнопки, звільняючи екран, а повторне — випускає їх назад на свої місця. Затисни, щоб перемістити будь-куди.</string>
+    <string name="settings_preserve_full_history">Нескінченна історія — не обрізати повідомлення (∞)</string>
+    <string name="settings_preserve_full_history_sub">Усі повідомлення та відповіді інструментів залишаються недоторканими, щоб KV-кеш префікса не перераховувався щоразу; після стиснення замість старих ходів передається стисла пам\'ять.</string>
+    <string name="context_policy_keep_messages_zero">Під час стиснення залишати останніх повідомлень: 0 (стискати все у зведення)</string>
+    <string name="context_dlg_infinite_active">Режим ∞ (без обрізання): повідомлення не видаляються (KV-кеш збережено). Після стиснення замість них передається стисла пам\'ять.</string>
+    <string name="context_dlg_unlimited_btn">∞ Без ліміту (0)</string>
 </resources>

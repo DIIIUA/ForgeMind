@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Ocultar / mostrar botões</string>
     <string name="edge_master_dock_required_badge">Sempre ativo</string>
     <string name="edge_tut_btn_dock_desc">Botão principal: toque para recolher todos os outros botões nele e limpar a tela, e toque novamente para fazê-los voar de volta aos seus lugares. Segure para mover.</string>
+    <string name="settings_preserve_full_history">Histórico infinito — nunca cortar mensagens (∞)</string>
+    <string name="settings_preserve_full_history_sub">Mantém todas as mensagens e saídas de ferramentas intactas para preservar o prefixo do cache KV; após compactar, o resumo salvo substitui os turnos antigos.</string>
+    <string name="context_policy_keep_messages_zero">Ao compactar, manter mensagens recentes: 0 (compactar tudo no resumo)</string>
+    <string name="context_dlg_infinite_active">Histórico infinito (∞) ativo: as mensagens nunca são cortadas (cache KV preservado). Os turnos compactados são substituídos pelo resumo salvo.</string>
+    <string name="context_dlg_unlimited_btn">∞ Ilimitado (0)</string>
 </resources>

@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Buttons ein-/ausblenden</string>
     <string name="edge_master_dock_required_badge">Immer aktiv</string>
     <string name="edge_tut_btn_dock_desc">Haupt-Button: Tippen blendet alle anderen Buttons darin aus für einen freien Bildschirm, erneutes Tippen lässt sie an ihre Plätze zurückfliegen. Gedrückt halten zum Verschieben.</string>
+    <string name="settings_preserve_full_history">Unbegrenzter Verlauf — Nachrichten nie kürzen (∞)</string>
+    <string name="settings_preserve_full_history_sub">Hält alle Nachrichten und Tool-Ausgaben unverändert, damit der KV-Cache-Präfix stabil bleibt; nach einer Komprimierung wird stattdessen die gespeicherte Zusammenfassung gesendet.</string>
+    <string name="context_policy_keep_messages_zero">Beim Komprimieren letzte Nachrichten behalten: 0 (alles zusammenfassen)</string>
+    <string name="context_dlg_infinite_active">Unbegrenzter Verlauf (∞) aktiv: Nachrichten werden nicht gekürzt (KV-Cache bleibt erhalten). Komprimierte Schritte werden durch die Zusammenfassung ersetzt.</string>
+    <string name="context_dlg_unlimited_btn">∞ Unbegrenzt (0)</string>
 </resources>

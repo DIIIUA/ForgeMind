@@ -626,7 +626,13 @@ data class AgentSettings(
     val compactKeepMessages: Int = 6,
     val memoryEnabled: Boolean = true,
     val memoryBudgetTokens: Int = 2048,
-    val collapseOldToolResults: Boolean = true,
+    /**
+     * When true (default), ForgeMind never drops history messages or mutates earlier tool outputs
+     * mid-conversation, keeping the prompt prefix byte-stable for KV-cache reuse; older messages
+     * are replaced only by explicit/auto compaction summaries.
+     */
+    val preserveFullHistoryPrefix: Boolean = true,
+    val collapseOldToolResults: Boolean = false,
     val keepRecentToolResults: Int = 8,
     val autoSnapshotBeforeEdit: Boolean = true,
     val globalSystemPrompt: String = "",

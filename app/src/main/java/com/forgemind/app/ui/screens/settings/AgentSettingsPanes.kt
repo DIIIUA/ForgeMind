@@ -260,16 +260,31 @@ internal fun AgentContextSettingsPane(vm: MainViewModel) {
     val save = stringResource(R.string.action_save)
 
     ForgeCard {
+        ForgeSwitchRow(
+            title = stringResource(R.string.settings_preserve_full_history),
+            checked = a.preserveFullHistoryPrefix,
+            subtitle = stringResource(R.string.settings_preserve_full_history_sub)
+        ) { enabled ->
+            vm.saveAgentSettings(
+                a.copy(
+                    preserveFullHistoryPrefix = enabled,
+                    collapseOldToolResults = if (enabled) false else a.collapseOldToolResults
+                )
+            )
+        }
+        HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_auto_compact), a.autoCompactContext) {
             vm.saveAgentSettings(a.copy(autoCompactContext = it))
         }
-        ForgeTextSetting(
-            label = stringResource(R.string.settings_compact_threshold),
-            saved = a.compactThresholdPercent.toString(),
-            onCommit = { vm.saveAgentSettings(a.copy(compactThresholdPercent = (it.toIntOrNull() ?: 78).coerceIn(40, 95))) },
-            saveDescription = save,
-            numeric = true
-        )
+        if (a.autoCompactContext) {
+            ForgeTextSetting(
+                label = stringResource(R.string.settings_compact_threshold),
+                saved = a.compactThresholdPercent.toString(),
+                onCommit = { vm.saveAgentSettings(a.copy(compactThresholdPercent = (it.toIntOrNull() ?: 78).coerceIn(40, 95))) },
+                saveDescription = save,
+                numeric = true
+            )
+        }
     }
     // Sliders and fields of the policy change continuously; they are saved after a short pause.
     var policy by remember(a) { mutableStateOf(a) }

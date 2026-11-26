@@ -1069,8 +1069,24 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             }
         }
         Text(stringResource(R.string.settings_tool_calling_hint), fontSize = ForgeType.Caption)
-        OutlinedTextField(value = historyLimit, onValueChange = { if (it.all(Char::isDigit)) historyLimit = it },
-            label = { Text(stringResource(R.string.settings_messages_per_request_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = historyLimit,
+                onValueChange = { if (it.all(Char::isDigit)) historyLimit = it },
+                label = { Text(stringResource(R.string.settings_messages_per_request_label)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = historyLimit == "0" || historyLimit.isBlank(),
+                onClick = { historyLimit = "0" },
+                label = { Text("∞") }
+            )
+        }
 
         Text(
             text = stringResource(R.string.prov_wire_protocol_label),

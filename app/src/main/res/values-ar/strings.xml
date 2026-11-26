@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">إخفاء / إظهار الأزرار</string>
     <string name="edge_master_dock_required_badge">دائماً مفعّل</string>
     <string name="edge_tut_btn_dock_desc">الزر الرئيسي: اضغط لإخفاء جميع الأزرار الأخرى بداخله لشاشة نظيفة، واضغط مجدداً لتنطلق عائدة إلى أماكنها. اضغط مطولاً لنقله إلى أي مكان.</string>
+    <string name="settings_preserve_full_history">سجل غير محدود — عدم قص الرسائل أبداً (∞)</string>
+    <string name="settings_preserve_full_history_sub">يحافظ على جميع الرسائل ومخرجات الأدوات دون تعديل للحفاظ على ذاكرة KV-cache؛ وبعد الضغط يتم إرسال الملخص المحفوظ بدلاً من الرسائل الأقدم.</string>
+    <string name="context_policy_keep_messages_zero">عند الضغط، الاحتفاظ بآخر الرسائل: 0 (ضغط الكل في ملخص)</string>
+    <string name="context_dlg_infinite_active">الوضع غير المحدود (∞) مفعّل: لا يتم قص الرسائل (تم الحفاظ على KV-cache). تُستبدل الرسائل المضغوطة بالملخص المحفوظ.</string>
+    <string name="context_dlg_unlimited_btn">∞ غير محدود (0)</string>
 </resources>

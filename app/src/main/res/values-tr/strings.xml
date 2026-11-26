@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Düğmeleri gizle / göster</string>
     <string name="edge_master_dock_required_badge">Her zaman açık</string>
     <string name="edge_tut_btn_dock_desc">Ana düğme: temiz bir ekran için diğer tüm düğmeleri içine gizlemek üzere dokunun, tekrar dokunduğunuzda yerlerine geri uçarlar. Taşımak için basılı tutun.</string>
+    <string name="settings_preserve_full_history">Sınırsız geçmiş — mesajları asla kesme (∞)</string>
+    <string name="settings_preserve_full_history_sub">Modelin KV-önbellek önekini bozmamak için tüm mesajları ve araç çıktılarını korur; sıkıştırma sonrası eski adımlar yerine kaydedilen özet gönderilir.</string>
+    <string name="context_policy_keep_messages_zero">Sıkıştırırken son mesajları koru: 0 (tümünü özetle)</string>
+    <string name="context_dlg_infinite_active">Sınırsız geçmiş (∞) etkin: mesajlar kesilmez (KV-önbellek korunur). Sıkıştırılan adımların yerine kaydedilen özet gönderilir.</string>
+    <string name="context_dlg_unlimited_btn">∞ Sınırsız (0)</string>
 </resources>

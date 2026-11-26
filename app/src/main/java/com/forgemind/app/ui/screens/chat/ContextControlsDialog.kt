@@ -23,6 +23,7 @@ fun ContextControlsDialog(
     contextWindow: Int,
     reserve: Int,
     inheritedLimit: Int,
+    preserveFullHistoryPrefix: Boolean = true,
     checkpoints: Int,
     busy: Boolean,
     agentBusy: Boolean,
@@ -56,20 +57,33 @@ fun ContextControlsDialog(
                     fontSize = ForgeType.Meta,
                     color = ForgeColors.TextSecondary
                 )
-                OutlinedTextField(
-                    value = limit,
-                    onValueChange = { limit = it },
-                    label = { Text(stringResource(R.string.context_dlg_limit_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    stringResource(R.string.context_dlg_limit_hint_fmt, inheritedLimit),
-                    fontSize = ForgeType.Caption,
-                    color = ForgeColors.TextSecondary
-                )
-                TextButton(enabled = limit.toIntOrNull() in -1..10000, onClick = { limit.toIntOrNull()?.let(onLimit) }) {
-                    Text(stringResource(R.string.context_dlg_save_limit))
+                if (preserveFullHistoryPrefix) {
+                    Text(
+                        stringResource(R.string.context_dlg_infinite_active),
+                        fontSize = ForgeType.Meta,
+                        color = ForgeColors.AccentEmerald
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = limit,
+                        onValueChange = { limit = it },
+                        label = { Text(stringResource(R.string.context_dlg_limit_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        stringResource(R.string.context_dlg_limit_hint_fmt, inheritedLimit),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.TextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(enabled = limit.toIntOrNull() in -1..10000, onClick = { limit.toIntOrNull()?.let(onLimit) }) {
+                            Text(stringResource(R.string.context_dlg_save_limit))
+                        }
+                        TextButton(onClick = { limit = "0"; onLimit(0) }) {
+                            Text(stringResource(R.string.context_dlg_unlimited_btn))
+                        }
+                    }
                 }
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())

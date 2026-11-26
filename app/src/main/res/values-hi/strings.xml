@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">बटन छिपाएँ / दिखाएँ</string>
     <string name="edge_master_dock_required_badge">हमेशा चालू</string>
     <string name="edge_tut_btn_dock_desc">मुख्य बटन: स्क्रीन साफ़ रखने के लिए बाकी सभी बटन इसमें छिपाने को टैप करें, और उन्हें वापस अपनी जगह पर लाने के लिए फिर से टैप करें। कहीं भी ले जाने के लिए दबाए रखें।</string>
+    <string name="settings_preserve_full_history">असीमित इतिहास — संदेश कभी न काटें (∞)</string>
+    <string name="settings_preserve_full_history_sub">सभी संदेश और टूल आउटपुट सुरक्षित रखता है ताकि मॉडल का KV-कैश प्रीफ़िक्स रीसेट न हो; कॉम्पैक्शन के बाद पुराने संदेशों की जगह सहेजा गया सारांश भेजा जाता है।</string>
+    <string name="context_policy_keep_messages_zero">कॉम्पैक्ट करते समय हाल के संदेश रखें: 0 (सब सारांश में बदलें)</string>
+    <string name="context_dlg_infinite_active">असीमित इतिहास (∞) सक्रिय: संदेश कभी नहीं कटते (KV-कैश सुरक्षित)। कॉम्पैक्ट किए गए संदेशों की जगह सहेजा गया सारांश भेजा जाता है।</string>
+    <string name="context_dlg_unlimited_btn">∞ असीमित (0)</string>
 </resources>

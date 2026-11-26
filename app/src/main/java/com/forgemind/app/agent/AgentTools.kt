@@ -292,8 +292,10 @@ class AgentToolRegistry(
             else -> "Termux не обнаружен"
         }
         val aiShellState = if (termuxBridge.hasUnifiedTermux()) null else terminalManager?.embeddedAiShell?.ensureStarted()
+        // Keep the system prompt prefix byte-stable across turns so local & cloud KV-caches never re-prefill
+        // due to per-command counters, live cwd mutations, or transient browser tab URLs.
         val aiShellDesc = if (aiShellState != null) {
-            "активен (PID=${aiShellState.pid ?: "?"}, cwd=${aiShellState.workDir}, команд=${aiShellState.commandCount})"
+            "активен (/system/bin/sh в $internalDir)"
         } else {
             "локальный /system/bin/sh в $internalDir"
         }
@@ -318,24 +320,12 @@ class AgentToolRegistry(
             if (bridgeReady) appendLine("  Локальный Termux уже доступен по прямому мосту без SSH как для обычного run_command, так и через target_env='termux_ssh'. " +
                 "Среда internal остаётся приватной папкой приложения. " +
                 "Удаление файлов Termux требует подтверждения владельца. При потере ответа не запускай команду повторно: проверь сохранённую задачу.")
-            val browserUrl = browserController?.currentUrl?.value.orEmpty()
             val browserTurbo = browserController?.turboModeEnabled?.value == true
-            val browserTabs = browserController?.agentTabs?.value.orEmpty()
-            val browserTabsSummary = if (browserTabs.isEmpty()) {
-                if (browserUrl.isBlank()) "готов" else browserUrl
-            } else {
-                val openNonBlank = browserTabs.filter { it.url.isNotBlank() }
-                if (openNonBlank.isEmpty()) {
-                    "окон: ${browserTabs.size}, ⚡ Turbo=${if (browserTurbo) "ВКЛ" else "выкл"}"
-                } else {
-                    "окон: ${browserTabs.size} (⚡ Turbo=${if (browserTurbo) "ВКЛ" else "выкл"}): " +
-                        openNonBlank.joinToString(", ") { "[${it.id}${if (it.isActive) "*" else ""}] ${it.url}" }
-                }
-            }
+            val browserStatus = if (browserTurbo) "⚡ Turbo=ВКЛ" else "готов"
             val previewPort = localPreviewServer?.port ?: 0
             val a11yReady = ForgeAccessibilityService.ensureConnectedOrSelfHeal() != null
             appendLine("• Window-Tag DOM и управление экраном Android (screen_read_windows / screen_act_tag / screen_act_batch / screen_capture): ${if (a11yReady) "АКТИВЕН — читает окна [W1..Wn] и теги [#1..#k] за миллисекунды, выполняет пакеты шагов без пауз и делает быстрый снимок по запросу" else "выключен в Спецвозможностях Android (пользователь может включить в Настройки -> Агент -> Window-Tag DOM)"}.")
-            append("• Встроенные рычаги (пассивный фон, не мешают UI пользователя): мультиоконный Агентный браузер ($browserTabsSummary), HTTP preview (${if (previewPort > 0) "http://127.0.0.1:$previewPort/" else "выкл"}), буфер редактора кода, фоновый терминал, снэпшоты, история чатов, сжатие контекста и TTS.")
+            append("• Встроенные рычаги (пассивный фон, не мешают UI пользователя): мультиоконный Агентный браузер ($browserStatus), HTTP preview (${if (previewPort > 0) "http://127.0.0.1:$previewPort/" else "выкл"}), буфер редактора кода, фоновый терминал, снэпшоты, история чатов, сжатие контекста и TTS.")
         }.trimEnd()
     }
 

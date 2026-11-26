@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">버튼 숨기기 / 보이기</string>
     <string name="edge_master_dock_required_badge">항상 표시</string>
     <string name="edge_tut_btn_dock_desc">메인 버튼: 탭하면 다른 모든 버튼을 안으로 숨겨 화면을 깔끔하게 만들고, 다시 탭하면 원래 자리로 날아가 펼쳐집니다. 길게 눌러 원하는 위치로 옮기세요.</string>
+    <string name="settings_preserve_full_history">무제한 기록 — 메시지 자르지 않기 (∞)</string>
+    <string name="settings_preserve_full_history_sub">모델의 KV-캐시 프리픽스가 깨지지 않도록 모든 메시지와 도구 출력을 그대로 유지하며, 압축 후에는 이전 대화 대신 저장된 요약을 전달합니다.</string>
+    <string name="context_policy_keep_messages_zero">압축 시 유지할 최근 메시지 수: 0 (모두 요약으로 압축)</string>
+    <string name="context_dlg_infinite_active">무제한 기록 (∞) 활성화: 메시지가 잘리지 않습니다 (KV-캐시 유지). 압축된 대화는 저장된 요약으로 대체됩니다.</string>
+    <string name="context_dlg_unlimited_btn">∞ 무제한 (0)</string>
 </resources>

@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Ocultar / mostrar botones</string>
     <string name="edge_master_dock_required_badge">Siempre activo</string>
     <string name="edge_tut_btn_dock_desc">Botón principal: toca para ocultar todos los demás botones dentro y despejar la pantalla, y vuelve a tocar para que vuelen de vuelta a sus lugares. Mantén pulsado para moverlo.</string>
+    <string name="settings_preserve_full_history">Historial infinito — nunca recortar mensajes (∞)</string>
+    <string name="settings_preserve_full_history_sub">Mantiene intactos todos los mensajes y salidas de herramientas para no invalidar el prefijo KV-cache; tras compactar se envía el resumen guardado en lugar de los turnos anteriores.</string>
+    <string name="context_policy_keep_messages_zero">Al compactar, conservar mensajes recientes: 0 (compactar todo en resumen)</string>
+    <string name="context_dlg_infinite_active">Historial infinito (∞) activo: los mensajes no se recortan (KV-cache preservado). Los turnos compactados se reemplazan por el resumen guardado.</string>
+    <string name="context_dlg_unlimited_btn">∞ Sin límite (0)</string>
 </resources>

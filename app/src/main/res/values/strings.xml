@@ -904,7 +904,7 @@
     <string name="context_policy_current_provider">Current provider</string>
     <string name="context_policy_model_id_label">Compaction model ID (blank = current)</string>
     <string name="context_policy_prompt_label">Compaction instruction</string>
-    <string name="context_policy_keep_messages_fmt">Keep recent messages: %1$d</string>
+    <string name="context_policy_keep_messages_fmt">When compacting, keep recent messages: %1$d</string>
     <string name="context_policy_collapse_tools">Collapse old tool output</string>
     <string name="context_policy_keep_tools_fmt">Full tool results to keep: %1$d</string>
     <string name="context_policy_note">Originals stay in history. A model error never overwrites memory with truncated text.</string>
@@ -1255,4 +1255,9 @@
     <string name="edge_action_toggle_dock">Hide / show buttons</string>
     <string name="edge_master_dock_required_badge">Always on</string>
     <string name="edge_tut_btn_dock_desc">Master button: tap to hide all other buttons into it for a clean screen, and tap again to make them fly back out to their places. Hold to move it anywhere.</string>
+    <string name="settings_preserve_full_history">Infinite history — never trim messages (∞)</string>
+    <string name="settings_preserve_full_history_sub">Keeps all messages and tool outputs intact so the model KV-cache prefix is never invalidated; compacted chats send the saved summary instead of older turns.</string>
+    <string name="context_policy_keep_messages_zero">When compacting, keep recent messages: 0 (compact all into summary)</string>
+    <string name="context_dlg_infinite_active">Infinite history (∞) active: messages are never trimmed (KV-cache prefix preserved). Compacted turns are replaced by the saved summary.</string>
+    <string name="context_dlg_unlimited_btn">∞ Unlimited (0)</string>
 </resources>

@@ -600,7 +600,7 @@ class AgentEngine(
             val settings = settingsRepo.agentSettings.value
             val activeBranch = ContextExclusionPolicy.eligible(ConversationBranching.resolve(messageDao.getForSession(sessionId), session.branchSelectionsJson).activeMessages)
             val allMessages = activeBranch.filter { it.orderIndex >= session.compactedUpToOrder }
-            val split = safeCompactionSplitIndex(allMessages, settings.compactKeepMessages.coerceIn(4, 100))
+            val split = safeCompactionSplitIndex(allMessages, settings.compactKeepMessages.coerceIn(0, 100))
             check(split > 0) { "Диалог слишком короткий для сжатия" }
             val activeConfig = settingsRepo.getProviderConfig(session.providerId).let { it.copy(modelId = session.modelId.ifBlank { it.modelId }) }
             val outcome = compactor.compactMessages(compactionConfig(session, activeConfig, settings), session.compactedSummary,
@@ -731,10 +731,17 @@ class AgentEngine(
             ))
             val requestSettings = settingsRepo.agentSettings.value
             val activeWindow = branchActive.filter { it.orderIndex >= session.compactedUpToOrder }
+            val effectiveHistoryLimit = if (requestSettings.preserveFullHistoryPrefix) {
+                0
+            } else {
+                toolRegistry.historyLimit(session, settingsRepo.getProviderConfig(providerCfg.providerId).historyMessageLimit)
+            }
+            val effectiveFoldOldTools = !requestSettings.preserveFullHistoryPrefix && requestSettings.collapseOldToolResults
             val history = ContextHistoryPolicy.select(
                 activeWindow,
-                toolRegistry.historyLimit(session, settingsRepo.getProviderConfig(providerCfg.providerId).historyMessageLimit),
-                requestSettings.collapseOldToolResults, requestSettings.keepRecentToolResults
+                effectiveHistoryLimit,
+                effectiveFoldOldTools,
+                requestSettings.keepRecentToolResults
             )
             val currentMsgs = history.messages
             val pinnedUserTurns = (recentCompactedUserTurns(branchActive, session.compactedUpToOrder) +
@@ -1058,9 +1065,18 @@ class AgentEngine(
         val fresh = sessionDao.getById(session.id) ?: session
         val branch = ContextExclusionPolicy.eligible(sliceUpToParent(ConversationBranching.resolve(messageDao.getForSession(fresh.id), fresh.branchSelectionsJson).activeMessages, upToParentId))
         val active = branch.filter { it.orderIndex >= fresh.compactedUpToOrder }
-        val selected = ContextHistoryPolicy.select(active,
-            toolRegistry.historyLimit(fresh, settingsRepo.getProviderConfig(providerCfg.providerId).historyMessageLimit),
-            agentSettings.collapseOldToolResults, agentSettings.keepRecentToolResults)
+        val effectiveHistoryLimit = if (agentSettings.preserveFullHistoryPrefix) {
+            0
+        } else {
+            toolRegistry.historyLimit(fresh, settingsRepo.getProviderConfig(providerCfg.providerId).historyMessageLimit)
+        }
+        val effectiveFoldOldTools = !agentSettings.preserveFullHistoryPrefix && agentSettings.collapseOldToolResults
+        val selected = ContextHistoryPolicy.select(
+            active,
+            effectiveHistoryLimit,
+            effectiveFoldOldTools,
+            agentSettings.keepRecentToolResults
+        )
         val schemaTokens = compactor.estimateTokens(tools.joinToString("\n") { it.description + it.parametersSchema.toString() })
         val estimate = compactor.estimateSessionTokens(sysPrompt, fresh.compactedSummary, selected.messages) + schemaTokens
         sessionDao.updateContextTokens(fresh.id, estimate)
@@ -1069,7 +1085,7 @@ class AgentEngine(
         if (!agentSettings.autoCompactContext || !compactor.shouldAutoCompact(estimate, inputWindow, agentSettings.compactThresholdPercent, active.size)) {
             return@withLock fresh.copy(estimatedContextTokens = estimate)
         }
-        val split = safeCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(4, 100))
+        val split = safeCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(0, 100))
         if (split <= 0) return@withLock fresh.copy(estimatedContextTokens = estimate)
         _statusBanner.value = "Сжатие контекста с сохранением точки отмены..."
         // Failure propagates without changing the saved summary/order; no lossy silent fallback.
@@ -2440,8 +2456,10 @@ class AgentEngine(
         }
 
         fun safeCompactionSplitIndex(msgs: List<ChatMessageEntity>, keepTail: Int): Int {
-            if (msgs.size <= keepTail) return 0
-            var splitIdx = msgs.size - keepTail
+            val safeKeep = keepTail.coerceAtLeast(0)
+            if (safeKeep == 0) return msgs.size
+            if (msgs.size <= safeKeep) return 0
+            var splitIdx = msgs.size - safeKeep
             while (splitIdx > 0 && msgs[splitIdx].role == LlmRole.TOOL.name) {
                 splitIdx--
             }

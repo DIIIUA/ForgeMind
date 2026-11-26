@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">Masquer / afficher les boutons</string>
     <string name="edge_master_dock_required_badge">Toujours actif</string>
     <string name="edge_tut_btn_dock_desc">Bouton principal : touchez pour y replier tous les autres boutons et libérer l\'écran, puis touchez à nouveau pour les faire revenir à leur place. Maintenez pour le déplacer.</string>
+    <string name="settings_preserve_full_history">Historique infini — ne jamais couper les messages (∞)</string>
+    <string name="settings_preserve_full_history_sub">Conserve intacts tous les messages et sorties d\'outils afin de préserver le préfixe du cache KV ; après compactage, le résumé enregistré remplace les anciens tours.</string>
+    <string name="context_policy_keep_messages_zero">Lors du compactage, garder les messages récents : 0 (tout résumer)</string>
+    <string name="context_dlg_infinite_active">Historique infini (∞) actif : aucun message n\'est coupé (cache KV préservé). Les tours compactés sont remplacés par le résumé enregistré.</string>
+    <string name="context_dlg_unlimited_btn">∞ Illimité (0)</string>
 </resources>

@@ -1512,15 +1512,22 @@ fun ChatScreen(
     if (showCompactConfirmDialog && session != null) {
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,
             assistantProfiles.firstOrNull { it.id == session.assistantId }?.historyMessageLimit, activeProvCfg.historyMessageLimit)
+        val effectiveDialogLimit = if (contextSettings.preserveFullHistoryPrefix) {
+            0
+        } else {
+            com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit)
+        }
         val contextSelection = com.forgemind.app.agent.ContextHistoryPolicy.select(
             branchView.activeMessages.filter { it.orderIndex >= session.compactedUpToOrder },
-            com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit),
-            contextSettings.collapseOldToolResults, contextSettings.keepRecentToolResults)
+            effectiveDialogLimit,
+            !contextSettings.preserveFullHistoryPrefix && contextSettings.collapseOldToolResults,
+            contextSettings.keepRecentToolResults)
         ContextControlsDialog(
             session = session,
             contextWindow = contextWindow,
             reserve = activeProvCfg.maxTokens.coerceAtLeast(0),
             inheritedLimit = inheritedLimit,
+            preserveFullHistoryPrefix = contextSettings.preserveFullHistoryPrefix,
             checkpoints = checkpoints,
             busy = compactionBusy,
             agentBusy = isAgentRunning,

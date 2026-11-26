@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">ボタンを隠す / 表示</string>
     <string name="edge_master_dock_required_badge">常時表示</string>
     <string name="edge_tut_btn_dock_desc">メインボタン：タップすると他のすべてのボタンを収納して画面をすっきりさせ、もう一度タップすると元の位置へ飛び出します。長押しで自由に移動できます。</string>
+    <string name="settings_preserve_full_history">無制限履歴 — メッセージを切り捨てない (∞)</string>
+    <string name="settings_preserve_full_history_sub">KVキャッシュのプレフィックスを維持するため全メッセージとツール出力をそのまま保持します。圧縮後は古い履歴の代わりに保存された要約を送信します。</string>
+    <string name="context_policy_keep_messages_zero">圧縮時に残す最新メッセージ数: 0（すべて要約に圧縮）</string>
+    <string name="context_dlg_infinite_active">無制限履歴 (∞) が有効：メッセージは切り捨てられません（KVキャッシュ維持）。圧縮済み部分は保存された要約に置き換わります。</string>
+    <string name="context_dlg_unlimited_btn">∞ 無制限 (0)</string>
 </resources>

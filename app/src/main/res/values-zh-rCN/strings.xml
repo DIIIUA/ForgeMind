@@ -1241,4 +1241,9 @@
     <string name="edge_action_toggle_dock">隐藏 / 显示按钮</string>
     <string name="edge_master_dock_required_badge">常驻显示</string>
     <string name="edge_tut_btn_dock_desc">主按钮：点击可将其他所有按钮收纳其中以保持屏幕整洁，再次点击它们会飞回各自的位置。长按可拖动到任意位置。</string>
+    <string name="settings_preserve_full_history">无限历史 — 永不裁剪消息 (∞)</string>
+    <string name="settings_preserve_full_history_sub">保持所有消息与工具输出完整不变，避免破坏模型 KV 缓存前缀；压缩后将使用已保存的摘要替代旧消息。</string>
+    <string name="context_policy_keep_messages_zero">压缩时保留最近消息数：0（全部压缩为摘要）</string>
+    <string name="context_dlg_infinite_active">已开启无限历史 (∞)：不会裁剪消息（保留 KV 缓存前缀）。压缩后的旧消息会由已保存的摘要替代。</string>
+    <string name="context_dlg_unlimited_btn">∞ 无限制 (0)</string>
 </resources>
