@@ -130,30 +130,36 @@ class ChatArchiveManager(
 
     suspend fun exportFullZip(outputStream: OutputStream, sessionIds: Set<String>? = null): ArchiveImportStats =
         withContext(Dispatchers.IO) {
-            val allFolders = db.folderDao().getAll()
-            val allSessions = db.sessionDao().getAll().let { list ->
-                if (sessionIds == null) list else list.filter { it.id in sessionIds }
-            }
-            val selectedIds = allSessions.map { it.id }.toSet()
-            val allMessages = db.messageDao().getAll().filter { it.sessionId in selectedIds }
+            // Snapshot rows and their full text together before writing the ZIP.
+            val bundle = db.withTransaction {
+                val allFolders = db.folderDao().getAll()
+                val allSessions = db.sessionDao().getAll().let { list ->
+                    if (sessionIds == null) list else list.filter { it.id in sessionIds }
+                }
+                val selectedIds = allSessions.map { it.id }.toSet()
+                val allMessages = db.messageDao().getAll().filter { it.sessionId in selectedIds }
 
-            // Selected-chat exports include only their CHAT memory, never shared notes from other contexts.
-            val memoryNotes = db.memoryDao().allNotes().filter { sessionIds == null || it.scopeType == "CHAT" && it.scopeKey in selectedIds }
-            val memoryIds = memoryNotes.map { it.id }.toSet()
-            val memoryProposals = db.memoryDao().allProposals().filter {
-                it.sourceSessionId in selectedIds && (sessionIds == null || it.scopeType == "CHAT" && it.scopeKey in selectedIds) &&
-                    (it.targetNoteId == null || it.targetNoteId in memoryIds)
+                // Selected-chat exports include only their CHAT memory, never shared notes from other contexts.
+                val memoryNotes = db.memoryDao().allNotes().filter { sessionIds == null || it.scopeType == "CHAT" && it.scopeKey in selectedIds }
+                val memoryIds = memoryNotes.map { it.id }.toSet()
+                val memoryProposals = db.memoryDao().allProposals().filter {
+                    it.sourceSessionId in selectedIds && (sessionIds == null || it.scopeType == "CHAT" && it.scopeKey in selectedIds) &&
+                        (it.targetNoteId == null || it.targetNoteId in memoryIds)
+                }
+                ChatArchiveBundle(
+                    assistants = db.assistantDao().all().filter { sessionIds == null || allSessions.any { chat -> chat.assistantId == it.id } },
+                    folders = allFolders,
+                    sessions = allSessions,
+                    messages = allMessages,
+                    compactionCheckpoints = db.sessionDao().allCompactionCheckpoints().filter { it.sessionId in selectedIds },
+                    memoryNotes = memoryNotes,
+                    memoryProposals = memoryProposals,
+                    schedules = features?.schedules?.value.orEmpty().filter { it.sessionId in selectedIds }
+                )
             }
-            val bundle = ChatArchiveBundle(
-                assistants = db.assistantDao().all().filter { sessionIds == null || allSessions.any { chat -> chat.assistantId == it.id } },
-                folders = allFolders,
-                sessions = allSessions,
-                messages = allMessages,
-                compactionCheckpoints = db.sessionDao().allCompactionCheckpoints().filter { it.sessionId in selectedIds },
-                memoryNotes = memoryNotes,
-                memoryProposals = memoryProposals,
-                schedules = features?.schedules?.value.orEmpty().filter { it.sessionId in selectedIds }
-            )
+            val allFolders = bundle.folders
+            val allSessions = bundle.sessions
+            val allMessages = bundle.messages
 
             // Collect referenced attachment files inside chatFilesDir
             val attachedFiles = mutableSetOf<File>()

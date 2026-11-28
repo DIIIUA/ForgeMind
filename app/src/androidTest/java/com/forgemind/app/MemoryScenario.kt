@@ -54,7 +54,7 @@ object MemoryScenario {
                         }
                         old.version=6
                     }
-                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9).build()
+                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {
                         check(db.sessionDao().getById("legacy")!!.title == "MIGRATION_PRESERVED")
                         check(db.messageDao().getForSession("legacy").single().content == "ORIGINAL_MESSAGE")
@@ -110,7 +110,7 @@ object MemoryScenario {
                         val pending=repo.propose(a,"create","CHAT","Persistent","WAITING_ARCHIVE",null)
                         val archive=ChatArchiveManager(db,File(context.cacheDir,"qa-memory-files"))
                         val bytes=ByteArrayOutputStream();archive.exportFullZip(bytes)
-                        val restored=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).build()
+                        val restored=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                         try {
                             val importer=ChatArchiveManager(restored,File(context.cacheDir,"qa-memory-import"))
                             importer.importFullZip(bytes.toByteArray().inputStream())
@@ -124,7 +124,7 @@ object MemoryScenario {
                             results += "full_archive_memory_pending_and_id_conflicts=PASS"
                         } finally { restored.close() }
                         val selected=ByteArrayOutputStream();archive.exportFullZip(selected,setOf("a"))
-                        val selectedDb=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).build()
+                        val selectedDb=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                         try {
                             ChatArchiveManager(selectedDb,File(context.cacheDir,"qa-memory-selected")).importFullZip(selected.toByteArray().inputStream())
                             check(selectedDb.memoryDao().allNotes().all { it.scopeType=="CHAT" && it.scopeKey=="a" })

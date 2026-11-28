@@ -52,7 +52,7 @@ object SemanticAssistantScenario {
                         }
                         old.version=7
                     }
-                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_7_8,ForgeMindDatabase.MIGRATION_8_9).build()
+                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_7_8,ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {
                         check(db.sessionDao().getById("legacy")!!.assistantId==null)
                         check(db.messageDao().getForSession("legacy").single().content=="LEGACY_MESSAGE")
@@ -85,7 +85,7 @@ object SemanticAssistantScenario {
                         pass("profile_rename_preserves_memory_and_rejects_stale_edit")
                         val bytes=ByteArrayOutputStream()
                         ChatArchiveManager(db,File(context.cacheDir,"qa-assistant-files")).exportFullZip(bytes)
-                        val imported=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).build()
+                        val imported=Room.inMemoryDatabaseBuilder(context,ForgeMindDatabase::class.java).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                         try {
                             val archive=ChatArchiveManager(imported,File(context.cacheDir,"qa-assistant-import"))
                             archive.importFullZip(bytes.toByteArray().inputStream())

@@ -16,26 +16,59 @@ import androidx.room.RoomDatabase
         CompactionCheckpointEntity::class,
         MemoryNoteEntity::class,
         MemoryProposalEntity::class,
-        AssistantProfileEntity::class
+        AssistantProfileEntity::class,
+        LargeTextFieldEntity::class,
+        LargeTextChunkEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class ForgeMindDatabase : RoomDatabase() {
     abstract fun folderDao(): ChatFolderDao
-    abstract fun sessionDao(): ChatSessionDao
-    abstract fun messageDao(): ChatMessageDao
-    abstract fun mcpServerDao(): McpServerDao
+    protected abstract fun rawSessionDao(): ChatSessionDao
+    protected abstract fun rawMessageDao(): ChatMessageDao
+    protected abstract fun rawMcpServerDao(): McpServerDao
     abstract fun sshProfileDao(): SshProfileDao
-    abstract fun snapshotDao(): FileSnapshotDao
+    protected abstract fun rawSnapshotDao(): FileSnapshotDao
 
-    abstract fun memoryDao(): MemoryDao
-    abstract fun assistantDao(): AssistantProfileDao
+    protected abstract fun rawMemoryDao(): MemoryDao
+    protected abstract fun rawAssistantDao(): AssistantProfileDao
+
+    private val largeTextStorage by lazy { LargeTextStorage(this) }
+    private val safeSessions by lazy { LosslessChatSessionDao(this,rawSessionDao(),largeTextStorage) }
+    private val safeMessages by lazy { LosslessChatMessageDao(this,rawMessageDao(),largeTextStorage) }
+    private val safeMcpServers by lazy { LosslessMcpServerDao(rawMcpServerDao(),largeTextStorage) }
+    private val safeSnapshots by lazy { LosslessFileSnapshotDao(rawSnapshotDao(),largeTextStorage) }
+    private val safeMemory by lazy { LosslessMemoryDao(rawMemoryDao(),largeTextStorage) }
+    private val safeAssistants by lazy { LosslessAssistantProfileDao(rawAssistantDao(),largeTextStorage) }
+
+    fun sessionDao(): ChatSessionDao = safeSessions
+    fun messageDao(): ChatMessageDao = safeMessages
+    fun mcpServerDao(): McpServerDao = safeMcpServers
+    fun snapshotDao(): FileSnapshotDao = safeSnapshots
+    fun memoryDao(): MemoryDao = safeMemory
+    fun assistantDao(): AssistantProfileDao = safeAssistants
 
     fun repairOversizedRows(): Int =
-        runCatching { SqliteRowBounds.repairOversizedRows(openHelper.writableDatabase) }.getOrDefault(0)
+        LargeTextSqlite.spillOversizedRows(openHelper.writableDatabase)
 
     companion object {
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                LargeTextSqlite.createSchema(db)
+                LargeTextSqlite.spillOversizedRows(db)
+            }
+        }
+
+        val LOSSLESS_STORAGE_CALLBACK = object : RoomDatabase.Callback() {
+            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                LargeTextSqlite.installCleanupTriggers(db)
+            }
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                LargeTextSqlite.installCleanupTriggers(db)
+                LargeTextSqlite.spillOversizedRows(db)
+            }
+        }
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE ssh_profiles ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
@@ -108,13 +141,8 @@ abstract class ForgeMindDatabase : RoomDatabase() {
                 context.applicationContext,
                 ForgeMindDatabase::class.java,
                 "forgemind.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
-                .addCallback(object : RoomDatabase.Callback() {
-                    override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                        super.onOpen(db)
-                        SqliteRowBounds.repairOversizedRows(db)
-                    }
-                })
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addCallback(LOSSLESS_STORAGE_CALLBACK)
                 .build()
     }
 }

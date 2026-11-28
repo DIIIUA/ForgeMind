@@ -322,13 +322,6 @@ class CodeModeEngine(
         val formattedText = formatExecutionReport(runResult)
         val combinedDiff = diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n\n")
-            ?.let {
-                com.forgemind.app.data.db.SqliteRowBounds.truncateUtf8Bytes(
-                    it,
-                    com.forgemind.app.data.db.SqliteRowBounds.MAX_CARD_DIFF_BYTES,
-                    "\n[... diff trimmed ...]"
-                )
-            }
         return ToolRunOutput(
             text = formattedText,
             isError = !runResult.ok,

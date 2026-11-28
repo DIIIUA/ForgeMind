@@ -15,8 +15,10 @@ class BridgeClientScenario : Instrumentation() {
     private var features69 = false
     private var chatContent = false
     private var terminalRouting = false
-    override fun onCreate(arguments: Bundle?) { terminalRouting=arguments?.getString("terminalRouting")=="true"; chatContent=arguments?.getString("chatContent")=="true"; features69=arguments?.getString("features69")=="true"; helper = arguments?.getString("helper") == "true"; super.onCreate(arguments); start() }
+    private var losslessStorage = false
+    override fun onCreate(arguments: Bundle?) { losslessStorage=arguments?.getString("losslessStorage")=="true"; terminalRouting=arguments?.getString("terminalRouting")=="true"; chatContent=arguments?.getString("chatContent")=="true"; features69=arguments?.getString("features69")=="true"; helper = arguments?.getString("helper") == "true"; super.onCreate(arguments); start() }
     override fun onStart() {
+        if(losslessStorage) { waitForIdleSync();LosslessChatStorageScenario.run(this);return }
         if(terminalRouting) { waitForIdleSync();TerminalRoutingScenario.run(this);return }
         if(chatContent) { waitForIdleSync();ChatContentScenario.run(this);return }
         if(features69) { waitForIdleSync();ConversationFeaturesScenario.run(this);return }

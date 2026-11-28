@@ -1448,13 +1448,7 @@ class AgentEngine(
                 cards[idx] = cards[idx].copy(
                     status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
                     resultPreview = out.text.take(800),
-                    diffText = out.diffText?.let {
-                        com.forgemind.app.data.db.SqliteRowBounds.truncateUtf8Bytes(
-                            it,
-                            com.forgemind.app.data.db.SqliteRowBounds.MAX_CARD_DIFF_BYTES,
-                            "\n[... diff trimmed ...]"
-                        )
-                    },
+                    diffText = out.diffText,
                     snapshotId = out.snapshotId,
                     mcpServerName = out.mcpServerName,
                     durationMs = dur
@@ -1629,13 +1623,7 @@ class AgentEngine(
         cards[idx] = cards[idx].copy(
             status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
             resultPreview = out.text.take(800),
-            diffText = out.diffText?.let {
-                com.forgemind.app.data.db.SqliteRowBounds.truncateUtf8Bytes(
-                    it,
-                    com.forgemind.app.data.db.SqliteRowBounds.MAX_CARD_DIFF_BYTES,
-                    "\n[... diff trimmed ...]"
-                )
-            },
+            diffText = out.diffText,
             snapshotId = out.snapshotId,
             mcpServerName = out.mcpServerName,
             durationMs = dur
