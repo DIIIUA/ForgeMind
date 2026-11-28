@@ -1,103 +1,167 @@
-# Agent tools / Инструменты агента — v0.2.9-alpha
+# Agent Tools / Полный каталог инструментов агента — ForgeMind (development snapshot 2026-11-28)
 
-**67 built-ins: 39 core tools + 28 app controls.** The names below are extracted from `AgentTools.kt` and `AppLeverTools.kt`. `capabilities_catalog({})` lists every built-in tool by area in one compact call; `area` gives one area with parameters, `name` the full schema of one tool, `query` searches. Tools of MCP servers are described by those servers through MCP; the catalog only names the connected servers. The published v0.2.6-alpha has 66 tools; `schedule_manage` is a development addition.
+**76 built-in tools across 12 areas** (`45` in `AgentTools.kt` + `31` in `AppLeverTools.kt`; including 4 on-device Local AI tools `local_ai_status`, `local_analyze_image`, `local_analyze_images`, `local_analyze_text`, plus `device_clipboard`). Machine-readable catalog: [data/tools.json](data/tools.json). Unified architecture map: [FORGEMIND_MASTER_MAP.md](FORGEMIND_MASTER_MAP.md).
 
-**67 встроенных инструментов: 39 основных + 28 управления приложением.** `capabilities_catalog({})` одним компактным вызовом перечисляет все встроенные инструменты по областям; `area` — одна область с параметрами, `name` — полная схема одного инструмента, `query` — поиск. Инструменты MCP-серверов описывают сами серверы через MCP; каталог только называет подключённые серверы. В опубликованной v0.2.6-alpha — 66; `schedule_manage` добавлен в исходник разработки.
+**76 встроенных инструментов в 12 областях** (`45` в `AgentTools.kt` + `31` в `AppLeverTools.kt`). `capabilities_catalog({})` возвращает компактный обзор всех 76 инструментов и список подключённых MCP-серверов; `area` — полные многофразовые описания области; `name` — полную JSON-схему; `query` — поиск (`mode=auto` с авто-fallback на `text`).
 
-## Native and XML/JSON calls
+## Ключевые контракты и правила исполнения
+- **Cloudflare-style Code Mode (`codemode_search` + `codemode_execute`, включён по умолчанию):** вместо отправки 76 громоздких JSON-схем модель получает 2 компактных мета-инструмента: `codemode_search` (выдаёт TypeScript-декларации `tools.<name>(args)` и `mcp.<serverSlug>.<tool>(args)` по встроенным инструментам и включённым MCP-серверам; выключенные MCP-серверы видны в `overview` или при явном `server=`/`include_disabled_mcp=true`) и `codemode_execute` (изолированная безсетевая V8-песочница WebView с `tools.*`, `tools.raw.*`, `mcp.<slug>.*`, `mcp.connect/servers/tools/call/readResource`, `call()`, `search()`, `console.log`, таймаут 5..600с, по умолчанию 120с). Каждый внутренний вызов внутри JS-кода проходит валидацию аргументов **до** показа `PendingApproval`, а затем живую проверку разрешений, `TermuxDeleteApproval` и `DANGEROUS_CMD_REGEX`. Переключается в **Настройки → Агент → Разрешения** и **Настройки → MCP-хост**.
+- **Авто-снимок установленных пакетов Termux (`internal/_temp/termux_packages.txt`):** автоматически обновляется при запуске приложения и после подключения/проверки Termux (`dpkg-query`/`pkg`, быстрый `importlib.metadata` для `pip`, мгновенный обход `$PREFIX/lib/node_modules` для `npm`, бинарники `bin`), с защитным cooldown при ошибках и без засорения `list_command_tasks`.
+- **Протоколы вызовов:** Native API `tool_calls` + 7 fallback-парсеров текстовых вызовов (`<tool_call>`, DSML, DeepSeek native tokens, `<function=...>`, `<invoke>`, Mistral `[TOOL_CALLS]`, Pythonic calls), с защитой markdown code-fences от ложного исполнения.
+- **Выделенная папка временных артефактов (`internal/_temp/`):** `_temp/browser/` (скриншоты и cookies браузера), `_temp/scraped/` (скрапинг сайтов/страниц, `save_to_path='auto'`), `_temp/images/` (скриншоты экрана `screen_capture` и vision-копии `file_inspect_image`), `_temp/downloads/` (`web_download` по умолчанию), `_temp/exports/` (`chat_export_markdown` по умолчанию). Очищается пользователем в **Настройки → Данные → Временные файлы и кэш**.
+- **Неотключаемые защиты (даже в полном автопилоте):** (1) `TermuxDeleteApproval` — удаление в Termux (`file_delete`, `transfer_file(move=true)` из `termux_ssh`, `snapshot_restore` с удалением в Termux) всегда требует подтверждения владельца; (2) `schedule_manage` для любых мутаций (при пустом/невалидном `action` сразу возвращается ошибка без показа баннера подтверждения); (3) `memory_propose` только создаёт бессрочный черновик в «Меню чата → Память»; (4) `mcp_connect(transport='SSH_STDIO')` всегда требует подтверждения; (5) `blockedTools` пользователя и `DANGEROUS_CMD_REGEX`.
+- **Локальный MCP-хост и Local AI HTTP API (`127.0.0.1:8765`):** при выключенном «Shell и запись» скрывает инструменты из `SHELL_AND_WRITE_HOST_TOOLS`, оставляя безопасные инструменты чтения/экрана/браузера/локального ИИ. Помимо `/mcp` и `/health`, отдаёт эндпоинты локального движка **Google LiteRT-LM 0.19.1**: `GET /api/local-ai/status`, `POST /api/local-ai/analyze-image`, `POST /api/local-ai/analyze-images`, `POST /api/local-ai/analyze-text`, `GET /v1/models`, `POST /v1/chat/completions`. Во встроенном shell доступен через функцию `fm-mcp`.
+- **Ручные команды терминала из чата:** `/term <cmd>` или кнопка режима терминала открывают подтверждение цели и команды отдельно от вызовов модели.
 
-Choose Automatic, Native or XML/JSON in the provider's tool-calling mode. For the text protocol the assistant emits a standalone envelope outside Markdown code fences:
+## Сводка по 12 областям
 
-```xml
-<tool_call>{"name":"capabilities_catalog","arguments":{}}</tool_call>
-```
+| Область (`area`) | Инструментов | Назначение |
+| :--- | :---: | :--- |
+| `files` | 19 | Файлы во всех средах, архивы, перенос и снэпшоты |
+| `terminal` | 9 | Терминал, shell-команды и фоновые задачи |
+| `browser` | 15 | Агентный браузер (20 окон + ⚡ Turbo), поиск, скрапинг и загрузки |
+| `screen` | 4 | Управление экраном Android (Window-Tag DOM и снимки) |
+| `chat` | 7 | Чаты, история, сжатие контекста и журнал аудита |
+| `memory` | 2 | Постоянная память с подтверждением владельца |
+| `editor` | 3 | Редактор кода Sora и локальный HTTP preview / reverse-proxy |
+| `mcp` | 4 | Внешние и локальные MCP-серверы |
+| `app` | 5 | Уведомления Android, буфер обмена, голос TTS, навигация и отзывы |
+| `environment` | 3 | Карта сред, каталог инструментов и живой статус воркспейса |
+| `schedules` | 1 | Расписания отложенных и ежедневных промптов (WorkManager) |
+| `local_ai` | 4 | Локальные офлайн-модели анализа изображений (Vision+Text), пакетного сравнения и текста с многошаговыми сессиями |
 
-This fenced example is documentation and is not executed. Actual envelopes require strict JSON, a known tool name and an object in `arguments`; optional `id` is accepted. Unknown fields, invalid JSON and unfinished XML stay text. Inline backticks and fenced examples are protected. Provider-specific legacy markup is supported in the appropriate fallback mode; text calls follow the same tool dispatch/approval rules. Model compliance is still required.
+## `files` — Файлы во всех средах, архивы, перенос и снэпшоты (19)
 
-В этом документе пример заключён в блок кода и не исполняется. Исполняемый блок должен находиться вне Markdown-кода, содержать строгий JSON, известное имя и объект `arguments`; допустим необязательный `id`. Невалидный JSON, неизвестные поля и незавершённый XML остаются текстом. Обычный код и примеры в обратных кавычках защищены от исполнения. Действуют те же правила подтверждения, что у нативных вызовов.
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `list_files` | `path`, `target_env`, `server` |  | ✓ | Показать список файлов и папок в директории. | [AgentTools.kt:1962](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1962) |
+| `search_files` | **`query`**, `target_env`, `server` |  | ✓ | Найти файлы по подстроке имени. | [AgentTools.kt:1973](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1973) |
+| `search_codebase` | **`query`**, `context_lines`, `target_env`, `server` |  | ✓ | Полнотекстовый поиск (grep) внутри содержимого файлов проекта. С context_lines сразу показывает строки вокруг совпадения — не нужен отдельный file_read. | [AgentTools.kt:1985](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1985) |
+| `file_read` | **`path`**, `offset_line`, `limit_lines`, `target_env`, `server` |  | ✓ | Прочитать текстовый файл, код или PDF по строкам. | [AgentTools.kt:1998](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1998) |
+| `file_write` | **`path`**, **`content`**, `dry_run`, `target_env`, `server` |  | 🔒 | Создать или полностью перезаписать файл. Автоматически сохраняет снэпшот для отката. Для правок существующего файла лучше file_edit или file_patch; для дописывания — file_append. | [AgentTools.kt:2012](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2012) |
+| `file_edit` | **`path`**, **`old_string`**, **`new_string`**, `dry_run`, `target_env`, `server` |  | 🔒 | Точечная замена фрагмента old_string на new_string в существующем файле (с Diff и снэпшотом). Прощает разницу в переводах строк и отступах; если фрагмент не найден, покажет ближайший похожий с номерами строк. Для правок из нескольких мест сразу — file_patch. | [AgentTools.kt:2026](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2026) |
+| `file_patch` | **`path`**, **`diff`**, `expected_sha256`, `dry_run`, `target_env`, `server` |  | 🔒 | Применить unified diff к одному текстовому файлу: несколько правок за один вызов без перезаписи всего файла. Хунки ищутся рядом с указанной строкой, затем по всему файлу, с допуском по отступам. expected_sha256 (из file_info) защищает от правки устаревшей версии. dry_run показывает итоговый diff без записи. Снэпшот для отката сохраняется. | [AgentTools.kt:2041](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2041) |
+| `file_append` | **`path`**, **`text`**, `ensure_newline`, `target_env`, `server` |  | 🔒 | Дописать текст в конец файла (логи, заметки, JSONL) без чтения и перезаписи всего файла. Создаёт файл и папки, если их нет. | [AgentTools.kt:2056](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2056) |
+| `file_delete` | **`path`**, `target_env`, `server` |  | 🔒 | Удалить файл или папку. | [AgentTools.kt:2070](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2070) |
+| `create_folder` | **`path`**, `target_env`, `server` |  | 🔒 | Создать директорию (включая вложенные). | [AgentTools.kt:2082](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2082) |
+| `archive_create` | **`source_path`**, `archive_path` |  | 🔒 | Создать ZIP-архив из файла или папки ТОЛЬКО во внутренней среде ('internal'). Для 'device_storage' или 'saf' сначала перенеси файлы во 'internal' (например в '_temp/') через transfer_file; для 'termux_ssh' используй run_command с zip. | [AgentTools.kt:2094](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2094) |
+| `archive_extract` | **`archive_path`**, `target_dir` |  | 🔒 | Распаковать ZIP-архив ТОЛЬКО во внутреннюю среду ('internal'). Для архивов в 'device_storage' или 'saf' сначала скопируй архив во 'internal' (например в '_temp/') через transfer_file; для 'termux_ssh' используй run_command с unzip. | [AgentTools.kt:2105](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2105) |
+| `transfer_file` | **`source_env`**, **`source_path`**, `source_server`, **`target_env`**, **`target_path`**, `target_server`, `move` |  | 🔒 | Перенести или скопировать файл/папку между средами с любыми UID ('internal' ↔ 'device_storage' ↔ 'termux_ssh' ↔ 'saf'). Работает через чтение/запись байтов; move=true из source_env='termux_ssh' ВСЕГДА требует подтверждения владельца на удаление исходника в Termux (даже в автопилоте). | [AgentTools.kt:2116](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2116) |
+| `file_inspect_image` | **`path`**, `target_env`, `server`, `max_edge`, `quality`, `attach_to_chat` |  | ✓ | Приватно просмотреть изображение (png/jpg/webp/gif/bmp) в своём vision-контексте БЕЗ отправки в чат (attach_to_chat=false). Жёсткого лимита МБ нет: крупный файл авто-масштабируется до max_edge (256..2048, по умолчанию 1280) и сжимается во временную копию 'internal/_temp/images/'. | [AgentTools.kt:2132](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2132) |
+| `send_file_to_chat` | **`path`**, `target_env`, `server`, `caption` |  | ✓ | Отправить файл или изображение пользователю прямо в сообщение чата (для просмотра, скачивания или шаринга). | [AgentTools.kt:2147](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2147) |
+| `file_info` | **`path`**, `target_env`, `server` |  | ✓ | Get detailed metadata for a file or folder (type, size, line count, last modified time). | [AppLeverTools.kt:87](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L87) |
+| `file_move` | **`source_path`**, **`target_path`**, `target_env`, `server` |  | 🔒 | Rename or move a file or folder inside the workspace environment. | [AppLeverTools.kt:99](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L99) |
+| `snapshot_list` | `limit`, `include_diff` |  | ✓ | List saved file rollback snapshots in the current session, with optional diff previews. | [AppLeverTools.kt:112](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L112) |
+| `snapshot_restore` | `snapshot_id`, `snapshot_ids`, `dry_run` |  | 🔒 | Restore one file (snapshot_id) or a batch (snapshot_ids), or preview diffs with dry_run=true. Batch snapshot_ids execute strictly in the given order, NOT atomically (each ID reports its own ok/error status; one failure does not roll back others). | [AppLeverTools.kt:122](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L122) |
 
-## Human terminal commands
+## `terminal` — Терминал, shell-команды и фоновые задачи (9)
 
-`/term pwd` or the explicit terminal mode opens a confirmation showing the command and target. Only confirmed submission sends it to the selected/created terminal session. This is separate from a model tool call; ordinary source code remains chat text.
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `run_command` | **`command`**, `workdir`, `target_env`, `server`, `timeout_seconds` |  | 🔒 | Выполнить разовую команду с точным exit_code и stdout/stderr. Предпочитай run_command вместо terminal_send для всех неинтерактивных команд, скриптов и сборок (terminal_send — только для интерактивных REPL/TUI/паролей/Ctrl+C). С мостом/плагином Termux использует Bash Termux; для приватных путей 'internal' или без моста — Android shell. | [AgentTools.kt:2160](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2160) |
+| `run_command_async` | **`command`**, `workdir`, `target_env`, `server` |  | 🔒 | Запустить команду в фоне и получить сохраняемый task_id (среда закрепляется за задачей). Через Termux bridge (tmux/фон) задача выживает при сворачивании приложения и блокировке экрана; во встроенном Android shell (embedded) процесс зависит от приложения и может быть усыплён при долгой блокировке. Возврат ID не означает завершения. | [AgentTools.kt:2174](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2174) |
+| `check_command_status` | `task_id`, `pid`, `log_file`, `lines`, `target_env`, `server` |  | ✓ | Статус и вывод фоновой задачи по task_id; среда и путь лога восстановятся автоматически. Старые вызовы pid + log_file + target_env/server также поддерживаются. | [AgentTools.kt:2187](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2187) |
+| `kill_command` | `task_id`, `pid`, `target_env`, `server` |  | 🔒 | Остановить сохранённую задачу по task_id, проверив владельца процесса. Завершённые задачи не останавливаются повторно. Старый вариант pid + target_env/server поддерживается отдельно. | [AgentTools.kt:2202](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2202) |
+| `list_command_tasks` | `limit`, `offset` |  | ✓ | Восстановить список сохранённых фоновых задач после перезапуска приложения. Список включает завершённые задачи; текущий статус читается отдельно по task_id. | [AgentTools.kt:2215](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2215) |
+| `wait_command_tasks` | **`task_ids`**, `mode`, `timeout_seconds`, `lines` |  | ✓ | Подождать завершения 1–8 фоновых задач (mode=all или any, до 30с). Если часть задач завершилась, а часть нет при истечении timeout_seconds — незавершённые задачи НЕ останавливаются и продолжают выполняться в фоне. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом. | [AgentTools.kt:2223](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2223) |
+| `terminal_list_tabs` | `tail_chars`, `tab_id` |  | ✓ | List the embedded physical AI shell state and open terminal tabs (Local Shell / SSH) along with recent output. | [AppLeverTools.kt:325](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L325) |
+| `terminal_open_tab` | `mode`, `server`, `title` |  | 🔒 | Open a new independent background terminal tab without switching the user's screen. Defaults to the connected local Termux bridge; local explicitly selects the app's private Android shell. | [AppLeverTools.kt:333](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L333) |
+| `terminal_send` | `command`, `signal`, `tab_id`, `wait_ms` |  | 🔒 | Send input or control signals (Ctrl+C, Tab, Esc, clear) to an interactive terminal tab. Use ONLY for interactive REPL/TUI programs (python, node, ssh, vim, password prompts, control keys); for one-off commands needing an exit_code always prefer run_command / run_command_async. | [AppLeverTools.kt:344](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L344) |
 
-`/term pwd` или режим терминала открывает подтверждение с командой и назначением. Отправка выполняется после подтверждения. Это отдельный путь от вызовов модели; обычный код остаётся текстом чата.
+## `browser` — Агентный браузер (20 окон + ⚡ Turbo), поиск, скрапинг и загрузки (15)
 
-## Complete built-in names
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `web_download` | **`url`**, `path`, `target_env`, `server`, `max_mb` |  | 🔒 | Скачать файл по прямой ссылке (http/https) в рабочую среду. В 'internal' по умолчанию сохраняет в '_temp/downloads/<имя из ссылки>' (пользователь может чистить _temp/ в Настройках). Встроенной оболочке не нужен curl; лимит max_mb (по умолчанию 50, максимум 100). | [AgentTools.kt:1892](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1892) |
+| `web_search` | **`query`**, `count` |  | ✓ | Поиск информации в интернете. | [AgentTools.kt:2237](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2237) |
+| `web_scrape` | **`url`**, `mode`, `css_selector`, `render_js`, `headers_json`, `max_chars` |  | ✓ | Загрузить и распарсить одну веб-страницу в богатую GFM Markdown-вёрстку (с меню, заголовками, таблицами, ссылками и кодом), чистый текст, ссылки, таблицы или по CSS-селектору. | [AgentTools.kt:2248](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2248) |
+| `web_scrape_site` | **`start_url`**, `max_pages`, `max_depth`, `concurrency`, `same_path_prefix`, `url_filter`, `include_sitemap`, `render_js_first_page`, `headers_json`, `max_chars_per_page`, `max_chars`, `save_to_path`, `target_env`, `server` |  | ✓ | Параллельно обойти сайт/документацию в Markdown (INDEX.md + FULL_SITE.md + страницы). robots.txt НЕ парсит (подхватывает /sitemap.xml и /llms.txt); нагрузка ограничена concurrency (1..8) и паузами ~450 мс между запросами. Передай save_to_path='auto' для сохранения в 'internal/_temp/scraped/<host>_<ts>/'. | [AgentTools.kt:2263](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2263) |
+| `browser_open` | **`url`** |  | ✓ | Открыть указанный URL в фоновом агентном браузере ИИ (отдельный WebView, не мешает обычному браузеру пользователя). | [AgentTools.kt:2286](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2286) |
+| `browser_agent_tabs` | **`action`**, `urls`, `tab_ids`, `tab_id`, `url`, `turbo`, `return_inspect`, `return_markdown`, `max_chars_per_tab`, `wait_seconds`, `format`, `cookies_data`, `reload` |  | ✓ | AGENT BROWSER (MULTI-TAB PARALLEL BACKGROUND MODE): open multiple websites concurrently in background WebViews (up to 20 live windows), list all open AI windows, dump unified inspect/Markdown across all windows at once, switch the active window, export/import/clear tab cookies (JSON/Netscape), or close unused windows. Open windows persist across app restarts and updates (use action='close_all' to clear all windows). | [AppLeverTools.kt:164](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L164) |
+| `browser_agent_cookies` | **`action`**, `tab_id`, `url`, `format`, `cookies_data`, `load_from_path`, `save_to_path`, `reload`, `all_domains`, `target_env`, `server` |  | ✓ | AGENT BROWSER COOKIES: export, import, or clear cookies in JSON or Netscape cookies.txt format. Netscape import expects tab-separated lines with >=6 columns (domain, includeSubdomains, path, secure, expiry, name[, value]); domain (or url fallback) and name are required, #HttpOnly_ prefix is supported, and # comments are skipped. Pass save_to_path='auto' to save to 'internal/_temp/browser/'. | [AppLeverTools.kt:186](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L186) |
+| `browser_agent_navigate` | **`url`**, `tab_id`, `new_tab`, `wait_seconds`, `turbo`, `return_inspect`, `return_markdown`, `max_chars` |  | ✓ | AGENT BROWSER (dedicated background AI window pool, never touches the user's Regular Browser): open a URL in the target or new background window tab_id, wait for load, and optionally return the interactive element map [0..N] or structured Markdown in one shot. | [AppLeverTools.kt:206](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L206) |
+| `browser_agent_inspect` | `tab_id`, `max_chars`, `format` |  | ✓ | AGENT BROWSER: read the live page state in window tab_id (URL, title, scroll, indexed interactive elements [0..N], visible text or Markdown, and JS console errors). | [AppLeverTools.kt:223](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L223) |
+| `browser_agent_markdown` | `tab_id`, `max_chars`, `selector`, `include_interactive`, `save_to_path`, `target_env`, `server` |  | ✓ | AGENT BROWSER: export the rendered live page of window tab_id into structured GFM Markdown. Pass save_to_path='auto' to save into 'internal/_temp/scraped/page_<ts>.md'. | [AppLeverTools.kt:234](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L234) |
+| `browser_agent_act` | **`action`**, `tab_id`, `element_index`, `selector`, `text`, `value`, `auto_inspect` |  | ✓ | AGENT BROWSER: perform an interactive action on the live page of window tab_id (click, type, scroll, Enter, select, back/forward/reload/wait). Automatically re-indexes fresh [0..N] elements on click/submit. | [AppLeverTools.kt:249](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L249) |
+| `browser_agent_batch` | **`steps`**, `tab_id`, `turbo`, `stop_on_error`, `return_inspect`, `return_markdown`, `max_chars` |  | ✓ | AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to 60 sequential actions in one burst with zero LLM round-trip delay. If >60 steps are passed, executes the first 60 and prompts to continue from step 61; no hard overall batch timeout (per-step timeouts apply, eval_js=10s); screenshot steps save to 'internal/_temp/browser/'. | [AppLeverTools.kt:265](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L265) |
+| `browser_agent_eval_js` | **`script`**, `tab_id` |  | 🔒 | AGENT BROWSER: execute custom JavaScript on window tab_id and return the JSON-encoded result (10s timeout, 16,000-char cap). Supports primitives, arrays, and nested objects (use JSON.stringify(obj) for reliable complex structures). | [AppLeverTools.kt:288](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L288) |
+| `browser_agent_screenshot` | `tab_id`, `filename`, `attach_to_chat` |  | ✓ | AGENT BROWSER: capture a full PNG screenshot of window tab_id into 'internal/_temp/browser/'. Automatically loads images even when ⚡ Turbo is ON and optionally attaches to chat. | [AppLeverTools.kt:299](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L299) |
+| `browser_agent_mode` | **`action`**, `tab_id`, `filter`, `limit`, `only_errors`, `clear` |  | ✓ | AGENT BROWSER (background): check all open windows & ⚡ Turbo status, toggle shared high-speed mode (turbo_on / turbo_off), read action logs (logs), inspect captured HTTP/network requests, errors & Turbo blocks (network), or reset a window (home). | [AppLeverTools.kt:310](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L310) |
 
-For a local Termux profile, v0.2.6 can route the existing file, command-task and terminal tools through the bundled helper, without SSH. Remote SSH profiles retain their own connection. The helper has its own tmux server and agent session; user terminals can be retained or replaced independently. A lost task reply is reconciled through the saved task ID instead of replaying the command. Termux file deletion (including move/restore operations that delete source files) requires owner confirmation even with autopilot enabled. Setup: [Termux and Android](TERMUX_SETUP.md).
+## `screen` — Управление экраном Android (Window-Tag DOM и снимки) (4)
 
-Для локального профиля Termux существующие инструменты файлов, задач и терминала могут использовать встроенный помощник без SSH. Удалённые SSH-профили сохраняют своё подключение. У помощника отдельный tmux-сервер и агентная сессия; ручные сессии сохраняются или заменяются независимо. Потерянный ответ задачи проверяется по сохранённому ID без повтора команды. Удаление файлов Termux, в том числе при переносе и восстановлении, требует подтверждения владельца даже в автопилоте. [Настройка](TERMUX_SETUP.md).
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `screen_read_windows` | `window_filter`, `only_interactive`, `include_self`, `max_nodes` |  | ✓ | Прочитать все видимые окна Android ([W1..Wn]) и элементы ([#1..#k]) без угадывания по скриншоту. Видит основное приложение, окна split-screen, плавающие окна других приложений (не ForgeMind) и клавиатуру; собственные окна ForgeMind скрыты по умолчанию (include_self=false). | [AgentTools.kt:2294](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2294) |
+| `screen_act_tag` | **`action`**, `tag`, `text`, `submit` |  | ✓ | Выполнить точное действие по тегу [#N] из последнего вызова screen_read_windows (нажатие, долгое нажатие, ввод/дописывание текста, скролл) или системную кнопку (back, home, recents, notifications). | [AgentTools.kt:2306](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2306) |
+| `screen_act_batch` | **`steps`**, `tag`, `label`, `text`, `submit`, `x`, `y`, `x1`, `y1`, `x2`, `y2`, `ms`, `timeout_ms`, `click_when_found`, `package_name`, `stop_on_error`, `return_dom`, `include_self`, `only_interactive`, `window_filter`, `max_nodes` |  | ✓ | Выполнить цепочку действий на экране Android за один запрос (клики, текст, свайпы, wait_text, open_app). Если элемент исчез между шагами: при stop_on_error=true (по умолчанию) пакет останавливается с ошибкой и сразу возвращает отчёт + свежий DOM (если return_dom=true); при stop_on_error=false фиксирует ошибку и продолжает. | [AgentTools.kt:2319](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2319) |
+| `screen_capture` | `format`, `max_edge`, `quality`, `include_dom`, `attach_to_chat` |  | ✓ | Сделать мгновенный аппаратный снимок экрана Android (Android 11+) и сохранить в 'internal/_temp/images/'. Возвращает изображение (webp/jpeg/png) + при include_dom=true свежий Window-Tag DOM. | [AgentTools.kt:2364](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2364) |
 
-| Tool | Definition |
-| --- | --- |
-| `memory_search` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `memory_propose` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `web_download` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `notify_user` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `report_tool_issue` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `capabilities_catalog` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `check_environment_status` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `list_files` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `search_files` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `search_codebase` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_read` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_write` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_edit` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_patch` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_append` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_delete` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `create_folder` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `archive_create` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `archive_extract` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `transfer_file` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `send_file_to_chat` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `run_command` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `run_command_async` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `check_command_status` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `kill_command` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `list_command_tasks` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `wait_command_tasks` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `web_search` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `web_scrape` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `web_scrape_site` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `browser_open` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `screen_read_windows` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `screen_act_tag` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `screen_act_batch` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `screen_capture` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `mcp_list_servers` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `mcp_connect` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `mcp_call_tool` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `mcp_read_resource` | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
-| `file_info` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `file_move` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `snapshot_list` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `snapshot_restore` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `editor_open_file` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `editor_list_tabs` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `preview_server_control` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_tabs` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_navigate` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_inspect` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_markdown` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_act` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_batch` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_eval_js` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_screenshot` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `browser_agent_mode` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `terminal_list_tabs` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `terminal_open_tab` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `terminal_send` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `chat_list_sessions` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `chat_search_history` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `chat_read_session` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `chat_manage` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `chat_export_markdown` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `context_compact` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `app_navigate` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `voice_speak` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
-| `schedule_manage` | [AppLeverTools.kt](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt) |
+## `chat` — Чаты, история, сжатие контекста и журнал аудита (7)
 
-Memory proposals always need human approval, even in autopilot. `memory_search` only exposes approved, enabled notes in the current chat's accessible scopes. Task cancellation targets the task managed by ForgeMind; it must not be used as a blanket process/session cleanup.
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `chat_list_sessions` | `include_archived`, `folder_id` |  | ✓ | List saved chat sessions and folders in the app. | [AppLeverTools.kt:356](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L356) |
+| `chat_search_history` | **`query`**, `limit` |  | ✓ | Search across titles and message contents in all past chat sessions. | [AppLeverTools.kt:366](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L366) |
+| `chat_read_session` | **`session_id`**, `limit_messages`, `message_id`, `offset_char`, `limit_chars` |  | ✓ | Read recent chat messages; message_id reads the original message, including folded tool output, with offset_char/limit_chars. | [AppLeverTools.kt:377](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L377) |
+| `chat_manage` | **`action`**, `session_id`, `title`, `folder_id` |  | ✓ | Organize chat sessions and folders (create session/folder, rename, pin/unpin, assign folder; non-destructive). | [AppLeverTools.kt:391](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L391) |
+| `chat_export_markdown` | `session_id`, `filename`, `attach_to_chat` |  | ✓ | Export a chat session as Markdown (.md) into 'internal/_temp/exports/' (by default) and optionally attach it to chat. | [AppLeverTools.kt:404](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L404) |
+| `context_compact` | — |  | ✓ | Compact earlier conversation turns into compactedSummary to save tokens without deleting DB originals. Original messages and full tool results remain persisted in Room DB (readable via chat_read_session(message_id=...) or restorable via Undo compaction), the last 3 user turns stay pinned verbatim, and the post-compaction prefix stays KV-cache stable. | [AppLeverTools.kt:415](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L415) |
+| `session_audit_log` | `limit`, `category` |  | ✓ | Chronological audit log of agent actions in the current session, persisted across app restarts. Built from persisted Room DB (TOOL calls, file rollback snapshots) and persisted background command_tasks. | [AppLeverTools.kt:448](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L448) |
 
-`schedule_manage` shares the schedule registry with the chat UI. `list` is read-only; `create`, `update`, `pause`, `enable`, `delete` and `run_now` require owner confirmation even in autopilot. `kind=once` takes an ISO date/time, `kind=daily` takes HH:mm, and `time_zone` is an IANA zone. Android may delay runs. Interrupted runs with an unknown result are paused instead of replayed; `run_now` preserves the original schedule. Imported tasks remain disabled.
+## `memory` — Постоянная память с подтверждением владельца (2)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `memory_search` | `query`, `mode`, `note_id`, `limit`, `offset` |  | ✓ | Читать подтверждённую включённую память (чат, ассистент, папка, модель, общие). mode='auto' (по умолчанию) использует локальную ONNX-модель эмбеддингов, а если она не загружена — автоматически переключается (fallback) на mode='text' (подстрока без учёта регистра); явный mode='semantic' без модели вернёт ошибку. note_id возвращает полный текст одной доступной записи; предложения и чужие области не возвращаются. | [AgentTools.kt:1888](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1888) |
+| `memory_propose` | `action`, `scope`, `title`, `content`, `note_id` |  | 🔒 | Предложить create/update/delete записи памяти в «Меню чата → Память». Приложение НЕ применяет её до явного подтверждения пользователем (даже в автопилоте), push-уведомление Android не отправляется, а само предложение хранится бессрочно без срока истечения. create: scope CHAT (по умолчанию), ASSISTANT, FOLDER, MODEL или GLOBAL; update/delete: note_id. Не отправляй одно предложение повторно. | [AgentTools.kt:1890](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1890) |
+
+## `editor` — Редактор кода Sora и локальный HTTP preview / reverse-proxy (3)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `editor_open_file` | **`path`**, `target_env`, `server` |  | ✓ | Open a file in the built-in code editor background buffer (does not switch the user's screen or disturb their active tab). | [AppLeverTools.kt:133](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L133) |
+| `editor_list_tabs` | `include_content` |  | ✓ | List currently open code editor tabs and (optionally) their unsaved buffer text. | [AppLeverTools.kt:145](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L145) |
+| `preview_server_control` | **`action`**, `open_in_browser`, `proxy_prefix`, `proxy_target`, `strip_prefix` |  | ✓ | Control the built-in local HTTP preview server for 'internal' with loopback reverse-proxy routes. Binds a random free port on 127.0.0.1 until stop (returned by start/status) and supports any number of concurrent proxy routes (longest prefix wins; targets restricted strictly to 127.0.0.1/localhost). | [AppLeverTools.kt:150](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L150) |
+
+## `mcp` — Внешние и локальные MCP-серверы (4)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `mcp_list_servers` | `server`, `query`, `tool_name` |  | ✓ | Показать подключённые MCP-серверы; при указании server — загрузить по запросу его инструкции и список инструментов, с query — найти нужные инструменты, с tool_name — получить полную JSON-схему конкретного инструмента. | [AgentTools.kt:2385](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2385) |
+| `mcp_connect` | **`name`**, **`url`**, `transport`, `headers_json` |  | 🔒 | Подключить внешний или локальный MCP-сервер (Streamable HTTP, SSE или Termux SSH_STDIO). При transport='SSH_STDIO' (например url='python3 ~/my_mcp.py') команда запускается через Termux bridge/SSH и общается напрямую по stdin/stdout JSON-RPC 2.0 (initialize -> notifications/initialized -> call), всегда требуя подтверждения владельца; для постоянных серверов предпочтительнее STREAMABLE_HTTP на http://127.0.0.1:<port>/mcp. | [AgentTools.kt:2396](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2396) |
+| `mcp_call_tool` | **`server`**, **`tool_name`**, `arguments_json` |  | ✓ | Вызвать инструмент на подключённом MCP-сервере напрямую. | [AgentTools.kt:2409](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2409) |
+| `mcp_read_resource` | **`server`**, **`uri`** |  | ✓ | Прочитать ресурс MCP-сервера по URI. | [AgentTools.kt:2421](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L2421) |
+
+## `app` — Уведомления Android, голос TTS, навигация и отзывы (4)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `device_clipboard` | **`action`**, `text`, `label` | ✓ | ✓ | Прочитать или записать текст в системный буфер обмена Android (`ClipboardManager`) напрямую без `termux-api`. | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
+| `notify_user` | **`text`**, `title`, `level` |  | ✓ | Отправить настоящее системное уведомление Android (работает в фоне и при выключенном экране). Используй, когда пользователь не смотрит в чат: долгая задача завершена, нужна его помощь или что-то сломалось. Не дублируй им обычный ответ. | [AgentTools.kt:1906](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1906) |
+| `report_tool_issue` | **`tool`**, **`problem`**, `expected` |  | ✓ | Сообщить разработчику ForgeMind, что инструмент мешает работать: падает, отдаёт пустое или непонятное, не хватает параметра. Запись попадает в agent_feedback.md в «Домашней ИИ». Используй, когда наткнулся на проблему инструмента, и продолжай задачу обходным путём. | [AgentTools.kt:1925](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1925) |
+| `app_navigate` | **`section`** |  | ✓ | Switch the active app tab ONLY on an explicit user request. A direct text request from the user in chat (e.g. 'open terminal', 'go to settings') is sufficient; never call proactively without the user asking. | [AppLeverTools.kt:420](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L420) |
+| `voice_speak` | **`action`**, `text` |  | ✓ | Speak text aloud via the configured TTS engine, stop speech playback, or inspect current voice status. | [AppLeverTools.kt:428](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L428) |
+
+## `environment` — Карта сред, каталог инструментов и живой статус воркспейса (3)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `capabilities_catalog` | `area`, `name`, `query`, `mode`, `limit` |  | ✓ | Весь функционал приложения ForgeMind одним вызовом по 12 областям. capabilities_catalog({}) даёт компактный обзор всех встроенных инструментов и подключённых MCP-серверов; area — подробности одной области с параметрами и ограничениями; name — полное описание и JSON-схема инструмента; query — поиск (mode=auto с авто-fallback на text). Состояние сред — agent_workspace_status (в реальном времени) и check_environment_status. | [AgentTools.kt:1937](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1937) |
+| `check_environment_status` | `probe_commands`, `refresh` |  | ✓ | Карта сред одним вызовом: Домашняя папка ИИ ('internal'), Память телефона ('device_storage'), Termux/SSH, SAF, MCP-серверы, управление экраном, MCP-сервер ForgeMind. С probe_commands=true ещё проверяет, какие команды есть во встроенной среде и в Termux (python3, pip, curl, git, tmux, setsid, termux-api, rish, am). Вызывай так один раз перед задачей с командами вместо десятка пробных вызовов. Проверка кэшируется на 10 минут. | [AgentTools.kt:1951](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt#L1951) |
+| `agent_workspace_status` | `include_editor_content` |  | ✓ | Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. | [AppLeverTools.kt:439](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L439) |
+
+## `schedules` — Расписания отложенных и ежедневных промптов (WorkManager) (1)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `schedule_manage` | **`action`**, `id`, `session_id`, `name`, `prompt`, `kind`, `date_time`, `time_zone` |  | ✓ | List or manage scheduled prompts in existing chats. Uses Android WorkManager with NetworkType.CONNECTED + 30s backoff: if the device is offline or in Doze at scheduled time, the task is deferred and runs once network returns (not skipped, and unknown outcomes after interruption are not auto-duplicated). Writes always require owner confirmation. | [AppLeverTools.kt:78](../app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt#L78) |
+
+## `local_ai` — Локальные офлайн-модели анализа изображений, пакетного сравнения и текста (Google LiteRT-LM 0.19.1) (4)
+
+| Инструмент | Параметры (**обязательные**) | Ядро | MCP RO | Описание и ключевые ограничения | Код |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `local_ai_status` | — | ✓ | ✓ | Проверить статус локального офлайн-движка LiteRT-LM: установленные модели (Vision+Text и Text), активные модели, активные многошаговые сессии (`active_sessions`), выбранный бэкенд (GPU/CPU), память и URL локальных HTTP-эндпоинтов (`/api/local-ai/*`, `/v1/chat/completions`). | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
+| `local_analyze_image` | `path`, `image_base64`, `prompt`, `max_edge`, `session_id`, `reset_session`, `crop_box`, `target_env`, `server`, `model`, `system`, `max_tokens` | ✓ | ✓ | Проанализировать изображение офлайн через локальную Vision-модель. Поддерживает `max_edge` (`512` быстрый режим / `1024` детальный), `crop_box`, а также многошаговый диалог через `session_id` (уточняющие вопросы без повторной передачи файла). | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
+| `local_analyze_images` | **`paths`**, `prompt`, `per_image_prompts`, `mode`, `max_edge`, `max_tokens`, `session_id`, `reset_session`, `continue_on_error`, `target_env`, `server`, `model`, `system` | ✓ | ✓ | Пакетный Vision-анализ 1..20 изображений без перезагрузки модели из RAM (`mode='per_image'`, дефолт `max_edge=512` для скорости) либо сравнение 2..6 кадров на едином пронумерованном контакт-листе `#1..#N` (`mode='compare_grid'`, с поддержкой `session_id`). | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |
+| `local_analyze_text` | **`prompt`**, `text`, `path`, `session_id`, `reset_session`, `target_env`, `server`, `model`, `system`, `max_tokens` | ✓ | ✓ | Проанализировать, кратко пересказать или классифицировать текст/файл/PDF офлайн через локальную модель; поддерживает многошаговый `session_id` (включая продолжение сессии, начатой в `local_analyze_image`). | [AgentTools.kt](../app/src/main/java/com/forgemind/app/agent/AgentTools.kt) |

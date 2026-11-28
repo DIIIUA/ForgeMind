@@ -1,0 +1,1737 @@
+{
+  "app/build.gradle.kts": {
+    "mtime": 1795724413.1148753,
+    "ast_hash": "10f294bc104144620875849ed00d24be",
+    "semantic_hash": "10f294bc104144620875849ed00d24be"
+  },
+  "app/src/androidTest/assets/forgemind-schema-v5.json": {
+    "mtime": 1795457721.5005238,
+    "ast_hash": "edcfb243b1ad672677038baa14ef3aab",
+    "semantic_hash": "edcfb243b1ad672677038baa14ef3aab"
+  },
+  "app/src/androidTest/assets/forgemind-schema-v6.json": {
+    "mtime": 1795457721.5005238,
+    "ast_hash": "24f4dba61d584a29095c29a6197f7bd8",
+    "semantic_hash": "24f4dba61d584a29095c29a6197f7bd8"
+  },
+  "app/src/androidTest/assets/forgemind-schema-v7.json": {
+    "mtime": 1795457721.5015292,
+    "ast_hash": "be26a401d8d20175fc6b5cde7478c539",
+    "semantic_hash": "be26a401d8d20175fc6b5cde7478c539"
+  },
+  "app/src/androidTest/assets/forgemind-schema-v8.json": {
+    "mtime": 1795457721.5015292,
+    "ast_hash": "af1d8d8839eb0a8e604e0dcecfc197bf",
+    "semantic_hash": "af1d8d8839eb0a8e604e0dcecfc197bf"
+  },
+  "app/src/androidTest/assets/forgemind-schema-v9.json": {
+    "mtime": 1795457721.5015292,
+    "ast_hash": "3070c811e4a61baa408579723fcbda69",
+    "semantic_hash": "3070c811e4a61baa408579723fcbda69"
+  },
+  "app/src/androidTest/java/com/forgemind/app/AssistantProfileUiScenario.kt": {
+    "mtime": 1795457721.5025299,
+    "ast_hash": "68980f01ff566c08a5e943a117527959",
+    "semantic_hash": "68980f01ff566c08a5e943a117527959"
+  },
+  "app/src/androidTest/java/com/forgemind/app/BridgeClientScenario.kt": {
+    "mtime": 1795457721.510533,
+    "ast_hash": "d26f1f712852b18a64ce8262e21808e7",
+    "semantic_hash": "d26f1f712852b18a64ce8262e21808e7"
+  },
+  "app/src/androidTest/java/com/forgemind/app/BrowserGenerationScenario.kt": {
+    "mtime": 1795457721.516534,
+    "ast_hash": "4d57e94fa02099cb3e1fdbbcefb30058",
+    "semantic_hash": "4d57e94fa02099cb3e1fdbbcefb30058"
+  },
+  "app/src/androidTest/java/com/forgemind/app/ChatContentScenario.kt": {
+    "mtime": 1795457721.5340688,
+    "ast_hash": "294a7b96112707923b6838f5b047d102",
+    "semantic_hash": "294a7b96112707923b6838f5b047d102"
+  },
+  "app/src/androidTest/java/com/forgemind/app/ContextGuardScenario.kt": {
+    "mtime": 1795457721.5496812,
+    "ast_hash": "e2dd589b8362d37641941e18c42d0be8",
+    "semantic_hash": "e2dd589b8362d37641941e18c42d0be8"
+  },
+  "app/src/androidTest/java/com/forgemind/app/ConversationFeaturesScenario.kt": {
+    "mtime": 1795457721.5626857,
+    "ast_hash": "1c8fa42bef3d48c1a8c5776d18d13efa",
+    "semantic_hash": "1c8fa42bef3d48c1a8c5776d18d13efa"
+  },
+  "app/src/androidTest/java/com/forgemind/app/MemoryScenario.kt": {
+    "mtime": 1795457721.568196,
+    "ast_hash": "82d92615c60b3a16dace93d40a10c84b",
+    "semantic_hash": "82d92615c60b3a16dace93d40a10c84b"
+  },
+  "app/src/androidTest/java/com/forgemind/app/MemoryUiScenario.kt": {
+    "mtime": 1795457721.5741942,
+    "ast_hash": "e8fa852559f01f13d83ec9db82fd9690",
+    "semantic_hash": "e8fa852559f01f13d83ec9db82fd9690"
+  },
+  "app/src/androidTest/java/com/forgemind/app/SemanticAssistantScenario.kt": {
+    "mtime": 1795457721.6820147,
+    "ast_hash": "aaf8ea28e2b2f866732d217c33b8d5e7",
+    "semantic_hash": "aaf8ea28e2b2f866732d217c33b8d5e7"
+  },
+  "app/src/androidTest/java/com/forgemind/app/TerminalRoutingScenario.kt": {
+    "mtime": 1795457721.6970134,
+    "ast_hash": "a107f712ef768be22558bd7812bd16e5",
+    "semantic_hash": "a107f712ef768be22558bd7812bd16e5"
+  },
+  "app/src/main/assets/termux/forgemind_helper.py": {
+    "mtime": 1795457722.1386454,
+    "ast_hash": "491bd5453fb131e9aec7d28ddb405101",
+    "semantic_hash": "491bd5453fb131e9aec7d28ddb405101"
+  },
+  "app/src/main/assets/textmate/ayu-dark.json": {
+    "mtime": 1795457722.154649,
+    "ast_hash": "04fe28a57f9b08d7bd02751f626da7ab",
+    "semantic_hash": "04fe28a57f9b08d7bd02751f626da7ab"
+  },
+  "app/src/main/assets/textmate/css/language-configuration.json": {
+    "mtime": 1795457722.155152,
+    "ast_hash": "fdd786703ce928fdced6c9c7a2ec4b59",
+    "semantic_hash": "fdd786703ce928fdced6c9c7a2ec4b59"
+  },
+  "app/src/main/assets/textmate/css/syntaxes/css.tmLanguage.json": {
+    "mtime": 1795457722.1701715,
+    "ast_hash": "076dc27ef1da09e758e4845406c88c96",
+    "semantic_hash": "076dc27ef1da09e758e4845406c88c96"
+  },
+  "app/src/main/assets/textmate/darcula.json": {
+    "mtime": 1795457722.1920242,
+    "ast_hash": "e4dd0bf2482d4922fc18642b06236316",
+    "semantic_hash": "e4dd0bf2482d4922fc18642b06236316"
+  },
+  "app/src/main/assets/textmate/html/language-configuration.json": {
+    "mtime": 1795457722.1930246,
+    "ast_hash": "6302dc9e061e7909badc0ffb3dad9378",
+    "semantic_hash": "6302dc9e061e7909badc0ffb3dad9378"
+  },
+  "app/src/main/assets/textmate/html/syntaxes/html.tmLanguage.json": {
+    "mtime": 1795457722.1940262,
+    "ast_hash": "6819c65aec39278e9030a7aca3932b1c",
+    "semantic_hash": "6819c65aec39278e9030a7aca3932b1c"
+  },
+  "app/src/main/assets/textmate/java/language-configuration.json": {
+    "mtime": 1795457722.1940262,
+    "ast_hash": "0aacc2f2981f423d44495726fc7db205",
+    "semantic_hash": "0aacc2f2981f423d44495726fc7db205"
+  },
+  "app/src/main/assets/textmate/java/syntaxes/java.tmLanguage.json": {
+    "mtime": 1795457722.2130682,
+    "ast_hash": "b12491033121682e1280370d96925c27",
+    "semantic_hash": "b12491033121682e1280370d96925c27"
+  },
+  "app/src/main/assets/textmate/javascript/language-configuration.json": {
+    "mtime": 1795457722.2450898,
+    "ast_hash": "c32e975a639bac61ce52ae4dab6c4119",
+    "semantic_hash": "c32e975a639bac61ce52ae4dab6c4119"
+  },
+  "app/src/main/assets/textmate/javascript/syntaxes/JavaScript.tmLanguage.json": {
+    "mtime": 1795457722.2685988,
+    "ast_hash": "2151132678149deac18e8e98d8105211",
+    "semantic_hash": "2151132678149deac18e8e98d8105211"
+  },
+  "app/src/main/assets/textmate/json/language-configuration.json": {
+    "mtime": 1795457722.2685988,
+    "ast_hash": "22d6835cf98a200dd164198d9ae35631",
+    "semantic_hash": "22d6835cf98a200dd164198d9ae35631"
+  },
+  "app/src/main/assets/textmate/json/syntaxes/JSON.tmLanguage.json": {
+    "mtime": 1795457722.2941084,
+    "ast_hash": "d8ccbca4623993b52a656c927cc9662e",
+    "semantic_hash": "d8ccbca4623993b52a656c927cc9662e"
+  },
+  "app/src/main/assets/textmate/kotlin/language-configuration.json": {
+    "mtime": 1795457722.319109,
+    "ast_hash": "4c419630539ffd2ee1ba3bb22f703472",
+    "semantic_hash": "4c419630539ffd2ee1ba3bb22f703472"
+  },
+  "app/src/main/assets/textmate/languages.json": {
+    "mtime": 1795457722.3231091,
+    "ast_hash": "d416960d0dd184fb78ddad3ccbdaf8f1",
+    "semantic_hash": "d416960d0dd184fb78ddad3ccbdaf8f1"
+  },
+  "app/src/main/assets/textmate/lua/language-configuration.json": {
+    "mtime": 1795457722.32611,
+    "ast_hash": "252c7975eaa1ceca2494cebd1caff0b1",
+    "semantic_hash": "252c7975eaa1ceca2494cebd1caff0b1"
+  },
+  "app/src/main/assets/textmate/lua/syntaxes/lua.tmLanguage.json": {
+    "mtime": 1795457722.331109,
+    "ast_hash": "d907c66a95a6f8fa7ce5c9a40c9063eb",
+    "semantic_hash": "d907c66a95a6f8fa7ce5c9a40c9063eb"
+  },
+  "app/src/main/assets/textmate/markdown/language-configuration.json": {
+    "mtime": 1795457722.331109,
+    "ast_hash": "1f9595fd858d3cf312ba2526cf7a9462",
+    "semantic_hash": "1f9595fd858d3cf312ba2526cf7a9462"
+  },
+  "app/src/main/assets/textmate/markdown/syntaxes/markdown.tmLanguage.json": {
+    "mtime": 1795457722.3501127,
+    "ast_hash": "783afc7785db81edfe64752f668def0d",
+    "semantic_hash": "783afc7785db81edfe64752f668def0d"
+  },
+  "app/src/main/assets/textmate/python/language-configuration.json": {
+    "mtime": 1795457722.351113,
+    "ast_hash": "fc0fe01f828e591652e370247196723c",
+    "semantic_hash": "fc0fe01f828e591652e370247196723c"
+  },
+  "app/src/main/assets/textmate/python/syntaxes/python.tmLanguage.json": {
+    "mtime": 1795457722.367284,
+    "ast_hash": "5d4f924a4e47014508c37bb116376673",
+    "semantic_hash": "5d4f924a4e47014508c37bb116376673"
+  },
+  "app/src/main/assets/textmate/quietlight.json": {
+    "mtime": 1795457722.3829107,
+    "ast_hash": "7ff28b755457c642b3f878869a1dba6e",
+    "semantic_hash": "7ff28b755457c642b3f878869a1dba6e"
+  },
+  "app/src/main/assets/textmate/solarized_dark.json": {
+    "mtime": 1795457722.389911,
+    "ast_hash": "4b5bb9d055ece1c1f75c7ac7feca726b",
+    "semantic_hash": "4b5bb9d055ece1c1f75c7ac7feca726b"
+  },
+  "app/src/main/assets/textmate/typescript/language-configuration.json": {
+    "mtime": 1795457722.3909101,
+    "ast_hash": "e58541200f559fe783c8016dc7b0491d",
+    "semantic_hash": "e58541200f559fe783c8016dc7b0491d"
+  },
+  "app/src/main/assets/textmate/typescript/syntaxes/TypeScript.tmLanguage.json": {
+    "mtime": 1795457722.4129093,
+    "ast_hash": "b14959c8a1c48240f51d6e68f6f70943",
+    "semantic_hash": "b14959c8a1c48240f51d6e68f6f70943"
+  },
+  "app/src/main/assets/textmate/xml/language-configuration.json": {
+    "mtime": 1795457722.4129093,
+    "ast_hash": "93eb40fd0d47785cba2ddf70a0f08ff2",
+    "semantic_hash": "93eb40fd0d47785cba2ddf70a0f08ff2"
+  },
+  "app/src/main/assets/textmate/xml/syntaxes/xml.tmLanguage.json": {
+    "mtime": 1795457722.4139092,
+    "ast_hash": "b19457e49aa3e5e973dc0167f6398eac",
+    "semantic_hash": "b19457e49aa3e5e973dc0167f6398eac"
+  },
+  "app/src/main/java/com/forgemind/app/ForgeMindApp.kt": {
+    "mtime": 1795788811.9619796,
+    "ast_hash": "ae080024f5d91d9838147e03e31d2584",
+    "semantic_hash": "ae080024f5d91d9838147e03e31d2584"
+  },
+  "app/src/main/java/com/forgemind/app/MainActivity.kt": {
+    "mtime": 1795722588.5705202,
+    "ast_hash": "17e2659a699f70f49376d0f5ef672721",
+    "semantic_hash": "17e2659a699f70f49376d0f5ef672721"
+  },
+  "app/src/main/java/com/forgemind/app/accessibility/AccessibilityConnectionWaiter.kt": {
+    "mtime": 1795457722.4439404,
+    "ast_hash": "629135c140764e5c999f27486f542e57",
+    "semantic_hash": "629135c140764e5c999f27486f542e57"
+  },
+  "app/src/main/java/com/forgemind/app/accessibility/ForgeAccessibilityService.kt": {
+    "mtime": 1795810994.611731,
+    "ast_hash": "7f6c8f5209395f0b9195cc85adda61ee",
+    "semantic_hash": "7f6c8f5209395f0b9195cc85adda61ee"
+  },
+  "app/src/main/java/com/forgemind/app/accessibility/ForgeOverlayShield.kt": {
+    "mtime": 1795810809.1148605,
+    "ast_hash": "d20843045b7d860a40c3698e1e9e3c57",
+    "semantic_hash": "d20843045b7d860a40c3698e1e9e3c57"
+  },
+  "app/src/main/java/com/forgemind/app/accessibility/PackageReplacedReceiver.kt": {
+    "mtime": 1795480611.1782615,
+    "ast_hash": "cecfe54533ac7a3a943e3426b12a6f47",
+    "semantic_hash": "cecfe54533ac7a3a943e3426b12a6f47"
+  },
+  "app/src/main/java/com/forgemind/app/agent/AgentEngine.kt": {
+    "mtime": 1795806832.0961826,
+    "ast_hash": "db1ee2a0c265cd873a53308e03e8e0c0",
+    "semantic_hash": "db1ee2a0c265cd873a53308e03e8e0c0"
+  },
+  "app/src/main/java/com/forgemind/app/agent/AgentForegroundService.kt": {
+    "mtime": 1795457722.5329583,
+    "ast_hash": "422bf5b4f4842ab56ae9cf217f458594",
+    "semantic_hash": "422bf5b4f4842ab56ae9cf217f458594"
+  },
+  "app/src/main/java/com/forgemind/app/agent/AgentTools.kt": {
+    "mtime": 1795811284.5377004,
+    "ast_hash": "a65124a7637c0714e1e934b98829fb2e",
+    "semantic_hash": "a65124a7637c0714e1e934b98829fb2e"
+  },
+  "app/src/main/java/com/forgemind/app/agent/AppLeverTools.kt": {
+    "mtime": 1795797985.4870045,
+    "ast_hash": "501e2a086f409089c4ca6819f5b0768a",
+    "semantic_hash": "501e2a086f409089c4ca6819f5b0768a"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ContextExclusionPolicy.kt": {
+    "mtime": 1795457722.6177154,
+    "ast_hash": "a818459d0d09eec23960af54040be438",
+    "semantic_hash": "a818459d0d09eec23960af54040be438"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ContextHistoryPolicy.kt": {
+    "mtime": 1795457722.63173,
+    "ast_hash": "829e6dd382902f31f4e4b0a2d1677b7e",
+    "semantic_hash": "829e6dd382902f31f4e4b0a2d1677b7e"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ModelFallbackApproval.kt": {
+    "mtime": 1795457722.63173,
+    "ast_hash": "2937422610b9635a84e739c6337e724f",
+    "semantic_hash": "2937422610b9635a84e739c6337e724f"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ModelFallbackSequence.kt": {
+    "mtime": 1795793763.765328,
+    "ast_hash": "3df0046d4b007d24a9e5abf0ecd19519",
+    "semantic_hash": "3df0046d4b007d24a9e5abf0ecd19519"
+  },
+  "app/src/main/java/com/forgemind/app/agent/QueuedUserInput.kt": {
+    "mtime": 1795457722.6389937,
+    "ast_hash": "68a9466d5e06521c7b0a2c547a377785",
+    "semantic_hash": "68a9466d5e06521c7b0a2c547a377785"
+  },
+  "app/src/main/java/com/forgemind/app/agent/SystemPromptComposer.kt": {
+    "mtime": 1795457722.6465154,
+    "ast_hash": "957a497f983da8aaec3681df9c1727a6",
+    "semantic_hash": "957a497f983da8aaec3681df9c1727a6"
+  },
+  "app/src/main/java/com/forgemind/app/agent/TermuxDeleteApproval.kt": {
+    "mtime": 1795457722.6465154,
+    "ast_hash": "b83d2fa1c1e4d1bf61055473809fdbda",
+    "semantic_hash": "b83d2fa1c1e4d1bf61055473809fdbda"
+  },
+  "app/src/main/java/com/forgemind/app/agent/TextToolProtocol.kt": {
+    "mtime": 1795457722.6515148,
+    "ast_hash": "f7b676e2ecae44f73224bce590b15ca2",
+    "semantic_hash": "f7b676e2ecae44f73224bce590b15ca2"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ToolArgumentValidator.kt": {
+    "mtime": 1795457722.6525183,
+    "ast_hash": "0b6f74e919eaea7fe4d41703a06bf193",
+    "semantic_hash": "0b6f74e919eaea7fe4d41703a06bf193"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ToolCatalog.kt": {
+    "mtime": 1795719171.4698396,
+    "ast_hash": "4da757c5fdf2d88d8b264ea88c246bb2",
+    "semantic_hash": "4da757c5fdf2d88d8b264ea88c246bb2"
+  },
+  "app/src/main/java/com/forgemind/app/agent/ToolResultFormatter.kt": {
+    "mtime": 1795457722.6690266,
+    "ast_hash": "be9e5b7d692541ab17315613a97225b7",
+    "semantic_hash": "be9e5b7d692541ab17315613a97225b7"
+  },
+  "app/src/main/java/com/forgemind/app/agent/codemode/AndroidWebViewCodeModeRuntime.kt": {
+    "mtime": 1795791445.2841427,
+    "ast_hash": "82e4fc99fb49d0fba925ce2b365d8613",
+    "semantic_hash": "82e4fc99fb49d0fba925ce2b365d8613"
+  },
+  "app/src/main/java/com/forgemind/app/agent/codemode/CodeModeEngine.kt": {
+    "mtime": 1795806835.160882,
+    "ast_hash": "92663b727b55cbba35dceaffa697ec7f",
+    "semantic_hash": "92663b727b55cbba35dceaffa697ec7f"
+  },
+  "app/src/main/java/com/forgemind/app/agent/codemode/CodeModeRuntime.kt": {
+    "mtime": 1795791408.3227644,
+    "ast_hash": "6b72c87207200aa43f23d09f84d1aef8",
+    "semantic_hash": "6b72c87207200aa43f23d09f84d1aef8"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/ArchiveUtils.kt": {
+    "mtime": 1795457722.6810262,
+    "ast_hash": "f0bf895b296f1c4a4723391a4accc210",
+    "semantic_hash": "f0bf895b296f1c4a4723391a4accc210"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CancellableBlockingIo.kt": {
+    "mtime": 1795457722.6810262,
+    "ast_hash": "237688f2148e7d7de023311dda88eef1",
+    "semantic_hash": "237688f2148e7d7de023311dda88eef1"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CloudflareAccessSshSupport.kt": {
+    "mtime": 1795457722.6890328,
+    "ast_hash": "76fd6277e9285f3c46d481683144c65a",
+    "semantic_hash": "76fd6277e9285f3c46d481683144c65a"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CommandTaskController.kt": {
+    "mtime": 1795457722.6964521,
+    "ast_hash": "9e1a29fd2fb9258e448ce89546e1e3ca",
+    "semantic_hash": "9e1a29fd2fb9258e448ce89546e1e3ca"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CommandTaskProcess.kt": {
+    "mtime": 1795457722.7014563,
+    "ast_hash": "e0c60af0dd6ec3e8f29b4ab2c9c70dd4",
+    "semantic_hash": "e0c60af0dd6ec3e8f29b4ab2c9c70dd4"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CommandTaskService.kt": {
+    "mtime": 1795457722.7114575,
+    "ast_hash": "7dc21f644fd9182926bab6b3e9bbbbd2",
+    "semantic_hash": "7dc21f644fd9182926bab6b3e9bbbbd2"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/CommandTaskStore.kt": {
+    "mtime": 1795457722.7224567,
+    "ast_hash": "9ee3d494bbc8941b9e65fedbb83e2146",
+    "semantic_hash": "9ee3d494bbc8941b9e65fedbb83e2146"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/DiffUtils.kt": {
+    "mtime": 1795457722.744895,
+    "ast_hash": "0b8a6b2e718e2dfb67ea63eae4f76112",
+    "semantic_hash": "0b8a6b2e718e2dfb67ea63eae4f76112"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/EmbeddedAiShell.kt": {
+    "mtime": 1795720271.0215635,
+    "ast_hash": "9d3d9361c0d7893f76632ab996aa7ce3",
+    "semantic_hash": "9d3d9361c0d7893f76632ab996aa7ce3"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/InAppDocumentParser.kt": {
+    "mtime": 1795457722.7964983,
+    "ast_hash": "a294dccab06a6cb1c8be987052bd949b",
+    "semantic_hash": "a294dccab06a6cb1c8be987052bd949b"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/ManagedTermuxSessions.kt": {
+    "mtime": 1795457722.8105018,
+    "ast_hash": "4cfecf24032c5ef5c1f149d1ac82c5a4",
+    "semantic_hash": "4cfecf24032c5ef5c1f149d1ac82c5a4"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/PtySessionClient.kt": {
+    "mtime": 1795457722.8205678,
+    "ast_hash": "cd4fa856bc6dd812eda0e709e0557754",
+    "semantic_hash": "cd4fa856bc6dd812eda0e709e0557754"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/RemoteTermuxClient.kt": {
+    "mtime": 1795797864.069913,
+    "ast_hash": "ec5f6b12f766e1d791572e702a8fb708",
+    "semantic_hash": "ec5f6b12f766e1d791572e702a8fb708"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/SharedTermuxRuntime.kt": {
+    "mtime": 1795457722.8365726,
+    "ast_hash": "852bee06a9bb4d02935f21797c7fb831",
+    "semantic_hash": "852bee06a9bb4d02935f21797c7fb831"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/SharedTmuxExecutor.kt": {
+    "mtime": 1795457722.8430827,
+    "ast_hash": "69e3db7287528a2391223b9b87583981",
+    "semantic_hash": "69e3db7287528a2391223b9b87583981"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/SharedWorkspaceShell.kt": {
+    "mtime": 1795457722.8630898,
+    "ast_hash": "99777cfea4d7f9844738928889fe5c1b",
+    "semantic_hash": "99777cfea4d7f9844738928889fe5c1b"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TempStorageManager.kt": {
+    "mtime": 1795717543.0400045,
+    "ast_hash": "d5e015d9d7086f45d8058ef1a69765cc",
+    "semantic_hash": "d5e015d9d7086f45d8058ef1a69765cc"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TerminalSessionManager.kt": {
+    "mtime": 1795457722.8715968,
+    "ast_hash": "f791bf74dc4f33f98fe24bf29be02f28",
+    "semantic_hash": "f791bf74dc4f33f98fe24bf29be02f28"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxBridge.kt": {
+    "mtime": 1795508200.878735,
+    "ast_hash": "3bd5fd97e3f942417a5ea8ab2e9b9e23",
+    "semantic_hash": "3bd5fd97e3f942417a5ea8ab2e9b9e23"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxCallbackStatus.kt": {
+    "mtime": 1795457722.8795967,
+    "ast_hash": "9944a77ed47c579d089575a5ccf9f884",
+    "semantic_hash": "9944a77ed47c579d089575a5ccf9f884"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxDaemonApi.kt": {
+    "mtime": 1795457722.8955967,
+    "ast_hash": "efbb342967b8a1576c737d354746915b",
+    "semantic_hash": "efbb342967b8a1576c737d354746915b"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxDefaultShellPolicy.kt": {
+    "mtime": 1795457722.910597,
+    "ast_hash": "3b520a05635067c63c9e952eb106cf6e",
+    "semantic_hash": "3b520a05635067c63c9e952eb106cf6e"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxPackageInventoryManager.kt": {
+    "mtime": 1795797917.1209943,
+    "ast_hash": "3154a183414668f77cd2746230c1ad36",
+    "semantic_hash": "3154a183414668f77cd2746230c1ad36"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TermuxRoutePolicy.kt": {
+    "mtime": 1795457722.910597,
+    "ast_hash": "3aff47c4e1f716ad5b1b5de457ff3541",
+    "semantic_hash": "3aff47c4e1f716ad5b1b5de457ff3541"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/TolerantEdit.kt": {
+    "mtime": 1795457722.9205966,
+    "ast_hash": "3a4fafdbf79a765acd9746f326374aa2",
+    "semantic_hash": "3a4fafdbf79a765acd9746f326374aa2"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/UnifiedPatch.kt": {
+    "mtime": 1795457722.9205966,
+    "ast_hash": "a40973fad277432cd46f3eaeca536d5b",
+    "semantic_hash": "a40973fad277432cd46f3eaeca536d5b"
+  },
+  "app/src/main/java/com/forgemind/app/bridge/WorkspaceManager.kt": {
+    "mtime": 1795806864.2946856,
+    "ast_hash": "67979df904ccb2405a76bf793e0b35a3",
+    "semantic_hash": "67979df904ccb2405a76bf793e0b35a3"
+  },
+  "app/src/main/java/com/forgemind/app/data/archive/ArchivePreview.kt": {
+    "mtime": 1795457722.9466028,
+    "ast_hash": "fb5395d9064e68cc2c48bb28c2019c70",
+    "semantic_hash": "fb5395d9064e68cc2c48bb28c2019c70"
+  },
+  "app/src/main/java/com/forgemind/app/data/archive/ChatArchiveManager.kt": {
+    "mtime": 1795457722.9942746,
+    "ast_hash": "d1ad0204791560ab6fb25b3ec4bb5a14",
+    "semantic_hash": "d1ad0204791560ab6fb25b3ec4bb5a14"
+  },
+  "app/src/main/java/com/forgemind/app/data/archive/SettingsBackupCipher.kt": {
+    "mtime": 1795457723.4566934,
+    "ast_hash": "43ef8262c8b85da344a5859903812cc1",
+    "semantic_hash": "43ef8262c8b85da344a5859903812cc1"
+  },
+  "app/src/main/java/com/forgemind/app/data/archive/SettingsTransfer.kt": {
+    "mtime": 1795457723.4652078,
+    "ast_hash": "e42a22f308df00dc9f3b572a5c5cabd5",
+    "semantic_hash": "e42a22f308df00dc9f3b572a5c5cabd5"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/AssistantProfiles.kt": {
+    "mtime": 1795457723.511714,
+    "ast_hash": "54f58f55a634ff1490341a9ccd6cfefd",
+    "semantic_hash": "54f58f55a634ff1490341a9ccd6cfefd"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/CompactionCheckpointEntity.kt": {
+    "mtime": 1795457723.5257149,
+    "ast_hash": "3876835330e6dc1093a1d8a9a7b5e320",
+    "semantic_hash": "3876835330e6dc1093a1d8a9a7b5e320"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/Daos.kt": {
+    "mtime": 1795806826.1043684,
+    "ast_hash": "8389085244d75f3d9e7a2ce2fbf8d354",
+    "semantic_hash": "8389085244d75f3d9e7a2ce2fbf8d354"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/Entities.kt": {
+    "mtime": 1795457723.6373074,
+    "ast_hash": "40772b011a736b748384c6e2dd129822",
+    "semantic_hash": "40772b011a736b748384c6e2dd129822"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/ForgeMindDatabase.kt": {
+    "mtime": 1795806823.3342943,
+    "ast_hash": "663a6c9208ff3b48cdf1d724681a69c0",
+    "semantic_hash": "663a6c9208ff3b48cdf1d724681a69c0"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/MemoryDao.kt": {
+    "mtime": 1795457723.6662285,
+    "ast_hash": "939d0e3a07b7bd1ef71b0b97a4235627",
+    "semantic_hash": "939d0e3a07b7bd1ef71b0b97a4235627"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/MemoryEntities.kt": {
+    "mtime": 1795457723.6672292,
+    "ast_hash": "afd5cfbdd9206a3cac1880ff48fc41b2",
+    "semantic_hash": "afd5cfbdd9206a3cac1880ff48fc41b2"
+  },
+  "app/src/main/java/com/forgemind/app/data/db/SqliteRowBounds.kt": {
+    "mtime": 1795806817.4914455,
+    "ast_hash": "6743b5ab0e39d62938c1844654a42e0a",
+    "semantic_hash": "6743b5ab0e39d62938c1844654a42e0a"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/AssistantRepository.kt": {
+    "mtime": 1795457723.6687343,
+    "ast_hash": "752fee3820dc6f80bd2f1fcc0daeec80",
+    "semantic_hash": "752fee3820dc6f80bd2f1fcc0daeec80"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/LocalSemanticSearch.kt": {
+    "mtime": 1795457723.7389047,
+    "ast_hash": "acd8d3111a86a0715228c6df345c5ead",
+    "semantic_hash": "acd8d3111a86a0715228c6df345c5ead"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/MemoryPolicy.kt": {
+    "mtime": 1795457723.7644193,
+    "ast_hash": "db58313058e7bbb54f77c8ef02ce0935",
+    "semantic_hash": "db58313058e7bbb54f77c8ef02ce0935"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/MemoryRepository.kt": {
+    "mtime": 1795457723.7689195,
+    "ast_hash": "7dcfca8f4ec6ab3bf3284b410c74dd38",
+    "semantic_hash": "7dcfca8f4ec6ab3bf3284b410c74dd38"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/SemanticMath.kt": {
+    "mtime": 1795457723.7689195,
+    "ast_hash": "2ea3dec4701acfc31bc3270b9a8836e5",
+    "semantic_hash": "2ea3dec4701acfc31bc3270b9a8836e5"
+  },
+  "app/src/main/java/com/forgemind/app/data/memory/WordPieceTokenizer.kt": {
+    "mtime": 1795457723.8153186,
+    "ast_hash": "962b4b2416532fdf4cbc624b054c267f",
+    "semantic_hash": "962b4b2416532fdf4cbc624b054c267f"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/ChatContentSearch.kt": {
+    "mtime": 1795457723.8298743,
+    "ast_hash": "e52ccd0689fc91e57ddc53598059d1ea",
+    "semantic_hash": "e52ccd0689fc91e57ddc53598059d1ea"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/ChatSearchRepository.kt": {
+    "mtime": 1795457723.8549867,
+    "ast_hash": "e96efefca04db244cc8f0f85952a59a6",
+    "semantic_hash": "e96efefca04db244cc8f0f85952a59a6"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/ConversationActions.kt": {
+    "mtime": 1795457723.8569858,
+    "ast_hash": "21b9448e6b9d38eebc2d48a73bdf1af1",
+    "semantic_hash": "21b9448e6b9d38eebc2d48a73bdf1af1"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/ConversationBranching.kt": {
+    "mtime": 1795457723.8754992,
+    "ast_hash": "83ccd7e2dad329da0bcd0ad7cb5f274d",
+    "semantic_hash": "83ccd7e2dad329da0bcd0ad7cb5f274d"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/DomainModels.kt": {
+    "mtime": 1795789134.6142888,
+    "ast_hash": "4e91dce8617cf43a405669825084f2ba",
+    "semantic_hash": "4e91dce8617cf43a405669825084f2ba"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/EdgeWorkspaceModels.kt": {
+    "mtime": 1795627082.3318079,
+    "ast_hash": "3bd2fe30cf7caf5a1b5a361e48528ef5",
+    "semantic_hash": "3bd2fe30cf7caf5a1b5a361e48528ef5"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/FileBrowserFilter.kt": {
+    "mtime": 1795457723.9515038,
+    "ast_hash": "1f64f4a2267df34876fd7e25c0098226",
+    "semantic_hash": "1f64f4a2267df34876fd7e25c0098226"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/GenerationPreset.kt": {
+    "mtime": 1795457723.9607315,
+    "ast_hash": "148600e9fe996bffbdc39e077ea0265e",
+    "semantic_hash": "148600e9fe996bffbdc39e077ea0265e"
+  },
+  "app/src/main/java/com/forgemind/app/data/model/ThemePalettes.kt": {
+    "mtime": 1795459040.8945,
+    "ast_hash": "d2496bd79c3f73ade6177ce6bcdb77a8",
+    "semantic_hash": "d2496bd79c3f73ade6177ce6bcdb77a8"
+  },
+  "app/src/main/java/com/forgemind/app/data/prefs/ChatDraftStore.kt": {
+    "mtime": 1795457723.9772396,
+    "ast_hash": "05071549e3673c4aa3d893750e7600a4",
+    "semantic_hash": "05071549e3673c4aa3d893750e7600a4"
+  },
+  "app/src/main/java/com/forgemind/app/data/prefs/ConversationFeatureStore.kt": {
+    "mtime": 1795457723.9782395,
+    "ast_hash": "db018df1e99b1d9eb7030bba46566443",
+    "semantic_hash": "db018df1e99b1d9eb7030bba46566443"
+  },
+  "app/src/main/java/com/forgemind/app/data/prefs/SettingsRepository.kt": {
+    "mtime": 1795723472.945379,
+    "ast_hash": "2406edfc16ba8350c0f7a3f4ccff42fa",
+    "semantic_hash": "2406edfc16ba8350c0f7a3f4ccff42fa"
+  },
+  "app/src/main/java/com/forgemind/app/edge/AiMarqueeTickerView.kt": {
+    "mtime": 1795476424.64185,
+    "ast_hash": "e115a1e3fdc2718dd8022ee5d4b7414f",
+    "semantic_hash": "e115a1e3fdc2718dd8022ee5d4b7414f"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeButtonsTutorialOverlay.kt": {
+    "mtime": 1795627315.12708,
+    "ast_hash": "450457b4c7c99a4c2ecdb56f83333627",
+    "semantic_hash": "450457b4c7c99a4c2ecdb56f83333627"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeIconCatalog.kt": {
+    "mtime": 1795627088.3720858,
+    "ast_hash": "c90e701100fb7f07b0b98b7112632d6d",
+    "semantic_hash": "c90e701100fb7f07b0b98b7112632d6d"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeWorkspaceActivity.kt": {
+    "mtime": 1795810822.0962474,
+    "ast_hash": "8e8eccd722a6388df48a5680b1a7ca8a",
+    "semantic_hash": "8e8eccd722a6388df48a5680b1a7ca8a"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeWorkspaceBridge.kt": {
+    "mtime": 1795810811.7147062,
+    "ast_hash": "3b2986c6d7212d5d10fbf9b7a5887db1",
+    "semantic_hash": "3b2986c6d7212d5d10fbf9b7a5887db1"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeWorkspaceModules.kt": {
+    "mtime": 1795627311.384472,
+    "ast_hash": "19a6a34446ce0b39ea5f9e97f478da2d",
+    "semantic_hash": "19a6a34446ce0b39ea5f9e97f478da2d"
+  },
+  "app/src/main/java/com/forgemind/app/edge/EdgeWorkspaceService.kt": {
+    "mtime": 1795810855.1673527,
+    "ast_hash": "2978993e9427c7de55e1ca9eca12f31d",
+    "semantic_hash": "2978993e9427c7de55e1ca9eca12f31d"
+  },
+  "app/src/main/java/com/forgemind/app/floating/FloatingChatService.kt": {
+    "mtime": 1795810884.1419718,
+    "ast_hash": "85dbd4a3eb667b20110d6060cd12f6cf",
+    "semantic_hash": "85dbd4a3eb667b20110d6060cd12f6cf"
+  },
+  "app/src/main/java/com/forgemind/app/i18n/LocaleHelper.kt": {
+    "mtime": 1795457724.7441702,
+    "ast_hash": "42cf9e362ae4d3fde41065c2d0c26496",
+    "semantic_hash": "42cf9e362ae4d3fde41065c2d0c26496"
+  },
+  "app/src/main/java/com/forgemind/app/license/LicenseManager.kt": {
+    "mtime": 1795457724.9987166,
+    "ast_hash": "70056d27058b717ea145558064b73acb",
+    "semantic_hash": "70056d27058b717ea145558064b73acb"
+  },
+  "app/src/main/java/com/forgemind/app/license/LicenseNetworkClient.kt": {
+    "mtime": 1795457725.0318122,
+    "ast_hash": "329ed60994458e7960976960c336c648",
+    "semantic_hash": "329ed60994458e7960976960c336c648"
+  },
+  "app/src/main/java/com/forgemind/app/license/LicenseVerifier.kt": {
+    "mtime": 1795457725.0438292,
+    "ast_hash": "38978486b113b54369289f4302bc223c",
+    "semantic_hash": "38978486b113b54369289f4302bc223c"
+  },
+  "app/src/main/java/com/forgemind/app/llm/AnthropicClient.kt": {
+    "mtime": 1795457725.0572102,
+    "ast_hash": "5d009acfc0af9857d38b012138fa4777",
+    "semantic_hash": "5d009acfc0af9857d38b012138fa4777"
+  },
+  "app/src/main/java/com/forgemind/app/llm/ContextBudgetRecovery.kt": {
+    "mtime": 1795484985.9048383,
+    "ast_hash": "37e4c5803ca820b7740c36c269459606",
+    "semantic_hash": "37e4c5803ca820b7740c36c269459606"
+  },
+  "app/src/main/java/com/forgemind/app/llm/ContextCompactor.kt": {
+    "mtime": 1795457725.084741,
+    "ast_hash": "49e20039aef0dc4cc1a25fdf7a6decd5",
+    "semantic_hash": "49e20039aef0dc4cc1a25fdf7a6decd5"
+  },
+  "app/src/main/java/com/forgemind/app/llm/GeminiClient.kt": {
+    "mtime": 1795457725.0948226,
+    "ast_hash": "af59e21c24bdd37781604fdad82c87ff",
+    "semantic_hash": "af59e21c24bdd37781604fdad82c87ff"
+  },
+  "app/src/main/java/com/forgemind/app/llm/LanAiScanner.kt": {
+    "mtime": 1795629713.214677,
+    "ast_hash": "5dafbc9866f7a53e0deadc6f37d23961",
+    "semantic_hash": "5dafbc9866f7a53e0deadc6f37d23961"
+  },
+  "app/src/main/java/com/forgemind/app/llm/LlmCallCancellation.kt": {
+    "mtime": 1795457725.1368341,
+    "ast_hash": "6a74b0c5b7868c305c6e8966b346660e",
+    "semantic_hash": "6a74b0c5b7868c305c6e8966b346660e"
+  },
+  "app/src/main/java/com/forgemind/app/llm/LlmModels.kt": {
+    "mtime": 1795484988.8199058,
+    "ast_hash": "2a927368775c3f65d43beb2e0c0af849",
+    "semantic_hash": "2a927368775c3f65d43beb2e0c0af849"
+  },
+  "app/src/main/java/com/forgemind/app/llm/LlmRouter.kt": {
+    "mtime": 1795457725.1523442,
+    "ast_hash": "bc9c63f3263a5685e9d4132dc7bade78",
+    "semantic_hash": "bc9c63f3263a5685e9d4132dc7bade78"
+  },
+  "app/src/main/java/com/forgemind/app/llm/ModelCapabilities.kt": {
+    "mtime": 1795457725.1752024,
+    "ast_hash": "22628a7e049b00eabab19d4baebc7fc3",
+    "semantic_hash": "22628a7e049b00eabab19d4baebc7fc3"
+  },
+  "app/src/main/java/com/forgemind/app/llm/ModelScanner.kt": {
+    "mtime": 1795629704.076262,
+    "ast_hash": "b6e1182bbae51b58c7c1d3f767ed5458",
+    "semantic_hash": "b6e1182bbae51b58c7c1d3f767ed5458"
+  },
+  "app/src/main/java/com/forgemind/app/llm/OllamaNativeClient.kt": {
+    "mtime": 1795457725.2042947,
+    "ast_hash": "73c38c49136c0c01a2c63c3e980c2737",
+    "semantic_hash": "73c38c49136c0c01a2c63c3e980c2737"
+  },
+  "app/src/main/java/com/forgemind/app/llm/OpenAiCompatibleClient.kt": {
+    "mtime": 1795485005.7558074,
+    "ast_hash": "c8401fb30dc8e2102bae51006a300115",
+    "semantic_hash": "c8401fb30dc8e2102bae51006a300115"
+  },
+  "app/src/main/java/com/forgemind/app/llm/OpenAiResponsesClient.kt": {
+    "mtime": 1795485078.6611404,
+    "ast_hash": "d27a927246cd8aa1747350960f21390a",
+    "semantic_hash": "d27a927246cd8aa1747350960f21390a"
+  },
+  "app/src/main/java/com/forgemind/app/localai/LocalAiCatalog.kt": {
+    "mtime": 1795811130.1059282,
+    "ast_hash": "7ffef4000b0795190ab4054af3c1639d",
+    "semantic_hash": "7ffef4000b0795190ab4054af3c1639d"
+  },
+  "app/src/main/java/com/forgemind/app/localai/LocalAiModelManager.kt": {
+    "mtime": 1795811245.3029501,
+    "ast_hash": "6db0f889bbe40ff3e498347ab82d7a92",
+    "semantic_hash": "6db0f889bbe40ff3e498347ab82d7a92"
+  },
+  "app/src/main/java/com/forgemind/app/mcp/ForgeMcpHostServer.kt": {
+    "mtime": 1795798413.625134,
+    "ast_hash": "e9fddd4aa9661dc79f48b32befd8d973",
+    "semantic_hash": "e9fddd4aa9661dc79f48b32befd8d973"
+  },
+  "app/src/main/java/com/forgemind/app/mcp/McpClientManager.kt": {
+    "mtime": 1795457725.2793193,
+    "ast_hash": "dcd98d7d7007c2f03a83699559249be3",
+    "semantic_hash": "dcd98d7d7007c2f03a83699559249be3"
+  },
+  "app/src/main/java/com/forgemind/app/scheduling/ScheduleService.kt": {
+    "mtime": 1795457725.2833784,
+    "ast_hash": "88cd0153fff549903bee802fc4868c17",
+    "semantic_hash": "88cd0153fff549903bee802fc4868c17"
+  },
+  "app/src/main/java/com/forgemind/app/scheduling/ScheduledPrompt.kt": {
+    "mtime": 1795457725.2833784,
+    "ast_hash": "0ba11e994a93d598e4733813211e1776",
+    "semantic_hash": "0ba11e994a93d598e4733813211e1776"
+  },
+  "app/src/main/java/com/forgemind/app/scheduling/ScheduledPromptWorker.kt": {
+    "mtime": 1795457725.3233862,
+    "ast_hash": "5e0cf494d1c006e97f7e9d518c248cc1",
+    "semantic_hash": "5e0cf494d1c006e97f7e9d518c248cc1"
+  },
+  "app/src/main/java/com/forgemind/app/setup/AdbPairingService.kt": {
+    "mtime": 1795457725.3569443,
+    "ast_hash": "1ba98d9d3ae1d9c304e334fd5457faf0",
+    "semantic_hash": "1ba98d9d3ae1d9c304e334fd5457faf0"
+  },
+  "app/src/main/java/com/forgemind/app/setup/AdbPortSelection.kt": {
+    "mtime": 1795457725.3569443,
+    "ast_hash": "0dea328664e63e0d428b2387fcaa5483",
+    "semantic_hash": "0dea328664e63e0d428b2387fcaa5483"
+  },
+  "app/src/main/java/com/forgemind/app/setup/AdbShellReply.kt": {
+    "mtime": 1795457725.357947,
+    "ast_hash": "77dc0f61333339aa290baeb567dade66",
+    "semantic_hash": "77dc0f61333339aa290baeb567dade66"
+  },
+  "app/src/main/java/com/forgemind/app/setup/LocalAdb.kt": {
+    "mtime": 1795457725.3669527,
+    "ast_hash": "cb6c82145bf6d1baec369e0c54100d8f",
+    "semantic_hash": "cb6c82145bf6d1baec369e0c54100d8f"
+  },
+  "app/src/main/java/com/forgemind/app/setup/LocalAdbDiscovery.kt": {
+    "mtime": 1795457725.3764641,
+    "ast_hash": "c0bc97208ff47c7d91ccb2a83bd0c0bb",
+    "semantic_hash": "c0bc97208ff47c7d91ccb2a83bd0c0bb"
+  },
+  "app/src/main/java/com/forgemind/app/setup/LocalAdbPolicy.kt": {
+    "mtime": 1795457725.377463,
+    "ast_hash": "dfd4a94999efc8bdd7f188c92a36bc60",
+    "semantic_hash": "dfd4a94999efc8bdd7f188c92a36bc60"
+  },
+  "app/src/main/java/com/forgemind/app/setup/PairingRelay.kt": {
+    "mtime": 1795457725.384464,
+    "ast_hash": "1e1afdfe27ee0f56ec14f517c93693fe",
+    "semantic_hash": "1e1afdfe27ee0f56ec14f517c93693fe"
+  },
+  "app/src/main/java/com/forgemind/app/setup/SetupProgress.kt": {
+    "mtime": 1795507731.754529,
+    "ast_hash": "90d138d0726dc373bc4fcfb8cd23b54c",
+    "semantic_hash": "90d138d0726dc373bc4fcfb8cd23b54c"
+  },
+  "app/src/main/java/com/forgemind/app/setup/SetupWizardStore.kt": {
+    "mtime": 1795505681.2943842,
+    "ast_hash": "f80ee57cb86f2a11240853c0f49df86f",
+    "semantic_hash": "f80ee57cb86f2a11240853c0f49df86f"
+  },
+  "app/src/main/java/com/forgemind/app/setup/TermuxHelperSetup.kt": {
+    "mtime": 1795508187.5086162,
+    "ast_hash": "bff9523ced9e6d4ac22708dbfbcb642e",
+    "semantic_hash": "bff9523ced9e6d4ac22708dbfbcb642e"
+  },
+  "app/src/main/java/com/forgemind/app/setup/TermuxSetupCommand.kt": {
+    "mtime": 1795457725.4061494,
+    "ast_hash": "78fd97214b57cddf8ea693392adf5c5c",
+    "semantic_hash": "78fd97214b57cddf8ea693392adf5c5c"
+  },
+  "app/src/main/java/com/forgemind/app/setup/TermuxSetupRunner.kt": {
+    "mtime": 1795457725.413443,
+    "ast_hash": "a6b8b45f3f9fc24d561482063c8c290f",
+    "semantic_hash": "a6b8b45f3f9fc24d561482063c8c290f"
+  },
+  "app/src/main/java/com/forgemind/app/ui/ChatTerminalCommand.kt": {
+    "mtime": 1795457725.4139583,
+    "ast_hash": "7069995f241aa33b47a5e5649d3f4b11",
+    "semantic_hash": "7069995f241aa33b47a5e5649d3f4b11"
+  },
+  "app/src/main/java/com/forgemind/app/ui/LocalizationExtensions.kt": {
+    "mtime": 1795457725.4299638,
+    "ast_hash": "349e1bb18b4c36b3a6c4f68a9666344b",
+    "semantic_hash": "349e1bb18b4c36b3a6c4f68a9666344b"
+  },
+  "app/src/main/java/com/forgemind/app/ui/MainViewModel.kt": {
+    "mtime": 1795807081.7437675,
+    "ast_hash": "153ee81f45de6d8bb71f5718cd88e031",
+    "semantic_hash": "153ee81f45de6d8bb71f5718cd88e031"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/AccessibilityDisclosureDialog.kt": {
+    "mtime": 1795463527.3484714,
+    "ast_hash": "71226d59cbc573fc520a21c0718ae12f",
+    "semantic_hash": "71226d59cbc573fc520a21c0718ae12f"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/AgentRunPanel.kt": {
+    "mtime": 1795506105.1512384,
+    "ast_hash": "1ae1fe54c03e5dab57c72931de8e2c52",
+    "semantic_hash": "1ae1fe54c03e5dab57c72931de8e2c52"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ChatComponents.kt": {
+    "mtime": 1795714922.739781,
+    "ast_hash": "1207e98b42b9ac848c8a2b216bd76286",
+    "semantic_hash": "1207e98b42b9ac848c8a2b216bd76286"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ConnectionStatusStrip.kt": {
+    "mtime": 1795474869.0863705,
+    "ast_hash": "534bbe578ca570445d2ee0d840450523",
+    "semantic_hash": "534bbe578ca570445d2ee0d840450523"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/FileBrowserControls.kt": {
+    "mtime": 1795474869.1230001,
+    "ast_hash": "c6921af17911b1639222c0ac205171f1",
+    "semantic_hash": "c6921af17911b1639222c0ac205171f1"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ForgeActionControls.kt": {
+    "mtime": 1795475447.1142988,
+    "ast_hash": "7969e56fdee420203e55165f7c385946",
+    "semantic_hash": "7969e56fdee420203e55165f7c385946"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ForgeKit.kt": {
+    "mtime": 1795474732.2938547,
+    "ast_hash": "ff8d23e50904115fec58ab29890e76ac",
+    "semantic_hash": "ff8d23e50904115fec58ab29890e76ac"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ForgeTopSnackbar.kt": {
+    "mtime": 1795474869.1490417,
+    "ast_hash": "8f1fbf9346cfb119c7382eafeea069a2",
+    "semantic_hash": "8f1fbf9346cfb119c7382eafeea069a2"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/InAppFileViewer.kt": {
+    "mtime": 1795474869.1677952,
+    "ast_hash": "726d1f4bca045680131bf753d063f54e",
+    "semantic_hash": "726d1f4bca045680131bf753d063f54e"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/LiveTerminalView.kt": {
+    "mtime": 1795457725.9291732,
+    "ast_hash": "109356172933076972e5201f803b3d85",
+    "semantic_hash": "109356172933076972e5201f803b3d85"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/ModelSelectorButton.kt": {
+    "mtime": 1795474869.1973412,
+    "ast_hash": "e85bba06006888ff7b767fa138eb2338",
+    "semantic_hash": "e85bba06006888ff7b767fa138eb2338"
+  },
+  "app/src/main/java/com/forgemind/app/ui/components/TermuxBridgeCard.kt": {
+    "mtime": 1795726973.0266962,
+    "ast_hash": "a89d06aaebad9bd8dd25fa1f8f2e343b",
+    "semantic_hash": "a89d06aaebad9bd8dd25fa1f8f2e343b"
+  },
+  "app/src/main/java/com/forgemind/app/ui/preview/ForgeMindPreviews.kt": {
+    "mtime": 1795457725.961187,
+    "ast_hash": "850595c972178294be778287c90ec847",
+    "semantic_hash": "850595c972178294be778287c90ec847"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ArchiveImportDialog.kt": {
+    "mtime": 1795457725.9773304,
+    "ast_hash": "829aea928639cd83a85cf4d2396e3822",
+    "semantic_hash": "829aea928639cd83a85cf4d2396e3822"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/AssistantProfilesDialog.kt": {
+    "mtime": 1795457726.007333,
+    "ast_hash": "8c3e73e9dd50f5150871ef5510d601a5",
+    "semantic_hash": "8c3e73e9dd50f5150871ef5510d601a5"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/BranchableSelection.kt": {
+    "mtime": 1795457726.0213308,
+    "ast_hash": "6b96b50b19954bc632c6530a8e5a2fe8",
+    "semantic_hash": "6b96b50b19954bc632c6530a8e5a2fe8"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ChatCommandConfirmDialog.kt": {
+    "mtime": 1795457726.02233,
+    "ast_hash": "8c91dcb7561b7f9e7aaee3f8082a2e5e",
+    "semantic_hash": "8c91dcb7561b7f9e7aaee3f8082a2e5e"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ChatContentControls.kt": {
+    "mtime": 1795474732.2527986,
+    "ast_hash": "ddc5769680d6bbda788c1203e627ffe7",
+    "semantic_hash": "ddc5769680d6bbda788c1203e627ffe7"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ChatReadingControls.kt": {
+    "mtime": 1795474732.2432826,
+    "ast_hash": "159905be4ec105c1a4dc647e1a861929",
+    "semantic_hash": "159905be4ec105c1a4dc647e1a861929"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ChatScreen.kt": {
+    "mtime": 1795727760.7579682,
+    "ast_hash": "1396d9458fd6fddde66774528a82c8c3",
+    "semantic_hash": "1396d9458fd6fddde66774528a82c8c3"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ContextControlsDialog.kt": {
+    "mtime": 1795643875.6141558,
+    "ast_hash": "5128d26c220db6c859a95b9eedb1933a",
+    "semantic_hash": "5128d26c220db6c859a95b9eedb1933a"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/ConversationFeatureDialogs.kt": {
+    "mtime": 1795457726.1403635,
+    "ast_hash": "9b9634f175b123533cf50b68856fb66d",
+    "semantic_hash": "9b9634f175b123533cf50b68856fb66d"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/MemoryManagerDialog.kt": {
+    "mtime": 1795457726.1684992,
+    "ast_hash": "91ab54eaee3e4545f8928d0719769f0d",
+    "semantic_hash": "91ab54eaee3e4545f8928d0719769f0d"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/SchedulesDialog.kt": {
+    "mtime": 1795457726.2079217,
+    "ast_hash": "d867d1ce07f61cc515fffc41f5961c2e",
+    "semantic_hash": "d867d1ce07f61cc515fffc41f5961c2e"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/chat/SemanticModelDialog.kt": {
+    "mtime": 1795457726.2099218,
+    "ast_hash": "1539d848772741b5add059011bc6de65",
+    "semantic_hash": "1539d848772741b5add059011bc6de65"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/files/FilesScreen.kt": {
+    "mtime": 1795477338.6168408,
+    "ast_hash": "c009637c971d8ebaef8124578193e599",
+    "semantic_hash": "c009637c971d8ebaef8124578193e599"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/preview/BrowserPage.kt": {
+    "mtime": 1795501785.5765862,
+    "ast_hash": "c0861ee4e0632b30073fd950f4da1dfc",
+    "semantic_hash": "c0861ee4e0632b30073fd950f4da1dfc"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/preview/PreviewScreen.kt": {
+    "mtime": 1795503076.4783785,
+    "ast_hash": "c4edb532e2eac9b06e72fde1d630ac49",
+    "semantic_hash": "c4edb532e2eac9b06e72fde1d630ac49"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/AgentSettingsPanes.kt": {
+    "mtime": 1795789459.2652953,
+    "ast_hash": "1f04012bd2e38a4528a25924f26b3bf4",
+    "semantic_hash": "1f04012bd2e38a4528a25924f26b3bf4"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/ContextPolicySettings.kt": {
+    "mtime": 1795643867.6487913,
+    "ast_hash": "3ae7572a92a58751906e820d2c0b2ff0",
+    "semantic_hash": "3ae7572a92a58751906e820d2c0b2ff0"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/EdgeWorkspaceScreen.kt": {
+    "mtime": 1795627623.2887821,
+    "ast_hash": "1a6c478791ab8799b049f6b58339469c",
+    "semantic_hash": "1a6c478791ab8799b049f6b58339469c"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/LicenseSettingsPane.kt": {
+    "mtime": 1795474869.3803377,
+    "ast_hash": "7ad58268afe8ee02307a4eb973492eb6",
+    "semantic_hash": "7ad58268afe8ee02307a4eb973492eb6"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/LocalAdbSetupCard.kt": {
+    "mtime": 1795720067.4036982,
+    "ast_hash": "f1c72f0570cb5351dd534fe195685a4b",
+    "semantic_hash": "f1c72f0570cb5351dd534fe195685a4b"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/LocalAiSettingsPane.kt": {
+    "mtime": 1795788760.985541,
+    "ast_hash": "89528ad76a88afce521ada916fef505f",
+    "semantic_hash": "89528ad76a88afce521ada916fef505f"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/SettingsScreen.kt": {
+    "mtime": 1795789462.6059253,
+    "ast_hash": "0469bc32194339b14b45fe1fde518f10",
+    "semantic_hash": "0469bc32194339b14b45fe1fde518f10"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/SettingsTransferControls.kt": {
+    "mtime": 1795457726.3999932,
+    "ast_hash": "7482d87bcaff1278930fa667c26f82e2",
+    "semantic_hash": "7482d87bcaff1278930fa667c26f82e2"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/SetupWizardScreen.kt": {
+    "mtime": 1795720120.0883956,
+    "ast_hash": "ae46991d05da5e89c6810975b3ba3cd2",
+    "semantic_hash": "ae46991d05da5e89c6810975b3ba3cd2"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/TempStorageSettingsPane.kt": {
+    "mtime": 1795717703.4991057,
+    "ast_hash": "17adf734c045d3bf462ff435343f3c1f",
+    "semantic_hash": "17adf734c045d3bf462ff435343f3c1f"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/settings/TermuxAndAdbSettingsPane.kt": {
+    "mtime": 1795720064.5782504,
+    "ast_hash": "34950fe5516505d1287f7999135a5d25",
+    "semantic_hash": "34950fe5516505d1287f7999135a5d25"
+  },
+  "app/src/main/java/com/forgemind/app/ui/screens/terminal/TerminalScreen.kt": {
+    "mtime": 1795474869.4515727,
+    "ast_hash": "241e74b32aec1404a6342f8e5201afc8",
+    "semantic_hash": "241e74b32aec1404a6342f8e5201afc8"
+  },
+  "app/src/main/java/com/forgemind/app/ui/theme/FmIcons.kt": {
+    "mtime": 1795474685.073645,
+    "ast_hash": "bf2793a3789b21fed4812e494e49da0c",
+    "semantic_hash": "bf2793a3789b21fed4812e494e49da0c"
+  },
+  "app/src/main/java/com/forgemind/app/ui/theme/Theme.kt": {
+    "mtime": 1795459040.9118984,
+    "ast_hash": "afcbed2493d139ff459821d3c4c78cee",
+    "semantic_hash": "afcbed2493d139ff459821d3c4c78cee"
+  },
+  "app/src/main/java/com/forgemind/app/ui/theme/Tokens.kt": {
+    "mtime": 1795462541.815019,
+    "ast_hash": "822eeb839d930e03507cfd9fb8432b0c",
+    "semantic_hash": "822eeb839d930e03507cfd9fb8432b0c"
+  },
+  "app/src/main/java/com/forgemind/app/voice/AudioRecorder.kt": {
+    "mtime": 1795457726.4910946,
+    "ast_hash": "07ac2ae9b8ef330ec676d11f27d9c181",
+    "semantic_hash": "07ac2ae9b8ef330ec676d11f27d9c181"
+  },
+  "app/src/main/java/com/forgemind/app/voice/MicrosoftEdgeTtsClient.kt": {
+    "mtime": 1795717434.2883613,
+    "ast_hash": "1a77b3befffed7c50ac05c5cfea16bf4",
+    "semantic_hash": "1a77b3befffed7c50ac05c5cfea16bf4"
+  },
+  "app/src/main/java/com/forgemind/app/voice/StreamingSpeechText.kt": {
+    "mtime": 1795457726.5706027,
+    "ast_hash": "fec218832c846bf7687307bb286127f3",
+    "semantic_hash": "fec218832c846bf7687307bb286127f3"
+  },
+  "app/src/main/java/com/forgemind/app/voice/SttHallucinationFilter.kt": {
+    "mtime": 1795457726.5836082,
+    "ast_hash": "7578649bc32135782ab39a94b0fede2c",
+    "semantic_hash": "7578649bc32135782ab39a94b0fede2c"
+  },
+  "app/src/main/java/com/forgemind/app/voice/SttManager.kt": {
+    "mtime": 1795457726.5836082,
+    "ast_hash": "9da1a73327750b907e4abbf9b2dab6f6",
+    "semantic_hash": "9da1a73327750b907e4abbf9b2dab6f6"
+  },
+  "app/src/main/java/com/forgemind/app/voice/TtsManager.kt": {
+    "mtime": 1795717476.000392,
+    "ast_hash": "281e63da6292afae88628143f211c364",
+    "semantic_hash": "281e63da6292afae88628143f211c364"
+  },
+  "app/src/main/java/com/forgemind/app/web/AgentBrowserController.kt": {
+    "mtime": 1795717979.4096696,
+    "ast_hash": "c84c672591bcf1d6d5ca75147e52c08a",
+    "semantic_hash": "c84c672591bcf1d6d5ca75147e52c08a"
+  },
+  "app/src/main/java/com/forgemind/app/web/BrowserCookieCodec.kt": {
+    "mtime": 1795503709.8609166,
+    "ast_hash": "b5954e661114341d36baaa1a00694db6",
+    "semantic_hash": "b5954e661114341d36baaa1a00694db6"
+  },
+  "app/src/main/java/com/forgemind/app/web/LocalPreviewServer.kt": {
+    "mtime": 1795715004.0152535,
+    "ast_hash": "5dbb4e72e2e1d1cb4b6e56d1c3236119",
+    "semantic_hash": "5dbb4e72e2e1d1cb4b6e56d1c3236119"
+  },
+  "app/src/main/java/com/forgemind/app/web/WebScraperEngine.kt": {
+    "mtime": 1795506064.3761015,
+    "ast_hash": "eb274890066f28b0fdf659289e43b731",
+    "semantic_hash": "eb274890066f28b0fdf659289e43b731"
+  },
+  "app/src/test/java/com/forgemind/app/AccessibilityConnectionTests.kt": {
+    "mtime": 1795457728.0262437,
+    "ast_hash": "ca4f09f305fe019aec856d1b05cc6607",
+    "semantic_hash": "ca4f09f305fe019aec856d1b05cc6607"
+  },
+  "app/src/test/java/com/forgemind/app/AgentHistoryTests.kt": {
+    "mtime": 1795457728.0262437,
+    "ast_hash": "f92679bde100ccdcf8305c49b8373eed",
+    "semantic_hash": "f92679bde100ccdcf8305c49b8373eed"
+  },
+  "app/src/test/java/com/forgemind/app/AgentInterfaceTests.kt": {
+    "mtime": 1795457728.0552986,
+    "ast_hash": "b99691d1b39dee366e9235773858a1ac",
+    "semantic_hash": "b99691d1b39dee366e9235773858a1ac"
+  },
+  "app/src/test/java/com/forgemind/app/AgentReflectionLoopTests.kt": {
+    "mtime": 1795457728.0850499,
+    "ast_hash": "50410fc2c2b25e7ad854805e7757157a",
+    "semantic_hash": "50410fc2c2b25e7ad854805e7757157a"
+  },
+  "app/src/test/java/com/forgemind/app/AgentWorkspaceUpgradesTest.kt": {
+    "mtime": 1795720273.971781,
+    "ast_hash": "ae42f8fb35ef7ea3d00d6caa385e9e95",
+    "semantic_hash": "ae42f8fb35ef7ea3d00d6caa385e9e95"
+  },
+  "app/src/test/java/com/forgemind/app/AppLeverToolsTests.kt": {
+    "mtime": 1795799011.4445927,
+    "ast_hash": "fb8ac2db2943835d0c6586558f78cc04",
+    "semantic_hash": "fb8ac2db2943835d0c6586558f78cc04"
+  },
+  "app/src/test/java/com/forgemind/app/ArchiveUtilsTests.kt": {
+    "mtime": 1795457728.1428294,
+    "ast_hash": "0bca033d1d3ec7bd4a77c469f5a4144e",
+    "semantic_hash": "0bca033d1d3ec7bd4a77c469f5a4144e"
+  },
+  "app/src/test/java/com/forgemind/app/CancellableBlockingIoTests.kt": {
+    "mtime": 1795457728.1428294,
+    "ast_hash": "9ef5011d7958ed6fc7397f7112cbd7a1",
+    "semantic_hash": "9ef5011d7958ed6fc7397f7112cbd7a1"
+  },
+  "app/src/test/java/com/forgemind/app/CapabilityCatalogTests.kt": {
+    "mtime": 1795502180.2942266,
+    "ast_hash": "4e6c78ffdca5724d0e0eb90ca89dfa20",
+    "semantic_hash": "4e6c78ffdca5724d0e0eb90ca89dfa20"
+  },
+  "app/src/test/java/com/forgemind/app/ChatContentTests.kt": {
+    "mtime": 1795457728.199967,
+    "ast_hash": "b745c9b9b4682310aa37cdf646205c35",
+    "semantic_hash": "b745c9b9b4682310aa37cdf646205c35"
+  },
+  "app/src/test/java/com/forgemind/app/CloudflareAccessSshTests.kt": {
+    "mtime": 1795457728.2426312,
+    "ast_hash": "6f9577c32ba40a247554904962e90acc",
+    "semantic_hash": "6f9577c32ba40a247554904962e90acc"
+  },
+  "app/src/test/java/com/forgemind/app/CodeModeEngineTests.kt": {
+    "mtime": 1795798598.226117,
+    "ast_hash": "2b2ccf8857bf428a5b7cf4070abbb81e",
+    "semantic_hash": "2b2ccf8857bf428a5b7cf4070abbb81e"
+  },
+  "app/src/test/java/com/forgemind/app/CommandTaskRouteTests.kt": {
+    "mtime": 1795457728.2648902,
+    "ast_hash": "602ffa8eb73fdfea26b5048863b4fb01",
+    "semantic_hash": "602ffa8eb73fdfea26b5048863b4fb01"
+  },
+  "app/src/test/java/com/forgemind/app/CommandTaskTests.kt": {
+    "mtime": 1795457728.2723954,
+    "ast_hash": "9ab8a0374ae209168546e2be15436d41",
+    "semantic_hash": "9ab8a0374ae209168546e2be15436d41"
+  },
+  "app/src/test/java/com/forgemind/app/ContextBudgetHotfixTests.kt": {
+    "mtime": 1795457728.2849212,
+    "ast_hash": "796918121304b8d78d85a78143e76ab8",
+    "semantic_hash": "796918121304b8d78d85a78143e76ab8"
+  },
+  "app/src/test/java/com/forgemind/app/ContextControlsTests.kt": {
+    "mtime": 1795644171.596259,
+    "ast_hash": "0d17d20d433591b7dd6cb0a853e8df1c",
+    "semantic_hash": "0d17d20d433591b7dd6cb0a853e8df1c"
+  },
+  "app/src/test/java/com/forgemind/app/ContextNoticeTests.kt": {
+    "mtime": 1795457728.304919,
+    "ast_hash": "894fbe10a9639427652219dcf5bfa8cd",
+    "semantic_hash": "894fbe10a9639427652219dcf5bfa8cd"
+  },
+  "app/src/test/java/com/forgemind/app/ConversationBranchingTest.kt": {
+    "mtime": 1795457728.3199196,
+    "ast_hash": "215f9edb2a546323459f9a2fba0ca65a",
+    "semantic_hash": "215f9edb2a546323459f9a2fba0ca65a"
+  },
+  "app/src/test/java/com/forgemind/app/ConversationFeatureTests.kt": {
+    "mtime": 1795457728.3349211,
+    "ast_hash": "7ff27e103c81323b9bdfed9fb38bb729",
+    "semantic_hash": "7ff27e103c81323b9bdfed9fb38bb729"
+  },
+  "app/src/test/java/com/forgemind/app/ForgeMcpHostServerTests.kt": {
+    "mtime": 1795798634.2128086,
+    "ast_hash": "bcd94ac276e8a5be9e02dd5544c70d36",
+    "semantic_hash": "bcd94ac276e8a5be9e02dd5544c70d36"
+  },
+  "app/src/test/java/com/forgemind/app/ForgeMindCoreTests.kt": {
+    "mtime": 1795457728.359434,
+    "ast_hash": "4e8f3e515b45256bd05c239aef4cda00",
+    "semantic_hash": "4e8f3e515b45256bd05c239aef4cda00"
+  },
+  "app/src/test/java/com/forgemind/app/LanAndCustomProviderTests.kt": {
+    "mtime": 1795629765.0525105,
+    "ast_hash": "5d1f2eb1abbefb005f3ddeea9905b846",
+    "semantic_hash": "5d1f2eb1abbefb005f3ddeea9905b846"
+  },
+  "app/src/test/java/com/forgemind/app/LargeModelCatalogTests.kt": {
+    "mtime": 1795457728.4093401,
+    "ast_hash": "dc8b75ec5411adfc1612bf6bf9037206",
+    "semantic_hash": "dc8b75ec5411adfc1612bf6bf9037206"
+  },
+  "app/src/test/java/com/forgemind/app/LicenseVerifierAndManagerTest.kt": {
+    "mtime": 1795457728.525432,
+    "ast_hash": "650d732f84867cb08eaa5bb14c4556aa",
+    "semantic_hash": "650d732f84867cb08eaa5bb14c4556aa"
+  },
+  "app/src/test/java/com/forgemind/app/LiveTranscriptRegressionTests.kt": {
+    "mtime": 1795457728.5394332,
+    "ast_hash": "0927856b041fcb6fe584d2677ec69834",
+    "semantic_hash": "0927856b041fcb6fe584d2677ec69834"
+  },
+  "app/src/test/java/com/forgemind/app/LocalAiEndpointAndCatalogTests.kt": {
+    "mtime": 1795811287.4844677,
+    "ast_hash": "ca5a96a524f9843c6eb3544d85d61e7a",
+    "semantic_hash": "ca5a96a524f9843c6eb3544d85d61e7a"
+  },
+  "app/src/test/java/com/forgemind/app/ManagedSessionNumberTests.kt": {
+    "mtime": 1795457728.5404325,
+    "ast_hash": "e5ab41db818b7f697357413686f33301",
+    "semantic_hash": "e5ab41db818b7f697357413686f33301"
+  },
+  "app/src/test/java/com/forgemind/app/McpDiscoveryAndMediaTests.kt": {
+    "mtime": 1795798637.0545743,
+    "ast_hash": "8910c800a1bb15a7342123d5427a92d4",
+    "semantic_hash": "8910c800a1bb15a7342123d5427a92d4"
+  },
+  "app/src/test/java/com/forgemind/app/MemoryPolicyTests.kt": {
+    "mtime": 1795457728.5824618,
+    "ast_hash": "5704875c7399ee9b063cdb7aa525b5ba",
+    "semantic_hash": "5704875c7399ee9b063cdb7aa525b5ba"
+  },
+  "app/src/test/java/com/forgemind/app/MicrosoftEdgeTtsAndChatImageTest.kt": {
+    "mtime": 1795457728.6462195,
+    "ast_hash": "630370fa5b1932e24245f2409dfb4ffa",
+    "semantic_hash": "630370fa5b1932e24245f2409dfb4ffa"
+  },
+  "app/src/test/java/com/forgemind/app/ModelFallbackTests.kt": {
+    "mtime": 1795793808.6119304,
+    "ast_hash": "fe50ca2011afc13fa4830f1adff75565",
+    "semantic_hash": "fe50ca2011afc13fa4830f1adff75565"
+  },
+  "app/src/test/java/com/forgemind/app/OpenRouterBudgetAndVisionTests.kt": {
+    "mtime": 1795485082.463515,
+    "ast_hash": "0627dc3b2db33e5c4d5497c35f6c44f0",
+    "semantic_hash": "0627dc3b2db33e5c4d5497c35f6c44f0"
+  },
+  "app/src/test/java/com/forgemind/app/SafExportPathResolutionTests.kt": {
+    "mtime": 1795727763.716358,
+    "ast_hash": "d371baf0d8e54b931dc65a1c809e038b",
+    "semantic_hash": "d371baf0d8e54b931dc65a1c809e038b"
+  },
+  "app/src/test/java/com/forgemind/app/SemanticAssistantTests.kt": {
+    "mtime": 1795457728.7337325,
+    "ast_hash": "470b1dcb065807295697cdf8f891555d",
+    "semantic_hash": "470b1dcb065807295697cdf8f891555d"
+  },
+  "app/src/test/java/com/forgemind/app/SettingsBackupCipherTests.kt": {
+    "mtime": 1795457728.7337325,
+    "ast_hash": "dbf40c9f26c8ed89a0e531ff4c7d9434",
+    "semantic_hash": "dbf40c9f26c8ed89a0e531ff4c7d9434"
+  },
+  "app/src/test/java/com/forgemind/app/SiteScraperAndTurboBrowserTests.kt": {
+    "mtime": 1795506203.061317,
+    "ast_hash": "bca1d6d580375ee80ea833fd5943cda3",
+    "semantic_hash": "bca1d6d580375ee80ea833fd5943cda3"
+  },
+  "app/src/test/java/com/forgemind/app/SprintNineFeaturesTest.kt": {
+    "mtime": 1795457728.7457335,
+    "ast_hash": "71ae339f58ba8aef733940b6a3fbc849",
+    "semantic_hash": "71ae339f58ba8aef733940b6a3fbc849"
+  },
+  "app/src/test/java/com/forgemind/app/SttFallbackPolicyTests.kt": {
+    "mtime": 1795457728.7557354,
+    "ast_hash": "c81e74062cfc4d3f5f080b9c451f3748",
+    "semantic_hash": "c81e74062cfc4d3f5f080b9c451f3748"
+  },
+  "app/src/test/java/com/forgemind/app/SystemPromptComposerTests.kt": {
+    "mtime": 1795457728.7697384,
+    "ast_hash": "1bdcdc539a2d981862f474d861642329",
+    "semantic_hash": "1bdcdc539a2d981862f474d861642329"
+  },
+  "app/src/test/java/com/forgemind/app/TermuxPackageInventoryTests.kt": {
+    "mtime": 1795798600.9408982,
+    "ast_hash": "7f9a1eef14dd7ed807133353e0d6a2db",
+    "semantic_hash": "7f9a1eef14dd7ed807133353e0d6a2db"
+  },
+  "app/src/test/java/com/forgemind/app/TextToolGuardTests.kt": {
+    "mtime": 1795457728.7812462,
+    "ast_hash": "76599a7cc2935d40db0df0bea095bde2",
+    "semantic_hash": "76599a7cc2935d40db0df0bea095bde2"
+  },
+  "app/src/test/java/com/forgemind/app/TextToolWireTests.kt": {
+    "mtime": 1795457728.7812462,
+    "ast_hash": "432c0c9e1f7ffc75b560fc75ce60f59a",
+    "semantic_hash": "432c0c9e1f7ffc75b560fc75ce60f59a"
+  },
+  "app/src/test/java/com/forgemind/app/ThemeComfortPaletteTest.kt": {
+    "mtime": 1795459040.9497523,
+    "ast_hash": "4fc499c345eeba08a237be7530a6cc09",
+    "semantic_hash": "4fc499c345eeba08a237be7530a6cc09"
+  },
+  "app/src/test/java/com/forgemind/app/ToolCatalogTests.kt": {
+    "mtime": 1795457728.782246,
+    "ast_hash": "ccd27a675a201908951b72a45a29216c",
+    "semantic_hash": "ccd27a675a201908951b72a45a29216c"
+  },
+  "app/src/test/java/com/forgemind/app/ToolMediaHistoryTests.kt": {
+    "mtime": 1795457728.7862458,
+    "ast_hash": "b4008abd8dcb3b744cf220f477d90c8e",
+    "semantic_hash": "b4008abd8dcb3b744cf220f477d90c8e"
+  },
+  "app/src/test/java/com/forgemind/app/TtsSpeedAndChunkTests.kt": {
+    "mtime": 1795457728.837328,
+    "ast_hash": "2b285f7f7fbb634304264c2f415770a4",
+    "semantic_hash": "2b285f7f7fbb634304264c2f415770a4"
+  },
+  "app/src/test/java/com/forgemind/app/UniversalToolAndContextTests.kt": {
+    "mtime": 1795457728.844328,
+    "ast_hash": "cd09ba2a2316fee196bdc76225fe3ae8",
+    "semantic_hash": "cd09ba2a2316fee196bdc76225fe3ae8"
+  },
+  "app/src/test/java/com/forgemind/app/VoiceBargeInAndCleanupTests.kt": {
+    "mtime": 1795722689.3265648,
+    "ast_hash": "a58b9bf144470f0e02ea98a71d4e5379",
+    "semantic_hash": "a58b9bf144470f0e02ea98a71d4e5379"
+  },
+  "app/src/test/java/com/forgemind/app/Wave1RegressionTests.kt": {
+    "mtime": 1795798645.599093,
+    "ast_hash": "844bf4f873aa0ee8811e7504664c2bbf",
+    "semantic_hash": "844bf4f873aa0ee8811e7504664c2bbf"
+  },
+  "app/src/test/java/com/forgemind/app/accessibility/ForgeOverlayShieldTests.kt": {
+    "mtime": 1795811290.2242713,
+    "ast_hash": "79fcf94511db9cf994288bc83471b692",
+    "semantic_hash": "79fcf94511db9cf994288bc83471b692"
+  },
+  "app/src/test/java/com/forgemind/app/agent/TermuxDeleteApprovalTest.kt": {
+    "mtime": 1795457728.8877125,
+    "ast_hash": "81fd5cb63a1b4a7a85ec670a230caf42",
+    "semantic_hash": "81fd5cb63a1b4a7a85ec670a230caf42"
+  },
+  "app/src/test/java/com/forgemind/app/bridge/RemoteBridgeStateTest.kt": {
+    "mtime": 1795457728.909714,
+    "ast_hash": "30d14d9729a73f84ae00f66ab5e4f5c3",
+    "semantic_hash": "30d14d9729a73f84ae00f66ab5e4f5c3"
+  },
+  "app/src/test/java/com/forgemind/app/bridge/TermuxCallbackStatusTest.kt": {
+    "mtime": 1795457728.909714,
+    "ast_hash": "95206fe2a962e36b4f2dbe9e42e87881",
+    "semantic_hash": "95206fe2a962e36b4f2dbe9e42e87881"
+  },
+  "app/src/test/java/com/forgemind/app/bridge/TermuxDefaultShellPolicyTest.kt": {
+    "mtime": 1795457728.9317129,
+    "ast_hash": "a6a49292477d87530175a27c4e92590e",
+    "semantic_hash": "a6a49292477d87530175a27c4e92590e"
+  },
+  "app/src/test/java/com/forgemind/app/bridge/TermuxRoutePolicyTest.kt": {
+    "mtime": 1795508252.0718546,
+    "ast_hash": "aae92f3f35c34ede7a541efeb5813c35",
+    "semantic_hash": "aae92f3f35c34ede7a541efeb5813c35"
+  },
+  "app/src/test/java/com/forgemind/app/data/db/SqliteRowBoundsTests.kt": {
+    "mtime": 1795806939.7389395,
+    "ast_hash": "f1cd786bcde8b1dcda6ec9c93f294637",
+    "semantic_hash": "f1cd786bcde8b1dcda6ec9c93f294637"
+  },
+  "app/src/test/java/com/forgemind/app/data/model/FileBrowserFilterTest.kt": {
+    "mtime": 1795457728.9427702,
+    "ast_hash": "ed2dc85e2586619d556076f7ce2fc396",
+    "semantic_hash": "ed2dc85e2586619d556076f7ce2fc396"
+  },
+  "app/src/test/java/com/forgemind/app/edge/EdgeWorkspaceModelsTest.kt": {
+    "mtime": 1795627485.7519047,
+    "ast_hash": "aede6b6a21cef3f36a83353bd3f8974a",
+    "semantic_hash": "aede6b6a21cef3f36a83353bd3f8974a"
+  },
+  "app/src/test/java/com/forgemind/app/setup/AdbPortSelectionTest.kt": {
+    "mtime": 1795457728.9527748,
+    "ast_hash": "1b290083b88afc407585a0a4ede3bff1",
+    "semantic_hash": "1b290083b88afc407585a0a4ede3bff1"
+  },
+  "app/src/test/java/com/forgemind/app/setup/AdbShellReplyTest.kt": {
+    "mtime": 1795457728.9527748,
+    "ast_hash": "175e65f23c12fa52007f81e36ff15cd2",
+    "semantic_hash": "175e65f23c12fa52007f81e36ff15cd2"
+  },
+  "app/src/test/java/com/forgemind/app/setup/LocalAdbPolicyTest.kt": {
+    "mtime": 1795457728.9537747,
+    "ast_hash": "a04f9a2c93d2fe89b6e5a22a8d0d2516",
+    "semantic_hash": "a04f9a2c93d2fe89b6e5a22a8d0d2516"
+  },
+  "app/src/test/java/com/forgemind/app/setup/PairingRelayTest.kt": {
+    "mtime": 1795457728.9537747,
+    "ast_hash": "f753a53bc3a235e02268ff70453608bb",
+    "semantic_hash": "f753a53bc3a235e02268ff70453608bb"
+  },
+  "app/src/test/java/com/forgemind/app/setup/SetupProgressTest.kt": {
+    "mtime": 1795507733.8366,
+    "ast_hash": "b8d9722b8e94553401f56006709c0154",
+    "semantic_hash": "b8d9722b8e94553401f56006709c0154"
+  },
+  "app/src/test/python/test_termux_helper_env.py": {
+    "mtime": 1795457728.9724355,
+    "ast_hash": "5b09515de7546e4616e5073f300e5082",
+    "semantic_hash": "5b09515de7546e4616e5073f300e5082"
+  },
+  "app/src/test/resources/semantic-tokenizer-cases.json": {
+    "mtime": 1795457728.9914403,
+    "ast_hash": "3301e3825d465dd603913adc7bd55658",
+    "semantic_hash": "3301e3825d465dd603913adc7bd55658"
+  },
+  "build.gradle.kts": {
+    "mtime": 1795457729.0104413,
+    "ast_hash": "77e634761890730104ff37d539ef4568",
+    "semantic_hash": "77e634761890730104ff37d539ef4568"
+  },
+  "gradlew": {
+    "mtime": 1795457729.5542634,
+    "ast_hash": "f2d3d383787f61a4a99710ee8d780434",
+    "semantic_hash": "f2d3d383787f61a4a99710ee8d780434"
+  },
+  "local-ai-bridge/build.gradle.kts": {
+    "mtime": 1795724397.7031233,
+    "ast_hash": "9602b837ee2e116fcf8e1153d8689ef3",
+    "semantic_hash": "9602b837ee2e116fcf8e1153d8689ef3"
+  },
+  "local-ai-bridge/src/main/java/com/forgemind/app/localai/LiteRtLmBridge.java": {
+    "mtime": 1795811121.0277264,
+    "ast_hash": "5822ada6ebff9d186f2c9d459b3cf3a7",
+    "semantic_hash": "5822ada6ebff9d186f2c9d459b3cf3a7"
+  },
+  "settings.gradle.kts": {
+    "mtime": 1795724404.1777027,
+    "ast_hash": "3b0efa8b6e888713f6689cb45988349f",
+    "semantic_hash": "3b0efa8b6e888713f6689cb45988349f"
+  },
+  "spake2-android/build.gradle.kts": {
+    "mtime": 1795457729.5992913,
+    "ast_hash": "1384b024391d8e1085868836821c7f0d",
+    "semantic_hash": "1384b024391d8e1085868836821c7f0d"
+  },
+  "spake2-android/src/main/cpp/spake2-c/curve25519_32.h": {
+    "mtime": 1795457729.688411,
+    "ast_hash": "2f910709c7f9a033c145ad9675c04598",
+    "semantic_hash": "2f910709c7f9a033c145ad9675c04598"
+  },
+  "spake2-android/src/main/cpp/spake2-c/ed25519.h": {
+    "mtime": 1795457729.7324095,
+    "ast_hash": "d11dea681c13f35783f17a899712a570",
+    "semantic_hash": "d11dea681c13f35783f17a899712a570"
+  },
+  "spake2-android/src/main/cpp/spake2-c/include/spake2/sha512.h": {
+    "mtime": 1795457729.7779233,
+    "ast_hash": "36a99ed4ac2ff95bd6ba37c2a7107507",
+    "semantic_hash": "36a99ed4ac2ff95bd6ba37c2a7107507"
+  },
+  "spake2-android/src/main/cpp/spake2-c/include/spake2/spake2.h": {
+    "mtime": 1795457729.9615912,
+    "ast_hash": "2c081a4e42b1bf53592475bc210423ff",
+    "semantic_hash": "2c081a4e42b1bf53592475bc210423ff"
+  },
+  "spake2-android/src/main/cpp/spake2-c/sha512.c": {
+    "mtime": 1795457730.42075,
+    "ast_hash": "3240e9454695ba806076c9ef2e5ced75",
+    "semantic_hash": "3240e9454695ba806076c9ef2e5ced75"
+  },
+  "spake2-android/src/main/cpp/spake2-c/spake2.c": {
+    "mtime": 1795457730.4433198,
+    "ast_hash": "b0fabd712962cc3d1b4b8c0bcdc2a15d",
+    "semantic_hash": "b0fabd712962cc3d1b4b8c0bcdc2a15d"
+  },
+  "spake2-android/src/main/cpp/spake2-c/test.c": {
+    "mtime": 1795457730.4713387,
+    "ast_hash": "e05975556ec4c52875ac90bda55cbe05",
+    "semantic_hash": "e05975556ec4c52875ac90bda55cbe05"
+  },
+  "spake2-android/src/main/cpp/spake2_jni.cpp": {
+    "mtime": 1795457730.4818506,
+    "ast_hash": "e82524b98b8656e434a4116e6a3ee2aa",
+    "semantic_hash": "e82524b98b8656e434a4116e6a3ee2aa"
+  },
+  "spake2-android/src/main/java/io/github/muntashirakon/crypto/spake2/Spake2Context.java": {
+    "mtime": 1795457730.5145366,
+    "ast_hash": "96fdf86c12382660d51190b5667db91c",
+    "semantic_hash": "96fdf86c12382660d51190b5667db91c"
+  },
+  "spake2-android/src/main/java/io/github/muntashirakon/crypto/spake2/Spake2Role.java": {
+    "mtime": 1795457730.515534,
+    "ast_hash": "6810f8daebc01944b97bb703d74c8597",
+    "semantic_hash": "6810f8daebc01944b97bb703d74c8597"
+  },
+  "terminal-emulator-remote/build.gradle.kts": {
+    "mtime": 1795457730.549047,
+    "ast_hash": "1580639d984b81f171af9733bd1622a8",
+    "semantic_hash": "1580639d984b81f171af9733bd1622a8"
+  },
+  "terminal-emulator-remote/src/main/cpp/termux.c": {
+    "mtime": 1795457730.5665586,
+    "ast_hash": "f745f22eae88b167bf377d2a8e4b8198",
+    "semantic_hash": "f745f22eae88b167bf377d2a8e4b8198"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/ByteQueue.java": {
+    "mtime": 1795457730.5951548,
+    "ast_hash": "11f94ce1258d934829ac6085db8d5433",
+    "semantic_hash": "11f94ce1258d934829ac6085db8d5433"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/JNI.java": {
+    "mtime": 1795457730.5961545,
+    "ast_hash": "a97844cb9aa3770f46aa8b9430f3be8b",
+    "semantic_hash": "a97844cb9aa3770f46aa8b9430f3be8b"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/KeyHandler.java": {
+    "mtime": 1795457730.6337261,
+    "ast_hash": "35ff710b6926a3deeede152765d2b9a0",
+    "semantic_hash": "35ff710b6926a3deeede152765d2b9a0"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/Logger.java": {
+    "mtime": 1795457730.6337261,
+    "ast_hash": "da44836dd37b2557eba100ac977067cc",
+    "semantic_hash": "da44836dd37b2557eba100ac977067cc"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/PtyNative.java": {
+    "mtime": 1795457730.675096,
+    "ast_hash": "372966e91c8875d2e7ee9da453ed6349",
+    "semantic_hash": "372966e91c8875d2e7ee9da453ed6349"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/RemotePty.java": {
+    "mtime": 1795457730.6760943,
+    "ast_hash": "63a2fae833ebcf1987403f29ec689617",
+    "semantic_hash": "63a2fae833ebcf1987403f29ec689617"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalBuffer.java": {
+    "mtime": 1795457730.6846023,
+    "ast_hash": "6ada122d316d6ff30683de3cf928ce82",
+    "semantic_hash": "6ada122d316d6ff30683de3cf928ce82"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalColorScheme.java": {
+    "mtime": 1795457730.6906798,
+    "ast_hash": "cff22d1d5b8bd8b013a01561d159e6a1",
+    "semantic_hash": "cff22d1d5b8bd8b013a01561d159e6a1"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalColors.java": {
+    "mtime": 1795457730.701236,
+    "ast_hash": "84ab8ec6784822621ba08d688e356186",
+    "semantic_hash": "84ab8ec6784822621ba08d688e356186"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalEmulator.java": {
+    "mtime": 1795457730.7352405,
+    "ast_hash": "f0efbee4e91c6d6a50bd20bfe5ff0b50",
+    "semantic_hash": "f0efbee4e91c6d6a50bd20bfe5ff0b50"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalOutput.java": {
+    "mtime": 1795457730.7352405,
+    "ast_hash": "9707a3769dee944ad3238d14a926cd96",
+    "semantic_hash": "9707a3769dee944ad3238d14a926cd96"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalRow.java": {
+    "mtime": 1795457730.8185768,
+    "ast_hash": "615ef2b098d3595be335a39fb12c1c86",
+    "semantic_hash": "615ef2b098d3595be335a39fb12c1c86"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalSession.java": {
+    "mtime": 1795457730.8371387,
+    "ast_hash": "8282ff5952fe20d84650bf8b93958d3c",
+    "semantic_hash": "8282ff5952fe20d84650bf8b93958d3c"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TerminalSessionClient.java": {
+    "mtime": 1795457730.8726964,
+    "ast_hash": "53452c36744d937b59b78f3186a14f18",
+    "semantic_hash": "53452c36744d937b59b78f3186a14f18"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/TextStyle.java": {
+    "mtime": 1795457730.9317863,
+    "ast_hash": "cb58b5c8e1dfe6306ebb0f552537b4b3",
+    "semantic_hash": "cb58b5c8e1dfe6306ebb0f552537b4b3"
+  },
+  "terminal-emulator-remote/src/main/java/com/termux/terminal/WcWidth.java": {
+    "mtime": 1795457730.9442923,
+    "ast_hash": "1c3e43bb71ed7c33ddf76874ec0a561c",
+    "semantic_hash": "1c3e43bb71ed7c33ddf76874ec0a561c"
+  },
+  "termux-bridge-api/build.gradle.kts": {
+    "mtime": 1795457730.945293,
+    "ast_hash": "1055e2031b3579b9131c49fa8eb7a0ac",
+    "semantic_hash": "1055e2031b3579b9131c49fa8eb7a0ac"
+  },
+  "termux-bridge-test-client/build.gradle.kts": {
+    "mtime": 1795457730.9774928,
+    "ast_hash": "03b3dedb7b4f7b100db2d1fba41a7f02",
+    "semantic_hash": "03b3dedb7b4f7b100db2d1fba41a7f02"
+  },
+  "termux-bridge-test-client/src/main/java/com/forgemind/bridgeprobe/ProbeActivity.java": {
+    "mtime": 1795457731.0103915,
+    "ast_hash": "2f9558d41cf3c5eaa9d43916c8ce5155",
+    "semantic_hash": "2f9558d41cf3c5eaa9d43916c8ce5155"
+  },
+  "termux-bridge-test-client/src/main/java/com/forgemind/bridgeprobe/ProbeSuite.java": {
+    "mtime": 1795457731.0103915,
+    "ast_hash": "f7a5639bbdaa5337e2e40d58d6aa9e4a",
+    "semantic_hash": "f7a5639bbdaa5337e2e40d58d6aa9e4a"
+  },
+  "termux-bridge/build.gradle.kts": {
+    "mtime": 1795457731.029414,
+    "ast_hash": "29f4f4e2884b06cf98c4f619be465f81",
+    "semantic_hash": "29f4f4e2884b06cf98c4f619be465f81"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeEnvironment.kt": {
+    "mtime": 1795457731.077286,
+    "ast_hash": "fd3ffd7fdcb1c6988735ade45fa8979f",
+    "semantic_hash": "fd3ffd7fdcb1c6988735ade45fa8979f"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeFiles.kt": {
+    "mtime": 1795457731.1416752,
+    "ast_hash": "e393c8602b33a0449e306056b7cca516",
+    "semantic_hash": "e393c8602b33a0449e306056b7cca516"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgePathPolicy.kt": {
+    "mtime": 1795457731.3234055,
+    "ast_hash": "5e8a5b7a1dfb94bb2e9d2945e2efa859",
+    "semantic_hash": "5e8a5b7a1dfb94bb2e9d2945e2efa859"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgePtys.kt": {
+    "mtime": 1795457731.3600314,
+    "ast_hash": "33118fd80d41b1f0215765710957f5bd",
+    "semantic_hash": "33118fd80d41b1f0215765710957f5bd"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeServices.kt": {
+    "mtime": 1795457731.3882327,
+    "ast_hash": "4c8bab1854a2171da953b6485ff116d8",
+    "semantic_hash": "4c8bab1854a2171da953b6485ff116d8"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeTaskSnapshotState.kt": {
+    "mtime": 1795457731.3887904,
+    "ast_hash": "a99b87a6d07e821c683199d347e56272",
+    "semantic_hash": "a99b87a6d07e821c683199d347e56272"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeTasks.kt": {
+    "mtime": 1795457731.4250686,
+    "ast_hash": "391b77e1cd32f89834b99c0907830a8d",
+    "semantic_hash": "391b77e1cd32f89834b99c0907830a8d"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeTmux.kt": {
+    "mtime": 1795457731.5192544,
+    "ast_hash": "2353ef1bb49da6d97b83e788426c1653",
+    "semantic_hash": "2353ef1bb49da6d97b83e788426c1653"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/BridgeWorkingDirectory.kt": {
+    "mtime": 1795457731.5192544,
+    "ast_hash": "b0bc2eaf4dde1546539617666d8a2961",
+    "semantic_hash": "b0bc2eaf4dde1546539617666d8a2961"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/CallerPolicy.kt": {
+    "mtime": 1795457731.5412593,
+    "ast_hash": "46609f283542cd159f40494c5db5be81",
+    "semantic_hash": "46609f283542cd159f40494c5db5be81"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/PtyProcessIdentity.kt": {
+    "mtime": 1795457731.5422585,
+    "ast_hash": "b7972331b3dfd89e02a367d8129a21ba",
+    "semantic_hash": "b7972331b3dfd89e02a367d8129a21ba"
+  },
+  "termux-bridge/src/main/java/com/forgemind/termuxbridge/TermuxBridgeService.kt": {
+    "mtime": 1795457731.587546,
+    "ast_hash": "8802a8fcfa692e0a47859b25f1c132e8",
+    "semantic_hash": "8802a8fcfa692e0a47859b25f1c132e8"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/BridgeEnvironmentTest.kt": {
+    "mtime": 1795457731.589248,
+    "ast_hash": "fec56349f6ff49295da7de310e0d04ae",
+    "semantic_hash": "fec56349f6ff49295da7de310e0d04ae"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/BridgePathPolicyTest.kt": {
+    "mtime": 1795457731.6264894,
+    "ast_hash": "59bb502d17897aed1899ed737a8e659e",
+    "semantic_hash": "59bb502d17897aed1899ed737a8e659e"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/BridgeTaskSnapshotStateTest.kt": {
+    "mtime": 1795457731.6264894,
+    "ast_hash": "58f6fdbf4d538d5736cb00a2b8b56d2f",
+    "semantic_hash": "58f6fdbf4d538d5736cb00a2b8b56d2f"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/BridgeWorkingDirectoryTest.kt": {
+    "mtime": 1795457731.6644132,
+    "ast_hash": "f6638455a245cff99013d1817205ad7d",
+    "semantic_hash": "f6638455a245cff99013d1817205ad7d"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/CallerPolicyTest.kt": {
+    "mtime": 1795457731.6714125,
+    "ast_hash": "d5fcecbff6e223edecb0e5ccc686667b",
+    "semantic_hash": "d5fcecbff6e223edecb0e5ccc686667b"
+  },
+  "termux-bridge/src/test/java/com/forgemind/termuxbridge/PtyProcessIdentityTest.kt": {
+    "mtime": 1795457731.6789253,
+    "ast_hash": "7a50e2d1fec414aa2ac588228026dfca",
+    "semantic_hash": "7a50e2d1fec414aa2ac588228026dfca"
+  },
+  "app/src/test/java/com/forgemind/app/DocumentationCatalogContractTest.kt": {
+    "mtime": 1795862754.6845467,
+    "ast_hash": "444b8d5540fc94ac3bfb35357dd9e6bb",
+    "semantic_hash": "444b8d5540fc94ac3bfb35357dd9e6bb"
+  }
+}

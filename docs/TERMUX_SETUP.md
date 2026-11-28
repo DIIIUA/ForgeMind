@@ -2,7 +2,11 @@
 
 ## Русский
 
-В ForgeMind 0.2.6 мастер открывается при первом запуске. Его можно отложить или снова открыть в Настройках. Выберите ручной или автоматический режим. У каждого разрешения есть отдельная проверка; провайдеры и ключи задаются пользователем.
+В ForgeMind настройка Termux и локальной беспроводной отладки доступна **в двух местах**:
+- в **Настройки → Инструменты → Termux и автонастройка (ADB)** (прямо под «Средами ИИ (SAF / SSH)», а также по кнопке «Termux / ADB» в «Средах ИИ» и на компактной полосе Терминала);
+- в **Мастере настройки** (открывается при первом запуске или из верхней строки Настроек).
+
+Выберите ручной или автоматический режим. У каждого разрешения есть отдельная проверка; провайдеры и ключи задаются пользователем.
 
 1. Установите Termux из поддерживаемого источника и один раз откройте его для подготовки среды. Уже работающий Termux переустанавливать не нужно.
 2. В `~/.termux/termux.properties` включите `allow-external-apps = true`. В мастере ForgeMind разрешите исполнение команд Termux. Это обязательные предварительные действия: без них приложение не может запустить установщик внутри Termux.
@@ -17,7 +21,7 @@
 На Android 11+ доступны встроенный ADB-клиент и сопряжение через уведомление. Android 10 использует ручные системные экраны.
 
 1. Подключитесь к Wi-Fi, включите режим разработчика и беспроводную отладку.
-2. В автоматическом режиме мастера откройте шаг разрешений и нажмите «Сопряжение через уведомление». Разрешите уведомления.
+2. Откройте **Настройки → Инструменты → Termux и автонастройка (ADB)** (или шаг разрешений в автоматическом режиме мастера) и нажмите **«Сопряжение через уведомление»**. Разрешите уведомления.
 3. В системном экране беспроводной отладки откройте «Подключить устройство с помощью кода». Оставьте этот диалог открытым и введите его шестизначный код в уведомлении ForgeMind.
 4. Вернитесь в ForgeMind. После подключения отображается проверенный Android shell UID 2000. Отметьте нужные разрешения и нажмите «Применить выбранные разрешения и проверить».
 5. При проблемах обнаружения используйте ручной ввод портов и разделённый экран. Порт сопряжения из диалога и порт подключения с основного экрана — разные значения. После перезапуска беспроводной отладки порт подключения может измениться.
@@ -28,7 +32,7 @@
 
 ## English
 
-Open the first-run guide or reopen it from Settings. Choose manual or automatic setup. Install and initialize Termux, enable `allow-external-apps = true` in `~/.termux/termux.properties`, and grant ForgeMind the Termux command permission. Then select **Install / connect Termux helper**.
+Open **Settings → Tools → Termux & Auto Setup (ADB)** directly (right below **AI Environments (SAF / SSH)**, or via the **Termux / ADB** shortcut in Environments/Terminal), or open the first-run guide from Settings. Install and initialize Termux, enable `allow-external-apps = true` in `~/.termux/termux.properties`, and grant ForgeMind the Termux command permission. Then select **Install / connect Termux helper**.
 
 The helper script is bundled in the main APK. Only missing Python/tmux packages need downloading. The installer refuses package upgrades/removals for manual review. It uses its own Termux folder, background task and tmux server, with authenticated loopback connections for PTY, files and tracked command tasks. Native Termux sessions and existing servers are not targets of session replacement or cleanup. ForgeMind retains its own UID and release certificate; no companion APK, shared UID or Termux reinstall is required. Explicit agent shell commands still have the Termux user's file access.
 
