@@ -32,6 +32,9 @@ abstract class ForgeMindDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun assistantDao(): AssistantProfileDao
 
+    fun repairOversizedRows(): Int =
+        runCatching { SqliteRowBounds.repairOversizedRows(openHelper.writableDatabase) }.getOrDefault(0)
+
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -106,6 +109,12 @@ abstract class ForgeMindDatabase : RoomDatabase() {
                 ForgeMindDatabase::class.java,
                 "forgemind.db"
             ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addCallback(object : RoomDatabase.Callback() {
+                    override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        SqliteRowBounds.repairOversizedRows(db)
+                    }
+                })
                 .build()
     }
 }

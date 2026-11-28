@@ -1,9 +1,9 @@
 package com.forgemind.app.voice
 
 private val TOOL_CLOSE_REGEX = Regex("(?i)</tool_?calls?\\s*>")
-private val BACKTICK_FENCE_CLOSE_REGEX = Regex("(?m)^\\s*```[^\\n]*(?:\\n|$)")
-private val TILDE_FENCE_CLOSE_REGEX = Regex("(?m)^\\s*~~~[^\\n]*(?:\\n|$)")
-private val STREAM_MARKER_REGEX = Regex("(?im)^\\s*(```|~~~)|<tool_?calls?\\b[^>]*>")
+private val BACKTICK_FENCE_CLOSE_REGEX = Regex("```")
+private val TILDE_FENCE_CLOSE_REGEX = Regex("~~~")
+private val STREAM_MARKER_REGEX = Regex("(?i)(```|~~~)|<tool_?calls?\\b[^>]*>")
 private val SENTENCE_BOUNDARY_REGEX = Regex("[.!?。！？](?=\\s|$)|\\n")
 
 private val CLEAN_INVISIBLE_REGEX = Regex("[\\u200B-\\u200F\\u2060\\uFEFF]")
@@ -30,14 +30,18 @@ private val CLEAN_SPACE_AFTER_OPEN_REGEX = Regex("([«“\\(\\[])\\s+")
 private val CLEAN_MULTI_PUNCT_REGEX = Regex("([.!?])(?:\\s*[.!?])+")
 
 /** Hidden code/protocol blocks stay hidden across arbitrary stream deltas. */
-class StreamingSpeechText {
+class StreamingSpeechText(
+    private val firstChunkChars: Int = Int.MAX_VALUE,
+    private val nextChunkChars: Int = Int.MAX_VALUE
+) {
     private val pending = StringBuilder()
     private var fence: String? = null
     private var toolBlock = false
-    fun append(delta: String, finish: Boolean = false): List<String> {
+    private var emittedSpeech = false
+    fun append(delta: String, finish: Boolean = false, flushPartial: Boolean = false): List<String> {
         if (delta.isNotEmpty()) pending.append(delta)
         val out = mutableListOf<String>()
-        fun emit(raw: String) { cleanSpeechMarkdown(raw).takeIf { it.isNotBlank() }?.let(out::add) }
+        fun emit(raw: String) { cleanSpeechMarkdown(raw).takeIf { it.isNotBlank() }?.let { out.add(it); emittedSpeech = true } }
         while (pending.isNotEmpty()) {
             if (fence != null || toolBlock) {
                 val close = when {
@@ -63,7 +67,13 @@ class StreamingSpeechText {
                 continue
             }
             val uncertain = pending.indexOf("<").takeIf { it >= 0 && pending.indexOf(">", it) < 0 }
+            val target = if (emittedSpeech) nextChunkChars else firstChunkChars
+            val partialEnd = if (pending.length > target || flushPartial && pending.length >= 32) {
+                val safeLimit = minOf(target, pending.length - 1, uncertain ?: Int.MAX_VALUE)
+                (safeLimit downTo 1).firstOrNull { pending[it].isWhitespace() } ?: -1
+            } else -1
             val end = when {
+                partialEnd > 0 && (boundary < 0 || partialEnd < boundary) -> partialEnd + 1
                 boundary >= 0 && (uncertain == null || boundary < uncertain) -> boundary + 1
                 finish -> pending.length
                 pending.length > 8192 && uncertain == null -> pending.lastIndexOf(" ", 4096).takeIf { it > 0 } ?: 4096

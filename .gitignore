@@ -17,3 +17,16 @@ captures/
 Thumbs.db
 __pycache__/
 *.py[cod]
+
+# Internal planning and Graphify artifacts stay local.
+/graphify-out/
+/docs/CURRENT_FUNCTIONALITY.md
+/docs/DEMO_PROPOSAL.md
+/docs/FORGEMIND_MASTER_MAP.md
+/docs/GRAPHIFY_ARCHITECTURE.md
+/docs/GRAPHIFY_TREE.html
+/docs/UI_BUTTONS_AND_SCREENS_MAP.md
+/docs/data/
+/docs/graphify/
+/docs/rebuild_catalogs.py
+/docs/graph_coverage.py

@@ -32,7 +32,7 @@ object ToolCatalog {
         Entry("local:${it.name}", it.name, it.description, AgentToolRegistry.toolArea(it.name), it.parametersSchema)
     }
 
-    /** First sentence, or the text cut to [max] characters. */
+    /** First sentence, or the text cut to [max] characters (used for compact overview). */
     fun summary(text: String, max: Int): String {
         val t = text.trim().replace(Regex("\\s+"), " ")
         val end = t.indexOf(". ").takeIf { it in 1 until max }
@@ -41,6 +41,12 @@ object ToolCatalog {
             t.length <= max -> t
             else -> t.take(max - 1).trimEnd() + "…"
         }
+    }
+
+    /** Multi-sentence excerpt up to [max] characters (used for area/search detail views). */
+    fun excerpt(text: String, max: Int): String {
+        val t = text.trim().replace(Regex("\\s+"), " ")
+        return if (t.length <= max) t else t.take(max - 1).trimEnd() + "…"
     }
 
     /** "path, offset_line?, limit_lines?": names, optional ones marked with '?'. */
@@ -149,7 +155,7 @@ object ToolCatalog {
                 val item = buildJsonObject {
                     put("name", entry.name)
                     put("area", entry.area)
-                    put("description", summary(entry.description, 300))
+                    put("description", excerpt(entry.description, 420))
                     put("parameters", signature(entry.schema))
                     scores[entry.id]?.let { put("similarity", it) }
                 }

@@ -117,7 +117,21 @@ data class HumanActionNotice(
     val reason: String
 )
 
-class AgentBrowserController(private val appContext: Context) {
+data class BrowserNetworkEntry(
+    val timestampMs: Long,
+    val tabId: String,
+    val method: String,
+    val url: String,
+    val isMainFrame: Boolean,
+    val blockedByTurbo: Boolean = false,
+    val statusCode: Int? = null,
+    val error: String? = null
+)
+
+class AgentBrowserController(
+    private val appContext: Context,
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
+) {
 
     private class AgentTabSession(
         val id: String,
@@ -144,6 +158,18 @@ class AgentBrowserController(private val appContext: Context) {
 
         @Volatile
         var lastLoadError: String? = null
+
+        val networkLock = Any()
+        val networkLogs = ArrayDeque<BrowserNetworkEntry>()
+
+        fun recordNetwork(entry: BrowserNetworkEntry) {
+            synchronized(networkLock) {
+                networkLogs.addLast(entry)
+                while (networkLogs.size > MAX_NETWORK_LOG_PER_TAB) {
+                    networkLogs.removeFirst()
+                }
+            }
+        }
     }
 
     private val prefs: SharedPreferences? = runCatching {
@@ -615,6 +641,7 @@ class AgentBrowserController(private val appContext: Context) {
                 syncActiveUserTabAndListLocked(persist = true)
                 return cleanReq
             }
+            editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, userTabSessions.size)
             if (userTabSessions.size >= MAX_USER_TABS) {
                 val activeId = _activeUserTabId.value
                 val victimKey = userTabSessions.keys.firstOrNull { it != activeId } ?: userTabSessions.keys.first()
@@ -724,6 +751,7 @@ class AgentBrowserController(private val appContext: Context) {
                 syncActiveAndTabListLocked(persist = true)
                 return cleanReq
             }
+            editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, tabSessions.size)
             if (tabSessions.size >= MAX_AGENT_TABS) {
                 val activeId = _activeAgentTabId.value
                 val victimKey = tabSessions.keys.firstOrNull { it != activeId } ?: tabSessions.keys.first()
@@ -834,6 +862,70 @@ class AgentBrowserController(private val appContext: Context) {
         return msg
     }
 
+    fun totalNetworkLogCount(): Int = synchronized(tabsLock) {
+        tabSessions.values.sumOf { s -> synchronized(s.networkLock) { s.networkLogs.size } }
+    }
+
+    fun clearBrowserDiskCache() {
+        val clearBlock = {
+            synchronized(tabsLock) {
+                tabSessions.values.forEach { session ->
+                    runCatching { session.webView?.clearCache(true) }
+                    synchronized(session.networkLock) { session.networkLogs.clear() }
+                }
+            }
+            synchronized(userTabsLock) {
+                userTabSessions.values.forEach { session ->
+                    runCatching { session.webView?.clearCache(true) }
+                }
+            }
+        }
+        runCatching {
+            val mainLooper = Looper.getMainLooper()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                clearBlock()
+            } else {
+                Handler(mainLooper).post { runCatching { clearBlock() } }
+            }
+        }.onFailure {
+            runCatching { clearBlock() }
+        }
+    }
+
+    fun getNetworkLog(
+        tabId: String? = null,
+        filter: String? = null,
+        limit: Int = 60,
+        onlyErrorsOrBlocked: Boolean = false,
+        clear: Boolean = false
+    ): String {
+        val targetTab = tabId?.trim()?.takeIf { it.isNotEmpty() }
+        val entries = synchronized(tabsLock) {
+            val sessions = if (targetTab != null) {
+                listOfNotNull(tabSessions[targetTab])
+            } else {
+                val active = tabSessions[_activeAgentTabId.value]
+                if (active != null) listOf(active) else tabSessions.values.toList()
+            }
+            val collected = mutableListOf<BrowserNetworkEntry>()
+            for (s in sessions) {
+                synchronized(s.networkLock) {
+                    collected += s.networkLogs
+                    if (clear) s.networkLogs.clear()
+                }
+            }
+            collected
+        }
+        return formatNetworkEntries(
+            entries = entries,
+            tabLabel = targetTab ?: _activeAgentTabId.value,
+            filter = filter,
+            limit = limit,
+            onlyErrorsOrBlocked = onlyErrorsOrBlocked,
+            cleared = clear
+        )
+    }
+
     fun listTabsSummary(): String {
         val tabs = _agentTabs.value
         val turbo = _turboModeEnabled.value
@@ -864,6 +956,8 @@ class AgentBrowserController(private val appContext: Context) {
     ): Result<String> = runCatching {
         val cleanUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_AGENT_TABS)
         if (cleanUrls.isEmpty()) error("urls list is empty")
+        // Reject oversized demo batches before creating tabs or starting any network request.
+        editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, 0, cleanUrls.size)
         if (turbo != null) {
             setTurboMode(turbo)
         }
@@ -1062,7 +1156,9 @@ class AgentBrowserController(private val appContext: Context) {
         onAgentFinished: ((String?) -> Unit)? = null,
         onAlertBanner: ((String) -> Unit)? = null,
         onPageLoadedMeta: ((url: String?, blockedImages: Boolean, errorMsg: String?) -> Unit)? = null,
-        onRendererGone: ((WebView?) -> Unit)? = null
+        onRendererGone: ((WebView?) -> Unit)? = null,
+        tabIdForLog: String = "",
+        onNetworkEvent: ((BrowserNetworkEntry) -> Unit)? = null
     ): WebView {
         ensureSlowWholeDocumentDraw()
         return WebView(appContext).apply {
@@ -1127,9 +1223,25 @@ class AgentBrowserController(private val appContext: Context) {
                     view: WebView?,
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
-                    if (isAgentBrowser && _turboModeEnabled.value && request != null) {
+                    if (isAgentBrowser && request != null) {
                         val reqUrl = request.url?.toString().orEmpty()
-                        if (shouldBlockInTurboMode(reqUrl, shouldCurrentlyBlockImages())) {
+                        val reqMethod = runCatching { request.method }.getOrNull().orEmpty().ifBlank { "GET" }
+                        val mainFrame = runCatching { request.isForMainFrame }.getOrDefault(false)
+                        val blocked = _turboModeEnabled.value && shouldBlockInTurboMode(reqUrl, shouldCurrentlyBlockImages())
+                        if (reqUrl.isNotBlank() && !reqUrl.startsWith("data:", ignoreCase = true)) {
+                            onNetworkEvent?.invoke(
+                                BrowserNetworkEntry(
+                                    timestampMs = System.currentTimeMillis(),
+                                    tabId = tabIdForLog,
+                                    method = reqMethod,
+                                    url = reqUrl,
+                                    isMainFrame = mainFrame,
+                                    blockedByTurbo = blocked,
+                                    statusCode = if (blocked) 204 else null
+                                )
+                            )
+                        }
+                        if (blocked) {
                             return WebResourceResponse(
                                 "text/plain",
                                 "utf-8",
@@ -1141,6 +1253,31 @@ class AgentBrowserController(private val appContext: Context) {
                         }
                     }
                     return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    if (isAgentBrowser && request != null && errorResponse != null) {
+                        val reqUrl = request.url?.toString().orEmpty()
+                        val reqMethod = runCatching { request.method }.getOrNull().orEmpty().ifBlank { "GET" }
+                        val mainFrame = runCatching { request.isForMainFrame }.getOrDefault(false)
+                        val code = errorResponse.statusCode
+                        onNetworkEvent?.invoke(
+                            BrowserNetworkEntry(
+                                timestampMs = System.currentTimeMillis(),
+                                tabId = tabIdForLog,
+                                method = reqMethod,
+                                url = reqUrl,
+                                isMainFrame = mainFrame,
+                                statusCode = code,
+                                error = "HTTP $code ${errorResponse.reasonPhrase.orEmpty()}".trim()
+                            )
+                        )
+                    }
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -1165,17 +1302,31 @@ class AgentBrowserController(private val appContext: Context) {
                     error: WebResourceError?
                 ) {
                     super.onReceivedError(view, request, error)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request?.isForMainFrame == true) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request != null) {
                         val code = error?.errorCode ?: -1
                         val desc = error?.description?.toString().orEmpty()
                         val failedUrl = request.url?.toString().orEmpty()
                         val errMsg = "NET_ERROR ($code): $desc"
-                        val line = "[ERROR] $errMsg — $failedUrl"
-                        consoleState.value = (consoleState.value + line).takeLast(150)
-                        loadingState.value = false
-                        onStateChanged?.invoke(false)
-                        onPageLoadedMeta?.invoke(failedUrl, false, errMsg)
-                        onAgentFinished?.invoke(failedUrl)
+                        if (isAgentBrowser && failedUrl.isNotBlank()) {
+                            onNetworkEvent?.invoke(
+                                BrowserNetworkEntry(
+                                    timestampMs = System.currentTimeMillis(),
+                                    tabId = tabIdForLog,
+                                    method = runCatching { request.method }.getOrNull().orEmpty().ifBlank { "GET" },
+                                    url = failedUrl,
+                                    isMainFrame = request.isForMainFrame,
+                                    error = errMsg
+                                )
+                            )
+                        }
+                        if (request.isForMainFrame) {
+                            val line = "[ERROR] $errMsg — $failedUrl"
+                            consoleState.value = (consoleState.value + line).takeLast(150)
+                            loadingState.value = false
+                            onStateChanged?.invoke(false)
+                            onPageLoadedMeta?.invoke(failedUrl, false, errMsg)
+                            onAgentFinished?.invoke(failedUrl)
+                        }
                     }
                 }
 
@@ -1258,6 +1409,7 @@ class AgentBrowserController(private val appContext: Context) {
             if (clean != null) {
                 userTabSessions[clean]?.let { return@synchronized it }
                 if (createIfMissing) {
+                    editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, userTabSessions.size)
                     if (userTabSessions.size >= MAX_USER_TABS) {
                         val activeId = _activeUserTabId.value
                         val victimKey = userTabSessions.keys.firstOrNull { it != activeId } ?: userTabSessions.keys.first()
@@ -1359,7 +1511,9 @@ class AgentBrowserController(private val appContext: Context) {
                 session.loadWaiter?.cancel()
                 session.loadWaiter = null
                 appendAction("[${session.id}] Renderer recycled by OS; tab will reload on next use")
-            }
+            },
+            tabIdForLog = session.id,
+            onNetworkEvent = { entry -> session.recordNetwork(entry) }
         ).also { created ->
             created.onResume()
             session.webView = created
@@ -2680,6 +2834,52 @@ class AgentBrowserController(private val appContext: Context) {
         const val MAX_AGENT_TABS = 20
         const val BATCH_STEP_LIMIT = 60
         const val MAX_USER_TABS = 24
+        const val MAX_NETWORK_LOG_PER_TAB = 250
+
+        fun formatNetworkEntries(
+            entries: List<BrowserNetworkEntry>,
+            tabLabel: String,
+            filter: String? = null,
+            limit: Int = 60,
+            onlyErrorsOrBlocked: Boolean = false,
+            cleared: Boolean = false
+        ): String {
+            val safeLimit = limit.coerceIn(1, 200)
+            val needle = filter?.trim()?.takeIf { it.isNotEmpty() }
+            val filtered = entries.filter { e ->
+                val matchesErr = !onlyErrorsOrBlocked || e.blockedByTurbo || e.error != null || (e.statusCode != null && e.statusCode >= 400)
+                val matchesText = needle == null ||
+                    e.url.contains(needle, ignoreCase = true) ||
+                    e.method.contains(needle, ignoreCase = true) ||
+                    (e.error?.contains(needle, ignoreCase = true) == true)
+                matchesErr && matchesText
+            }
+            val shown = filtered.takeLast(safeLimit)
+            val blockedCount = entries.count { it.blockedByTurbo }
+            val errorCount = entries.count { it.error != null || (it.statusCode != null && it.statusCode >= 400) }
+            if (shown.isEmpty()) {
+                val clearedNote = if (cleared) " (buffer cleared)" else ""
+                return "Agent Browser [$tabLabel] network log has no matching entries (total captured=${entries.size}, blockedByTurbo=$blockedCount, errors=$errorCount)$clearedNote."
+            }
+            val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+            return buildString {
+                appendLine(
+                    "Agent Browser [$tabLabel] network log: showing ${shown.size}/${filtered.size} matching " +
+                        "(total=${entries.size}, blockedByTurbo=$blockedCount, errors=$errorCount)" +
+                        (if (cleared) " [cleared]" else "") + ":"
+                )
+                shown.forEach { e ->
+                    val flags = buildList {
+                        if (e.isMainFrame) add("MAIN")
+                        if (e.blockedByTurbo) add("TURBO_BLOCKED")
+                        if (e.statusCode != null) add("HTTP_${e.statusCode}")
+                        if (!e.error.isNullOrBlank()) add(e.error.take(60))
+                    }.joinToString(",")
+                    val tag = if (flags.isNotEmpty()) " [$flags]" else ""
+                    appendLine("- ${fmt.format(Date(e.timestampMs))} ${e.method}$tag ${e.url.take(260)}")
+                }
+            }.trimEnd()
+        }
         private const val PARALLEL_NAV_CONCURRENCY = 6
         private const val THUMBNAIL_SIZE_PX = 280
         private const val MAX_COOKIE_META_ENTRIES = 500

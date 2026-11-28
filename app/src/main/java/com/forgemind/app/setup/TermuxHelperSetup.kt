@@ -14,7 +14,10 @@ import java.util.concurrent.atomic.AtomicLong
 
 object TermuxHelperSetup {
     const val VERSION = "1.0.2"
-    const val ROOT = "/data/data/com.termux/files/home/.local/share/forgemind-helper"
+    fun helperRoot(demo: Boolean): String = if (demo)
+        "/data/data/com.termux/files/home/.local/share/forgemind-demo/forgemind-helper"
+    else "/data/data/com.termux/files/home/.local/share/forgemind-helper"
+    val ROOT = helperRoot(com.forgemind.app.BuildConfig.DEMO_BUILD)
 
     private val ensureMutex = Mutex()
     private val lastEnsureAttemptMs = AtomicLong(0L)
@@ -139,7 +142,11 @@ object TermuxHelperSetup {
                         cmd_path = pathlib.Path(f'/proc/{pid}/cmdline')
                         if cmd_path.is_file():
                             cmd = cmd_path.read_bytes()
-                            if b'forgemind-helper/versions/' in cmd and b'helper.py' in cmd:
+                            argv = cmd.split(b'\x00')
+                            expected = str(root / 'versions').encode() + b'/'
+                            owned_script = any(a.startswith(expected) and a.endswith(b'/helper.py') for a in argv)
+                            owned_root = any(argv[i] == b'--root' and argv[i+1] == str(root).encode() for i in range(len(argv)-1))
+                            if owned_script and owned_root:
                                 os.kill(pid, signal.SIGTERM)
                                 for _ in range(40):
                                     if not cmd_path.exists():

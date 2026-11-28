@@ -27,6 +27,8 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.forgemind.app.edge.EdgeWorkspaceActivity
+import com.forgemind.app.edge.EdgeWorkspaceBridge
 import com.forgemind.app.floating.FloatingChatService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -219,7 +221,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            if (!includeSelf && pkg == selfPkg) continue
+            if (pkg == selfPkg) continue
             val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 w.title?.toString().orEmpty()
             } else ""
@@ -296,7 +298,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             if (extraPkg.isEmpty()) continue
             val isKnownNonApp = extraPkg in nonAppWindowPackages || extraPkg == "com.android.systemui"
             if (isKnownNonApp && (filterClean == null || !extraPkg.lowercase().contains(filterClean))) continue
-            val allowedPkg = includeSelf || extraPkg != selfPkg
+            val allowedPkg = extraPkg != selfPkg
             val matchesFilter = filterClean == null || extraPkg.lowercase().contains(filterClean)
             val alreadyCaptured = list.any {
                 it.windowId == extraRoot.windowId ||
@@ -363,9 +365,10 @@ class ForgeAccessibilityService : AccessibilityService() {
         FloatingChatService.yieldWindowFocusForScreenAction()
 
         val selfPkg = packageName
+        val effectiveIncludeSelf = false
         val filterClean = windowFilter?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
 
-        var candidates = collectWindowCandidatesOnce(selfPkg, includeSelf, filterClean)
+        var candidates = collectWindowCandidatesOnce(selfPkg, effectiveIncludeSelf, filterClean)
         // Wait out Activity/Search/IME transition animations (up to ~850ms on heavy HyperOS transitions,
         // 0ms fast-path when a renderable APP window is already on screen).
         var retryAttempt = 0
@@ -376,12 +379,12 @@ class ForgeAccessibilityService : AccessibilityService() {
             val shouldWait = if (filterClean == null) !hasLiveApp else candidates.isEmpty()
             if (!shouldWait) break
             delay(85L)
-            candidates = collectWindowCandidatesOnce(selfPkg, includeSelf, filterClean)
+            candidates = collectWindowCandidatesOnce(selfPkg, effectiveIncludeSelf, filterClean)
             retryAttempt++
         }
 
         if (candidates.isEmpty()) {
-            return "На экране не найдено подходящих внешних окон (include_self=$includeSelf, filter=${windowFilter ?: "none"})."
+            return "На экране не найдено подходящих внешних окон (окна ForgeMind всегда скрыты; filter=${windowFilter ?: "none"})."
         }
 
         val imeTop: Int? = candidates
@@ -409,6 +412,7 @@ class ForgeAccessibilityService : AccessibilityService() {
 
             fun visit(node: AccessibilityNodeInfo?, isRoot: Boolean = false) {
                 if (node == null) return
+                if (node.packageName?.toString() == selfPkg) return
                 if (nextTagId > cappedMax) {
                     truncated = true
                     windowTruncatedByLimit = true
@@ -592,8 +596,18 @@ class ForgeAccessibilityService : AccessibilityService() {
         val captured = tagSnapshot[id] ?: return Result.failure(
             IllegalStateException("Тег [#$id] не найден в текущем снимке. Вызовите screen_read_windows для обновления тегов.")
         )
+        if (captured.packageName == packageName) {
+            return Result.failure(
+                SecurityException("Действие заблокировано: тег [#$id] принадлежит окну/кнопке ForgeMind.")
+            )
+        }
 
         val liveNode = findBestLiveNode(captured)
+        if (liveNode?.packageName?.toString() == packageName) {
+            return Result.failure(
+                SecurityException("Действие заблокировано: целевой узел [#$id] принадлежит окну/кнопке ForgeMind.")
+            )
+        }
 
         return when (normAction) {
             "click", "tap" -> {
@@ -605,12 +619,9 @@ class ForgeAccessibilityService : AccessibilityService() {
                     delay(65L)
                     Result.success("Нажат элемент [#$id] (${captured.windowTag} <${captured.className}> \"${captured.text.take(50)}\") через узел Accessibility.")
                 } else {
-                    val tapped = dispatchTapGesture(cx, cy, 75L)
-                    if (tapped) {
+                    dispatchTapGestureProtected(cx, cy, 75L).map {
                         delay(65L)
-                        Result.success("Нажат элемент [#$id] по точным координатам (${captured.bounds.centerX()}, ${captured.bounds.centerY()}).")
-                    } else {
-                        Result.failure(IllegalStateException("Не удалось нажать элемент [#$id]. Обновите снимок через screen_read_windows."))
+                        "Нажат элемент [#$id] по точным координатам (${captured.bounds.centerX()}, ${captured.bounds.centerY()})."
                     }
                 }
             }
@@ -623,24 +634,26 @@ class ForgeAccessibilityService : AccessibilityService() {
                     showTouchPulse(cx, cy)
                     Result.success("Долгое нажатие на [#$id] выполнено.")
                 } else {
-                    val tapped = dispatchTapGesture(cx, cy, 620L)
-                    if (tapped) Result.success("Долгое нажатие на [#$id] выполнено жестом (${captured.bounds.centerX()}, ${captured.bounds.centerY()}).")
-                    else Result.failure(IllegalStateException("Не удалось выполнить долгое нажатие на [#$id]."))
+                    dispatchTapGestureProtected(cx, cy, 620L).map {
+                        "Долгое нажатие на [#$id] выполнено жестом (${captured.bounds.centerX()}, ${captured.bounds.centerY()})."
+                    }
                 }
             }
 
             "focus" -> {
                 val cx = captured.bounds.centerX().toFloat()
                 val cy = captured.bounds.centerY().toFloat()
-                val ok = liveNode?.let {
+                val nodeFocused = liveNode?.let {
                     it.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
                         it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                } ?: dispatchTapGesture(cx, cy, 70L)
-                if (ok) {
+                } ?: false
+                if (nodeFocused) {
                     showTouchPulse(cx, cy)
                     Result.success("Фокус установлен на [#$id].")
                 } else {
-                    Result.failure(IllegalStateException("Не удалось установить фокус на [#$id]."))
+                    dispatchTapGestureProtected(cx, cy, 70L).map {
+                        "Фокус установлен на [#$id]."
+                    }
                 }
             }
 
@@ -669,9 +682,9 @@ class ForgeAccessibilityService : AccessibilityService() {
                     val cx = captured.bounds.centerX().toFloat()
                     val startY = (captured.bounds.bottom - captured.bounds.height() * 0.22f).coerceAtLeast(captured.bounds.top + 10f)
                     val endY = (captured.bounds.top + captured.bounds.height() * 0.22f).coerceAtMost(startY - 40f)
-                    val swiped = dispatchSwipeGesture(cx, startY, cx, endY, 240L)
-                    if (swiped) Result.success("Прокрутка вперёд (свайп вверх) выполнена в границах [#$id].")
-                    else Result.failure(IllegalStateException("Не удалось прокрутить [#$id]."))
+                    dispatchSwipeGestureProtected(cx, startY, cx, endY, 240L).map {
+                        "Прокрутка вперёд (свайп вверх) выполнена в границах [#$id]."
+                    }
                 }
             }
 
@@ -683,9 +696,9 @@ class ForgeAccessibilityService : AccessibilityService() {
                     val cx = captured.bounds.centerX().toFloat()
                     val startY = (captured.bounds.top + captured.bounds.height() * 0.22f)
                     val endY = (captured.bounds.bottom - captured.bounds.height() * 0.22f).coerceAtLeast(startY + 40f)
-                    val swiped = dispatchSwipeGesture(cx, startY, cx, endY, 240L)
-                    if (swiped) Result.success("Прокрутка назад (свайп вниз) выполнена в границах [#$id].")
-                    else Result.failure(IllegalStateException("Не удалось прокрутить [#$id]."))
+                    dispatchSwipeGestureProtected(cx, startY, cx, endY, 240L).map {
+                        "Прокрутка назад (свайп вниз) выполнена в границах [#$id]."
+                    }
                 }
             }
 
@@ -788,7 +801,7 @@ class ForgeAccessibilityService : AccessibilityService() {
         return when (action) {
             "read_windows", "refresh_dom" -> {
                 captureWindowsDom(
-                    includeSelf = bool("include_self", includeSelf),
+                    includeSelf = false,
                     onlyInteractive = bool("only_interactive", onlyInteractive),
                     windowFilter = str("window_filter") ?: windowFilter,
                     maxNodes = int("max_nodes") ?: maxNodes
@@ -810,7 +823,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val deadline = SystemClock.elapsedRealtime() + timeoutMs
                 var matched: Pair<AccessibilityNodeInfo, Rect>? = null
                 while (SystemClock.elapsedRealtime() <= deadline) {
-                    matched = findSmallestNodeByLabel(query, includeSelf = bool("include_self", includeSelf))
+                    matched = findSmallestNodeByLabel(query, includeSelf = false)
                     if (matched != null) break
                     delay(120L)
                 }
@@ -818,13 +831,18 @@ class ForgeAccessibilityService : AccessibilityService() {
                     ?: return Result.failure(IllegalStateException("Текст '$query' не появился за ${timeoutMs}ms"))
                 if (clickFound) {
                     val (node, rect) = pair
-                    val clicked = performOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK) ||
-                        dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat(), 75L)
-                    if (!clicked) {
-                        return Result.failure(IllegalStateException("Текст '$query' найден, но клик не удался"))
+                    if (node.packageName?.toString() == packageName) {
+                        return Result.failure(SecurityException("Действие заблокировано: элемент '$query' принадлежит окну/кнопке ForgeMind."))
                     }
-                    showTouchPulse(rect.centerX().toFloat(), rect.centerY().toFloat())
-                    Result.success("Найден и нажат '$query' @(${rect.centerX()},${rect.centerY()})")
+                    val viaNode = performOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)
+                    if (viaNode) {
+                        showTouchPulse(rect.centerX().toFloat(), rect.centerY().toFloat())
+                        Result.success("Найден и нажат '$query' @(${rect.centerX()},${rect.centerY()})")
+                    } else {
+                        dispatchTapGestureProtected(rect.centerX().toFloat(), rect.centerY().toFloat(), 75L).map {
+                            "Найден и нажат '$query' @(${rect.centerX()},${rect.centerY()})"
+                        }
+                    }
                 } else {
                     Result.success("Найден '$query' @(${pair.second.centerX()},${pair.second.centerY()})")
                 }
@@ -833,6 +851,9 @@ class ForgeAccessibilityService : AccessibilityService() {
             "open_app" -> {
                 val pkg = (str("package_name") ?: str("pkg") ?: str("text"))?.trim()?.takeIf { it.isNotEmpty() }
                     ?: return Result.failure(IllegalArgumentException("Для open_app укажите package_name"))
+                if (pkg.equals(packageName, ignoreCase = true)) {
+                    return Result.failure(SecurityException("Окна ForgeMind защищены: переключение на собственный пакет ForgeMind через open_app запрещено."))
+                }
                 val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 } ?: return Result.failure(IllegalStateException("Не найден лаунчер-интент для пакета '$pkg'"))
@@ -846,10 +867,8 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val x = float("x") ?: return Result.failure(IllegalArgumentException("Для tap_xy укажите x и y"))
                 val y = float("y") ?: return Result.failure(IllegalArgumentException("Для tap_xy укажите x и y"))
                 val dur = (long("duration_ms") ?: 75L).coerceIn(30L, 1_500L)
-                if (dispatchTapGesture(x, y, dur)) {
-                    Result.success("Тап по координатам (${x.roundToInt()}, ${y.roundToInt()})")
-                } else {
-                    Result.failure(IllegalStateException("Жест tap_xy не выполнен"))
+                dispatchTapGestureProtected(x, y, dur).map {
+                    "Тап по координатам (${x.roundToInt()}, ${y.roundToInt()})"
                 }
             }
 
@@ -859,10 +878,8 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val x2 = float("x2") ?: return Result.failure(IllegalArgumentException("Для swipe укажите x1, y1, x2, y2"))
                 val y2 = float("y2") ?: return Result.failure(IllegalArgumentException("Для swipe укажите x1, y1, x2, y2"))
                 val dur = (long("duration_ms") ?: 250L).coerceIn(50L, 2_500L)
-                if (dispatchSwipeGesture(x1, y1, x2, y2, dur)) {
-                    Result.success("Свайп (${x1.roundToInt()},${y1.roundToInt()}) -> (${x2.roundToInt()},${y2.roundToInt()})")
-                } else {
-                    Result.failure(IllegalStateException("Жест swipe не выполнен"))
+                dispatchSwipeGestureProtected(x1, y1, x2, y2, dur).map {
+                    "Свайп (${x1.roundToInt()},${y1.roundToInt()}) -> (${x2.roundToInt()},${y2.roundToInt()})"
                 }
             }
 
@@ -874,8 +891,11 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
                 val label = (str("label") ?: str("target_text"))?.trim()?.takeIf { it.isNotEmpty() }
                 if (label != null) {
-                    val (node, rect) = findSmallestNodeByLabel(label, includeSelf = bool("include_self", includeSelf))
+                    val (node, rect) = findSmallestNodeByLabel(label, includeSelf = false)
                         ?: return Result.failure(IllegalStateException("Элемент с надписью '$label' не найден на экране"))
+                    if (node.packageName?.toString() == packageName) {
+                        return Result.failure(SecurityException("Действие заблокировано: элемент '$label' принадлежит окну/кнопке ForgeMind."))
+                    }
                     val nodeAction = if (isLong) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
                     val cx = rect.centerX().toFloat()
                     val cy = rect.centerY().toFloat()
@@ -884,21 +904,16 @@ class ForgeAccessibilityService : AccessibilityService() {
                         showTouchPulse(cx, cy)
                         return Result.success("${if (isLong) "Долгое нажатие" else "Нажат"} '$label' через узел @(${rect.centerX()},${rect.centerY()})")
                     }
-                    val tapped = dispatchTapGesture(cx, cy, if (isLong) 620L else 75L)
-                    return if (tapped) {
-                        Result.success("${if (isLong) "Долгое нажатие" else "Нажат"} '$label' жестом @(${rect.centerX()},${rect.centerY()})")
-                    } else {
-                        Result.failure(IllegalStateException("Не удалось нажать '$label'"))
+                    return dispatchTapGestureProtected(cx, cy, if (isLong) 620L else 75L).map {
+                        "${if (isLong) "Долгое нажатие" else "Нажат"} '$label' жестом @(${rect.centerX()},${rect.centerY()})"
                     }
                 }
                 val x = float("x")
                 val y = float("y")
                 if (x != null && y != null) {
                     val dur = (long("duration_ms") ?: if (isLong) 620L else 75L).coerceIn(30L, 2_000L)
-                    return if (dispatchTapGesture(x, y, dur)) {
-                        Result.success("${if (isLong) "Долгий тап" else "Тап"} (${x.roundToInt()}, ${y.roundToInt()})")
-                    } else {
-                        Result.failure(IllegalStateException("Не удалось выполнить тап по координатам"))
+                    return dispatchTapGestureProtected(x, y, dur).map {
+                        "${if (isLong) "Долгий тап" else "Тап"} (${x.roundToInt()}, ${y.roundToInt()})"
                     }
                 }
                 Result.failure(IllegalArgumentException("Для '$action' укажите tag, label или координаты x, y"))
@@ -913,15 +928,18 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
                 val label = (str("label") ?: str("target_text"))?.trim()?.takeIf { it.isNotEmpty() }
                 val targetNode: AccessibilityNodeInfo? = if (label != null) {
-                    findSmallestNodeByLabel(label, includeSelf = bool("include_self", includeSelf))
+                    findSmallestNodeByLabel(label, includeSelf = false)
                         ?.first
                         ?.let { findEditableSelfOrChild(it) }
                 } else {
-                    findFocusedOrFirstEditableNode(includeSelf = bool("include_self", includeSelf))
+                    findFocusedOrFirstEditableNode(includeSelf = false)
                 }
                 val target = targetNode ?: return Result.failure(
                     IllegalStateException("Не найдено активное поле ввода на экране (укажите tag или label поля)")
                 )
+                if (target.packageName?.toString() == packageName) {
+                    return Result.failure(SecurityException("Ввод текста в окна ForgeMind запрещён."))
+                }
                 val bounds = Rect().also { target.getBoundsInScreen(it) }
                 applyTextToEditableNode(
                     target = target,
@@ -943,18 +961,16 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
                 val forward = action == "scroll_forward" || action == "scroll_down"
                 val nodeAction = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                val scrollable = findFirstScrollableNode(includeSelf = bool("include_self", includeSelf))
-                if (scrollable != null && scrollable.performAction(nodeAction)) {
+                val scrollable = findFirstScrollableNode(includeSelf = false)
+                if (scrollable != null && scrollable.packageName?.toString() != packageName && scrollable.performAction(nodeAction)) {
                     Result.success("Прокрутка ${if (forward) "вперёд" else "назад"} выполнена")
                 } else {
                     val dm = resources.displayMetrics
                     val cx = dm.widthPixels * 0.5f
                     val yStart = if (forward) dm.heightPixels * 0.72f else dm.heightPixels * 0.28f
                     val yEnd = if (forward) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
-                    if (dispatchSwipeGesture(cx, yStart, cx, yEnd, 250L)) {
-                        Result.success("Прокрутка ${if (forward) "вперёд" else "назад"} выполнена свайпом")
-                    } else {
-                        Result.failure(IllegalStateException("Не удалось выполнить прокрутку экрана"))
+                    dispatchSwipeGestureProtected(cx, yStart, cx, yEnd, 250L).map {
+                        "Прокрутка ${if (forward) "вперёд" else "назад"} выполнена свайпом"
                     }
                 }
             }
@@ -984,40 +1000,42 @@ class ForgeAccessibilityService : AccessibilityService() {
             )
         }
         val t0 = SystemClock.elapsedRealtime()
-        val rawPair = suspendCancellableCoroutine<Result<Pair<Bitmap, Pair<Int, Int>>>> { cont ->
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val wrapped = runCatching {
-                            val hwBuffer = screenshot.hardwareBuffer
-                            try {
-                                val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                    ?: error("Не удалось обернуть HardwareBuffer снимка")
-                                val origW = hwBmp.width
-                                val origH = hwBmp.height
-                                val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
-                                hwBmp.recycle()
-                                softBmp to (origW to origH)
-                            } finally {
-                                runCatching { hwBuffer.close() }
+        val rawPair = ForgeOverlayShield.withOverlaysHiddenForCapture {
+            suspendCancellableCoroutine<Result<Pair<Bitmap, Pair<Int, Int>>>> { cont ->
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val wrapped = runCatching {
+                                val hwBuffer = screenshot.hardwareBuffer
+                                try {
+                                    val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                        ?: error("Не удалось обернуть HardwareBuffer снимка")
+                                    val origW = hwBmp.width
+                                    val origH = hwBmp.height
+                                    val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                    hwBmp.recycle()
+                                    softBmp to (origW to origH)
+                                } finally {
+                                    runCatching { hwBuffer.close() }
+                                }
+                            }
+                            if (cont.isActive) cont.resume(wrapped)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) {
+                                cont.resume(
+                                    Result.failure(
+                                        IllegalStateException("Accessibility takeScreenshot вернул код ошибки $errorCode (возможна частотная защита или защищённое окно FLAG_SECURE).")
+                                    )
+                                )
                             }
                         }
-                        if (cont.isActive) cont.resume(wrapped)
                     }
-
-                    override fun onFailure(errorCode: Int) {
-                        if (cont.isActive) {
-                            cont.resume(
-                                Result.failure(
-                                    IllegalStateException("Accessibility takeScreenshot вернул код ошибки $errorCode (возможна частотная защита или защищённое окно FLAG_SECURE).")
-                                )
-                            )
-                        }
-                    }
-                }
-            )
+                )
+            }
         }
 
         val (srcBitmap, origDim) = rawPair.getOrElse { return Result.failure(it) }
@@ -1205,7 +1223,7 @@ class ForgeAccessibilityService : AccessibilityService() {
         val seenWinIds = HashSet<Int>()
 
         val active = runCatching { rootInActiveWindow }.getOrNull()
-        if (active != null && (includeSelf || active.packageName?.toString() != selfPkg)) {
+        if (active != null && active.packageName?.toString() != selfPkg) {
             out += active
             seenWinIds += active.windowId
         }
@@ -1216,7 +1234,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             if (w.id in seenWinIds) continue
             val r = runCatching { w.root }.getOrNull() ?: continue
             val pkg = r.packageName?.toString().orEmpty()
-            if (!includeSelf && pkg == selfPkg) continue
+            if (pkg == selfPkg) continue
             out += r
             seenWinIds += w.id
         }
@@ -1224,12 +1242,14 @@ class ForgeAccessibilityService : AccessibilityService() {
     }
 
     private fun findSmallestNodeByLabel(query: String, includeSelf: Boolean): Pair<AccessibilityNodeInfo, Rect>? {
+        val selfPkg = packageName
         val qLower = query.lowercase()
         var best: Pair<AccessibilityNodeInfo, Rect>? = null
         var bestArea = Long.MAX_VALUE
 
         fun walk(node: AccessibilityNodeInfo?) {
             if (node == null || !node.isVisibleToUser) return
+            if (node.packageName?.toString() == selfPkg) return
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() > 6 && r.height() > 6) {
@@ -1251,22 +1271,24 @@ class ForgeAccessibilityService : AccessibilityService() {
             }
         }
 
-        for (root in iterCandidateRoots(includeSelf)) {
+        for (root in iterCandidateRoots(false)) {
             walk(root)
         }
         return best
     }
 
     private fun findFocusedOrFirstEditableNode(includeSelf: Boolean): AccessibilityNodeInfo? {
+        val selfPkg = packageName
         runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()?.let { focused ->
-            if (focused.isEditable && (includeSelf || focused.packageName?.toString() != packageName)) {
+            if (focused.isEditable && focused.packageName?.toString() != selfPkg) {
                 return focused
             }
         }
-        for (root in iterCandidateRoots(includeSelf)) {
+        for (root in iterCandidateRoots(false)) {
             var found: AccessibilityNodeInfo? = null
             fun walk(n: AccessibilityNodeInfo?) {
                 if (n == null || found != null || !n.isVisibleToUser) return
+                if (n.packageName?.toString() == selfPkg) return
                 if (n.isEditable) {
                     found = n
                     return
@@ -1282,10 +1304,12 @@ class ForgeAccessibilityService : AccessibilityService() {
     }
 
     private fun findFirstScrollableNode(includeSelf: Boolean): AccessibilityNodeInfo? {
-        for (root in iterCandidateRoots(includeSelf)) {
+        val selfPkg = packageName
+        for (root in iterCandidateRoots(false)) {
             var found: AccessibilityNodeInfo? = null
             fun walk(n: AccessibilityNodeInfo?) {
                 if (n == null || found != null || !n.isVisibleToUser) return
+                if (n.packageName?.toString() == selfPkg) return
                 if (n.isScrollable) {
                     found = n
                     return
@@ -1301,17 +1325,21 @@ class ForgeAccessibilityService : AccessibilityService() {
     }
 
     private fun findBestLiveNode(target: CapturedWindowTag): AccessibilityNodeInfo? {
+        val selfPkg = packageName
+        if (target.packageName == selfPkg) return null
         val winRoot = runCatching { windows }.getOrNull()
             ?.firstOrNull { it.id == target.windowId }
             ?.let { runCatching { it.root }.getOrNull() }
             ?: runCatching { rootInActiveWindow }.getOrNull()
             ?: return null
+        if (winRoot.packageName?.toString() == selfPkg) return null
 
         var bestNode: AccessibilityNodeInfo? = null
         var bestScore = Double.MAX_VALUE
 
         fun walk(node: AccessibilityNodeInfo?) {
             if (node == null || !node.isVisibleToUser) return
+            if (node.packageName?.toString() == selfPkg) return
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() > 2 && r.height() > 2) {
@@ -1365,6 +1393,78 @@ class ForgeAccessibilityService : AccessibilityService() {
             findEditableSelfOrChild(ch, depth + 1)?.let { return it }
         }
         return if (depth == 0) node else null
+    }
+
+    private fun collectProtectedRectsWithSelfWindows(): List<ProtectedOverlayRect> {
+        val rects = ArrayList<ProtectedOverlayRect>(16)
+        rects += ForgeOverlayShield.collectActiveProtectedRects()
+
+        val selfPkg = packageName
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val stageVisible = EdgeWorkspaceBridge.isStageVisible.value
+
+        val rawWins = runCatching { windows }.getOrNull().orEmpty()
+        for (w in rawWins) {
+            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+            val root = runCatching { w.root }.getOrNull() ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg != selfPkg) continue
+            val b = Rect()
+            runCatching { w.getBoundsInScreen(b) }
+            if (b.width() <= 0 || b.height() <= 0) continue
+            // Transparent EdgeWorkspaceActivity covers the whole screen while its actual windowed panels
+            // are already registered accurately in EdgeWorkspaceBridge; skip only its fullscreen transparent frame
+            // so taps aimed at external apps outside ForgeMind panels can pass through safely.
+            val isFullscreenTransparentStage = stageVisible &&
+                w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                b.width() >= screenW - 24 &&
+                b.height() >= screenH - 24
+            if (isFullscreenTransparentStage) continue
+            val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                w.title?.toString()?.trim().orEmpty()
+            } else ""
+            rects += ProtectedOverlayRect(
+                kind = "forgemind_window",
+                label = title.ifBlank { "ForgeMind" },
+                left = b.left,
+                top = b.top,
+                right = b.right,
+                bottom = b.bottom
+            )
+        }
+        return rects
+    }
+
+    private suspend fun dispatchTapGestureProtected(x: Float, y: Float, durationMs: Long): Result<Unit> {
+        val protectedRects = collectProtectedRectsWithSelfWindows()
+        ForgeOverlayShield.hitAtPoint(x, y, protectedRects)?.let { hit ->
+            return Result.failure(SecurityException(ForgeOverlayShield.formatBlockedTapMessage(hit, x, y)))
+        }
+        val ok = EdgeWorkspaceActivity.withStagePassthroughForGesture {
+            dispatchTapGesture(x, y, durationMs)
+        }
+        return if (ok) Result.success(Unit)
+        else Result.failure(IllegalStateException("Не удалось выполнить тап по координатам (${x.roundToInt()}, ${y.roundToInt()})."))
+    }
+
+    private suspend fun dispatchSwipeGestureProtected(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long
+    ): Result<Unit> {
+        val protectedRects = collectProtectedRectsWithSelfWindows()
+        ForgeOverlayShield.hitAlongSegment(x1, y1, x2, y2, protectedRects)?.let { hit ->
+            return Result.failure(SecurityException(ForgeOverlayShield.formatBlockedSwipeMessage(hit, x1, y1, x2, y2)))
+        }
+        val ok = EdgeWorkspaceActivity.withStagePassthroughForGesture {
+            dispatchSwipeGesture(x1, y1, x2, y2, durationMs)
+        }
+        return if (ok) Result.success(Unit)
+        else Result.failure(IllegalStateException("Не удалось выполнить свайп (${x1.roundToInt()},${y1.roundToInt()}) -> (${x2.roundToInt()},${y2.roundToInt()})."))
     }
 
     private suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long): Boolean {

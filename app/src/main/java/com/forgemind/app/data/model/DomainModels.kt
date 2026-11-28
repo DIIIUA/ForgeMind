@@ -489,7 +489,8 @@ data class ChatAttachment(
     val sizeBytes: Long = 0L,
     val kind: AttachmentKind = AttachmentKind.BINARY,
     val previewText: String? = null,
-    val isFromAssistant: Boolean = false
+    val isFromAssistant: Boolean = false,
+    val hiddenFromChatUi: Boolean = false
 )
 
 enum class SttProviderType(val id: String, val label: String) {
@@ -524,6 +525,21 @@ enum class AutoSpeakMode {
 }
 
 @Serializable
+enum class VoiceInterruptMode {
+    OFF,
+    CLASSIC_ONLY,
+    WINDOWED_ONLY,
+    BOTH;
+
+    fun shouldInterrupt(isWindowed: Boolean): Boolean = when (this) {
+        OFF -> false
+        CLASSIC_ONLY -> !isWindowed
+        WINDOWED_ONLY -> isWindowed
+        BOTH -> true
+    }
+}
+
+@Serializable
 data class VoiceSettings(
     val sttProvider: SttProviderType = SttProviderType.GROQ_WHISPER,
     val sttBaseUrl: String = "https://api.groq.com/openai/v1",
@@ -532,6 +548,7 @@ data class VoiceSettings(
     val sttLanguage: String = "en",
     val sttAutoFallback: Boolean = false,
     val autoSendAfterVoice: Boolean = false,
+    val voiceInterruptMode: VoiceInterruptMode = VoiceInterruptMode.WINDOWED_ONLY,
     val ttsProvider: TtsProviderType = TtsProviderType.XTTS_V2,
     val edgeTtsVoice: String = "auto",
     val edgeTtsPitchHz: Int = 0,
@@ -612,6 +629,11 @@ data class SearchSettings(
 @Serializable
 data class AgentSettings(
     val enableTools: Boolean = true,
+    /**
+     * Cloudflare MCP-style Code Mode: exposes two unified meta-tools (`codemode_search` +
+     * `codemode_execute`) covering all built-in tools and all MCP servers via sandboxed JS.
+     */
+    val codeModeTools: Boolean = true,
     val autoApproveSafe: Boolean = true,
     val autoApproveAll: Boolean = false,
     val askBeforeModelFallback: Boolean = true,
@@ -660,11 +682,12 @@ enum class McpTransport {
 @Serializable
 data class McpHostSettings(
     val enabled: Boolean = false,
-    val port: Int = 8765,
+    val port: Int = if (com.forgemind.app.BuildConfig.DEMO_BUILD) 8766 else 8765,
     val requireAuth: Boolean = false,
     val authToken: String = "",
     val exposeShellAndWriteTools: Boolean = true,
-    val visualTouchFeedback: Boolean = true
+    val visualTouchFeedback: Boolean = true,
+    val codeModeOnly: Boolean = true
 )
 
 data class McpHostRuntimeState(

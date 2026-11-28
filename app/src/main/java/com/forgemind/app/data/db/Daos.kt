@@ -207,10 +207,18 @@ interface ChatMessageDao {
     suspend fun getMaxOrderIndex(sessionId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(message: ChatMessageEntity)
+    suspend fun upsertRaw(message: ChatMessageEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAll(messages: List<ChatMessageEntity>)
+    suspend fun upsertAllRaw(messages: List<ChatMessageEntity>)
+
+    suspend fun upsert(message: ChatMessageEntity) {
+        upsertRaw(SqliteRowBounds.sanitizeMessage(message))
+    }
+
+    suspend fun upsertAll(messages: List<ChatMessageEntity>) {
+        upsertAllRaw(messages.map(SqliteRowBounds::sanitizeMessage))
+    }
 
     @Query("DELETE FROM chat_messages WHERE id = :id")
     suspend fun deleteById(id: String)

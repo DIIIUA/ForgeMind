@@ -244,6 +244,9 @@ fun SetupWizardScreen(
                     color = ForgeColors.TextPrimary
                 )
                 Text(stringResource(step.description()), color = ForgeColors.TextSecondary)
+                if (step == SetupStep.WELCOME) {
+                    com.forgemind.app.ui.components.EditionSummaryCard(vm, vm.editionAccess::requestActivation)
+                }
                 if (step !in setOf(SetupStep.WELCOME, SetupStep.PERMISSIONS, SetupStep.REVIEW)) {
                     Text(
                         stringResource(R.string.setup_save_hint),
@@ -259,7 +262,7 @@ fun SetupWizardScreen(
                     )
                     SetupStep.MODELS -> ProvidersSettingsPane(vm)
                     SetupStep.ENVIRONMENT -> {
-                        TermuxSetup(vm)
+                        TermuxSetupCard(vm, autoTriggerOnWizard = true)
                         EnvironmentsSettingsPane(vm, onPickSafFolder, showLegacyBridge = false)
                     }
                     SetupStep.PERMISSIONS -> SetupPermissions(vm)
@@ -671,7 +674,7 @@ private fun SetupPhoneAsMcpBanner(vm: MainViewModel) {
 }
 
 @Composable
-private fun SetupStatusPill(ok: Boolean, label: String) {
+internal fun SetupStatusPill(ok: Boolean, label: String) {
     val tint = if (ok) ForgeColors.AccentEmerald else ForgeColors.AccentAmber
     Surface(
         color = tint.copy(alpha = 0.16f),
@@ -722,7 +725,7 @@ private fun SetupLanguage(vm: MainViewModel, onLanguageChanged: () -> Unit) {
 
 /** Re-read actual system grants after returning from Android Settings or a permission dialog. */
 @Composable
-private fun resumeRevision(): Int {
+internal fun resumeRevision(): Int {
     val owner = LocalLifecycleOwner.current
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(owner) {
@@ -733,13 +736,13 @@ private fun resumeRevision(): Int {
     return revision
 }
 
-private fun openSettings(context: Context, vm: MainViewModel, intent: Intent) {
+internal fun openSettings(context: Context, vm: MainViewModel, intent: Intent) {
     runCatching { context.startActivity(intent) }.onFailure {
         vm.showToast(context.getString(R.string.setup_settings_unavailable))
     }
 }
 
-private fun appSettings(context: Context, packageName: String = context.packageName) =
+internal fun appSettings(context: Context, packageName: String = context.packageName) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
 
 @Composable
@@ -883,112 +886,6 @@ private fun SetupPermissions(vm: MainViewModel) {
             },
             details
         )
-    }
-}
-
-@Composable
-private fun TermuxSetup(vm: MainViewModel) {
-    val context = LocalContext.current
-    val resume = resumeRevision()
-    var revision by remember { mutableIntStateOf(0) }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
-    val installed = remember(resume) { runCatching { context.packageManager.getPackageInfo("com.termux", 0) }.isSuccess }
-    val granted = remember(resume, revision) { vm.isTermuxIntentReady() }
-    val bridgeReady = remember(resume, revision) { vm.isTermuxBridgeReady() }
-    val progress by vm.setupWizard.progress.collectAsState()
-    val preparing by vm.setupPreparingTermux.collectAsState()
-    val preparationResult by vm.setupTermuxResult.collectAsState()
-    LaunchedEffect(progress.mode, installed, granted) {
-        if (progress.mode == SetupMode.AUTOMATIC && installed && granted && !vm.setupWizard.preparationAttempted) {
-            vm.prepareTermuxForSetup()
-        }
-    }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
-        border = BorderStroke(
-            1.dp,
-            if (bridgeReady || granted) ForgeColors.AccentEmerald.copy(alpha = 0.4f) else ForgeColors.BorderSubtle
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Termux", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                SetupStatusPill(
-                    ok = bridgeReady || (installed && granted),
-                    label = when {
-                        bridgeReady -> stringResource(R.string.setup_termux_bridge_ready)
-                        installed && granted -> stringResource(R.string.setup_enabled)
-                        installed -> stringResource(R.string.setup_not_enabled)
-                        else -> stringResource(R.string.setup_not_installed)
-                    }
-                )
-            }
-            Text(stringResource(if (installed) R.string.setup_termux_present else R.string.setup_termux_missing))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    val fallbackUrl = if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
-                        "https://termux.dev/"
-                    } else {
-                        "https://github.com/termux/termux-app#installation"
-                    }
-                    val intent = context.packageManager.getLaunchIntentForPackage("com.termux")
-                        ?: Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
-                    openSettings(context, vm, intent)
-                }) { Text(stringResource(if (installed) R.string.setup_open_termux else R.string.setup_get_termux)) }
-                if (installed) {
-                    OutlinedButton(onClick = {
-                        vm.refreshConnectionIndicators()
-                        revision++
-                    }) {
-                        Text(stringResource(R.string.setup_check_connection))
-                    }
-                }
-            }
-            if (installed) {
-                Text(
-                    stringResource(if (granted) R.string.setup_termux_granted else R.string.setup_termux_permission_needed),
-                    color = if (granted) ForgeColors.AccentEmerald else ForgeColors.AccentAmber,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { request.launch("com.termux.permission.RUN_COMMAND") }) {
-                        Text(stringResource(R.string.setup_termux_grant))
-                    }
-                    TextButton(onClick = { openSettings(context, vm, appSettings(context)) }) {
-                        Text(stringResource(R.string.setup_app_settings))
-                    }
-                }
-                Text(stringResource(R.string.setup_termux_external), style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = {
-                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(
-                        ClipData.newPlainText(
-                            "Termux",
-                            "mkdir -p ~/.termux && printf '\\nallow-external-apps = true\\n' >> ~/.termux/termux.properties"
-                        )
-                    )
-                    vm.showToast(context.getString(R.string.copied_to_clipboard))
-                }) { Text(stringResource(R.string.setup_copy_permission_command)) }
-                TextButton(onClick = { openSettings(context, vm, appSettings(context, "com.termux")) }) {
-                    Text(stringResource(R.string.setup_termux_background))
-                }
-                if (progress.mode == SetupMode.AUTOMATIC || !bridgeReady) {
-                    Text(stringResource(R.string.daemon_scope), style = MaterialTheme.typography.bodySmall, color = ForgeColors.TextSecondary)
-                    if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    preparationResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    if (!preparing && preparationResult == null && vm.setupWizard.preparationAttempted) {
-                        Text(stringResource(R.string.setup_install_unknown), style = MaterialTheme.typography.bodySmall)
-                    }
-                    OutlinedButton(onClick = vm::prepareTermuxForSetup, enabled = granted && !preparing) {
-                        Text(stringResource(if (preparing) R.string.setup_preparing else R.string.daemon_prepare))
-                    }
-                }
-            }
-        }
     }
 }
 

@@ -1,0 +1,403 @@
+package com.forgemind.app.agent.codemode
+
+import com.forgemind.app.agent.ToolRunOutput
+import com.forgemind.app.data.model.ChatAttachment
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.util.Base64
+
+data class CodeModeCallTrace(
+    val index: Int,
+    val target: String,
+    val ok: Boolean,
+    val durationMs: Long,
+    val preview: String = ""
+)
+
+data class CodeModeDispatchResult(
+    val ok: Boolean,
+    val text: String,
+    val isError: Boolean,
+    val diffText: String? = null,
+    val snapshotId: String? = null,
+    val mcpServerName: String? = null,
+    val outgoingAttachments: List<ChatAttachment> = emptyList(),
+    val refreshToolSchemas: Boolean = false
+) {
+    companion object {
+        fun fromToolOutput(out: ToolRunOutput): CodeModeDispatchResult = CodeModeDispatchResult(
+            ok = !out.isError,
+            text = out.text,
+            isError = out.isError,
+            diffText = out.diffText,
+            snapshotId = out.snapshotId,
+            mcpServerName = out.mcpServerName,
+            outgoingAttachments = out.outgoingAttachments,
+            refreshToolSchemas = out.refreshToolSchemas
+        )
+    }
+}
+
+fun interface CodeModeHostDispatcher {
+    suspend fun dispatch(target: String, argsJson: String): CodeModeDispatchResult
+}
+
+fun interface CodeModeInnerToolInvoker {
+    suspend fun invoke(toolName: String, argsJson: String): ToolRunOutput
+}
+
+data class CodeModeRunResult(
+    val ok: Boolean,
+    val valueJson: String? = null,
+    val errorMessage: String? = null,
+    val logs: List<String> = emptyList(),
+    val trace: List<CodeModeCallTrace> = emptyList(),
+    val durationMs: Long = 0L
+)
+
+/**
+ * Sandboxed JavaScript execution engine for Cloudflare-style Code Mode.
+ * On Android devices this is backed by an isolated, network-disabled headless WebView (V8);
+ * in JVM unit tests a lightweight deterministic implementation can be injected.
+ */
+interface CodeModeJsRuntime {
+    suspend fun execute(
+        code: String,
+        serverSlugs: Map<String, String>,
+        timeoutMs: Long,
+        maxCalls: Int,
+        dispatcher: CodeModeHostDispatcher
+    ): CodeModeRunResult
+}
+
+object CodeModeSandboxJs {
+
+    fun toBase64Utf8(text: String): String =
+        Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    fun fromBase64Utf8(b64: String): String =
+        String(Base64.getDecoder().decode(b64), Charsets.UTF_8)
+
+    fun toJsSlug(name: String): String {
+        val cleaned = name.trim().lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+        if (cleaned.isEmpty()) return "server"
+        return if (cleaned.first().isDigit()) "s_$cleaned" else cleaned
+    }
+
+    /**
+     * Minimal blank sandbox document that strips browser network/storage APIs and installs
+     * the Base64-safe async bridge (`tools`, `tools.raw`, `mcp`, `call`, `search`, `console`).
+     */
+    fun buildSandboxHtml(): String = """
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>fm-codemode</title></head>
+<body>
+<script>
+(function () {
+  "use strict";
+
+  const deny = (name) => function () {
+    throw new Error("Direct browser API '" + name + "' is disabled in Code Mode sandbox. Use tools.* or mcp.* instead.");
+  };
+  try { window.fetch = deny("fetch"); } catch (_) {}
+  try { window.XMLHttpRequest = deny("XMLHttpRequest"); } catch (_) {}
+  try { window.WebSocket = deny("WebSocket"); } catch (_) {}
+  try { window.EventSource = deny("EventSource"); } catch (_) {}
+  try { window.open = deny("window.open"); } catch (_) {}
+  try { window.alert = deny("alert"); } catch (_) {}
+  try { window.confirm = deny("confirm"); } catch (_) {}
+  try { window.prompt = deny("prompt"); } catch (_) {}
+  try { window.Worker = deny("Worker"); } catch (_) {}
+  try { window.SharedWorker = deny("SharedWorker"); } catch (_) {}
+  try { window.BroadcastChannel = deny("BroadcastChannel"); } catch (_) {}
+  try {
+    if (navigator && typeof navigator.sendBeacon === "function") {
+      Object.defineProperty(navigator, "sendBeacon", { value: deny("navigator.sendBeacon"), configurable: false });
+    }
+  } catch (_) {}
+
+  const utf8ToB64 = (str) => {
+    const bytes = new TextEncoder().encode(String(str));
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  };
+
+  const b64ToUtf8 = (b64) => {
+    const bin = atob(String(b64 || ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(bytes);
+  };
+
+  const pending = Object.create(null);
+  let callSeq = 0;
+
+  window.__fmResolve = function (callId, payloadB64) {
+    const entry = pending[callId];
+    if (!entry) return;
+    delete pending[callId];
+    try {
+      const parsed = JSON.parse(b64ToUtf8(payloadB64));
+      entry.resolve(parsed);
+    } catch (err) {
+      entry.reject(new Error("Bridge decode error: " + String(err)));
+    }
+  };
+
+  function hostInvoke(target, argsObj) {
+    return new Promise((resolve, reject) => {
+      const id = "c_" + (++callSeq);
+      pending[id] = { resolve, reject };
+      let argsJson = "{}";
+      try {
+        argsJson = JSON.stringify(argsObj == null ? {} : argsObj);
+      } catch (e) {
+        delete pending[id];
+        reject(new Error("Failed to serialize arguments for '" + target + "': " + String(e)));
+        return;
+      }
+      try {
+        window.__fmHost.invoke(id, String(target), utf8ToB64(argsJson));
+      } catch (e) {
+        delete pending[id];
+        reject(new Error("Host bridge invoke failed: " + String(e)));
+      }
+    });
+  }
+
+  function smartParseText(text) {
+    if (typeof text !== "string") return text;
+    const trimmed = text.trim();
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try { return JSON.parse(trimmed); } catch (_) {}
+    }
+    return text;
+  }
+
+  function makeSlug(name) {
+    const s = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!s) return "server";
+    return /^[0-9]/.test(s) ? ("s_" + s) : s;
+  }
+
+  function safeStringify(val) {
+    if (val === undefined) return "undefined";
+    if (typeof val === "string") return val;
+    try { return JSON.stringify(val); } catch (_) { return String(val); }
+  }
+
+  window.__fmRunCodeMode = async function (runId, codeB64, slugsB64) {
+    const logs = [];
+    const pushLog = (level, args) => {
+      if (logs.length >= 200) return;
+      const line = (level ? ("[" + level + "] ") : "") +
+        Array.prototype.map.call(args, safeStringify).join(" ");
+      logs.push(line.length > 2000 ? line.slice(0, 2000) + "...[truncated]" : line);
+    };
+    const sandboxConsole = {
+      log: function () { pushLog("", arguments); },
+      info: function () { pushLog("INFO", arguments); },
+      warn: function () { pushLog("WARN", arguments); },
+      error: function () { pushLog("ERROR", arguments); },
+      debug: function () { pushLog("DEBUG", arguments); }
+    };
+
+    const serverMap = Object.create(null);
+    try {
+      const initial = JSON.parse(b64ToUtf8(slugsB64));
+      if (initial && typeof initial === "object") {
+        for (const k of Object.keys(initial)) serverMap[k] = initial[k];
+      }
+    } catch (_) {}
+
+    const rawToolsProxy = new Proxy(Object.create(null), {
+      get: function (_target, prop) {
+        if (typeof prop !== "string" || prop === "then") return undefined;
+        return async function (args) {
+          return await hostInvoke("tool:" + prop, args || {});
+        };
+      }
+    });
+
+    const toolsProxy = new Proxy(Object.create(null), {
+      get: function (_target, prop) {
+        if (prop === "raw") return rawToolsProxy;
+        if (typeof prop !== "string" || prop === "then") return undefined;
+        return async function (args) {
+          const res = await hostInvoke("tool:" + prop, args || {});
+          if (!res || !res.ok) {
+            throw new Error((res && res.text) ? res.text : ("Tool '" + prop + "' failed"));
+          }
+          return smartParseText(res.text);
+        };
+      }
+    });
+
+    const mcpHelpers = {
+      servers: async function (opts) {
+        const res = await hostInvoke("tool:mcp_list_servers", opts || {});
+        if (!res || !res.ok) throw new Error((res && res.text) || "mcp.servers failed");
+        return smartParseText(res.text);
+      },
+      tools: async function (server, query) {
+        const args = (typeof server === "object" && server !== null)
+          ? server
+          : { server: server || "", query: query || "" };
+        const res = await hostInvoke("codemode:mcp_tools", args);
+        if (!res || !res.ok) throw new Error((res && res.text) || "mcp.tools failed");
+        return smartParseText(res.text);
+      },
+      connect: async function (nameOrOpts, url, transport, headers) {
+        let payload;
+        if (typeof nameOrOpts === "object" && nameOrOpts !== null) {
+          payload = Object.assign({}, nameOrOpts);
+          if (payload.headers && typeof payload.headers === "object" && !payload.headers_json) {
+            payload.headers_json = JSON.stringify(payload.headers);
+            delete payload.headers;
+          }
+        } else {
+          payload = { name: String(nameOrOpts || "remote_mcp"), url: String(url || "") };
+          if (transport) payload.transport = String(transport);
+          if (headers) payload.headers_json = typeof headers === "string" ? headers : JSON.stringify(headers);
+        }
+        const res = await hostInvoke("tool:mcp_connect", payload);
+        if (!res || !res.ok) throw new Error((res && res.text) || "mcp.connect failed");
+        if (payload.name) {
+          serverMap[makeSlug(payload.name)] = payload.name;
+        }
+        return smartParseText(res.text);
+      },
+      call: async function (server, toolName, args) {
+        const resolvedServer = serverMap[server] || server;
+        const res = await hostInvoke("mcp_call:" + resolvedServer + ":" + toolName, args || {});
+        if (!res || !res.ok) throw new Error((res && res.text) || ("MCP call failed: " + resolvedServer + "." + toolName));
+        return smartParseText(res.text);
+      },
+      readResource: async function (server, uri) {
+        const resolvedServer = serverMap[server] || server;
+        const res = await hostInvoke("tool:mcp_read_resource", { server: resolvedServer, uri: uri });
+        if (!res || !res.ok) throw new Error((res && res.text) || "mcp.readResource failed");
+        return smartParseText(res.text);
+      }
+    };
+
+    const mcpProxy = new Proxy(mcpHelpers, {
+      get: function (target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop !== "string" || prop === "then") return undefined;
+        const resolvedServer = serverMap[prop] || prop;
+        return new Proxy(Object.create(null), {
+          get: function (_t, toolProp) {
+            if (typeof toolProp !== "string" || toolProp === "then") return undefined;
+            return async function (args) {
+              const res = await hostInvoke("mcp_call:" + resolvedServer + ":" + toolProp, args || {});
+              if (!res || !res.ok) {
+                throw new Error((res && res.text) || ("MCP tool '" + resolvedServer + "." + toolProp + "' failed"));
+              }
+              return smartParseText(res.text);
+            };
+          }
+        });
+      }
+    });
+
+    const callFn = async function (name, args) {
+      const s = String(name || "").trim();
+      if (s.startsWith("mcp:")) {
+        const rest = s.slice(4);
+        const idx = rest.indexOf(":");
+        if (idx <= 0) throw new Error("Expected 'mcp:<server>:<tool>' format, got: " + s);
+        return await mcpHelpers.call(rest.slice(0, idx), rest.slice(idx + 1), args || {});
+      }
+      return await toolsProxy[s](args || {});
+    };
+
+    const searchFn = async function (opts) {
+      const payload = (typeof opts === "string") ? { query: opts } : (opts || {});
+      const res = await hostInvoke("codemode:search", payload);
+      if (!res || !res.ok) throw new Error((res && res.text) || "search failed");
+      return smartParseText(res.text);
+    };
+
+    try {
+      const userCode = b64ToUtf8(codeB64).trim();
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      let result;
+
+      const looksLikeFunctionExpr =
+        /^async\s*(\(|[A-Za-z_${'$'}][\w${'$'}]*\s*=>|function\b)/.test(userCode) ||
+        /^function\b/.test(userCode) ||
+        /^\(\s*[\w${'$'},\s=]*\)\s*=>/.test(userCode);
+
+      let invokedAsFn = false;
+      if (looksLikeFunctionExpr) {
+        try {
+          const factory = new Function(
+            "tools", "mcp", "call", "search", "console",
+            "return (" + userCode + ");"
+          );
+          const candidate = factory(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
+          if (typeof candidate === "function") {
+            invokedAsFn = true;
+            result = await candidate();
+          }
+        } catch (_) {
+          invokedAsFn = false;
+        }
+      }
+
+      if (!invokedAsFn) {
+        const bodyFn = new AsyncFunction("tools", "mcp", "call", "search", "console", userCode);
+        result = await bodyFn(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
+      }
+
+      const payload = JSON.stringify({
+        ok: true,
+        value: result === undefined ? null : result,
+        hasValue: result !== undefined,
+        logs: logs
+      });
+      window.__fmHost.finish(String(runId), true, utf8ToB64(payload));
+    } catch (err) {
+      const msg = (err && err.stack) ? String(err.stack) : String(err);
+      const payload = JSON.stringify({
+        ok: false,
+        error: msg,
+        logs: logs
+      });
+      window.__fmHost.finish(String(runId), false, utf8ToB64(payload));
+    }
+  };
+
+  window.addEventListener("error", function (ev) {
+    try {
+      if (window.__fmHost && window.__fmHost.bootstrapError) {
+        window.__fmHost.bootstrapError(String((ev && ev.message) || ev));
+      }
+    } catch (_) {}
+  });
+
+  try {
+    if (window.__fmHost && window.__fmHost.ready) {
+      window.__fmHost.ready();
+    }
+  } catch (_) {}
+})();
+</script>
+</body>
+</html>
+""".trimIndent()
+
+    fun encodeServerSlugs(slugs: Map<String, String>): String =
+        buildJsonObject {
+            for ((k, v) in slugs) put(k, JsonPrimitive(v))
+        }.toString()
+}

@@ -44,6 +44,7 @@ data class TerminalTabState(
 class TerminalSessionManager(
     private val termuxBridge: TermuxBridge,
     private val dynamicEnvProvider: () -> Map<String, String> = { emptyMap() },
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy(),
     defaultAiWorkDirProvider: () -> File = { File("/data/local/tmp") }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -105,7 +106,15 @@ class TerminalSessionManager(
         _activeTabId.value = id
     }
 
-    fun openLocalShell(workDir: File, title: String = "Local PTY"): String {
+    private val manualAdmission by lazy {
+        com.forgemind.app.license.CapacityAdmission(editionAccess, com.forgemind.app.license.WorkspaceCapacity.TERMINALS) {
+            _tabs.value.count { it.isAlive && (it.sharedSession == null || it.managedSession != null) }
+        }
+    }
+
+    @Synchronized fun openLocalShell(workDir: File, title: String = "Local PTY"): String {
+        val slot = manualAdmission.reserve()
+        try {
         workDir.mkdirs()
         val tmpDir = File(workDir, ".tmp").apply { mkdirs() }
         val binDir = EmbeddedAiShell.ensureHelperBinInstalled(workDir)
@@ -119,6 +128,7 @@ class TerminalSessionManager(
         }
         return openPty("/system/bin/sh", workDir.absolutePath,
             arrayOf("/system/bin/sh", "-i"), env, title, TerminalMode.LOCAL_SHELL)
+        } finally { slot.close() }
     }
 
     suspend fun openTermuxShell(): String {
@@ -146,38 +156,52 @@ class TerminalSessionManager(
             if (!termuxBridge.hasUnifiedTermux()) {
                 val remote = termuxBridge.remote
                 var sessions = remote.listSessions()
-                val fresh = if (newSession || sessions.isEmpty()) remote.session(remote.sessions("create")) else null
+                val creating = newSession || sessions.isEmpty()
+                val slot = if (creating) manualAdmission.reserve() else null
+                try {
+                if (creating) {
+                    editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.TERMINALS, sessions.size)
+                }
+                val fresh = if (creating) remote.session(remote.sessions("create")) else null
                 if (fresh != null) sessions = remote.listSessions()
                 val previous = _activeTabId.value
                 withContext(Dispatchers.Main) {
                     _tabs.value.filter { it.managedSession != null && sessions.none { s -> s.name == it.sharedSession } }
                         .forEach { closeTab(it.id) }
                 }
-                for (session in sessions) attachRemote(session)
+                for (session in sessions) attachRemote(session, capacityReserved = fresh?.name == session.name)
                 _activeTabId.value = fresh?.let { added -> _tabs.value.first { it.sharedSession == added.name }.id }
                     ?: previous?.takeIf { id -> _tabs.value.any { it.id == id && it.isAlive && it.managedSession != null } }
                     ?: _tabs.value.lastOrNull { it.managedSession != null }?.id
                 return@withLock _activeTabId.value ?: error("Managed terminal was not attached")
+                } finally { slot?.close() }
             }
             SharedTermuxRuntime.requireReady(termuxBridge.appContext)
             check(SharedTermuxRuntime.ensureSession(termuxBridge.appContext)) { "Termux startup timed out" }
             var sessions = managedSessions.list()
-            val fresh = if (newSession || sessions.isEmpty()) managedSessions.create() else null
+            val creating = newSession || sessions.isEmpty()
+            val slot = if (creating) manualAdmission.reserve() else null
+            try {
+            if (creating) {
+                editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.TERMINALS, sessions.size)
+            }
+            val fresh = if (creating) managedSessions.create() else null
             if (fresh != null) sessions = managedSessions.list()
             withContext(Dispatchers.Main) {
                 val previous = _activeTabId.value
                 _tabs.value.filter { tab -> tab.managedSession != null &&
                     sessions.none { it.name == tab.sharedSession } }.forEach { closeTab(it.id) }
-                sessions.forEach { attachManaged(it) }
+                sessions.forEach { attachManaged(it, capacityReserved = fresh?.name == it.name) }
                 _activeTabId.value = fresh?.let { added -> _tabs.value.first { it.sharedSession == added.name }.id }
                     ?: previous?.takeIf { id -> _tabs.value.any { it.id == id && it.isAlive && it.managedSession != null } }
                     ?: _tabs.value.lastOrNull { it.managedSession != null }?.id
                 _activeTabId.value ?: error("Managed terminal was not attached")
             }
+            } finally { slot?.close() }
         }
     }
 
-    private fun attachManaged(session: ManagedTermuxSession): String {
+    private fun attachManaged(session: ManagedTermuxSession, capacityReserved: Boolean = false): String {
         _tabs.value.firstOrNull { it.sharedSession == session.name }?.let { tab ->
             if (tab.isAlive) {
                 _tabs.update { tabs -> tabs.map { if (it.id == tab.id) it.copy(managedSession = session) else it } }
@@ -185,18 +209,22 @@ class TerminalSessionManager(
             }
             closeTab(tab.id) // Only the dead UI client, not the detached shell.
         }
-        return openPty(SharedTermuxRuntime.BASH, SharedTermuxRuntime.HOME,
+        val slot = if (capacityReserved) null else manualAdmission.reserve()
+        try { return openPty(SharedTermuxRuntime.BASH, SharedTermuxRuntime.HOME,
             SharedTermuxRuntime.startupArgs(session.name), SharedTermuxRuntime.environment(),
             termuxBridge.appContext.getString(com.forgemind.app.R.string.term_session_number, session.number),
             TerminalMode.TERMUX_PTY, sharedSession = session.name, managedSession = session)
+        } finally { slot?.close() }
     }
 
-    private suspend fun attachRemote(managed: ManagedTermuxSession, agent: Boolean = false): String {
+    private suspend fun attachRemote(managed: ManagedTermuxSession, agent: Boolean = false, capacityReserved: Boolean = false): String {
         _tabs.value.firstOrNull { it.sharedSession == managed.name && it.isAlive }?.let { tab ->
             _tabs.update { tabs -> tabs.map { if (it.id == tab.id && !agent) it.copy(managedSession = managed) else it } }
             _activeTabId.value = tab.id
             return tab.id
         }
+        val slot = if (!agent && !capacityReserved) manualAdmission.reserve() else null
+        try {
         // Do not export the main application's MCP authentication token into Termux's shared UID.
         val remote = termuxBridge.remote.openPty(managed.name)
         return try { withContext(Dispatchers.Main) {
@@ -220,26 +248,38 @@ class TerminalSessionManager(
             remote.close()
             throw failure
         }
+        } finally { slot?.close() }
     }
 
     suspend fun restartManagedTermux(tabId: String) = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
-            val old = _tabs.value.firstOrNull { it.id == tabId }?.managedSession ?: return@withLock
+            val oldTab = _tabs.value.firstOrNull { it.id == tabId } ?: return@withLock
+            val old = oldTab.managedSession ?: return@withLock
             if (!termuxBridge.hasUnifiedTermux()) {
                 val remote = termuxBridge.remote
                 val exists = remote.listSessions().any { it.id == old.id && it.name == old.name }
+                val slot = if (oldTab.isAlive && (!old.keep || !exists)) manualAdmission.reserveReplacement {
+                    _tabs.value.any { it.id == tabId && it.isAlive && it.managedSession?.name == old.name }
+                } else manualAdmission.reserve()
+                try {
                 val fresh = remote.session(remote.sessions(if (exists) "replace" else "create", old))
                 if (!old.keep || !exists) withContext(Dispatchers.Main) { closeTab(tabId) }
-                _activeTabId.value = attachRemote(fresh)
+                _activeTabId.value = attachRemote(fresh, capacityReserved = true)
                 return@withLock
+                } finally { slot.close() }
             }
             // tmux IDs may be reused after its server restarts; the UUID name must also match.
             val stillExists = managedSessions.list().any { it.id == old.id && it.name == old.name }
+            val slot = if (oldTab.isAlive && (!old.keep || !stillExists)) manualAdmission.reserveReplacement {
+                _tabs.value.any { it.id == tabId && it.isAlive && it.managedSession?.name == old.name }
+            } else manualAdmission.reserve()
+            try {
             val fresh = if (stillExists) managedSessions.replace(old.id, old.name) else managedSessions.create()
             withContext(Dispatchers.Main) {
                 if (!old.keep || !stillExists) closeTab(tabId)
-                _activeTabId.value = attachManaged(fresh)
+                _activeTabId.value = attachManaged(fresh, capacityReserved = true)
             }
+            } finally { slot.close() }
         }
     }
 
@@ -343,7 +383,9 @@ class TerminalSessionManager(
         return id
     }
 
-    fun openSshTerminal(profile: SshProfileEntity = termuxBridge.activeProfile, title: String = "Termux SSH"): String {
+    @Synchronized fun openSshTerminal(profile: SshProfileEntity = termuxBridge.activeProfile, title: String = "Termux SSH"): String {
+        val slot = manualAdmission.reserve()
+        try {
         val id = UUID.randomUUID().toString()
         val tab = TerminalTabState(
             id = id,
@@ -395,6 +437,7 @@ class TerminalSessionManager(
         }
         readerJobs[id] = job
         return id
+        } finally { slot.close() }
     }
 
     fun sendLine(tabId: String, line: String) {

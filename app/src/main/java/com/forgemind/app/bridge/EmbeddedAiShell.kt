@@ -424,8 +424,10 @@ class EmbeddedAiShell(
         activeWorkDir = dir
 
         val bootToken = "BOOT_${UUID.randomUUID().toString().take(8)}"
+        val fmMcpPath = File(binDir, "fm-mcp").absolutePath
         runCatching {
             stdinWriter?.apply {
+                write("fm-mcp() { /system/bin/sh ${shellQuote(fmMcpPath)} \"\$@\"; }\n")
                 write("echo '__FG_PID__:'\$\$\n")
                 write("printf '__FG_BOOT_%s__:%s\\n' '$bootToken' \"\$PWD\"\n")
                 flush()
@@ -545,7 +547,8 @@ class EmbeddedAiShell(
         fun ensureHelperBinInstalled(rootDir: File): File {
             val binDir = File(rootDir, ".forgemind/bin").apply { mkdirs() }
             val fmMcp = File(binDir, "fm-mcp")
-            if (!fmMcp.exists() || fmMcp.length() != FM_MCP_SCRIPT.toByteArray(Charsets.UTF_8).size.toLong()) {
+            val currentText = runCatching { if (fmMcp.exists()) fmMcp.readText(Charsets.UTF_8) else null }.getOrNull()
+            if (currentText != FM_MCP_SCRIPT) {
                 runCatching {
                     fmMcp.writeText(FM_MCP_SCRIPT, Charsets.UTF_8)
                     fmMcp.setExecutable(true, false)
@@ -557,6 +560,7 @@ class EmbeddedAiShell(
         private val FM_MCP_SCRIPT = """
             #!/system/bin/sh
             # ForgeMind Built-in Loopback MCP CLI (works in bare /system/bin/sh via nc or curl)
+            # On Android 10+ (SELinux W^X), invoke via the shell function `fm-mcp ...` or `sh /path/to/fm-mcp ...`
             set -u
             PORT="${'$'}{FORGEMIND_MCP_PORT:-8765}"
             URL="${'$'}{FORGEMIND_MCP_URL:-http://127.0.0.1:${'$'}{PORT}/mcp}"
@@ -607,28 +611,28 @@ class EmbeddedAiShell(
                 echo ""
                 ;;
               dom)
-                args="${'$'}{2:-{}}"
+                if [ "${'$'}#" -ge 2 ] && [ -n "${'$'}2" ]; then args="${'$'}2"; else args='{}'; fi
                 http_post_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_read_windows\",\"arguments\":${'$'}args}}"
                 echo ""
                 ;;
               act)
-                args="${'$'}{2:-{}}"
+                if [ "${'$'}#" -ge 2 ] && [ -n "${'$'}2" ]; then args="${'$'}2"; else args='{}'; fi
                 http_post_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_act_tag\",\"arguments\":${'$'}args}}"
                 echo ""
                 ;;
               batch)
-                steps="${'$'}{2:-[]}"
+                if [ "${'$'}#" -ge 2 ] && [ -n "${'$'}2" ]; then steps="${'$'}2"; else steps='[]'; fi
                 http_post_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_act_batch\",\"arguments\":{\"steps\":${'$'}steps}}}"
                 echo ""
                 ;;
               shot)
-                args="${'$'}{2:-{}}"
+                if [ "${'$'}#" -ge 2 ] && [ -n "${'$'}2" ]; then args="${'$'}2"; else args='{}'; fi
                 http_post_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screen_capture\",\"arguments\":${'$'}args}}"
                 echo ""
                 ;;
               call)
                 tool="${'$'}{2:?Usage: fm-mcp call <tool_name> [args_json]}"
-                args="${'$'}{3:-{}}"
+                if [ "${'$'}#" -ge 3 ] && [ -n "${'$'}3" ]; then args="${'$'}3"; else args='{}'; fi
                 http_post_rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"${'$'}tool\",\"arguments\":${'$'}args}}"
                 echo ""
                 ;;

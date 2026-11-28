@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.15-alpha-demo — 2026-11-28
+
+- First direct Demo APK, separate Android package and Termux helper namespace; verified SF1 activation unlocks managed workspace capacity in place.
+- Shared admission checks for terminal/browser/editor capacity, MCP connections, schedules, local image batches and Edge windows; existing work is retained.
+- Current Code Mode and on-device LiteRT-LM source, model catalogue and storage controls; 76 registered tools.
+- Earlier speech chunks and idle flush; first Edge request is kept small instead of merged back into a large request. Upstream speech latency can still vary.
+- Terminal creation/replacement reserves capacity before remote side effects; CI uploads only Demo QA binaries.
+
+Only Demo APK is distributed in this GitHub release. Full source remains available; Google Play remains on 0.2.14-alpha/16.
+
 All notable changes to **ForgeMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).

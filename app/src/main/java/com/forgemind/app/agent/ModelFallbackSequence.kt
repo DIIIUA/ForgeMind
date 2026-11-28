@@ -1,5 +1,28 @@
 package com.forgemind.app.agent
 
+/**
+ * Linear retry schedule for generation errors on the active model before offering/performing a model switch:
+ * 7 failed generation attempts total, with 6 increasing waits between attempts:
+ * 1s, 6s, 11s, 16s, 21s, 26s (+5s step).
+ */
+object GenerationRetryPolicy {
+    const val MAX_ATTEMPTS_BEFORE_FALLBACK = 7
+    const val INITIAL_DELAY_SECONDS = 1
+    const val DELAY_INCREMENT_SECONDS = 5
+
+    /** Returns wait duration in seconds before the next retry after [failedAttempts] failures, or null once 7 attempts have failed. */
+    fun nextRetryDelaySeconds(failedAttempts: Int): Int? {
+        if (failedAttempts < 1 || failedAttempts >= MAX_ATTEMPTS_BEFORE_FALLBACK) return null
+        return INITIAL_DELAY_SECONDS + (failedAttempts - 1) * DELAY_INCREMENT_SECONDS
+    }
+
+    fun nextRetryDelayMs(failedAttempts: Int): Long? =
+        nextRetryDelaySeconds(failedAttempts)?.times(1000L)
+
+    fun retryDelaysSeconds(): List<Int> =
+        (1 until MAX_ATTEMPTS_BEFORE_FALLBACK).mapNotNull { nextRetryDelaySeconds(it) }
+}
+
 /** A run-local, ordered ring. Re-entering a model always requires consent. */
 data class FallbackModel(val providerId: String, val modelId: String) {
     val label: String get() = "$providerId / $modelId"

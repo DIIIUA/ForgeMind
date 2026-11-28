@@ -459,7 +459,9 @@ class EdgeWorkspaceService : Service() {
             return
         }
 
-        val view = AiMarqueeTickerView(this)
+        val view = AiMarqueeTickerView(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             stripHeightPx,
@@ -1057,6 +1059,7 @@ class EdgeWorkspaceService : Service() {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
 
         data class FlightItem(
@@ -1672,6 +1675,7 @@ class EdgeWorkspaceService : Service() {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         val childGravity = when (trig.anchor) {
             EdgeAnchor.LEFT -> Gravity.START or Gravity.CENTER_VERTICAL
@@ -2060,19 +2064,57 @@ class EdgeWorkspaceService : Service() {
                     result.onSuccess { raw ->
                         val cleaned = com.forgemind.app.voice.SttHallucinationFilter.clean(raw)
                         if (cleaned.isNotBlank()) {
-                            val sid = activeSessionIdFlow.value
-                                ?: app.container.settingsRepo.getActiveSessionId()
+                            val sid = app.container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
+                                ?: activeSessionIdFlow.value
                                 ?: app.container.db.sessionDao().getAll().firstOrNull()?.id
-                            if (!sid.isNullOrBlank()) {
-                                app.container.agentEngine.sendUserTurn(
-                                    sessionId = sid,
-                                    userText = cleaned,
-                                    attachments = emptyList(),
-                                    onReplyComplete = { reply ->
-                                        app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
+                                ?: run {
+                                    val provId = app.container.settingsRepo.activeProviderId.value
+                                    val prov = app.container.settingsRepo.getProviderConfig(provId)
+                                    val newSession = com.forgemind.app.data.db.ChatSessionEntity(
+                                        id = java.util.UUID.randomUUID().toString(),
+                                        title = cleaned.take(42),
+                                        providerId = prov.providerId,
+                                        modelId = prov.modelId
+                                    )
+                                    app.container.db.sessionDao().upsert(newSession)
+                                    app.container.settingsRepo.setActiveSessionId(newSession.id)
+                                    activeSessionIdFlow.value = newSession.id
+                                    newSession.id
+                                }
+                            if (sid.isNotBlank()) {
+                                activeSessionIdFlow.value = sid
+                                val latestVoice = app.container.settingsRepo.voiceSettings.value
+                                val shouldInterrupt = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
+                                val onReply: (String) -> Unit = { reply ->
+                                    app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
+                                }
+                                if (shouldInterrupt) {
+                                    try {
+                                        val sent = app.container.agentEngine.sendUserTurnImmediately(
+                                            sessionId = sid,
+                                            text = cleaned,
+                                            attachments = emptyList(),
+                                            onReplyComplete = onReply
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            showShortToast(if (sent) cleaned.take(48) else getString(R.string.floating_send_stopped))
+                                        }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Exception) {
+                                        withContext(Dispatchers.Main) {
+                                            showShortToast(err.message ?: getString(R.string.floating_msg_not_sent))
+                                        }
                                     }
-                                )
-                                withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
+                                } else {
+                                    app.container.agentEngine.sendUserTurn(
+                                        sessionId = sid,
+                                        userText = cleaned,
+                                        attachments = emptyList(),
+                                        onReplyComplete = onReply
+                                    )
+                                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
+                                }
                             }
                         }
                     }.onFailure { err ->
@@ -2237,6 +2279,74 @@ class EdgeWorkspaceService : Service() {
 
         @Volatile
         private var activeInstance: EdgeWorkspaceService? = null
+
+        fun collectVisibleOverlayBounds(): List<com.forgemind.app.accessibility.ProtectedOverlayRect> {
+            val inst = activeInstance ?: return emptyList()
+            val out = ArrayList<com.forgemind.app.accessibility.ProtectedOverlayRect>(inst.triggerHolders.size + 1)
+            val loc = IntArray(2)
+            inst.triggerHolders.values.toList().forEach { h ->
+                if (h.view.visibility != View.VISIBLE) return@forEach
+                val w = h.view.width.takeIf { it > 0 } ?: h.params.width.takeIf { it > 0 } ?: return@forEach
+                val ht = h.view.height.takeIf { it > 0 } ?: h.params.height.takeIf { it > 0 } ?: return@forEach
+                val left: Int
+                val top: Int
+                if (h.view.isAttachedToWindow) {
+                    h.view.getLocationOnScreen(loc)
+                    left = loc[0]
+                    top = loc[1]
+                } else {
+                    left = h.params.x
+                    top = h.params.y
+                }
+                out += com.forgemind.app.accessibility.ProtectedOverlayRect(
+                    kind = "edge_button",
+                    label = h.config.title.ifBlank { h.config.id },
+                    left = left,
+                    top = top,
+                    right = left + w,
+                    bottom = top + ht
+                )
+            }
+            inst.tickerView?.let { tv ->
+                if (tv.visibility == View.VISIBLE && tv.isAttachedToWindow && tv.width > 0 && tv.height > 0) {
+                    tv.getLocationOnScreen(loc)
+                    out += com.forgemind.app.accessibility.ProtectedOverlayRect(
+                        kind = "ai_ticker",
+                        label = "ticker",
+                        left = loc[0],
+                        top = loc[1],
+                        right = loc[0] + tv.width,
+                        bottom = loc[1] + tv.height
+                    )
+                }
+            }
+            return out
+        }
+
+        fun setTemporarilyHiddenForScreenCapture(hidden: Boolean): Boolean {
+            val inst = activeInstance ?: return false
+            val targetVis = if (hidden) View.INVISIBLE else View.VISIBLE
+            var touched = false
+            inst.triggerHolders.values.toList().forEach { h ->
+                if (h.view.visibility != targetVis) {
+                    h.view.visibility = targetVis
+                    touched = true
+                }
+            }
+            inst.tickerView?.let { tv ->
+                if (tv.visibility != targetVis) {
+                    tv.visibility = targetVis
+                    touched = true
+                }
+            }
+            inst.flightOverlayView?.let { fv ->
+                if (fv.visibility != targetVis) {
+                    fv.visibility = targetVis
+                    touched = true
+                }
+            }
+            return touched
+        }
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning = _isRunning.asStateFlow()

@@ -92,6 +92,50 @@ object EdgeWorkspaceBridge {
     private val _windowTouchZones = MutableStateFlow<Map<String, android.graphics.Rect>>(emptyMap())
     val windowTouchZones: StateFlow<Map<String, android.graphics.Rect>> = _windowTouchZones.asStateFlow()
 
+    /** Live screen-coordinate bounds of open windowed-mode panels/bars in [EdgeWorkspaceActivity]. */
+    private val openWindowScreenBounds = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Rect>()
+
+    /** Temporarily hides windowed-mode panels during hardware screenshot capture for AI tools. */
+    private val _hiddenForScreenCapture = MutableStateFlow(false)
+    val hiddenForScreenCapture: StateFlow<Boolean> = _hiddenForScreenCapture.asStateFlow()
+
+    fun setOpenWindowScreenBounds(key: String, rect: android.graphics.Rect) {
+        if (rect.width() <= 0 || rect.height() <= 0) {
+            openWindowScreenBounds.remove(key)
+        } else {
+            openWindowScreenBounds[key] = android.graphics.Rect(rect)
+        }
+    }
+
+    fun removeOpenWindowScreenBounds(key: String) {
+        openWindowScreenBounds.remove(key)
+    }
+
+    fun clearAllOpenWindowScreenBounds() {
+        openWindowScreenBounds.clear()
+    }
+
+    fun snapshotOpenWindowProtectedRects(): List<com.forgemind.app.accessibility.ProtectedOverlayRect> {
+        if (!_isStageVisible.value) return emptyList()
+        return openWindowScreenBounds.entries.mapNotNull { (key, r) ->
+            if (r.width() <= 0 || r.height() <= 0) null
+            else com.forgemind.app.accessibility.ProtectedOverlayRect(
+                kind = "windowed_panel",
+                label = key,
+                left = r.left,
+                top = r.top,
+                right = r.right,
+                bottom = r.bottom
+            )
+        }
+    }
+
+    fun setHiddenForScreenCapture(hidden: Boolean): Boolean {
+        val wasVisible = _isStageVisible.value && (openWindowScreenBounds.isNotEmpty() || _openTriggerIds.value.isNotEmpty())
+        _hiddenForScreenCapture.value = hidden
+        return wasVisible
+    }
+
     fun setWindowTouchZone(key: String, rect: android.graphics.Rect) {
         if (_windowTouchZones.value[key] == rect) return
         _windowTouchZones.value = _windowTouchZones.value + (key to rect)
@@ -105,10 +149,27 @@ object EdgeWorkspaceBridge {
 
     fun setStageVisible(visible: Boolean) {
         _isStageVisible.value = visible
-        if (!visible) _windowTouchZones.value = emptyMap()
+        if (!visible) {
+            _windowTouchZones.value = emptyMap()
+            openWindowScreenBounds.clear()
+            _hiddenForScreenCapture.value = false
+        }
     }
 
     fun isTriggerOpen(triggerId: String): Boolean = triggerId in _openTriggerIds.value
+
+    private fun allowWindow(context: Context, triggerId: String, multi: Boolean): Boolean {
+        if (!multi || triggerId in _openTriggerIds.value) return true
+        val policy = (context.applicationContext as? com.forgemind.app.ForgeMindApp)?.container?.editionAccess ?: return true
+        return try {
+            policy.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.EDGE_WINDOWS, _openTriggerIds.value.size)
+            true
+        } catch (_: com.forgemind.app.license.EditionLimitException) {
+            // Bring the existing workspace and its shared upgrade notice forward; do not replace its contents.
+            launchStage(context)
+            false
+        }
+    }
 
     fun toggleTriggerWindow(
         context: Context,
@@ -120,6 +181,7 @@ object EdgeWorkspaceBridge {
             _openTriggerIds.value = current.filterNot { it == triggerId }
             return
         }
+        if (!allowWindow(context, triggerId, allowMultiWindow)) return
         val next = if (allowMultiWindow) {
             (current.filterNot { it == triggerId }) + triggerId
         } else {
@@ -134,6 +196,7 @@ object EdgeWorkspaceBridge {
         triggerId: String,
         allowMultiWindow: Boolean = true
     ) {
+        if (!allowWindow(context, triggerId, allowMultiWindow)) return
         val current = _openTriggerIds.value
         val next = if (allowMultiWindow) {
             (current.filterNot { it == triggerId }) + triggerId

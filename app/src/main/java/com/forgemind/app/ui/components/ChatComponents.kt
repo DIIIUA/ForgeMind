@@ -532,7 +532,9 @@ fun ChatMessageBubble(
     }
     val isUser = message.role == LlmRole.USER.name
     val cards = remember(message.toolCardsJson) { decodeToolCards(message.toolCardsJson) }
-    val attachments = remember(message.attachmentsJson) { decodeAttachments(message.attachmentsJson) }
+    val attachments = remember(message.attachmentsJson) {
+        decodeAttachments(message.attachmentsJson).filterNot { it.hiddenFromChatUi }
+    }
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var justCopied by remember(message.id) { mutableStateOf(false) }
 

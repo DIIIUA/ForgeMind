@@ -17,6 +17,7 @@ import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.SearchSettings
 import com.forgemind.app.data.model.UiThemeSettings
 import com.forgemind.app.data.model.VoiceSettings
+import com.forgemind.app.localai.LocalAiSettings
 import com.forgemind.app.ui.theme.ForgeColors
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.Flow
@@ -66,6 +67,7 @@ class SettingsRepository(private val context: Context) {
         val SEARCH_SETTINGS = stringPreferencesKey("search_settings_json")
         val AGENT_SETTINGS = stringPreferencesKey("agent_settings_json")
         val MCP_HOST_SETTINGS = stringPreferencesKey("mcp_host_settings_json")
+        val LOCAL_AI_SETTINGS = stringPreferencesKey("local_ai_settings_json")
         val UI_THEME_SETTINGS = stringPreferencesKey("ui_theme_settings_json")
         val EDGE_WORKSPACE_CONFIG = stringPreferencesKey("edge_workspace_config_json")
         val CONNECTION_STRIP_EXPANDED = booleanPreferencesKey("connection_strip_expanded")
@@ -106,6 +108,9 @@ class SettingsRepository(private val context: Context) {
 
     private val _mcpHostSettings = MutableStateFlow(McpHostSettings())
     val mcpHostSettings: StateFlow<McpHostSettings> = _mcpHostSettings.asStateFlow()
+
+    private val _localAiSettings = MutableStateFlow(LocalAiSettings())
+    val localAiSettings: StateFlow<LocalAiSettings> = _localAiSettings.asStateFlow()
 
     private val _uiThemeSettings = MutableStateFlow(UiThemeSettings())
     val uiThemeSettings: StateFlow<UiThemeSettings> = _uiThemeSettings.asStateFlow()
@@ -265,6 +270,10 @@ class SettingsRepository(private val context: Context) {
         )
         _mcpHostSettings.value = hydratedMcpHost
         ForgeAccessibilityService.visualTouchFeedback = hydratedMcpHost.visualTouchFeedback
+
+        _localAiSettings.value = prefs[Keys.LOCAL_AI_SETTINGS]?.let { raw ->
+            runCatching { json.decodeFromString<LocalAiSettings>(raw) }.getOrNull()
+        } ?: LocalAiSettings()
     }
 
     suspend fun exportPortableSettings(): com.forgemind.app.data.archive.PortableSettings {
@@ -298,6 +307,7 @@ class SettingsRepository(private val context: Context) {
         value.strings[Keys.SEARCH_SETTINGS.name]?.let { json.decodeFromString<SearchSettings>(it) }
         value.strings[Keys.AGENT_SETTINGS.name]?.let { decodeAgentSettings(it, json) }
         value.strings[Keys.MCP_HOST_SETTINGS.name]?.let { json.decodeFromString<McpHostSettings>(it) }
+        value.strings[Keys.LOCAL_AI_SETTINGS.name]?.let { json.decodeFromString<LocalAiSettings>(it) }
         value.strings[Keys.UI_THEME_SETTINGS.name]?.let { json.decodeFromString<UiThemeSettings>(it) }
         value.strings[Keys.FAVORITE_MODELS_JSON.name]?.let { json.decodeFromString<List<String>>(it) }
         value.strings[Keys.HIDDEN_BUILTIN_PROVIDERS.name]?.let { json.decodeFromString<List<String>>(it) }
@@ -558,6 +568,13 @@ class SettingsRepository(private val context: Context) {
         val fresh = generateRandomToken()
         saveMcpHostSettings(_mcpHostSettings.value.copy(authToken = fresh))
         return fresh
+    }
+
+    suspend fun saveLocalAiSettings(settings: LocalAiSettings) {
+        _localAiSettings.value = settings
+        context.dataStore.edit {
+            it[Keys.LOCAL_AI_SETTINGS] = json.encodeToString(settings)
+        }
     }
 
     suspend fun setEditorTheme(theme: String) {

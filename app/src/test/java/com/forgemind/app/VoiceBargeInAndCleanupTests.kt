@@ -2,6 +2,7 @@ package com.forgemind.app
 
 import com.forgemind.app.data.model.AutoSpeakMode
 import com.forgemind.app.data.model.TtsProviderType
+import com.forgemind.app.data.model.VoiceInterruptMode
 import com.forgemind.app.data.model.VoiceSettings
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.voice.cleanSpeechMarkdown
@@ -49,6 +50,24 @@ class VoiceBargeInAndCleanupTests {
         val decoded = json.decodeFromString<VoiceSettings>(legacy)
         assertEquals(AutoSpeakMode.STREAMING, decoded.autoSpeakMode())
         assertEquals("en", decoded.xttsLanguage)
+        assertEquals(VoiceInterruptMode.WINDOWED_ONLY, decoded.voiceInterruptMode)
+    }
+
+    @Test
+    fun `voiceInterruptMode matrix matches classic, windowed, both, and off modes`() {
+        assertEquals(VoiceInterruptMode.WINDOWED_ONLY, VoiceSettings().voiceInterruptMode)
+
+        assertFalse(VoiceInterruptMode.OFF.shouldInterrupt(isWindowed = false))
+        assertFalse(VoiceInterruptMode.OFF.shouldInterrupt(isWindowed = true))
+
+        assertTrue(VoiceInterruptMode.CLASSIC_ONLY.shouldInterrupt(isWindowed = false))
+        assertFalse(VoiceInterruptMode.CLASSIC_ONLY.shouldInterrupt(isWindowed = true))
+
+        assertFalse(VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(isWindowed = false))
+        assertTrue(VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(isWindowed = true))
+
+        assertTrue(VoiceInterruptMode.BOTH.shouldInterrupt(isWindowed = false))
+        assertTrue(VoiceInterruptMode.BOTH.shouldInterrupt(isWindowed = true))
     }
 
     @Test

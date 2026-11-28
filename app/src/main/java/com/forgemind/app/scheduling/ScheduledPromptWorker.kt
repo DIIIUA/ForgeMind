@@ -15,6 +15,7 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters): Corouti
         val c=(applicationContext as ForgeMindApp).container
         val task=c.conversationFeatures.schedules.value.firstOrNull { it.id==inputData.getString("task_id") } ?: return Result.success()
         if (!task.enabled || task.revision!=inputData.getLong("revision",-1) || task.nextRunAt!=inputData.getLong("due",-1)) return Result.success()
+        if (!c.conversationFeatures.canRunSchedule(task.id)) return Result.success()
         if (c.db.sessionDao().getById(task.sessionId)==null) { c.schedules.advance(task,false,"Чат удалён");return Result.failure() }
         if (c.agentEngine.isRunning.value) return Result.retry()
         val occurrence=SchedulePolicy.occurrence(task)

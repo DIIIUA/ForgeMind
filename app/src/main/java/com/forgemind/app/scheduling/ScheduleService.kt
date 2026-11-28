@@ -49,6 +49,7 @@ class ScheduleService(private val context: Context, private val store: Conversat
     }
     fun restore() { store.schedules.value.filter { it.enabled && it.nextRunAt > 0 }.forEach(::enqueue) }
     fun enqueue(task: ScheduledPrompt) {
+        if (!store.canRunSchedule(task.id)) return
         val request = OneTimeWorkRequestBuilder<ScheduledPromptWorker>()
             .setInputData(workDataOf("task_id" to task.id,"revision" to task.revision,"due" to task.nextRunAt))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

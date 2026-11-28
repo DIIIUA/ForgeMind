@@ -66,7 +66,8 @@ data class McpCatalogInsight(
 class McpClientManager(
     private val mcpServerDao: McpServerDao,
     private val termuxBridge: TermuxBridge,
-    private val chatFilesDir: File
+    private val chatFilesDir: File,
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -134,13 +135,36 @@ class McpClientManager(
 
     suspend fun getAllServers(): List<McpServerEntity> = mcpServerDao.getAll()
 
+    private val configurationMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun saveServer(server: McpServerEntity) {
+        configurationMutex.lock()
+        try {
+            if (server.enabled) editionAccess.requireCapacity(
+                com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS,
+                mcpServerDao.getEnabled().count { it.id != server.id }
+            )
+            mcpServerDao.upsert(server)
+        } finally { configurationMutex.unlock() }
+    }
+
+    private suspend fun requireServerCapacity(server: McpServerEntity) {
+        val capacity = com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS
+        if (editionAccess.limit(capacity) == Int.MAX_VALUE) return
+        val enabled = mcpServerDao.getEnabled().sortedBy { it.id }
+        val position = enabled.indexOfFirst { it.id == server.id }
+        editionAccess.requireCapacity(capacity, if (position >= 0) position else enabled.size)
+    }
+
     fun resetServerSession(serverId: String) {
         sessionIds.remove(serverId)
         sseSessions.remove(serverId)?.close()
     }
 
     suspend fun getEnabledToolsMap(): Map<McpServerEntity, List<McpToolInfo>> {
-        val enabled = mcpServerDao.getEnabled()
+        val configured = mcpServerDao.getEnabled()
+        val limit = editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS)
+        val enabled = if (limit == Int.MAX_VALUE) configured else configured.sortedBy { it.id }.take(limit)
         val out = linkedMapOf<McpServerEntity, List<McpToolInfo>>()
         for (srv in enabled) {
             val cached = activeTools[srv.id] ?: decodeTools(srv.cachedToolsJson)
@@ -193,7 +217,7 @@ class McpClientManager(
                 headersJson = headersJson.ifBlank { "{}" },
                 enabled = true
             )
-            mcpServerDao.upsert(entity)
+            saveServer(entity)
             val discovered = discoverServer(entity).getOrThrow()
             val tools = discovered.tools
             activeTools[entity.id] = tools
@@ -419,6 +443,11 @@ class McpClientManager(
         method: String,
         params: JsonObject
     ): Result<JsonObject> {
+        if (!server.enabled && editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS) != Int.MAX_VALUE) {
+            return Result.failure(IllegalStateException("Enable this MCP server in Settings before using it in Demo."))
+        }
+        try { requireServerCapacity(server) }
+        catch (limit: com.forgemind.app.license.EditionLimitException) { return Result.failure(limit) }
         val id = rpcId.getAndIncrement()
         val payload = buildJsonObject {
             put("jsonrpc", JsonPrimitive("2.0"))

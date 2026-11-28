@@ -2,6 +2,8 @@ package com.forgemind.app.agent
 
 import android.content.Context
 import com.forgemind.app.R
+import com.forgemind.app.agent.codemode.CodeModeEngine
+import com.forgemind.app.agent.codemode.CodeModeInnerToolInvoker
 import kotlinx.coroutines.ensureActive
 import com.forgemind.app.data.db.ChatMessageDao
 import com.forgemind.app.data.db.ChatMessageEntity
@@ -119,8 +121,12 @@ class AgentEngine(
 
     /** Interrupt the current generation, wait for its partial history to be saved, then send this
      * turn before any queued input. Nothing is inserted into the delayed-input queue. */
-    suspend fun sendUserTurnImmediately(sessionId: String, text: String,
-        attachments: List<ChatAttachment> = emptyList()): Boolean = immediateInputMutex.withLock {
+    suspend fun sendUserTurnImmediately(
+        sessionId: String,
+        text: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        onReplyComplete: ((assistantText: String) -> Unit)? = null
+    ): Boolean = immediateInputMutex.withLock {
         if(text.isBlank() && attachments.isEmpty())return@withLock false
         val (previous,ticket)=synchronized(runStateLock) {
             check(!maintenance) { "Дождитесь завершения изменения истории" }
@@ -134,7 +140,7 @@ class AgentEngine(
             synchronized(runStateLock) {
                 if(stopEpoch!=ticket)return@synchronized false // an explicit newer Stop wins
                 immediateHandoff=false
-                sendUserTurn(sessionId,text,attachments)
+                sendUserTurn(sessionId,text,attachments,onReplyComplete)
                 true
             }
         } finally { synchronized(runStateLock) {
@@ -624,7 +630,9 @@ class AgentEngine(
         val hardStreamFailure: Boolean,
         /** The stream broke on a network/transient error that is worth one more attempt. */
         val streamErrRetryable: Boolean = false,
-        val hasGeneratedAttachments: Boolean = false
+        val hasGeneratedAttachments: Boolean = false,
+        /** True when no API key is configured locally for a provider that requires one (no remote attempt was sent). */
+        val missingApiKey: Boolean = false
     )
 
     private fun sliceUpToParent(
@@ -660,7 +668,7 @@ class AgentEngine(
         val defaultEnv = WorkspaceEnvType.fromId(session.workspaceEnv)
 
         var allTools = toolRegistry.buildToolSpecs(agentSettings)
-        var tools = toolRegistry.selectToolsForProvider(allTools, providerCfg)
+        var tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, agentSettings)
         val recentSignatures = ArrayDeque<String>(6)
         var lastVisibleText = ""
         val maxTurns = normalizeMaxTurns(agentSettings.maxTurns)
@@ -668,9 +676,8 @@ class AgentEngine(
         var toolCallsSinceThink = 0
         var forceThinkTurn = false
         var didNudgePlainShellOnce = false
-        var didRetryEmptyReply = false
+        var generationFailures = 0
         var finalizingThinkingOnly = false
-        var didRetryNetwork = false
         var autoCompactFailed = false
         var transientNudgePrompt: String? = null
 
@@ -777,6 +784,7 @@ class AgentEngine(
             }
             val toolsForTurn = if (isReflectionStep) emptyList() else tools
             val prevParentBeforeTurn = nextParentId
+            val prevBranchSelections = session.branchSelectionsJson
 
             val outcome = streamAssistantTurn(
                 session = session,
@@ -790,26 +798,6 @@ class AgentEngine(
             nextParentId = outcome.assistantMsg.id
             val emptyReply = outcome.streamErr == null && outcome.toolCalls.isEmpty() &&
                 outcome.cleanedText.isBlank() && outcome.finalThink.isBlank() && !outcome.hasGeneratedAttachments
-            if (emptyReply && !didRetryEmptyReply) {
-                didRetryEmptyReply = true
-                messageDao.deleteById(outcome.assistantMsg.id)
-                nextParentId = prevParentBeforeTurn
-                transientNudgePrompt = activeNudge
-                turn--
-                continue
-            }
-            // A dropped connection (timeout, reset) gets one more attempt on the same model before
-            // any fallback: the half-written answer is replaced by the new one.
-            if (outcome.streamErr != null && outcome.streamErrRetryable && outcome.toolCalls.isEmpty() && !didRetryNetwork) {
-                didRetryNetwork = true
-                messageDao.deleteById(outcome.assistantMsg.id)
-                nextParentId = prevParentBeforeTurn
-                transientNudgePrompt = activeNudge
-                _statusBanner.value = "Связь с моделью оборвалась — повторяю запрос..."
-                kotlinx.coroutines.delay(1500)
-                turn--
-                continue
-            }
             val thinkingOnly = !isReflectionStep && outcome.streamErr == null &&
                 outcome.toolCalls.isEmpty() && outcome.cleanedText.isBlank() && outcome.finalThink.isNotBlank()
             if (thinkingOnly && !finalizingThinkingOnly && turn < maxTurns) {
@@ -838,6 +826,32 @@ class AgentEngine(
                 else -> null
             }
             if (failure != null) {
+                if (!outcome.missingApiKey) {
+                    generationFailures++
+                    val waitSec = GenerationRetryPolicy.nextRetryDelaySeconds(generationFailures)
+                    if (waitSec != null) {
+                        if (_liveStreamingMessage.value?.id == outcome.assistantMsg.id) {
+                            _liveStreamingMessage.value = null
+                        }
+                        messageDao.deleteById(outcome.assistantMsg.id)
+                        sessionDao.updateBranchSelections(session.id, prevBranchSelections)
+                        nextParentId = prevParentBeforeTurn
+                        transientNudgePrompt = activeNudge
+                        finalizingThinkingOnly = false
+                        for (remaining in waitSec downTo 1) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            _statusBanner.value = context.getString(
+                                R.string.generation_retry_countdown_fmt,
+                                generationFailures,
+                                GenerationRetryPolicy.MAX_ATTEMPTS_BEFORE_FALLBACK,
+                                remaining
+                            )
+                            kotlinx.coroutines.delay(1000L)
+                        }
+                        turn--
+                        continue
+                    }
+                }
                 if (!outcome.hardStreamFailure) {
                     messageDao.upsert(outcome.assistantMsg.copy(
                         content = if (thinkingOnlyFailure != null) "⚠️ $thinkingOnlyFailure" else outcome.finalContent.ifBlank { "⚠️ $failure" },
@@ -870,7 +884,7 @@ class AgentEngine(
                 sessionDao.updateModel(session.id, providerCfg.providerId, providerCfg.modelId)
                 session = sessionDao.getById(session.id) ?: return ""
                 fallbacks.accept(step)
-                tools = toolRegistry.selectToolsForProvider(allTools, providerCfg)
+                tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, settingsRepo.agentSettings.value)
                 fallbackHandoff = "Runtime handoff: ${step.from.label} could not complete this turn. You are ${step.to.label}, continuing the same user task. Earlier replies are records from another model; a partial answer may be unfinished. Use the recorded tool results and do not repeat completed actions."
                 val event = ChatMessageEntity(
                     id = UUID.randomUUID().toString(), sessionId = session.id,
@@ -885,7 +899,7 @@ class AgentEngine(
                     session.branchSelectionsJson, nextParentId, event.id
                 ))
                 nextParentId = event.id
-                didRetryEmptyReply = false
+                generationFailures = 0
                 finalizingThinkingOnly = false
                 didNudgePlainShellOnce = false
                 transientNudgePrompt = activeNudge
@@ -893,8 +907,7 @@ class AgentEngine(
                 continue
             }
             fallbacks.succeeded()
-            didRetryEmptyReply = false
-            didRetryNetwork = false
+            generationFailures = 0
 
             val (noToolCleaned, hasNoToolNeededMarker) = stripNoToolNeededMarker(outcome.cleanedText)
             var effectiveCleanedText = noToolCleaned
@@ -1027,8 +1040,9 @@ class AgentEngine(
             )
             nextParentId = lastToolMsgId
             if (needSchemaRefresh) {
-                allTools = toolRegistry.buildToolSpecs(agentSettings)
-                tools = toolRegistry.selectToolsForProvider(allTools, providerCfg)
+                val freshSettings = settingsRepo.agentSettings.value
+                allTools = toolRegistry.buildToolSpecs(freshSettings)
+                tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, freshSettings)
             }
             toolCallsSinceThink += effectiveToolCalls.size
             if (shouldTriggerForcedReflection(toolCallsSinceThink, thinkEvery)) {
@@ -1155,8 +1169,9 @@ class AgentEngine(
             }
         }
 
+        val missingKey = providerCfg.requiresApiKey() && providerCfg.parsedKeys().isEmpty()
         try {
-            val stream = if (providerCfg.requiresApiKey() && providerCfg.parsedKeys().isEmpty()) {
+            val stream = if (missingKey) {
                 kotlinx.coroutines.flow.flowOf(LlmStreamEvent.Error(context.getString(R.string.fallback_missing_key)))
             } else llmRouter.streamChat(providerCfg, wireMessages, toolsForTurn)
             stream.collect { ev ->
@@ -1287,7 +1302,7 @@ class AgentEngine(
                 _liveStreamingMessage.value = null
             }
             return TurnStreamOutcome(assistantMsg, "", "", "", false, streamErr, toolCalls,
-                hardStreamFailure = true, streamErrRetryable = streamErrRetryable)
+                hardStreamFailure = true, streamErrRetryable = streamErrRetryable, missingApiKey = missingKey)
         }
 
         val (extractedThink, rawCleanedText) = splitLiveEmbeddedThink(textBuf.toString())
@@ -1403,7 +1418,10 @@ class AgentEngine(
         _statusBanner.value = "Выполнение инструментов (${toolCalls.size})..."
         val canRunParallel = agentSettings.parallelToolCalls &&
             toolCalls.size > 1 &&
-            toolCalls.none { toolRegistry.requiresExecutionApproval(it.name, it.argumentsJson, agentSettings, defaultEnv) }
+            toolCalls.none {
+                it.name == CodeModeEngine.TOOL_EXECUTE ||
+                    toolRegistry.requiresExecutionApproval(it.name, it.argumentsJson, agentSettings, defaultEnv)
+            }
 
         val results: List<Pair<ToolCallInfo, ToolRunOutput>> = if (canRunParallel) {
             val indexedResults = coroutineScope {
@@ -1430,7 +1448,13 @@ class AgentEngine(
                 cards[idx] = cards[idx].copy(
                     status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
                     resultPreview = out.text.take(800),
-                    diffText = out.diffText,
+                    diffText = out.diffText?.let {
+                        com.forgemind.app.data.db.SqliteRowBounds.truncateUtf8Bytes(
+                            it,
+                            com.forgemind.app.data.db.SqliteRowBounds.MAX_CARD_DIFF_BYTES,
+                            "\n[... diff trimmed ...]"
+                        )
+                    },
                     snapshotId = out.snapshotId,
                     mcpServerName = out.mcpServerName,
                     durationMs = dur
@@ -1512,6 +1536,21 @@ class AgentEngine(
         val mandatory = toolRegistry.requiresUnrememberedApproval(tc.name, tc.argumentsJson, agentSettings, defaultEnv)
         val remembered = !mandatory && features?.allowed(session.id, tc.name, fingerprint) == true
         val needsApprove = !remembered && toolRegistry.requiresExecutionApproval(tc.name, tc.argumentsJson, agentSettings, defaultEnv)
+        if (needsApprove) {
+            val validationError = toolRegistry.validateArguments(tc.name, tc.argumentsJson)
+            if (validationError != null) {
+                val errText = buildString {
+                    append("Неверные аргументы для ${tc.name}: $validationError")
+                    toolRegistry.paramsHint(tc.name)?.let { append("\nПараметры ${tc.name}: $it") }
+                }
+                cards[idx] = cards[idx].copy(
+                    status = ToolExecutionStatus.ERROR,
+                    resultPreview = errText.take(800)
+                )
+                messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+                return tc to ToolRunOutput(errText, isError = true)
+            }
+        }
         val decision = if (needsApprove) {
             val appId = UUID.randomUUID().toString()
             cards[idx] = cards[idx].copy(status = ToolExecutionStatus.NEEDS_APPROVAL)
@@ -1558,6 +1597,22 @@ class AgentEngine(
         cards[idx] = cards[idx].copy(status = ToolExecutionStatus.RUNNING, argumentsJson = decision.arguments)
         messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
         val t0 = System.currentTimeMillis()
+        val innerApprovalMutex = Mutex()
+        val innerInvoker = if (tc.name == CodeModeEngine.TOOL_EXECUTE) {
+            CodeModeInnerToolInvoker { innerToolName, rawInnerArgs ->
+                approveAndRunCodeModeInnerTool(
+                    innerToolName = innerToolName,
+                    rawInnerArgs = rawInnerArgs,
+                    approvalMutex = innerApprovalMutex,
+                    idx = idx,
+                    cards = cards,
+                    actualAssistant = actualAssistant,
+                    session = session,
+                    defaultEnv = defaultEnv,
+                    agentSettings = agentSettings
+                )
+            }
+        } else null
         val out = toolRegistry.execute(
             toolName = tc.name,
             argsJson = decision.arguments,
@@ -1567,19 +1622,111 @@ class AgentEngine(
             messageId = assistantMsg.id,
             agentSettings = agentSettings,
             searchSettings = settingsRepo.searchSettings.value,
-            userConfirmed = decision.userConfirmed
+            userConfirmed = decision.userConfirmed,
+            codeModeInnerInvoker = innerInvoker
         )
         val dur = System.currentTimeMillis() - t0
         cards[idx] = cards[idx].copy(
             status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
             resultPreview = out.text.take(800),
-            diffText = out.diffText,
+            diffText = out.diffText?.let {
+                com.forgemind.app.data.db.SqliteRowBounds.truncateUtf8Bytes(
+                    it,
+                    com.forgemind.app.data.db.SqliteRowBounds.MAX_CARD_DIFF_BYTES,
+                    "\n[... diff trimmed ...]"
+                )
+            },
             snapshotId = out.snapshotId,
             mcpServerName = out.mcpServerName,
             durationMs = dur
         )
         messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
         return executed to out
+    }
+
+    private suspend fun approveAndRunCodeModeInnerTool(
+        innerToolName: String,
+        rawInnerArgs: String,
+        approvalMutex: Mutex,
+        idx: Int,
+        cards: MutableList<ToolExecutionCard>,
+        actualAssistant: ChatMessageEntity,
+        session: ChatSessionEntity,
+        defaultEnv: WorkspaceEnvType,
+        agentSettings: AgentSettings
+    ): ToolRunOutput {
+        val features = conversationFeatures
+        val fingerprint = session.workspaceEnv + "\n" + session.workspacePath + "\n" +
+            toolRegistry.approvalFingerprint(innerToolName, rawInnerArgs)
+        val mandatory = toolRegistry.requiresUnrememberedApproval(innerToolName, rawInnerArgs, agentSettings, defaultEnv)
+        val remembered = !mandatory && features?.allowed(session.id, innerToolName, fingerprint) == true
+        val needsApprove = !remembered && toolRegistry.requiresExecutionApproval(innerToolName, rawInnerArgs, agentSettings, defaultEnv)
+        if (needsApprove) {
+            val validationError = toolRegistry.validateArguments(innerToolName, rawInnerArgs)
+            if (validationError != null) {
+                val errText = buildString {
+                    append("Неверные аргументы для $innerToolName: $validationError")
+                    toolRegistry.paramsHint(innerToolName)?.let { append("\nПараметры $innerToolName: $it") }
+                }
+                return ToolRunOutput(errText, isError = true)
+            }
+        }
+
+        val decision = if (needsApprove) {
+            approvalMutex.withLock {
+                val appId = UUID.randomUUID().toString()
+                cards[idx] = cards[idx].copy(status = ToolExecutionStatus.NEEDS_APPROVAL)
+                messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+
+                val waiter = CompletableDeferred<ToolDecision>()
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                synchronized(runStateLock) {
+                    check(_runningSessionId.value == session.id) { "Ход остановлен" }
+                    approvalWaiters[appId] = waiter
+                    _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
+                        id = appId,
+                        toolName = innerToolName,
+                        title = "Разрешить $innerToolName? (Code Mode)",
+                        details = rawInnerArgs,
+                        sessionId = session.id,
+                        argumentsJson = rawInnerArgs,
+                        canRemember = !mandatory,
+                        fingerprint = fingerprint,
+                        delaySeconds = if (toolRegistry.isDestructive(innerToolName, rawInnerArgs)) 3 else 0
+                    )
+                }
+                try {
+                    waiter.await()
+                } finally {
+                    approvalWaiters.remove(appId)
+                    approvalJobs.remove(appId)?.cancel()
+                    _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
+                    cards[idx] = cards[idx].copy(status = ToolExecutionStatus.RUNNING)
+                    runCatching {
+                        messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+                    }
+                }
+            }
+        } else {
+            ToolDecision(rawInnerArgs, true, remembered)
+        }
+
+        if (!decision.approved) {
+            return ToolRunOutput(ToolResultFormatter.denied(innerToolName), isError = true)
+        }
+
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return toolRegistry.execute(
+            toolName = innerToolName,
+            argsJson = decision.arguments,
+            defaultEnv = defaultEnv,
+            internalProject = session.workspacePath,
+            sessionId = session.id,
+            messageId = actualAssistant.id,
+            agentSettings = agentSettings,
+            searchSettings = settingsRepo.searchSettings.value,
+            userConfirmed = decision.userConfirmed
+        )
     }
 
     companion object {
@@ -2719,69 +2866,75 @@ class AgentEngine(
         }
 
         fun buildEcosystemAndOuterContourGuide(): String = buildString {
-            appendLine("You work as an AI agent and engineering assistant inside the ForgeMind Android application (app tabs: Chat, AI Files, Terminal, Browser, Settings).")
+            appendLine("You work as an AI agent and engineering assistant inside the ForgeMind Android application (two UI modes for the user: Classic full-screen app with Chat, AI Files, Terminal, Browser, Settings tabs, and Edge Workspace — customizable floating edge dock buttons & floating windows for any function over other apps).")
             appendLine()
             appendLine("=== FORGEMIND APPLICATION CAPABILITIES ===")
             appendLine("- File environments: internal app sandbox ('internal'), device shared storage ('device_storage'), user-selected Android SAF folder ('saf'), and custom SSH/SFTP connections ('termux_ssh') configured in the Settings tab.")
             appendLine("- Embedded physical AI shell: a persistent local '/system/bin/sh' runs directly inside the app sandbox ('internal') and stays online even if SSH/Termux disconnects (standard Android POSIX/toybox utilities; full Linux packages like python3, nodejs, git, or CLI tools require connecting Termux or a remote host via 'termux_ssh'). Users can watch your live commands in 'Terminal -> Watch Agent (Live)' or type manually in 'Manual' mode.")
             appendLine("- Command execution and code editing: work through the built-in file, shell, and diff tools strictly within the active environment and user permissions.")
-            appendLine("- Built-in app levers (passive background mode): you have direct tools for the background code editor buffer (`editor_*`), isolated background Agent Browser (`browser_agent_*`), local HTTP server (`preview_server_control`), terminal tabs (`terminal_*`), rollback snapshots (`snapshot_*`), chat history and export (`chat_*`), context compaction (`context_compact`), tab navigation strictly on explicit user request (`app_navigate`), and speech synthesis (`voice_speak`). User and agent do not interfere with each other — the user's screen and regular browser remain untouched.")
-            appendLine("- Connected MCP servers: MCP server instructions and tool schemas are loaded on demand (not preloaded into base context). Use `mcp_list_servers(server?, query?, tool_name?)` when you need a specific server's tools, and call them via `mcp_call_tool(server, tool_name, arguments_json)`.")
+            appendLine("- Built-in app levers (passive background mode): you have your own isolated agent workspace — background code editor buffer (`editor_*`), multi-tab background Agent Browser (`browser_agent_*`, including network log inspection), local HTTP server with loopback reverse proxy (`preview_server_control`), terminal tabs (`terminal_*`), private image inspection (`file_inspect_image`), unified workspace status (`agent_workspace_status`), session audit log (`session_audit_log`), rollback snapshots with diff preview and batch restore (`snapshot_*`), chat history and export (`chat_*`), context compaction (`context_compact`), tab navigation strictly on explicit user request (`app_navigate`), and speech synthesis (`voice_speak`). User and agent do not interfere with each other — ForgeMind's own windows stay hidden from `screen_read_windows` by default (`include_self=false`) so the user can keep using chat/floating windows while you act on other apps.")
+            appendLine("- Connected MCP servers: MCP server instructions and tool schemas are loaded on demand (not preloaded into base context). Use `mcp_list_servers(server?, query?, tool_name?)` when you need a specific server's tools, and call them via `mcp_call_tool(server, tool_name, arguments_json)`. You can also connect your own local HTTP/SSE (`http://127.0.0.1:<port>/mcp`) or Termux stdio (`transport='SSH_STDIO'`) MCP servers via `mcp_connect`.")
             appendLine("- Fact verification: poll long-running background commands until completion, read files completely, and rely solely on real tool outputs (`exit_code`, `stdout`, `stderr`, size/content).")
-            append("- If you created or saved an image/screenshot (`png`/`jpg`/`webp`) to a file and it was not already attached by an MCP tool, call `send_file_to_chat` so the user sees an inline preview directly in chat.")
+            append("- To inspect an image you generated or saved yourself without cluttering the user's chat, call `file_inspect_image`; when you want the user to see an inline preview/file in chat, call `send_file_to_chat`.")
         }
 
         fun buildAppLeversManual(): String = buildString {
-            appendLine("Расписания: `schedule_manage(action=list|create|update|pause|enable|delete|run_now, id?, session_id?, name?, prompt?, kind=once|daily, date_time?, time_zone?)`. list показывает сохранённые задачи. Для once date_time — ISO дата/время, для daily — HH:mm; time_zone — IANA, например UTC. Изменения всегда требуют подтверждения владельца, даже в автопилоте. run_now создаёт отдельный однократный запуск и сохраняет исходное расписание. Android может отложить выполнение; неизвестный результат после прерывания не повторяется автоматически.")
+            appendLine("Расписания: `schedule_manage(action=list|create|update|pause|enable|delete|run_now, id?, session_id?, name?, prompt?, kind=once|daily, date_time?, time_zone?)`. list показывает сохранённые задачи. Для once date_time — ISO дата/время, для daily — HH:mm; time_zone — IANA, например UTC. Изменения всегда требуют подтверждения владельца, даже в автопилоте. run_now создаёт отдельный однократный запуск и сохраняет исходное расписание. Планировщик работает через Android WorkManager с условием сети (`NetworkType.CONNECTED`) и повтором (backoff 30с): если устройство офлайн или в Doze в назначенное время, задача не пропадает, а откладывается и выполняется после восстановления сети; неизвестный результат после прерывания автоматически не дублируется.")
             appendLine("=== ПОЛНОЕ ОПИСАНИЕ ВСТРОЕННЫХ РЫЧАГОВ ПРИЛОЖЕНИЯ (ВСЁ ДОСТУПНО СРАЗУ ПРИ ВХОДЕ) ===")
             appendLine("Тебе не нужно искать или читать исходный код приложения, чтобы понять его устройство: все рычаги встроены и описаны ниже.")
             appendLine()
-            appendLine("1. Изоляция интерфейсов (пользователь и агент не пересекаются):")
-            appendLine("   - Ты работаешь пассивно в своих фоновых буферах и отдельном WebView, пока пользователь свободно находится в Чате, своём «Обычном» браузере или своей вкладке редактора.")
+            appendLine("1. Два режима UI, изоляция интерфейсов и статус окружения:")
+            appendLine("   - У ForgeMind два режима: классический полноэкранный и Edge Workspace (кастомная панель плавающих кнопок-ярлыков на краю экрана и плавающие окна любой функции поверх любых других приложений). Ты работаешь в своих фоновых буферах и отдельном WebView, а не кликаешь по UI ForgeMind.")
             appendLine("   - Во вкладке «Браузер» есть два независимых WebView: «Обычный» (личный браузер пользователя) и «Агентный (Live)» (твой фоновый браузер). Пользователь может в любой момент нажать «Агентный (Live)», чтобы наблюдать за твоей работой изнутри.")
-            appendLine("   - Запрещено без прямой просьбы перехватывать экран пользователя: `app_navigate(section)` вызывай ТОЛЬКО если пользователь сам попросил переключить вкладку.")
+            appendLine("   - По умолчанию `screen_read_windows` скрывает собственные окна ForgeMind (`include_self=false`), но видит все остальные окна Android — включая split-screen, плавающие окна других приложений и клавиатуру. Запрещено без прямой просьбы перехватывать экран пользователя: `app_navigate(section)` вызывай ТОЛЬКО по явному текстовому запросу пользователя в чате («открой терминал», «перейди в настройки» и т.п.).")
+            appendLine("   - Единый живой снимок твоей изолированной среды за 1 ход: `agent_workspace_status(include_editor_content?)` читает реальное состояние в момент вызова (НЕ кэшируется) — вкладки терминала/редактора/браузера, пути `internal` и `_temp/`, фоновые задачи, HTTP preview + reverse-proxy, снэпшоты, подключённые MCP-серверы и статус Window-Tag DOM. (Для проверки PATH-команд используется `check_environment_status(probe_commands=true)`, его кэш 10 мин сбрасывается через `refresh=true`.)")
             appendLine()
             appendLine("2. Мультиоконный Агентный браузер высокой скорости (до 20 живых фоновых окон), Cookies (JSON/Netscape), общий режим ⚡ Turbo и скрапер сайтов в Markdown:")
             appendLine("   - ПАРАЛЛЕЛЬНЫЙ МУЛЬТИОКОННЫЙ РЕЖИМ (`browser_agent_tabs` + `tab_id`): у тебя есть собственный пул до 20 одновременно работающих живых фоновых WebView-окон (`[tab_1]..[tab_20]` или твои имена `['docs','repo','pricing']`), которые не усыпляются в фоне и не трогают личный браузер пользователя.")
             appendLine("     • `browser_agent_tabs(action='open_parallel', urls=['https://...','https://...'], tab_ids?, turbo?, return_inspect?, return_markdown?, max_chars_per_tab?)` — открыть сразу до 20 сайтов параллельно в фоне за один ход и получить их элементы `[0..N]` или MD-вёрстку.")
             appendLine("     • `browser_agent_tabs(action='list'|'new'|'switch'|'inspect_all'|'markdown_all'|'close'|'close_others'|'close_all'|'cookies_export'|'cookies_import'|'cookies_clear', tab_id?, url?)` — читать все открытые сайты разом (`inspect_all` / `markdown_all`), управлять окнами и куками. Все инструменты `browser_agent_*` принимают `tab_id` для прямой работы с любым фоновым окном без потери остальных.")
-            appendLine("   - `browser_agent_cookies(action='export'|'import'|'clear', tab_id?, url?, format='json'|'netscape'|'auto', cookies_data?, load_from_path?, save_to_path?, reload?, all_domains?)` — экспорт/импорт/очистка cookies в JSON (Cookie-Editor/Playwright) и Netscape `cookies.txt` (включая загрузку/сохранение файлов воркспейса) для работы с авторизованными источниками.")
+            appendLine("   - `browser_agent_cookies(action='export'|'import'|'clear', tab_id?, url?, format='json'|'netscape'|'auto', cookies_data?, load_from_path?, save_to_path?, reload?, all_domains?)` — экспорт/импорт/очистка cookies в JSON (Cookie-Editor/Playwright) и Netscape `cookies.txt` (`\\t`-разделение, ≥6 колонок: `domain`, `includeSubdomains`, `path`, `secure`, `expiry`, `name[, value]`; обязательны `domain` или `url` и `name`; поддерживается `#HttpOnly_`, комментарии `#` пропускаются). `save_to_path='auto'` сохраняет файл в `_temp/browser/`.")
             appendLine("   - ЧТО ИМЕННО ДЕЛАЕТ СКОРОСТНОЙ РЕЖИМ ⚡ TURBO (общий выбор ИИ и пользователя, по умолчанию выкл):")
             appendLine("     • Механика ускорения: (1) на сетевом уровне отсекает рекламные сети, аналитику, пиксели, CMP-баннеры, тяжёлые веб-шрифты (`.woff2/.ttf/.otf`) и фоновое видео/аудио (`.mp4/.webm/.mp3`), а также не тянет картинки в фоне (при просмотре пользователем «Агентный (Live)» или вызове `browser_agent_screenshot` загрузка картинок включается автоматически); (2) обнуляет CSS-анимации и переходы (`0s`) и сжимает межшаговые паузы с `90–100мс` до `15–35мс`; (3) включает **Turbo Early DOM Ready** — на тяжёлых сайтах возвращает управление сразу после готовности живого текста в DOM (`readyState` `interactive`/`complete`), не ожидая по 3–4 секунды загрузки сторонних рекламных iframe.")
             appendLine("     • Честные границы: ⚡ Turbo сильно ускоряет тяжёлые и рекламные сайты и пакетные цепочки шагов, но НЕ отменяет физическую задержку самого сервера/сети на лёгких страницах и не ускоряет локальный JS-разбор `extract_markdown`.")
             appendLine("     • Общий переключатель и индикация: включить/выключить ⚡ Turbo можешь как ты (`browser_agent_mode(action='turbo_on'|'turbo_off')` или `turbo=true|false` в `navigate`/`tabs`/`batch`), так и сам пользователь в интерфейсе. Когда ⚡ Turbo включён, у пользователя в шапке Чата и в панели Браузера горит заметный значок **⚡ Turbo**. Включай ⚡ Turbo для быстрых обходов, поиска, чтения статей и пакетных форм; выключай (`turbo_off`), если сайту необходимы иконочные веб-шрифты, медиаплеер или визуальная капча.")
-            appendLine("   - `browser_agent_batch(steps, tab_id?, turbo?, stop_on_error?, return_inspect?, return_markdown?, max_chars?)` — ГЛАВНЫЙ УСКОРИТЕЛЬ ЦЕПОЧЕК: выполняет до 30 действий подряд за один вызов без сетевых пауз между шагами (`navigate`, `switch_tab`, `fill_form`, `click`, `type`, `select`, `press_enter`, `scroll`, `wait_selector`, `wait_text`, `wait`, `eval_js`, `extract_markdown`, `screenshot`), позволяя прямо внутри одного пакета переходить между разными окнами через `tab_id` / `new_tab` на каждом шаге.")
+            appendLine("   - `browser_agent_batch(steps, tab_id?, turbo?, stop_on_error?, return_inspect?, return_markdown?, max_chars?)` — ГЛАВНЫЙ УСКОРИТЕЛЬ ЦЕПОЧЕК: выполняет до **60** действий подряд за один вызов без сетевых пауз между шагами (`navigate`, `switch_tab`, `fill_form`, `click`, `type`, `select`, `press_enter`, `scroll`, `wait_selector`, `wait_text`, `wait`, `eval_js`, `extract_markdown`, `screenshot`), позволяя прямо внутри одного пакета переходить между разными окнами через `tab_id` / `new_tab` на каждом шаге. Если шагов >60, выполняются первые 60 с подсказкой продолжить с 61-го; жёсткого общего таймаута нет (действуют таймауты отдельных шагов, `eval_js`=10с); скриншоты сохраняются в `_temp/browser/`.")
             appendLine("   - `browser_agent_navigate(url, tab_id?, new_tab?, wait_seconds?, turbo?, return_inspect?, return_markdown?, max_chars?)` — открыть URL в нужном или новом фоновом окне и сразу получить элементы `[0..N]` или MD-вёрстку.")
-            appendLine("   - `browser_agent_markdown(tab_id?, max_chars?, selector?, include_interactive?, save_to_path?, target_env?, server?)` — выгрузить живую страницу окна (включая закрытые SPA после авторизации) в структурный GFM Markdown (заголовки, таблицы, ссылки, код + элементы `[0..N]`).")
+            appendLine("   - `browser_agent_markdown(tab_id?, max_chars?, selector?, include_interactive?, save_to_path?, target_env?, server?)` — выгрузить живую страницу окна (включая закрытые SPA после авторизации) в структурный GFM Markdown (заголовки, таблицы, ссылки, код + элементы `[0..N]`; `save_to_path='auto'` сохраняет в `_temp/scraped/`).")
             appendLine("   - `browser_agent_inspect(tab_id?, max_chars?, format='default'|'markdown')` — прочитать URL, title, scroll, элементы `[0..N]`, видимый текст/Markdown и ошибки JS.")
             appendLine("   - `browser_agent_act(action, tab_id?, element_index?, selector?, text?, value?, auto_inspect?)` — выполнить действие; при `click`/`press_enter`/`select` автоматически переиндексирует и возвращает новые элементы `[0..N]`.")
-            appendLine("   - `browser_agent_eval_js(script, tab_id?)` — выполнить JS; `browser_agent_screenshot(tab_id?, filename?, attach_to_chat?)` — полный PNG-снимок окна; `browser_agent_mode(action='status'|'logs'|'home'|'turbo_on'|'turbo_off', tab_id?)` — статус всех окон, переключение ⚡ Turbo или сброс. Список открытых окон, cookies и режим сохраняются при перезапуске APK.")
-            appendLine("   - `web_scrape_site(start_url, max_pages?, max_depth?, concurrency?, same_path_prefix?, url_filter?, include_sitemap?, render_js_first_page?, save_to_path?, target_env?, server?)` — СКРАПЕР ЦЕЛОГО САЙТА В MARKDOWN: параллельно обходит сайт, подхватывает `/sitemap.xml` и `/llms.txt`, собирает карту навигации `INDEX.md` и единую GFM MD-вёрстку `FULL_SITE.md` (а при `save_to_path` сохраняет пакет `.md` файлов на диск; в `saf` автоматически принимает как относительные пути, так и полный путь внутри выбранной SAF-папки).")
+            appendLine("   - `browser_agent_eval_js(script, tab_id?)` — выполнить JS (таймаут 10с, ответ до 16 000 симв.; возвращает любые JSON-сериализуемые примитивы, массивы и вложенные объекты — для сложных структур лучше `JSON.stringify(obj)`); `browser_agent_screenshot(tab_id?, filename?, attach_to_chat?)` — полный PNG-снимок окна в `_temp/browser/`; `browser_agent_mode(action='status'|'logs'|'network'|'home'|'turbo_on'|'turbo_off', tab_id?, filter?, limit?, only_errors?, clear?)` — статус всех окон, сетевой лог запросов/статусов/блокировок Turbo (`action='network'`), переключение ⚡ Turbo или сброс. Список открытых окон, cookies и режим сохраняются при перезапуске APK.")
+            appendLine("   - `web_scrape_site(start_url, max_pages?, max_depth?, concurrency?, same_path_prefix?, url_filter?, include_sitemap?, render_js_first_page?, save_to_path?, target_env?, server?)` — СКРАПЕР ЦЕЛОГО САЙТА В MARKDOWN: параллельно обходит сайт (`concurrency` 1..8 + паузы ~450 мс между запросами; `robots.txt` не парсит, подхватывает `/sitemap.xml` и `/llms.txt`), собирает карту навигации `INDEX.md` и единую GFM MD-вёрстку `FULL_SITE.md` (`save_to_path='auto'` сохраняет пакет `.md` в `_temp/scraped/<host>_<ts>/`; в `saf` принимает и относительный, и полный путь внутри SAF-папки).")
             appendLine("   - `web_search(query, count?)` — поиск в интернете; `web_scrape(url, mode='markdown'|'feed'|'text'|'links'|'tables'|'html'|'selector', css_selector?, render_js?, headers_json?, max_chars?)` — выгрузка страницы в GFM Markdown/текст/таблицы/ссылки, а также прямое чтение официальных RSS/Atom-фидов и Discourse `.json` API форумов (с авто-обнаружением `<link rel=\"alternate\">` фидов); `browser_open(url)` — открыть URL в фоновом браузере. Если сайт показывает проверку человека (`[HUMAN_ACTION_REQUIRED]`), не пытайся её обходить — попроси пользователя нажать «Открыть вкладку» в «Агент Live» или используй официальный RSS/JSON фид.")
             appendLine()
-            appendLine("3. Файловые среды (`internal` | `device_storage` | `saf` | `termux_ssh` + `server`), диффы и откат:")
-            appendLine("   - Поиск и чтение: `capabilities_catalog(area?, name?, query?)` (без параметров — все инструменты приложения одним компактным списком; area — подробно об области; name — полная схема одного инструмента; инструменты MCP-серверов описывают сами серверы), `check_environment_status(probe_commands?)`, `list_files(path?, target_env?, server?)`, `search_files(query, target_env?, server?)`, `search_codebase(query, target_env?, server?)`, `file_read(path, offset_line?, limit_lines?, target_env?, server?)`, `file_info(path, target_env?, server?)`.")
+            appendLine("3. Файловые среды (`internal` | `device_storage` | `saf` | `termux_ssh` + `server`), диффы, откат и папка `_temp/`:")
+            appendLine("   - Поиск и чтение: `capabilities_catalog(area?, name?, query?)` (без параметров — все инструменты приложения по 12 областям одним компактным списком; `area` — подробно об области с параметрами и ограничениями; `name` — полная схема одного инструмента; инструменты MCP-серверов описывают сами серверы), `check_environment_status(probe_commands?, refresh?)`, `list_files(path?, target_env?, server?)`, `search_files(query, target_env?, server?)`, `search_codebase(query, target_env?, server?)`, `file_read(path, offset_line?, limit_lines?, target_env?, server?)`, `file_info(path, target_env?, server?)`.")
             appendLine("   - Создание, правка и перенос: `file_write(path, content, target_env?, server?)`, `file_edit(path, old_string, new_string, target_env?, server?)` (строит Diff и сохраняет снэпшот), `file_move(source_path, target_path, target_env?, server?)`, `file_delete(path, target_env?, server?)`, `create_folder(path, target_env?, server?)`.")
-            appendLine("   - Архивы, обмен и чат: `archive_create(source_path, archive_path?)`, `archive_extract(archive_path, target_dir?)` (в `internal`), `transfer_file(source_env, source_path, target_env, target_path, move?, source_server?, target_server?)`, `send_file_to_chat(path, target_env?, server?, caption?)`.")
-            appendLine("   - Снэпшоты отката: `snapshot_list(limit?)`, `snapshot_restore(snapshot_id)` — откат к сохранённой версии файла.")
+            appendLine("   - Архивы, обмен между UID, приватный vision-просмотр и чат:")
+            appendLine("     • `archive_create(source_path, archive_path?)`, `archive_extract(archive_path, target_dir?)` работают ТОЛЬКО во `'internal'`. Для `device_storage` или `saf` сначала скопируй файлы во `'internal'` (например в `_temp/`) через `transfer_file`; для `termux_ssh` используй `run_command` с `zip`/`unzip`.")
+            appendLine("     • `transfer_file(source_env, source_path, target_env, target_path, move?, source_server?, target_server?)` свободно переносит файлы и папки между средами с разными UID (`internal` ↔ `termux_ssh` ↔ `device_storage` ↔ `saf`). ВАЖНО: `move=true` из `source_env='termux_ssh'` ВСЕГДА требует подтверждения владельца на удаление исходника в Termux (даже в автопилоте).")
+            appendLine("     • `file_inspect_image(path, target_env?, server?, max_edge?, quality?, attach_to_chat?)` — просмотреть изображение (`png`/`jpg`/`webp`/`gif`/`bmp`) в своём vision-контексте БЕЗ засорения чата пользователя (`attach_to_chat=false` по умолчанию); крупный файл автоматически масштабируется до `max_edge` (256..2048, по умолчанию 1280) и сжимается во временную копию `_temp/images/`. Чтобы отправить файл/картинку пользователю в чат — вызывай `send_file_to_chat(path, target_env?, server?, caption?)`.")
+            appendLine("     • Локальные on-device модели анализа (LiteRT-LM) и внутренний HTTP-эндпоинт: `local_ai_status()` проверяет установленные локальные Vision/Text модели и активные сессии; `local_analyze_image(path?|image_base64?, prompt, crop_box?, max_edge?, session_id?, reset_session?, target_env?)` анализирует изображения прямо на устройстве (`max_edge=512` для быстрого режима, `1024` для детального; `session_id` сохраняет многошаговый контекст в RAM для уточняющих вопросов); `local_analyze_images(paths, prompt?, per_image_prompts?, mode=per_image|compare_grid, max_edge?, max_tokens?, session_id?, target_env?)` разбирает серию до 20 кадров на прогретом движке без перезагрузки из RAM или склеивает 2..6 кадров на контакт-лист `#1..#N` для сравнения; `local_analyze_text(text?|path?, prompt, session_id?, reset_session?, target_env?)` анализирует текст/PDF локально и умеет продолжать `session_id` от картинки. Когда встроенный локальный сервер включён (порт `FORGEMIND_MCP_PORT`, по умолчанию `8765`), те же модели доступны по HTTP: `GET /api/local-ai/status`, `POST /api/local-ai/analyze-image`, `POST /api/local-ai/analyze-images`, `POST /api/local-ai/analyze-text`, `GET /v1/models` и OpenAI-совместимому `POST /v1/chat/completions` (`\$FORGEMIND_LOCAL_AI_URL`, `\$FORGEMIND_LOCAL_OPENAI_URL`).")
+            appendLine("   - Снэпшоты и журнал аудита: `snapshot_list(limit?, include_diff?)` (список точек отката с опциональным diff); `snapshot_restore(snapshot_id?, snapshot_ids?, dry_run?)` (при пакетном `snapshot_ids` снимки восстанавливаются строго по порядку, но НЕ атомарно — каждый ID даёт свой статус; `dry_run=true` показывает точный diff без изменения файлов); `session_audit_log(limit?, category?)` (хронологический журнал действий сессии из постоянной БД Room и `command_tasks` — сохраняется после перезапуска приложения).")
             appendLine("   - Правки без перезаписи файла: `file_patch(path, diff, expected_sha256?, dry_run?)` — unified diff, несколько правок за вызов, защита от устаревшей версии по sha256 из `file_info`; `file_append(path, text)` — дописать лог, заметку или JSONL; у `file_edit` и `file_write` есть `dry_run=true` для предпросмотра diff; `search_codebase(query, context_lines?)` сразу показывает строки вокруг совпадения.")
-            appendLine("   - Скачивание: `web_download(url, path?, target_env?, max_mb?)` — файл по прямой ссылке сразу в нужную среду, curl во встроенной оболочке не нужен.")
+            appendLine("   - Скачивание и единая папка временных файлов (`internal/_temp/`): `web_download(url, path?, target_env?, max_mb?)` скачивает файл по прямой ссылке сразу в нужную среду (в `'internal'` по умолчанию в `_temp/downloads/`); curl во встроенной оболочке не нужен. Распределение подпапок `_temp/`: `_temp/browser` (скриншоты и cookies браузера), `_temp/scraped` (скрапинг сайтов/страниц), `_temp/images` (скриншоты экрана и копии `file_inspect_image`), `_temp/downloads` (загрузки `web_download`), `_temp/exports` (экспорты чатов). Пользователь может просматривать и очищать всё это в «Настройки -> Временные файлы и кэш» или во вкладке «Файлы ИИ».")
             appendLine()
             appendLine("4. Код-редактор, Локальный HTTP-сервер и Терминал (пассивно в фоне):")
             appendLine("   - Редактор: `editor_open_file(path, target_env?, server?)` открывает файл в фоновый буфер вкладок (не мешая активной вкладке пользователя); `editor_list_tabs(include_content?)` показывает открытые вкладки и несохранённый текст.")
-            appendLine("   - Локальный сервер: `preview_server_control(action=start|stop|status, open_in_browser?)` запускает HTTP-предпросмотр папки `'internal'` (`http://127.0.0.1:<port>/`) и при `open_in_browser=true` открывает его в фоновом агентном браузере.")
-            appendLine("   - Вкладки терминала: `terminal_list_tabs(tail_chars?)`, `terminal_open_tab(mode=local|ssh, server?, title?)`, `terminal_send(command?, signal=ctrl_c|tab|esc|clear, tab_id?, wait_ms?)`.")
-            appendLine("   - Shell: `run_command(command, workdir?, target_env?, server?, timeout_seconds?)`. В общей среде Termux internal использует Bash Termux; в обычной сборке — встроенный Android shell. Для удалённого сервера укажи server.")
-            appendLine("   - Фоновый запуск: `run_command_async` возвращает task_id. Используй `check_command_status(task_id)` для статуса и вывода, `kill_command(task_id)` для остановки именно этой задачи. Среда и сервер сохраняются в записи задачи; текущий выбор среды её не перенаправляет. Старые pid/log_file поддерживаются для прежних задач.")
-            appendLine("   - `list_command_tasks(limit?, offset?)` восстанавливает сохранённые ID после перезапуска; next_offset открывает следующую страницу. `wait_command_tasks(task_ids, mode='all'|'any', timeout_seconds?, lines?)` ждёт до 8 задач; истечение ожидания не останавливает команды. UNKNOWN/LOST не доказывают успешное выполнение. Если исход фонового запуска неизвестен после обрыва связи, не запускай команду повторно автоматически.")
+            appendLine("   - Локальный сервер и реверс-прокси: `preview_server_control(action=start|stop|status|add_proxy|remove_proxy|clear_proxies, open_in_browser?, proxy_prefix?, proxy_target?, strip_prefix?)` запускает HTTP-предпросмотр папки `'internal'` на случайном свободном loopback-порту (`127.0.0.1:<port>`, держится до `stop`) и поддерживает любое число одновременных прокси-маршрутов (при совпадении побеждает самый длинный префикс; цели строго loopback `127.0.0.1`/`localhost`) для работы с локальными бэкендами без CORS; при `open_in_browser=true` сразу открывает URL в фоновом агентном браузере.")
+            appendLine("   - Вкладки терминала vs разовые команды:")
+            appendLine("     • `run_command(command, workdir?, target_env?, server?, timeout_seconds?)` — основной способ для любых разовых команд, скриптов и сборок, где нужен точный `exit_code`. В общей среде/мосте Termux использует Bash Termux; для приватных путей `internal` или без моста — встроенный Android shell. Для удалённого сервера укажи `server`.")
+            appendLine("     • `terminal_list_tabs(tail_chars?)`, `terminal_open_tab(mode=termux|local|ssh, server?, title?)`, `terminal_send(command?, signal=ctrl_c|tab|esc|clear, tab_id?, wait_ms?)` — используй `terminal_send` ТОЛЬКО для интерактивных REPL/TUI (`python`, `node`, `ssh`, `vim`, ввод паролей, сигналы `Ctrl+C`/`Tab`/`Esc`) в открытой вкладке.")
+            appendLine("   - Фоновый запуск: `run_command_async` возвращает `task_id`. Задачи через Termux bridge (`tmux`/фон) выживают при сворачивании приложения и блокировке экрана; задачи во встроенном `embedded` shell зависят от процесса приложения и могут быть усыплены Android при долгой блокировке. Используй `check_command_status(task_id)` для статуса/вывода и `kill_command(task_id)` для остановки. Среда и сервер закрепляются за задачей.")
+            appendLine("   - `list_command_tasks(limit?, offset?)` восстанавливает сохранённые ID после перезапуска; `next_offset` открывает следующую страницу. `wait_command_tasks(task_ids, mode='all'|'any', timeout_seconds?, lines?)` ждёт 1–8 задач (до 30с): если часть задач не успела завершиться до таймаута, они НЕ останавливаются и продолжают работать в фоне. UNKNOWN/LOST не доказывают успех; при неизвестном исходе после обрыва связи не запускай команду повторно автоматически.")
             appendLine()
-            appendLine("5. Чаты, Контекст, Навигация, Голос и MCP:")
-            appendLine("   - Диалоги и память: `chat_list_sessions(limit?, include_archived?, folder_id?)`, `chat_search_history(query, limit?)`, `chat_read_session(session_id, limit_messages?)`, `chat_manage(action=create_session|rename_session|create_folder|assign_folder|pin|unpin, session_id?, title?, folder_id?)`, `chat_export_markdown(session_id?, filename?, attach_to_chat?)`.")
-            appendLine("   - Восприятие открытых окон и управление экраном Android в реальном времени (Window-Tag DOM): `screen_read_windows(include_self?, only_interactive?, window_filter?, max_nodes?)` читает все видимые окна `[W1..Wn]` и их элементы `[#1..#k]` напрямую за миллисекунды; `screen_act_tag(action=click|long_click|set_text|append_text|scroll_forward|scroll_backward|focus|back|home|recents|notifications, tag?, text?, submit?)` выполняет точное действие по тегу `[#N]`; `screen_act_batch(steps, stop_on_error?, return_dom?)` выполняет целую цепочку кликов, ввода текста, свайпов и ожиданий `wait_text` за один вызов без задержек; `screen_capture(format?, max_edge?, quality?, include_dom?)` делает быстрый аппаратный снимок экрана по запросу.")
-            appendLine("   - Постоянная память: `memory_search(query?, mode=auto|semantic|text, note_id?, limit?, offset?)` читает подтверждённые включённые записи текущего чата, его ассистента, папки, модели и общие. `memory_propose(action=create|update|delete, scope=CHAT|ASSISTANT|FOLDER|MODEL|GLOBAL, title?, content?, note_id?)` только создаёт предложение: пользователь принимает или отклоняет его в меню чата → Память. Даже автопилот не подтверждает память; не называй предложение сохранённой записью. Выключенная память сообщает об этом явно.")
-            appendLine("   - Сжатие и голос: `context_compact()` (суммаризация длинного диалога), `voice_speak(action=speak|stop|status, text?)` (озвучивание через TTS), `app_navigate(section=chat|files|terminal|preview|settings)` (только по просьбе пользователя).")
-            appendLine("   - Связь с людьми: `notify_user(text, level?, title?)` — системное уведомление, когда пользователь не смотрит в чат (долгая задача готова, нужна помощь); `report_tool_issue(tool, problem, expected?)` — сообщить разработчику, что инструмент мешает работать (запись в agent_feedback.md), и продолжить обходным путём.")
-            append("- Внешние MCP (загружаются по запросу, без перегрузки базового контекста): `mcp_list_servers(server?, query?, tool_name?)`, `mcp_connect(name, url, transport?, headers_json?)`, `mcp_call_tool(server, tool_name, arguments_json?)`, `mcp_read_resource(server, uri)`. Настройку профилей (API-ключи, SSH-профили, конфигурацию MCP) ты не меняешь — это зона пользователя.")
+            appendLine("5. Чаты, Экран Android, Память, Сжатие, Уведомления, Голос и MCP:")
+            appendLine("   - Диалоги и история: `chat_list_sessions(limit?, include_archived?, folder_id?)`, `chat_search_history(query, limit?)`, `chat_read_session(session_id, limit_messages?, message_id?, offset_char?, limit_chars?)` (с `message_id` читает полный несокращённый оригинал сообщения или вывода инструмента прямо из БД, даже если история была сжата), `chat_manage(action=create_session|rename_session|create_folder|assign_folder|pin|unpin, session_id?, title?, folder_id?)`, `chat_export_markdown(session_id?, filename?, attach_to_chat?)` (по умолчанию сохраняет в `_temp/exports/`).")
+            appendLine("   - Восприятие открытых окон и управление экраном Android в реальном времени (Window-Tag DOM): `screen_read_windows(include_self?, only_interactive?, window_filter?, max_nodes?)` читает все видимые окна `[W1..Wn]` (основное приложение, split-screen, плавающие окна других приложений, клавиатуру; окна ForgeMind скрыты при `include_self=false`) и их элементы `[#1..#k]` напрямую за миллисекунды; `screen_act_tag(action=click|long_click|set_text|append_text|scroll_forward|scroll_backward|focus|back|home|recents|notifications, tag?, text?, submit?)` выполняет точное действие по тегу `[#N]`; `screen_act_batch(steps, stop_on_error?, return_dom?)` выполняет цепочку кликов, ввода текста, свайпов и ожиданий `wait_text` за один вызов — если элемент исчез между шагами, при `stop_on_error=true` (по умолчанию) пакет останавливается с ошибкой и сразу возвращает свежий DOM, а при `stop_on_error=false` логирует ошибку и идёт дальше; `screen_capture(format?, max_edge?, quality?, include_dom?)` сохраняет быстрый аппаратный снимок экрана в `_temp/images/`.")
+            appendLine("   - Постоянная память: `memory_search(query?, mode=auto|semantic|text, note_id?, limit?, offset?)` читает подтверждённые включённые записи текущего чата, его ассистента, папки, модели и общие; в режиме `mode='auto'` (по умолчанию) при незагруженной локальной модели эмбеддингов автоматически переключается на поиск `text`. `memory_propose(action=create|update|delete, scope=CHAT|ASSISTANT|FOLDER|MODEL|GLOBAL, title?, content?, note_id?)` только создаёт бессрочный черновик в «Меню чата → Память» без push-уведомления (не истекает, пока пользователь сам не примет или не отклонит). Даже автопилот не подтверждает память; не называй предложение сохранённой записью.")
+            appendLine("   - Сжатие, навигация и голос: `context_compact()` сжимает ранние сообщения в сводку `compactedSummary`, НЕ удаляя оригиналы и результаты инструментов из БД (их можно поднять по ID через `chat_read_session(message_id=...)` или отменить сжатие; последние 3 сообщения пользователя дословно закрепляются); `voice_speak(action=speak|stop|status, text?)` — озвучивание через TTS; `app_navigate(section=chat|files|terminal|preview|settings)` — переключение вкладки ТОЛЬКО по прямой текстовой просьбе пользователя в чате.")
+            appendLine("   - Связь с людьми и буфер обмена: `device_clipboard(action=get|set, text?, label?)` читает и записывает системный буфер обмена Android напрямую (на Android 10+ чтение доступно, когда приложение на переднем плане); `notify_user(text, level?, title?)` отправляет настоящее системное уведомление Android (работает и в фоне, и при выключенном экране — используй, когда долгая задача завершена или нужна помощь); `report_tool_issue(tool, problem, expected?)` записывает баг инструмента в `agent_feedback.md` и позволяет продолжить обходным путём.")
+            append("- Внешние и локальные MCP (загружаются по запросу, без перегрузки базового контекста): `mcp_list_servers(server?, query?, tool_name?)`, `mcp_connect(name, url, transport?, headers_json?)` (подключает внешние/локальные HTTP/SSE вроде `http://127.0.0.1:<port>/mcp` — предпочтительно для постоянных серверов — или локальный скрипт Termux через `transport='SSH_STDIO'`, например `url='python3 ~/my_mcp.py'`, который запускается через Termux bridge/SSH и общается напрямую по `stdin`/`stdout` протоколом JSON-RPC 2.0, всегда требуя подтверждения владельца), `mcp_call_tool(server, tool_name, arguments_json?)`, `mcp_read_resource(server, uri)`. Настройку профилей пользователя (API-ключи, SSH-профили) ты не меняешь — это зона пользователя.")
         }
 
         fun buildUniversalToolContract(defaultEnv: WorkspaceEnvType): String = buildString {
@@ -2844,30 +2997,61 @@ class AgentEngine(
     ): String {
         val defaultEnv = WorkspaceEnvType.fromId(session.workspaceEnv)
         val compactMode = AgentToolRegistry.shouldUseCompactModelMode(providerCfg)
+        val codeModeActive = settingsRepo.agentSettings.value.codeModeTools &&
+            activeTools.any { it.name == CodeModeEngine.TOOL_EXECUTE }
         val applicationInstructions = buildString {
             appendLine(buildModelIdentity(session, providerCfg))
-            appendLine("Функционал приложения: capabilities_catalog({}) — один компактный список встроенных инструментов по областям; подробности области — area, полная схема одного инструмента — name. Инструменты MCP-серверов описывают сами серверы через MCP. Вызывай, когда нужно узнать, что умеет приложение.")
-            appendLine()
-            if (compactMode) {
-                appendLine(buildCompactEcosystemSummary())
+            if (codeModeActive) {
+                appendLine("=== CLOUDFLARE-STYLE CODE MODE (ЕДИНЫЙ КОНТУР ВСЕХ ИНСТРУМЕНТОВ И MCP) ===")
+                appendLine("Все 74 встроенных инструмента приложения И все внешние/локальные MCP-серверы объединены за двумя инструментами:")
+                appendLine("1. `codemode_search({ query?, area?, server?, name?, include_mcp?, discover_mcp?, limit? })` — поиск и TypeScript-декларации (`tools.<name>(args)`, `mcp.<serverSlug>.<tool>(args)`) и полные JSON-схемы (`name`). Вызов `{}` даёт полную карту областей и подключённых MCP-серверов.")
+                appendLine("2. `codemode_execute({ code, timeout_seconds? })` — выполняет async JavaScript в изолированной V8-песочнице (таймаут 5..600с, по умолчанию 120с — для пакетного локального vision ставь 300–600с). Внутри кода доступны:")
+                appendLine("   • `await tools.<toolName>(args)` — вызов любого встроенного инструмента (JSON-ответ автоматически парсится; `tools.raw.<name>(args)` возвращает `{ ok, text, isError, diff, snapshotId }` без исключения).")
+                appendLine("   • `await mcp.connect({ name, url, transport?, headers_json? })` — подключить новый HTTP/SSE или Termux `SSH_STDIO` MCP-сервер и сразу обращаться к нему.")
+                appendLine("   • `await mcp.<serverSlug>.<toolName>(args)` или `await mcp.call(server, tool, args)` — вызов инструментов любого MCP-сервера; `await mcp.servers()` / `await mcp.tools(server)` / `await mcp.readResource(server, uri)`.")
+                appendLine("   • `await search(opts)`, `await call(name, args)`, `console.log(...)`. Объединяй несколько шагов, циклы и фильтрацию данных в ОДИН вызов `codemode_execute` и возвращай только нужный итог через `return ...`.")
+                appendLine("   • Свежий список установленных пакетов Termux (apt/pip/npm/bin) автоматически лежит в `internal/_temp/termux_packages.txt` — читай его через `await tools.file_read({ path: '_temp/termux_packages.txt' })`.")
+                appendLine("   • Все правила безопасности и подтверждений пользователя сохраняются на каждом внутреннем вызове внутри скрипта.")
                 appendLine()
-                appendLine(buildUniversalToolContract(defaultEnv))
-                if (activeTools.isNotEmpty()) {
+                if (compactMode) {
+                    appendLine(buildCompactEcosystemSummary())
                     appendLine()
-                    appendLine(formatInlineToolSignatures(activeTools))
+                    appendLine(buildUniversalToolContract(defaultEnv))
+                } else {
+                    appendLine(buildEcosystemAndOuterContourGuide())
+                    appendLine()
+                    appendLine(buildUniversalToolContract(defaultEnv))
+                    appendLine()
+                    appendLine("=== КАК РАБОТАТЬ В ДИАЛОГЕ ===")
+                    appendLine("1. Карта окружения дана в конце этого промпта — не вызывай инструменты «чтобы осмотреться» при обычном разговоре.")
+                    appendLine("2. На приветствие, вопрос или общую тему отвечай сразу обычным текстом на языке пользователя.")
+                    appendLine("3. Когда нужно действие (файлы, команды, Termux, браузер, экран Android, Local AI или MCP) — используй `codemode_search` (если не уверен в аргументах) и `codemode_execute`, опираясь только на реальные ответы инструментов.")
+                    appendLine("4. Не выдумывай пути вроде /workspace или /home/user, если не работаешь в соответствующем SSH-профиле.")
                 }
             } else {
-                appendLine(buildEcosystemAndOuterContourGuide())
+                appendLine("Функционал приложения: capabilities_catalog({}) — один компактный список встроенных инструментов по областям; подробности области — area, полная схема одного инструмента — name. Инструменты MCP-серверов описывают сами серверы через MCP. Вызывай, когда нужно узнать, что умеет приложение.")
                 appendLine()
-                appendLine(buildAppLeversManual())
-                appendLine()
-                appendLine(buildUniversalToolContract(defaultEnv))
-                appendLine()
-                appendLine("=== КАК РАБОТАТЬ В ДИАЛОГЕ ===")
-                appendLine("1. Карта окружения дана в конце этого промпта — не вызывай check_environment_status, list_files или run_command «чтобы осмотреться» при обычном разговоре.")
-                appendLine("2. На приветствие, вопрос или общую тему отвечай сразу обычным текстом на языке пользователя.")
-                appendLine("3. Когда задача касается файлов, кода, команд, интернета или MCP — выбирай точный target_env ('internal' / 'device_storage' / 'saf' / 'termux_ssh' + server) и опирайся только на реальные ответы инструментов.")
-                appendLine("4. Не выдумывай пути вроде /workspace или /home/user, если не работаешь в соответствующем SSH-профиле.")
+                if (compactMode) {
+                    appendLine(buildCompactEcosystemSummary())
+                    appendLine()
+                    appendLine(buildUniversalToolContract(defaultEnv))
+                    if (activeTools.isNotEmpty()) {
+                        appendLine()
+                        appendLine(formatInlineToolSignatures(activeTools))
+                    }
+                } else {
+                    appendLine(buildEcosystemAndOuterContourGuide())
+                    appendLine()
+                    appendLine(buildAppLeversManual())
+                    appendLine()
+                    appendLine(buildUniversalToolContract(defaultEnv))
+                    appendLine()
+                    appendLine("=== КАК РАБОТАТЬ В ДИАЛОГЕ ===")
+                    appendLine("1. Карта окружения дана в конце этого промпта — не вызывай check_environment_status, list_files или run_command «чтобы осмотреться» при обычном разговоре.")
+                    appendLine("2. На приветствие, вопрос или общую тему отвечай сразу обычным текстом на языке пользователя.")
+                    appendLine("3. Когда задача касается файлов, кода, команд, интернета или MCP — выбирай точный target_env ('internal' / 'device_storage' / 'saf' / 'termux_ssh' + server) и опирайся только на реальные ответы инструментов.")
+                    appendLine("4. Не выдумывай пути вроде /workspace или /home/user, если не работаешь в соответствующем SSH-профиле.")
+                }
             }
         }.trim()
         // Read editable settings for every request, including steps of an already running agent.

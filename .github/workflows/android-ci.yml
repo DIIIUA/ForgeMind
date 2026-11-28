@@ -12,8 +12,16 @@ permissions:
 
 jobs:
   build:
-    name: Unit Tests & Debug APK
+    name: Tests (${{ matrix.edition }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: demo
+            demo: 'true'
+          - edition: full-source
+            demo: 'false'
 
     steps:
       - name: Checkout repository
@@ -28,17 +36,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit Tests & Assemble Debug APK
-        run: ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest -PforgemindDemo=${{ matrix.demo }} --no-daemon --stacktrace
+
+      - name: Assemble Demo QA APK
+        if: matrix.edition == 'demo'
+        run: ./gradlew :app:assembleDebug -PforgemindDemo=true --no-daemon --stacktrace
 
       - name: Rename APK artifact
+        if: matrix.edition == 'demo'
         run: |
-          VERSION_NAME="${GITHUB_REF_NAME:-dev}"
-          cp app/build/outputs/apk/debug/app-debug.apk "ForgeMind-${VERSION_NAME}.apk"
+          VERSION_NAME="${GITHUB_SHA:0:12}"
+          cp app/build/outputs/apk/debug/app-debug.apk "ForgeMind-Demo-${VERSION_NAME}.apk"
 
       - name: Upload APK build artifact
+        if: matrix.edition == 'demo'
         uses: actions/upload-artifact@v4
         with:
-          name: ForgeMind-CI-debug-not-for-release
-          path: ForgeMind-*.apk
+          name: ForgeMind-Demo-CI-debug-not-for-release
+          path: ForgeMind-Demo-*.apk
           if-no-files-found: error

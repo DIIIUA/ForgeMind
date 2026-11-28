@@ -1484,7 +1484,9 @@ class FloatingChatService : Service() {
         val container = app.container
 
         serviceScope.launch(Dispatchers.IO) {
-            val sessionId = activeSessionId ?: container.db.sessionDao().getAll().firstOrNull()?.id ?: run {
+            val sessionId = activeSessionId
+                ?: container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
+                ?: container.db.sessionDao().getAll().firstOrNull()?.id ?: run {
                 val newSession = ChatSessionEntity(
                     id = UUID.randomUUID().toString(),
                     title = text.take(30),
@@ -1511,7 +1513,9 @@ class FloatingChatService : Service() {
         val app = application as? ForgeMindApp ?: return
         val container = app.container
         serviceScope.launch(Dispatchers.IO) {
-            val sessionId = activeSessionId ?: container.db.sessionDao().getAll().firstOrNull()?.id ?: run {
+            val sessionId = activeSessionId
+                ?: container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
+                ?: container.db.sessionDao().getAll().firstOrNull()?.id ?: run {
                 val newSession = ChatSessionEntity(
                     id = UUID.randomUUID().toString(),
                     title = clean.take(30),
@@ -1524,10 +1528,17 @@ class FloatingChatService : Service() {
             withContext(Dispatchers.Main) {
                 startObservingMessages(sessionId)
             }
+            val onReply: (String) -> Unit = { reply ->
+                container.ttsManager.speakAutoReply(null, reply, container.settingsRepo.voiceSettings.value)
+            }
             try {
-                if(immediate) {
-                    check(container.agentEngine.sendUserTurnImmediately(sessionId,clean)) { getString(R.string.floating_send_stopped) }
-                } else container.agentEngine.sendUserTurn(sessionId,clean,emptyList())
+                if (immediate) {
+                    check(container.agentEngine.sendUserTurnImmediately(sessionId, clean, emptyList(), onReply)) {
+                        getString(R.string.floating_send_stopped)
+                    }
+                } else {
+                    container.agentEngine.sendUserTurn(sessionId, clean, emptyList(), onReply)
+                }
             } catch(cancelled: kotlinx.coroutines.CancellationException) {throw cancelled}
             catch(failure: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1638,10 +1649,12 @@ class FloatingChatService : Service() {
                                 }
                                 return@withContext
                             }
-                            val immediate=startedInTicker || overlayMode==OverlayMode.TICKER
-                            if (immediate || voiceSettings.autoSendAfterVoice) {
+                            val latestVoice = app.container.settingsRepo.voiceSettings.value
+                            val interruptNow = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
+                            val shouldSend = interruptNow || startedInTicker || overlayMode == OverlayMode.TICKER || latestVoice.autoSendAfterVoice
+                            if (shouldSend) {
                                 statusTextView.text = getString(R.string.floating_ready)
-                                sendTextDirectly(text,immediate=immediate)
+                                sendTextDirectly(text, immediate = interruptNow)
                             } else {
                                 val current = inputEditText.text.toString()
                                 inputEditText.setText(if (current.isBlank()) text else "$current $text")
@@ -2241,6 +2254,42 @@ class FloatingChatService : Service() {
 
         @Volatile
         private var activeInstance: FloatingChatService? = null
+
+        fun collectVisibleOverlayBounds(): List<com.forgemind.app.accessibility.ProtectedOverlayRect> {
+            val inst = activeInstance ?: return emptyList()
+            val activeView = when (inst.overlayMode) {
+                OverlayMode.CARD -> inst.cardView
+                OverlayMode.TICKER -> inst.tickerView
+                OverlayMode.BUBBLE -> inst.bubbleView
+            } ?: return emptyList()
+            if (!activeView.isAttachedToWindow || activeView.visibility != View.VISIBLE) return emptyList()
+            if (activeView.width <= 0 || activeView.height <= 0) return emptyList()
+            val loc = IntArray(2)
+            activeView.getLocationOnScreen(loc)
+            return listOf(
+                com.forgemind.app.accessibility.ProtectedOverlayRect(
+                    kind = "floating_chat",
+                    label = inst.overlayMode.name.lowercase(),
+                    left = loc[0],
+                    top = loc[1],
+                    right = loc[0] + activeView.width,
+                    bottom = loc[1] + activeView.height
+                )
+            )
+        }
+
+        fun setTemporarilyHiddenForScreenCapture(hidden: Boolean): Boolean {
+            val inst = activeInstance ?: return false
+            val targetVis = if (hidden) View.INVISIBLE else View.VISIBLE
+            var touched = false
+            listOfNotNull(inst.bubbleView, inst.cardView, inst.tickerView).forEach { v ->
+                if (v.isAttachedToWindow && v.visibility != targetVis) {
+                    v.visibility = targetVis
+                    touched = true
+                }
+            }
+            return touched
+        }
 
         /**
          * Ensures the floating chat card releases input focus (`FLAG_NOT_FOCUSABLE`) before

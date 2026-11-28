@@ -3,8 +3,13 @@ package com.forgemind.app.agent
 import okhttp3.Request
 import okhttp3.OkHttpClient
 import com.forgemind.app.accessibility.ForgeAccessibilityService
+import com.forgemind.app.agent.codemode.AndroidWebViewCodeModeRuntime
+import com.forgemind.app.agent.codemode.CodeModeEngine
+import com.forgemind.app.agent.codemode.CodeModeInnerToolInvoker
+import com.forgemind.app.agent.codemode.CodeModeJsRuntime
 import com.forgemind.app.bridge.TerminalSessionManager
 import com.forgemind.app.bridge.TermuxBridge
+import com.forgemind.app.bridge.TermuxPackageInventoryManager
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.bridge.AsyncCommandLaunchUncertain
 import com.forgemind.app.bridge.AsyncCommandStart
@@ -75,6 +80,11 @@ class AgentToolRegistry(
     private val terminalManager: TerminalSessionManager? = null,
     private val archiveManager: ChatArchiveManager? = null,
     private val semanticSearch: com.forgemind.app.data.memory.LocalSemanticSearch? = null,
+    private val localAiManager: com.forgemind.app.localai.LocalAiModelManager? = null,
+    private val termuxPackageInventory: TermuxPackageInventoryManager? = null,
+    private val appContext: android.content.Context? = null,
+    private val codeModeJsRuntime: CodeModeJsRuntime? = null,
+    private val localAiEndpointBaseUrlProvider: () -> String? = { null },
     private val db: ForgeMindDatabase? = null,
     private val settingsRepo: SettingsRepository? = null,
     private val ttsManager: TtsManager? = null,
@@ -84,7 +94,9 @@ class AgentToolRegistry(
     private val onListEditorTabs: () -> List<EditorTabSnapshot> = { emptyList() },
     private val onPreviewPortChanged: (Int) -> Unit = {},
     private val onCompactContext: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
-    private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") }
+    private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
+    private val clipboardBridge: (suspend (action: String, text: String?, label: String) -> Pair<Boolean, String>)? = null,
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
 ) {
     private val dynamicMcpLookup = ConcurrentHashMap<String, Pair<String, String>>() // exposedName -> (serverId, realToolName)
     private val dynamicSchemas = ConcurrentHashMap<String, JsonObject>()
@@ -123,9 +135,22 @@ class AgentToolRegistry(
             .build()
     }
 
+    val codeModeEngine: CodeModeEngine by lazy {
+        CodeModeEngine(
+            builtInSpecsProvider = { builtInSpecs() + appLeverTools.specs() },
+            mcpManager = mcpManager,
+            semanticSearch = semanticSearch,
+            jsRuntimeProvider = {
+                codeModeJsRuntime
+                    ?: appContext?.let { AndroidWebViewCodeModeRuntime(it) }
+                    ?: error("Code Mode JavaScript runtime is unavailable (no Android Context or custom runtime provided).")
+            }
+        )
+    }
+
     /** "path (обязательный), offset_line?, target_env? = internal|device_storage|termux_ssh|saf" — for error hints. */
     fun paramsHint(toolName: String): String? {
-        val spec = (builtInSpecs() + appLeverTools.specs()).firstOrNull { it.name == toolName } ?: return null
+        val spec = (builtInSpecs() + appLeverTools.specs() + CodeModeEngine.codeModeSpecs()).firstOrNull { it.name == toolName } ?: return null
         val props = spec.parametersSchema["properties"] as? JsonObject ?: return null
         if (props.isEmpty()) return "без параметров"
         val required = (spec.parametersSchema["required"] as? JsonArray)
@@ -164,7 +189,18 @@ class AgentToolRegistry(
         onListEditorTabs = onListEditorTabs,
         onPreviewPortChanged = onPreviewPortChanged,
         onCompactContext = onCompactContext,
-        onManageSchedule = onManageSchedule
+        onManageSchedule = onManageSchedule,
+        mcpManager = mcpManager,
+        termuxPackageInventory = termuxPackageInventory,
+        summarizeCommandTasks = { limit ->
+            withContext(Dispatchers.IO) {
+                commandTasks.store.list(limit, 0).tasks.map { task ->
+                    val srvPart = task.serverId?.let { ", server=$it" }.orEmpty()
+                    val cancelPart = if (task.cancelled) ", cancelled=true" else ""
+                    "task_id=${task.id} (${task.backend.name}, cwd=${task.workDir}$srvPart$cancelPart)"
+                }
+            }
+        }
     )
 
     /** Bounded catalog from current built-in specs only; MCP servers are queried strictly on demand. */
@@ -300,10 +336,18 @@ class AgentToolRegistry(
             "локальный /system/bin/sh в $internalDir"
         }
         return buildString {
+            if (editionAccess.isLimited) {
+                val limits = com.forgemind.app.license.WorkspaceCapacity.entries
+                    .filter { editionAccess.limit(it) != Int.MAX_VALUE }
+                    .joinToString { "${it.feature}=${editionAccess.limit(it)}" }
+                appendLine("ForgeMind Demo managed workspace limits: $limits. Reuse existing tabs and connections. An edition_limit is a capacity decision, not a provider failure; do not blindly retry it. Model context and output budgets are unchanged.")
+            }
             appendLine("=== ГДЕ ТЫ НАХОДИШЬСЯ И ЧТО ГДЕ ЛЕЖИТ ===")
             appendLine("• Среда по умолчанию в этом чате: '${defaultEnv.id}' (${defaultEnv.label}).")
             appendLine("• 'internal' (Домашняя ИИ): $internalDir")
             appendLine("  Твоя приватная папка внутри Android-приложения. Сюда складывай создаваемые скрипты/файлы/заметки; пользователь видит её во вкладке «Файлы ИИ -> Домашняя ИИ» и через «+» в чате. Чтобы отдать файл в чат — используй send_file_to_chat.")
+            appendLine("  • Выделенная папка временных файлов: '$internalDir/${WorkspaceManager.TEMP_ROOT_REL}' (подпапки: _temp/browser — скриншоты и cookies браузера, _temp/scraped — заскрабленные сайты/страницы, _temp/images — скриншоты экрана и изображения, _temp/downloads — загрузки web_download, _temp/exports — экспорты чатов). Складывай все временные артефакты именно туда, чтобы пользователь мог видеть их и очищать в «Настройки -> Временные файлы и кэш» или во вкладке «Файлы ИИ».")
+            appendLine("  • Свежий список установленных пакетов Termux (apt/dpkg, pip, npm, bin) автоматически обновляется при запуске приложения и подключении Termux в 'internal/${WorkspaceManager.TEMP_TERMUX_PACKAGES_REL}' — читай этот файл, чтобы сразу видеть все установленные в Termux пакеты и утилиты.")
             if (termuxBridge.hasUnifiedTermux()) {
                 appendLine("  • Команды internal выполняются в Bash Termux, без SSH, в общей живой сессии forge. Рабочая папка — Домашняя ИИ; cd/export сохраняются между командами проекта. Python, пакеты и HOME общие с Termux. Каждая команда имеет отдельное окно; Стоп завершает только её. Для фонового процесса используй run_command_async. /system/bin/sh доступен отдельно как резервная ручная вкладка.")
             } else if (bridgeReady) {
@@ -329,7 +373,11 @@ class AgentToolRegistry(
         }.trimEnd()
     }
 
-    fun buildHostServerToolSpecs(exposeShellAndWrite: Boolean = true): List<LlmToolSpec> {
+    fun buildHostServerToolSpecs(
+        exposeShellAndWrite: Boolean = true,
+        codeModeOnly: Boolean = false
+    ): List<LlmToolSpec> {
+        if (codeModeOnly) return CodeModeEngine.codeModeSpecs()
         val all = builtInSpecs() + appLeverTools.specs()
         if (exposeShellAndWrite) return all
         return all.filterNot { it.name in SHELL_AND_WRITE_HOST_TOOLS }
@@ -370,9 +418,13 @@ class AgentToolRegistry(
      */
     fun selectToolsForProvider(
         allSpecs: List<LlmToolSpec>,
-        providerCfg: ProviderConfig
+        providerCfg: ProviderConfig,
+        agentSettings: AgentSettings? = null
     ): List<LlmToolSpec> {
         if (allSpecs.isEmpty()) return emptyList()
+        if (agentSettings?.codeModeTools == true) {
+            return CodeModeEngine.codeModeSpecs()
+        }
         if (shouldUseCompactModelMode(providerCfg)) {
             val coreSet = COMPACT_CORE_TOOL_NAMES
             val filtered = allSpecs.filter { it.name in coreSet }
@@ -413,14 +465,17 @@ class AgentToolRegistry(
             val id = (args["snapshot_id"] as? JsonPrimitive)?.contentOrNull ?: return true
             if (workspaceManager.snapshotDeletesTermux(id)) return true
         }
-        if (name == "schedule_manage" && (args["action"] as? JsonPrimitive)?.contentOrNull != "list") return true
+        if (name == "schedule_manage") {
+            val schedAction = (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+            if (schedAction.isNotEmpty() && schedAction != "list") return true
+        }
         // Generic server names are resolved dynamically; remember the explicit exposed MCP tool instead.
         if (name == "mcp_call_tool") return true
         return name == "mcp_connect" && (args["transport"] as? JsonPrimitive)?.contentOrNull == "SSH_STDIO"
     }
 
     fun approvalFingerprint(name: String, arguments: String = "{}"): String {
-        val schema = dynamicSchemas[name] ?: (builtInSpecs() + appLeverTools.specs()).firstOrNull { it.name == name }?.parametersSchema
+        val schema = dynamicSchemas[name] ?: (builtInSpecs() + appLeverTools.specs() + CodeModeEngine.codeModeSpecs()).firstOrNull { it.name == name }?.parametersSchema
         val lookup = dynamicMcpLookup[name]
         val args = runCatching { LlmHttpFactory.json.parseToJsonElement(arguments).jsonObject }.getOrNull()
         val target = if (name == "mcp_call_tool") listOf(args?.get("server"), args?.get("tool_name")).joinToString() else lookup.toString()
@@ -434,7 +489,7 @@ class AgentToolRegistry(
     }
 
     fun validateArguments(name: String, arguments: String): String? {
-        val schema = dynamicSchemas[name] ?: (builtInSpecs() + appLeverTools.specs()).firstOrNull { it.name == name }?.parametersSchema
+        val schema = dynamicSchemas[name] ?: (builtInSpecs() + appLeverTools.specs() + CodeModeEngine.codeModeSpecs()).firstOrNull { it.name == name }?.parametersSchema
         return ToolArgumentValidator.validate(arguments, schema)
     }
 
@@ -465,7 +520,10 @@ class AgentToolRegistry(
         val normalized = toolName.trim()
         val arguments = runCatching { LlmHttpFactory.json.parseToJsonElement(argsJson).jsonObject }.getOrDefault(JsonObject(emptyMap()))
         if (TermuxDeleteApproval.required(normalized, arguments, defaultEnv)) return true
-        if (normalized == "schedule_manage") return (arguments["action"] as? JsonPrimitive)?.contentOrNull != "list"
+        if (normalized == "schedule_manage") {
+            val schedAction = (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+            return schedAction.isNotEmpty() && schedAction != "list"
+        }
 
         // 1. Черный список пользователя ВСЕГДА требует одобрения (даже при полном автопилоте)
         if (settings.blockedTools.any { it.equals(normalized, ignoreCase = true) }) {
@@ -474,6 +532,10 @@ class AgentToolRegistry(
 
         // Proposals only stage a draft. The memory screen always requires the owner's final decision.
         if (normalized == "memory_search" || normalized == "memory_propose") return false
+
+        // Code Mode discovery is read-only; Code Mode execution enforces per-inner-tool approval
+        // through the AgentEngine/Host inner invoker (unless the user explicitly blocklisted it above).
+        if (normalized == CodeModeEngine.TOOL_SEARCH || normalized == CodeModeEngine.TOOL_EXECUTE) return false
 
         // 2. Опасные команды shell (rm -rf, mkfs, forkbomb, etc.) требуют подтверждения,
         // пока пользователь явно не включил полный автопилот (autoApproveAll).
@@ -500,6 +562,11 @@ class AgentToolRegistry(
 
             normalized in setOf("run_command", "run_command_async", "terminal_send", "kill_command") -> {
                 !settings.autoApproveShell
+            }
+
+            normalized == "snapshot_restore" &&
+                (arguments["dry_run"] as? JsonPrimitive)?.booleanOrNull == true -> {
+                !(settings.autoApproveRead && settings.autoApproveSafe)
             }
 
             normalized in setOf(
@@ -540,6 +607,11 @@ class AgentToolRegistry(
                 }
             }
 
+            normalized == "device_clipboard" &&
+                (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("set", ignoreCase = true) == true -> {
+                !(settings.autoApproveSafe && settings.autoApproveChatManage)
+            }
+
             normalized in setOf(
                 "chat_manage", "chat_export_markdown", "voice_speak",
                 "preview_server_control", "app_navigate",
@@ -564,7 +636,9 @@ class AgentToolRegistry(
         messageId: String,
         agentSettings: AgentSettings,
         searchSettings: SearchSettings,
-        userConfirmed: Boolean = false
+        userConfirmed: Boolean = false,
+        codeModeInnerInvoker: CodeModeInnerToolInvoker? = null,
+        codeModeAllowedBuiltIns: Set<String>? = null
     ): ToolRunOutput {
         val rawArgsText = argsJson.ifBlank { "{}" }
         val args = runCatching {
@@ -588,6 +662,45 @@ class AgentToolRegistry(
         fun resolveEnv(): WorkspaceEnvType = str("target_env")?.let { WorkspaceEnvType.fromId(it) } ?: defaultEnv
 
         return try {
+            if (toolName == CodeModeEngine.TOOL_SEARCH) {
+                val outText = codeModeEngine.search(
+                    query = str("query").orEmpty(),
+                    area = str("area").orEmpty(),
+                    server = str("server").orEmpty(),
+                    name = str("name").orEmpty(),
+                    includeMcp = bool("include_mcp", true),
+                    includeDisabledMcp = bool("include_disabled_mcp", false),
+                    discoverMcp = bool("discover_mcp", false),
+                    mode = str("mode") ?: "auto",
+                    limit = int("limit", 18),
+                    allowedBuiltInNames = codeModeAllowedBuiltIns
+                )
+                return ToolRunOutput(outText)
+            }
+            if (toolName == CodeModeEngine.TOOL_EXECUTE) {
+                val code = str("code").orEmpty()
+                val timeoutSec = int("timeout_seconds", 120)
+                val innerInvoker = codeModeInnerInvoker ?: CodeModeInnerToolInvoker { innerName, innerArgs ->
+                    execute(
+                        toolName = innerName,
+                        argsJson = innerArgs,
+                        defaultEnv = defaultEnv,
+                        internalProject = internalProject,
+                        sessionId = sessionId,
+                        messageId = messageId,
+                        agentSettings = agentSettings,
+                        searchSettings = searchSettings,
+                        userConfirmed = userConfirmed
+                    )
+                }
+                return codeModeEngine.execute(
+                    code = code,
+                    timeoutSeconds = timeoutSec,
+                    innerToolInvoker = innerInvoker,
+                    allowedBuiltInNames = codeModeAllowedBuiltIns
+                )
+            }
+
             // Dynamic MCP tool call
             dynamicMcpLookup[toolName]?.let { (serverId, realToolName) ->
                 val res = mcpManager.callTool(serverId, realToolName, argsJson)
@@ -624,6 +737,8 @@ class AgentToolRegistry(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (limit: com.forgemind.app.license.EditionLimitException) {
+            ToolRunOutput(limit.message.orEmpty(), isError = true)
         } catch (t: Throwable) {
             ToolRunOutput(
                 "Внутренняя ошибка инструмента '$toolName': ${t.message ?: t::class.java.simpleName}",
@@ -689,12 +804,24 @@ class AgentToolRegistry(
             }
 
             "check_environment_status" -> {
+                if (bool("refresh", false)) {
+                    runCatching {
+                        termuxPackageInventory?.refresh(
+                            reason = "check_environment_status",
+                            force = true,
+                            internalProject = internalProject
+                        )
+                    }
+                }
                 val sshList = termuxBridge.getAllProfiles()
                 val text = buildString {
                     appendLine("Единое рабочее пространство (все доступные среды активны сразу):")
                     appendLine("- Домашняя папка ИИ (`internal`): ${workspaceManager.getInternalProjectDir(internalProject).absolutePath} [Готова]")
                     appendLine("- Память телефона (`device_storage`): ${workspaceManager.getDeviceStorageRoot().absolutePath} [${if (workspaceManager.hasFullDeviceStorageAccess()) "Полный доступ" else "Ограниченный доступ"}]")
                     appendLine("- Termux установлен: ${termuxBridge.isTermuxInstalled()}, RUN_COMMAND: ${termuxBridge.hasTermuxPermission()}")
+                    termuxPackageInventory?.let { inv ->
+                        appendLine("- Снимок пакетов Termux: ${inv.formatStatusLine(internalProject)}")
+                    }
                     appendLine("- SSH-серверы (${sshList.size}, включено: ${sshList.count { it.enabled }}):")
                     sshList.forEach { p ->
                         val def = if (p.isDefault) " [основной]" else ""
@@ -915,6 +1042,391 @@ class AgentToolRegistry(
                     onSuccess = { ToolRunOutput(it) },
                     onFailure = { ToolRunOutput("Ошибка transfer_file: ${it.message}", isError = true) }
                 )
+            }
+
+            "file_inspect_image" -> {
+                val env = resolveEnv()
+                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
+                val server = str("server")
+                val maxEdge = int("max_edge", 1280)
+                val quality = int("quality", 82)
+                val attachToChat = bool("attach_to_chat", false)
+                workspaceManager.prepareImageForInspection(
+                    env = env,
+                    path = path,
+                    internalProject = internalProject,
+                    sshServer = server,
+                    maxEdge = maxEdge,
+                    quality = quality,
+                    attachToChat = attachToChat
+                ).fold(
+                    onSuccess = { img ->
+                        val dimText = if (img.width > 0 && img.height > 0) {
+                            "${img.width}x${img.height} (оригинал ${img.originalWidth}x${img.originalHeight})"
+                        } else {
+                            "raw"
+                        }
+                        val visibility = if (attachToChat) {
+                            "добавлено в чат и в vision-контекст модели"
+                        } else {
+                            "загружено приватно в vision-контекст модели (не отправлено в ленту чата пользователя)"
+                        }
+                        ToolRunOutput(
+                            text = "Изображение '${img.attachment.name}' ($dimText, ${img.attachment.sizeBytes} байт из ${img.originalSizeBytes}, ${img.attachment.mimeType}) $visibility.",
+                            outgoingAttachments = listOf(img.attachment)
+                        )
+                    },
+                    onFailure = { ToolRunOutput("Ошибка file_inspect_image: ${it.message}", isError = true) }
+                )
+            }
+
+            "local_ai_status" -> {
+                val mgr = localAiManager
+                    ?: return ToolRunOutput("Локальный AI-движок недоступен в этом контексте.", isError = true)
+                ToolRunOutput(mgr.buildStatusJson(localAiEndpointBaseUrlProvider()).toString())
+            }
+
+            "local_analyze_image" -> {
+                val mgr = localAiManager
+                    ?: return ToolRunOutput("Локальный AI-движок недоступен.", isError = true)
+                val prompt = str("prompt") ?: "Опиши это изображение подробно, включая весь видимый текст и важные детали."
+                val system = str("system")
+                val model = str("model")
+                val cropBox = str("crop_box")
+                val maxTokens = int("max_tokens", 512)
+                val temperature = (args["temperature"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.coerceIn(0.0, 1.5) ?: 0.0
+                val maxEdge = int("max_edge", com.forgemind.app.localai.LocalAiModelManager.DEFAULT_VLM_IMAGE_EDGE)
+                val localSessionId = str("session_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val resetSession = bool("reset_session", false)
+                val path = str("path")?.trim().orEmpty()
+                val rawB64 = str("image_base64")?.trim().orEmpty()
+                val env = resolveEnv()
+                val server = str("server")
+                val imagePair = runCatching {
+                    when {
+                        rawB64.isNotBlank() -> {
+                            val cleanB64 = if (rawB64.contains("base64,", ignoreCase = true)) {
+                                rawB64.substringAfter("base64,").trim()
+                            } else rawB64
+                            java.util.Base64.getDecoder().decode(cleanB64) to null
+                        }
+                        path.isNotBlank() -> {
+                            val directFile = File(path)
+                            if (path.startsWith("/") && directFile.isFile && directFile.canRead()) {
+                                null to directFile.absolutePath
+                            } else {
+                                workspaceManager.readRawBytes(env, path, internalProject, server).getOrThrow() to null
+                            }
+                        }
+                        localSessionId != null && !resetSession -> null to null
+                        else -> error("Укажи path или image_base64 (либо активный session_id для уточняющего вопроса)")
+                    }
+                }.getOrElse { err ->
+                    return ToolRunOutput("Ошибка загрузки изображения для local_analyze_image: ${err.message}", isError = true)
+                }
+                val res = mgr.analyzeImage(
+                    imageBytes = imagePair.first,
+                    imageFilePath = imagePair.second,
+                    prompt = prompt,
+                    systemPrompt = system,
+                    maxOutputTokens = maxTokens,
+                    temperature = temperature,
+                    preferredModelId = model,
+                    cropBox = cropBox,
+                    maxEdge = maxEdge,
+                    sessionId = localSessionId,
+                    resetSession = resetSession
+                )
+                if (!res.ok) {
+                    ToolRunOutput("Ошибка local_analyze_image: ${res.error}", isError = true)
+                } else {
+                    val outJson = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("model_id", JsonPrimitive(res.modelId))
+                        put("backend", JsonPrimitive(res.backend))
+                        put("duration_ms", JsonPrimitive(res.durationMs))
+                        put("source_modified", JsonPrimitive(false))
+                        if (res.maxEdgeUsed > 0) {
+                            put("max_edge", JsonPrimitive(res.maxEdgeUsed))
+                        }
+                        if (res.sessionId.isNotBlank()) {
+                            put("session_id", JsonPrimitive(res.sessionId))
+                            put("turn_count", JsonPrimitive(res.turnCount))
+                        }
+                        if (res.imageWidth > 0 || res.imageBytes > 0L) {
+                            put("image_info", buildJsonObject {
+                                put("width", JsonPrimitive(res.imageWidth))
+                                put("height", JsonPrimitive(res.imageHeight))
+                                put("size_bytes", JsonPrimitive(res.imageBytes))
+                                put("sha256", JsonPrimitive(res.imageSha256))
+                            })
+                        }
+                        put("analysis", JsonPrimitive(res.text))
+                    }.toString()
+                    ToolRunOutput(outJson)
+                }
+            }
+
+            "local_analyze_images" -> {
+                val mgr = localAiManager
+                    ?: return ToolRunOutput("Локальный AI-движок недоступен.", isError = true)
+                val paths = AppLeverTools.parseStringListArg(args["paths"])
+                if (paths.isEmpty()) {
+                    return ToolRunOutput("Укажи непустой массив paths (1..20 путей к изображениям).", isError = true)
+                }
+                val perImagePrompts = AppLeverTools.parseStringListArg(args["per_image_prompts"])
+                val mode = (str("mode") ?: "per_image").trim().lowercase()
+                val prompt = str("prompt").orEmpty()
+                val system = str("system")
+                val model = str("model")
+                val maxEdgeArg = (args["max_edge"] as? JsonPrimitive)?.intOrNull
+                val maxTokensArg = (args["max_tokens"] as? JsonPrimitive)?.intOrNull
+                val temperature = (args["temperature"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.coerceIn(0.0, 1.5) ?: 0.0
+                val continueOnError = bool("continue_on_error", true)
+                val localSessionId = str("session_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val resetSession = bool("reset_session", false)
+                val env = resolveEnv()
+                val server = str("server")
+
+                val batchInputs = mutableListOf<com.forgemind.app.localai.LocalAiBatchItemInput>()
+                for ((idx, rawPath) in paths.withIndex()) {
+                    val p = rawPath.trim()
+                    val directFile = File(p)
+                    val loaded = runCatching {
+                        if (p.startsWith("/") && directFile.isFile && directFile.canRead()) {
+                            null to directFile.absolutePath
+                        } else {
+                            workspaceManager.readRawBytes(env, p, internalProject, server).getOrThrow() to null
+                        }
+                    }
+                    val itemPrompt = perImagePrompts.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                    if (loaded.isSuccess) {
+                        val (bytes, filePath) = loaded.getOrThrow()
+                        batchInputs += com.forgemind.app.localai.LocalAiBatchItemInput(
+                            path = p,
+                            imageBytes = bytes,
+                            imageFilePath = filePath,
+                            prompt = itemPrompt
+                        )
+                    } else {
+                        if (!continueOnError) {
+                            return ToolRunOutput("Ошибка загрузки '$p' (#${idx + 1}): ${loaded.exceptionOrNull()?.message}", isError = true)
+                        }
+                        batchInputs += com.forgemind.app.localai.LocalAiBatchItemInput(
+                            path = p,
+                            imageBytes = null,
+                            imageFilePath = p,
+                            prompt = itemPrompt
+                        )
+                    }
+                }
+
+                val res = mgr.analyzeImages(
+                    items = batchInputs,
+                    sharedPrompt = prompt,
+                    mode = mode,
+                    systemPrompt = system,
+                    maxEdge = maxEdgeArg,
+                    maxOutputTokens = maxTokensArg,
+                    temperature = temperature,
+                    preferredModelId = model,
+                    continueOnError = continueOnError,
+                    sessionId = localSessionId,
+                    resetSession = resetSession
+                )
+                if (!res.ok) {
+                    ToolRunOutput("Ошибка local_analyze_images: ${res.error}", isError = true)
+                } else {
+                    val outJson = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("mode", JsonPrimitive(res.mode))
+                        put("model_id", JsonPrimitive(res.modelId))
+                        put("backend", JsonPrimitive(res.backend))
+                        put("max_edge", JsonPrimitive(res.maxEdge))
+                        put("total_count", JsonPrimitive(res.totalCount))
+                        put("succeeded_count", JsonPrimitive(res.succeededCount))
+                        put("failed_count", JsonPrimitive(res.failedCount))
+                        put("total_duration_ms", JsonPrimitive(res.totalDurationMs))
+                        put("source_modified", JsonPrimitive(false))
+                        if (res.sessionId.isNotBlank()) {
+                            put("session_id", JsonPrimitive(res.sessionId))
+                            put("turn_count", JsonPrimitive(res.turnCount))
+                        }
+                        res.comparisonText?.let { put("comparison", JsonPrimitive(it)) }
+                        put("results", buildJsonArray {
+                            res.results.forEach { item ->
+                                add(buildJsonObject {
+                                    put("index", JsonPrimitive(item.index))
+                                    put("path", JsonPrimitive(item.path))
+                                    put("ok", JsonPrimitive(item.ok))
+                                    if (item.durationMs > 0L) put("duration_ms", JsonPrimitive(item.durationMs))
+                                    if (item.imageWidth > 0 || item.imageBytes > 0L) {
+                                        put("image_info", buildJsonObject {
+                                            put("width", JsonPrimitive(item.imageWidth))
+                                            put("height", JsonPrimitive(item.imageHeight))
+                                            put("size_bytes", JsonPrimitive(item.imageBytes))
+                                            put("sha256", JsonPrimitive(item.imageSha256))
+                                        })
+                                    }
+                                    if (item.analysis.isNotBlank()) put("analysis", JsonPrimitive(item.analysis))
+                                    item.error?.let { put("error", JsonPrimitive(it)) }
+                                })
+                            }
+                        })
+                    }.toString()
+                    ToolRunOutput(outJson)
+                }
+            }
+
+            "local_analyze_text" -> {
+                val mgr = localAiManager
+                    ?: return ToolRunOutput("Локальный AI-движок недоступен.", isError = true)
+                val prompt = str("prompt") ?: "Проанализируй и кратко структурируй этот текст."
+                val system = str("system")
+                val model = str("model")
+                val maxTokens = int("max_tokens", 768)
+                val localSessionId = str("session_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val resetSession = bool("reset_session", false)
+                val directText = str("text").orEmpty()
+                val path = str("path")?.trim().orEmpty()
+                val env = resolveEnv()
+                val server = str("server")
+                val inputText = runCatching {
+                    when {
+                        directText.isNotBlank() -> directText
+                        path.isNotBlank() -> {
+                            val directFile = File(path)
+                            if (path.startsWith("/") && directFile.isFile && directFile.canRead() && !path.endsWith(".pdf", true)) {
+                                directFile.readText(Charsets.UTF_8)
+                            } else if (path.endsWith(".pdf", true)) {
+                                workspaceManager.readFile(env, path, 1, 1000, internalProject, server).getOrThrow()
+                            } else {
+                                workspaceManager.readRawText(env, path, internalProject, server).getOrThrow()
+                            }
+                        }
+                        else -> ""
+                    }
+                }.getOrElse { err ->
+                    return ToolRunOutput("Ошибка чтения текста для local_analyze_text: ${err.message}", isError = true)
+                }
+                val res = mgr.analyzeText(
+                    text = inputText,
+                    instruction = prompt,
+                    systemPrompt = system,
+                    maxOutputTokens = maxTokens,
+                    preferredModelId = model,
+                    sessionId = localSessionId,
+                    resetSession = resetSession
+                )
+                if (!res.ok) {
+                    ToolRunOutput("Ошибка local_analyze_text: ${res.error}", isError = true)
+                } else {
+                    val outJson = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("model_id", JsonPrimitive(res.modelId))
+                        put("backend", JsonPrimitive(res.backend))
+                        put("duration_ms", JsonPrimitive(res.durationMs))
+                        if (res.sessionId.isNotBlank()) {
+                            put("session_id", JsonPrimitive(res.sessionId))
+                            put("turn_count", JsonPrimitive(res.turnCount))
+                        }
+                        put("analysis", JsonPrimitive(res.text))
+                    }.toString()
+                    ToolRunOutput(outJson)
+                }
+            }
+
+            "device_clipboard" -> {
+                val action = str("action")?.trim()?.lowercase().orEmpty()
+                val text = str("text")
+                val label = str("label")?.trim()?.ifBlank { "ForgeMind" } ?: "ForgeMind"
+                when (action) {
+                    "get" -> {
+                        if (clipboardBridge != null) {
+                            val (ok, res) = clipboardBridge.invoke("get", null, label)
+                            if (!ok) {
+                                ToolRunOutput(res, isError = true)
+                            } else {
+                                ToolRunOutput(buildJsonObject {
+                                    put("ok", JsonPrimitive(true))
+                                    put("action", JsonPrimitive("get"))
+                                    put("has_text", JsonPrimitive(res.isNotEmpty()))
+                                    put("length", JsonPrimitive(res.length))
+                                    put("text", JsonPrimitive(res))
+                                }.toString())
+                            }
+                        } else {
+                            val ctx = appContext
+                                ?: return ToolRunOutput("Буфер обмена недоступен: отсутствует контекст Android.", isError = true)
+                            val clipText = withContext(Dispatchers.Main) {
+                                runCatching {
+                                    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                                        ?: error("ClipboardManager недоступен")
+                                    val clip = cm.primaryClip
+                                    if (clip != null && clip.itemCount > 0) {
+                                        clip.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                                    } else ""
+                                }
+                            }.getOrElse { err ->
+                                return ToolRunOutput("Ошибка чтения буфера обмена: ${err.message}", isError = true)
+                            }
+                            ToolRunOutput(buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("action", JsonPrimitive("get"))
+                                put("has_text", JsonPrimitive(clipText.isNotEmpty()))
+                                put("length", JsonPrimitive(clipText.length))
+                                put("text", JsonPrimitive(clipText))
+                                if (clipText.isEmpty()) {
+                                    put("note", JsonPrimitive("Буфер пуст либо приложение в фоне (Android 10+ разрешает чтение буфера только когда приложение в фокусе)."))
+                                }
+                            }.toString())
+                        }
+                    }
+
+                    "set" -> {
+                        val payload = text
+                            ?: return ToolRunOutput("Отсутствует обязательный параметр text для device_clipboard(action='set').", isError = true)
+                        if (payload.length > 200_000) {
+                            return ToolRunOutput("Текст для буфера слишком длинный (${payload.length} символов; лимит 200000).", isError = true)
+                        }
+                        if (clipboardBridge != null) {
+                            val (ok, res) = clipboardBridge.invoke("set", payload, label)
+                            if (!ok) {
+                                ToolRunOutput(res, isError = true)
+                            } else {
+                                ToolRunOutput(buildJsonObject {
+                                    put("ok", JsonPrimitive(true))
+                                    put("action", JsonPrimitive("set"))
+                                    put("length", JsonPrimitive(payload.length))
+                                    put("label", JsonPrimitive(label))
+                                }.toString())
+                            }
+                        } else {
+                            val ctx = appContext
+                                ?: return ToolRunOutput("Буфер обмена недоступен: отсутствует контекст Android.", isError = true)
+                            withContext(Dispatchers.Main) {
+                                runCatching {
+                                    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                                        ?: error("ClipboardManager недоступен")
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText(label, payload))
+                                }
+                            }.onFailure { err ->
+                                return ToolRunOutput("Ошибка записи в буфер обмена: ${err.message}", isError = true)
+                            }
+                            ToolRunOutput(buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("action", JsonPrimitive("set"))
+                                put("length", JsonPrimitive(payload.length))
+                                put("label", JsonPrimitive(label))
+                            }.toString())
+                        }
+                    }
+
+                    else -> ToolRunOutput(
+                        "Неверный action='$action' для device_clipboard. Используй 'get' или 'set'.",
+                        isError = true
+                    )
+                }
             }
 
             "send_file_to_chat" -> {
@@ -1307,14 +1819,23 @@ class AgentToolRegistry(
                         val savedNote = if (saveDirRaw != null) {
                             val env = resolveEnv()
                             val server = str("server")
-                            val effectiveDir = if (env == WorkspaceEnvType.SAF) {
-                                runCatching {
-                                    WorkspaceManager.normalizeSafRelativePath(saveDirRaw, workspaceManager.safRootUri?.toString())
-                                }.getOrElse { err ->
-                                    return ToolRunOutput("Ошибка save_to_path в SAF ('$saveDirRaw'): ${err.message}", isError = true)
-                                }
+                            val resolvedSaveDir = if (saveDirRaw.equals("auto", ignoreCase = true) ||
+                                saveDirRaw.equals("temp", ignoreCase = true) ||
+                                saveDirRaw.equals(WorkspaceManager.TEMP_ROOT_REL, ignoreCase = true)
+                            ) {
+                                val safeHost = site.host.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "site" }
+                                "${WorkspaceManager.TEMP_SCRAPED_REL}/${safeHost}_${System.currentTimeMillis()}"
                             } else {
                                 saveDirRaw
+                            }
+                            val effectiveDir = if (env == WorkspaceEnvType.SAF) {
+                                runCatching {
+                                    WorkspaceManager.normalizeSafRelativePath(resolvedSaveDir, workspaceManager.safRootUri?.toString())
+                                }.getOrElse { err ->
+                                    return ToolRunOutput("Ошибка save_to_path в SAF ('$resolvedSaveDir'): ${err.message}", isError = true)
+                                }
+                            } else {
+                                resolvedSaveDir
                             }
                             val folderErr = workspaceManager.createFolder(env, effectiveDir, internalProject, sshServer = server).exceptionOrNull()
                             if (folderErr != null) {
@@ -1394,12 +1915,11 @@ class AgentToolRegistry(
                         ForgeAccessibilityService.describeUnavailableMessage(english = false),
                         isError = true
                     )
-                val includeSelf = bool("include_self", false)
                 val onlyInteractive = bool("only_interactive", false)
                 val windowFilter = str("window_filter")
                 val maxNodes = int("max_nodes", 260)
                 val dom = svc.captureWindowsDom(
-                    includeSelf = includeSelf,
+                    includeSelf = false,
                     onlyInteractive = onlyInteractive,
                     windowFilter = windowFilter,
                     maxNodes = maxNodes
@@ -1449,7 +1969,7 @@ class AgentToolRegistry(
                     steps = stepsArray,
                     stopOnError = bool("stop_on_error", true),
                     returnDom = bool("return_dom", true),
-                    includeSelf = bool("include_self", false),
+                    includeSelf = false,
                     onlyInteractive = bool("only_interactive", false),
                     windowFilter = str("window_filter"),
                     maxNodes = int("max_nodes", 220)
@@ -1469,7 +1989,7 @@ class AgentToolRegistry(
                 val includeDom = bool("include_dom", false)
                 val attachToChat = bool("attach_to_chat", true)
                 svc.captureScreenFast(
-                    outDir = workspaceManager.chatFilesDir,
+                    outDir = workspaceManager.tempImagesDir(internalProject),
                     format = fmt,
                     maxEdge = maxEdge,
                     quality = quality
@@ -1478,14 +1998,14 @@ class AgentToolRegistry(
                         val att = workspaceManager.buildAttachmentFromLocalFile(shot.file, isFromAssistant = true)
                         val domSuffix = if (includeDom) {
                             "\n\n" + svc.captureWindowsDom(
-                                includeSelf = bool("include_self", false),
+                                includeSelf = false,
                                 onlyInteractive = bool("only_interactive", false),
                                 windowFilter = str("window_filter"),
                                 maxNodes = int("max_nodes", 220)
                             )
                         } else ""
                         ToolRunOutput(
-                            text = "Снимок экрана получен за ${shot.elapsedMs}ms: ${shot.file.name} (${shot.width}x${shot.height} из ${shot.originalWidth}x${shot.originalHeight}, ${shot.file.length()} байт, ${shot.mimeType}).$domSuffix",
+                            text = "Снимок экрана получен за ${shot.elapsedMs}ms и сохранён в '${WorkspaceManager.TEMP_IMAGES_REL}/${shot.file.name}' (${shot.width}x${shot.height} из ${shot.originalWidth}x${shot.originalHeight}, ${shot.file.length()} байт, ${shot.mimeType}).$domSuffix",
                             outgoingAttachments = if (attachToChat) listOf(att) else emptyList()
                         )
                     },
@@ -1673,7 +2193,7 @@ class AgentToolRegistry(
                     .ifBlank { "download_${System.currentTimeMillis()}" }
                 val rawPath = str("path")?.trim().orEmpty()
                 val path = when {
-                    rawPath.isBlank() -> "downloads/$nameFromUrl"
+                    rawPath.isBlank() -> "${WorkspaceManager.TEMP_DOWNLOADS_REL}/$nameFromUrl"
                     rawPath.endsWith("/") -> rawPath + nameFromUrl
                     else -> rawPath
                 }
@@ -1687,7 +2207,9 @@ class AgentToolRegistry(
                             if (body.contentLength() > limitBytes) {
                                 error("файл ${body.contentLength() / 1024 / 1024} МБ больше лимита max_mb=$maxMb")
                             }
-                            val out = File.createTempFile("fm_dl_", ".part", workspaceManager.chatFilesDir)
+                            val tmpDir = runCatching { termuxBridge.appContext.cacheDir }.getOrNull()
+                                ?: workspaceManager.tempDownloadsDir(internalProject)
+                            val out = File.createTempFile("fm_dl_", ".part", tmpDir)
                             body.byteStream().use { input ->
                                 out.outputStream().use { o ->
                                     val buf = ByteArray(64 * 1024)
@@ -1822,17 +2344,17 @@ class AgentToolRegistry(
         }
 
     private fun builtInSpecs(): List<LlmToolSpec> = listOf(
-        spec("memory_search", "Читать подтверждённую включённую память: только этот чат, его ассистент и папка, выбранная модель у этого провайдера и общие записи. query — поиск по смыслу локальными эмбеддингами, если модель загружена; mode=text — подстрока без учёта регистра; note_id — полный текст одной доступной записи. limit 1–100, offset — страницы. Предложения и чужие области не возвращаются.",
-            objSchema(mapOf("query" to strProp("Что нужно вспомнить; можно другими словами"), "mode" to strProp("auto, semantic (локальная модель) или text (подстрока)"), "note_id" to strProp("ID записи"), "limit" to intProp("Размер страницы, по умолчанию 20"), "offset" to intProp("Смещение, по умолчанию 0")), emptyList())),
-        spec("memory_propose", "Предложить create/update/delete записи памяти. Приложение НЕ применяет её до явного подтверждения пользователем на экране памяти, даже в автопилоте. create: scope CHAT (по умолчанию), ASSISTANT, FOLDER, MODEL или GLOBAL; ключ области определяется текущим чатом автоматически. update/delete: note_id, область не меняется. title/content обязательны для create/update. Не отправляй одно предложение повторно.",
+        spec("memory_search", "Читать подтверждённую включённую память (чат, ассистент, папка, модель, общие). mode='auto' (по умолчанию) использует локальную ONNX-модель эмбеддингов, а если она не загружена — автоматически переключается (fallback) на mode='text' (подстрока без учёта регистра); явный mode='semantic' без модели вернёт ошибку. note_id возвращает полный текст одной доступной записи; предложения и чужие области не возвращаются.",
+            objSchema(mapOf("query" to strProp("Что нужно вспомнить; можно другими словами"), "mode" to strProp("auto (по умолчанию: semantic с авто-fallback на text, если локальная модель не загружена), semantic или text (подстрока)"), "note_id" to strProp("ID записи"), "limit" to intProp("Размер страницы (1..100, по умолчанию 20)"), "offset" to intProp("Смещение, по умолчанию 0")), emptyList())),
+        spec("memory_propose", "Предложить create/update/delete записи памяти в «Меню чата → Память». Приложение НЕ применяет её до явного подтверждения пользователем (даже в автопилоте), push-уведомление Android не отправляется, а само предложение хранится бессрочно без срока истечения. create: scope CHAT (по умолчанию), ASSISTANT, FOLDER, MODEL или GLOBAL; update/delete: note_id. Не отправляй одно предложение повторно.",
             objSchema(mapOf("action" to strProp("create, update или delete"), "scope" to strProp("CHAT, ASSISTANT, FOLDER, MODEL или GLOBAL"), "title" to strProp("Название до 120 символов"), "content" to strProp("Полный текст до 8000 символов"), "note_id" to strProp("ID изменяемой или удаляемой записи")), emptyList())),
         spec(
             "web_download",
-            "Скачать файл по прямой ссылке (http/https) в рабочую среду: архив, скрипт, картинку, PDF. Встроенной оболочке не нужен curl. Лимит max_mb (по умолчанию 50, максимум 100). После скачивания: file_read, archive_extract или run_command в той же среде.",
+            "Скачать файл по прямой ссылке (http/https) в рабочую среду. В 'internal' по умолчанию сохраняет в '_temp/downloads/<имя из ссылки>' (пользователь может чистить _temp/ в Настройках). Встроенной оболочке не нужен curl; лимит max_mb (по умолчанию 50, максимум 100).",
             objSchema(
                 mapOf(
                     "url" to strProp("Прямая ссылка на файл, http:// или https://"),
-                    "path" to strProp("Куда сохранить: путь к файлу или папке с '/' на конце. По умолчанию downloads/<имя из ссылки>"),
+                    "path" to strProp("Куда сохранить: путь к файлу или папке с '/' на конце. В 'internal' по умолчанию '_temp/downloads/<имя из ссылки>'"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя SSH-профиля, если target_env='termux_ssh'"),
                     "max_mb" to intProp("Предел размера в мегабайтах (1–100, по умолчанию 50)")
@@ -1841,8 +2363,24 @@ class AgentToolRegistry(
             )
         ),
         spec(
+            "device_clipboard",
+            "Прочитать или записать текст в системный буфер обмена Android (ClipboardManager) напрямую, без termux-api. На Android 10+ чтение буфера доступно, когда приложение на переднем плане.",
+            objSchema(
+                mapOf(
+                    "action" to buildJsonObject {
+                        put("type", JsonPrimitive("string"))
+                        put("enum", buildJsonArray { add(JsonPrimitive("get")); add(JsonPrimitive("set")) })
+                        put("description", JsonPrimitive("'get' — прочитать текст из буфера обмена; 'set' — скопировать text в буфер обмена"))
+                    },
+                    "text" to strProp("Текст для копирования в буфер обмена (обязателен при action='set')"),
+                    "label" to strProp("Необязательная метка записи буфера обмена (по умолчанию 'ForgeMind')")
+                ),
+                listOf("action")
+            )
+        ),
+        spec(
             "notify_user",
-            "Показать пользователю системное уведомление Android, когда он, возможно, не смотрит в чат: долгая задача закончилась, нужна его помощь, что-то сломалось. Не дублируй им обычный ответ.",
+            "Отправить настоящее системное уведомление Android (работает в фоне и при выключенном экране). Используй, когда пользователь не смотрит в чат: долгая задача завершена, нужна его помощь или что-то сломалось. Не дублируй им обычный ответ.",
             objSchema(
                 mapOf(
                     "text" to strProp("Текст уведомления, коротко"),
@@ -1873,10 +2411,10 @@ class AgentToolRegistry(
         ),
         spec(
             "capabilities_catalog",
-            "Весь функционал приложения ForgeMind одним вызовом: capabilities_catalog({}) перечисляет все встроенные инструменты по областям с назначением и называет подключённые MCP-серверы. Инструменты MCP-серверов описывают сами серверы через MCP. area — подробно одна область с параметрами; name — полное описание и JSON-схема одного встроенного инструмента; query — поиск (mode=semantic по смыслу, нужна загруженная локальная модель). Ответ всегда компактный. Состояние сред — check_environment_status.",
+            "Весь функционал приложения ForgeMind одним вызовом по 12 областям. capabilities_catalog({}) даёт компактный обзор всех встроенных инструментов и подключённых MCP-серверов; area — подробности одной области с параметрами и ограничениями; name — полное описание и JSON-схема инструмента; query — поиск (mode=auto с авто-fallback на text). Состояние сред — agent_workspace_status (в реальном времени) и check_environment_status.",
             objSchema(
                 mapOf(
-                    "area" to strProp("Область: files, terminal, browser, screen, chat, editor, mcp, app, environment"),
+                    "area" to strProp("Область: files, terminal, browser, screen, chat, memory, editor, mcp, app, local_ai, environment, schedules"),
                     "name" to strProp("Точное имя встроенного инструмента: полное описание и JSON-схема"),
                     "query" to strProp("Задача или смысл искомого инструмента"),
                     "mode" to strProp("auto (локальная модель, если загружена, иначе слова), semantic или text"),
@@ -2030,29 +2568,29 @@ class AgentToolRegistry(
         ),
         spec(
             "archive_create",
-            "Создать ZIP-архив из файла или папки во внутренней рабочей среде ('internal'). Для SSH/Termux используйте run_command с zip.",
+            "Создать ZIP-архив из файла или папки ТОЛЬКО во внутренней среде ('internal'). Для 'device_storage' или 'saf' сначала перенеси файлы во 'internal' (например в '_temp/') через transfer_file; для 'termux_ssh' используй run_command с zip.",
             objSchema(
                 mapOf(
-                    "source_path" to strProp("Путь к исходному файлу или папке (внутри 'internal')"),
-                    "archive_path" to strProp("Путь создаваемого .zip (по умолчанию рядом с источником: <имя>.zip)")
+                    "source_path" to strProp("Путь к исходному файлу или папке (строго внутри 'internal')"),
+                    "archive_path" to strProp("Путь создаваемого .zip внутри 'internal' (по умолчанию рядом с источником: <имя>.zip)")
                 ),
                 listOf("source_path")
             )
         ),
         spec(
             "archive_extract",
-            "Распаковать ZIP-архив во внутреннюю рабочую среду ('internal'). Для SSH/Termux используйте run_command с unzip.",
+            "Распаковать ZIP-архив ТОЛЬКО во внутреннюю среду ('internal'). Для архивов в 'device_storage' или 'saf' сначала скопируй архив во 'internal' (например в '_temp/') через transfer_file; для 'termux_ssh' используй run_command с unzip.",
             objSchema(
                 mapOf(
-                    "archive_path" to strProp("Путь к .zip архиву (внутри 'internal')"),
-                    "target_dir" to strProp("Папка назначения (по умолчанию: папка с именем архива без .zip)")
+                    "archive_path" to strProp("Путь к .zip архиву (строго внутри 'internal')"),
+                    "target_dir" to strProp("Папка назначения внутри 'internal' (по умолчанию: папка с именем архива без .zip)")
                 ),
                 listOf("archive_path")
             )
         ),
         spec(
             "transfer_file",
-            "Перенести или скопировать файл/папку между средами (например между 'internal', 'device_storage', 'termux_ssh' и 'saf').",
+            "Перенести или скопировать файл/папку между средами с любыми UID ('internal' ↔ 'device_storage' ↔ 'termux_ssh' ↔ 'saf'). Работает через чтение/запись байтов; move=true из source_env='termux_ssh' ВСЕГДА требует подтверждения владельца на удаление исходника в Termux (даже в автопилоте).",
             objSchema(
                 mapOf(
                     "source_env" to envProp("Исходная среда: 'internal', 'device_storage', 'termux_ssh' или 'saf'"),
@@ -2061,9 +2599,103 @@ class AgentToolRegistry(
                     "target_env" to envProp("Целевая среда: 'internal', 'device_storage', 'termux_ssh' или 'saf'"),
                     "target_path" to strProp("Путь назначения"),
                     "target_server" to strProp("Целевой SSH-сервер (если target_env='termux_ssh')"),
-                    "move" to boolProp("Переместить с удалением исходника (true = move, false = copy; по умолчанию false)")
+                    "move" to boolProp("Переместить с удалением исходника (true = move, false = copy; по умолчанию false; удаление в termux_ssh всегда требует подтверждения владельца)")
                 ),
                 listOf("source_env", "source_path", "target_env", "target_path")
+            )
+        ),
+        spec(
+            "file_inspect_image",
+            "Приватно просмотреть изображение (png/jpg/webp/gif/bmp) в своём vision-контексте БЕЗ отправки в чат (attach_to_chat=false). Жёсткого лимита МБ нет: крупный файл авто-масштабируется до max_edge (256..2048, по умолчанию 1280) и сжимается во временную копию 'internal/_temp/images/'. Если текущая облачная модель не поддерживает vision, используй local_analyze_image.",
+            objSchema(
+                mapOf(
+                    "path" to strProp("Путь к изображению (png, jpg/jpeg, webp, gif, bmp) в рабочей среде"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)"),
+                    "max_edge" to intProp("Максимальная длинная сторона в пикселях (256..2048, по умолчанию 1280)"),
+                    "quality" to intProp("Качество сжатия JPEG 30..95 (по умолчанию 82)"),
+                    "attach_to_chat" to boolProp("Показать ли картинку также в чате пользователя (по умолчанию false — приватный просмотр только для агента)")
+                ),
+                listOf("path")
+            )
+        ),
+        spec(
+            "local_ai_status",
+            "Проверить установленные локальные on-device модели анализа изображений (Vision) и текста (LiteRT-LM), статус ОЗУ/GPU и адреса встроенных локальных HTTP-эндпоинтов (/api/local-ai/*, /v1/chat/completions).",
+            objSchema(emptyMap())
+        ),
+        spec(
+            "local_analyze_image",
+            "Локально на устройстве проанализировать изображение (фото, скриншот, график, документ) через установленную on-device Vision-модель (LiteRT-LM) — работает офлайн и даже если основная LLM чата текстовая. Поддерживает max_edge (512 — быстрый режим, 1024 — детальный) и многошаговый диалог через session_id (можно задавать уточняющие вопросы по этому же кадру без повторной передачи файла). Доступен также по HTTP POST /api/local-ai/analyze-image.",
+            objSchema(
+                mapOf(
+                    "path" to strProp("Путь к изображению в рабочей среде или абсолютный путь (/storage/emulated/0/...). Необязателен при уточняющем вопросе в активной session_id."),
+                    "image_base64" to strProp("Изображение в base64 (или data:image/...;base64,...), альтернатива path"),
+                    "prompt" to strProp("Вопрос или инструкция анализа (например: опиши фото, прочитай текст, уточни детали)"),
+                    "crop_box" to strProp("Опциональный кроп области 'x,y,width,height' в пикселях для детального рассмотрения"),
+                    "max_edge" to intProp("Макс. длинная сторона перед подачей в VLM (256..1536, по умолчанию 1024; укажи 512 для более быстрого превью-разбора)"),
+                    "session_id" to strProp("ID локальной многошаговой сессии (до 4 активных в RAM): позволяет задавать уточняющие вопросы по тому же кадру через local_analyze_image или local_analyze_text"),
+                    "reset_session" to boolProp("Сбросить историю указанной session_id перед запросом (по умолчанию false)"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (если target_env='termux_ssh')"),
+                    "model" to strProp("ID конкретной установленной локальной модели (опционально)"),
+                    "system" to strProp("Системная инструкция для локальной модели (опционально)"),
+                    "max_tokens" to intProp("Максимум токенов ответа (64..2048, по умолчанию 512)")
+                ),
+                emptyList()
+            )
+        ),
+        spec(
+            "local_analyze_images",
+            "Пакетный локальный Vision-анализ серии изображений (1..20 файлов) за один вызов без перезагрузки модели из RAM. mode='per_image' (по умолчанию, max_edge=512 для скорости) возвращает структурированный разбор по каждому кадру; mode='compare_grid' (2..6 файлов) склеивает пронумерованный контакт-лист (#1..#N) и сравнивает кадры за один проход (поддерживает session_id для уточнений). Доступен также по HTTP POST /api/local-ai/analyze-images.",
+            objSchema(
+                mapOf(
+                    "paths" to buildJsonObject {
+                        put("type", JsonPrimitive("array"))
+                        put("items", strProp("Путь к изображению (рабочая среда или абсолютный путь)"))
+                        put("description", JsonPrimitive("Список путей к изображениям (1..20 для per_image, 2..6 для compare_grid)"))
+                    },
+                    "prompt" to strProp("Общая инструкция/чек-лист для всех кадров или критерий сравнения"),
+                    "per_image_prompts" to buildJsonObject {
+                        put("type", JsonPrimitive("array"))
+                        put("items", strProp("Индивидуальная инструкция для соответствующего кадра"))
+                        put("description", JsonPrimitive("Опциональный массив индивидуальных промптов по индексам paths"))
+                    },
+                    "mode" to buildJsonObject {
+                        put("type", JsonPrimitive("string"))
+                        put("enum", buildJsonArray { add(JsonPrimitive("per_image")); add(JsonPrimitive("compare_grid")) })
+                        put("description", JsonPrimitive("'per_image' — разобрать каждый кадр по отдельности на прогретом движке; 'compare_grid' — сравнить 2..6 кадров на едином контакт-листе #1..#N"))
+                    },
+                    "max_edge" to intProp("Макс. длинная сторона (256..1536; по умолчанию 512 в per_image для скорости, 1024 в compare_grid)"),
+                    "max_tokens" to intProp("Максимум токенов на ответ (64..2048; по умолчанию 320 на кадр в per_image, 768 в compare_grid)"),
+                    "session_id" to strProp("ID локальной сессии (для уточняющих вопросов после mode='compare_grid')"),
+                    "reset_session" to boolProp("Сбросить историю указанной session_id перед запуском (по умолчанию false)"),
+                    "continue_on_error" to boolProp("Продолжать разбор остальных файлов при ошибке одного из них (по умолчанию true)"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (если target_env='termux_ssh')"),
+                    "model" to strProp("ID конкретной установленной локальной Vision-модели (опционально)"),
+                    "system" to strProp("Системная инструкция для локальной модели (опционально)")
+                ),
+                listOf("paths")
+            )
+        ),
+        spec(
+            "local_analyze_text",
+            "Локально на устройстве проанализировать любой текст или текстовый файл/PDF (суммаризация, извлечение JSON, разбор логов, классификация, перевод) через установленную on-device модель (Text или мультимодальную Vision+Text). Поддерживает многошаговый диалог через session_id (в том числе продолжение сессии, начатой в local_analyze_image!). Доступен также по HTTP POST /api/local-ai/analyze-text.",
+            objSchema(
+                mapOf(
+                    "text" to strProp("Текст для анализа (или укажи path к файлу; для уточняющего вопроса в активной session_id можно оставить пустым)"),
+                    "path" to strProp("Путь к текстовому файлу/PDF в рабочей среде или абсолютный путь"),
+                    "prompt" to strProp("Инструкция или уточняющий вопрос"),
+                    "session_id" to strProp("ID локальной многошаговой сессии (если сессия начата в local_analyze_image, продолжит диалог по той же картинке!)"),
+                    "reset_session" to boolProp("Сбросить историю указанной session_id перед запросом (по умолчанию false)"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (если target_env='termux_ssh')"),
+                    "model" to strProp("ID конкретной установленной локальной модели (опционально)"),
+                    "system" to strProp("Системная инструкция для локальной модели (опционально)"),
+                    "max_tokens" to intProp("Максимум токенов ответа (64..2048, по умолчанию 768)")
+                ),
+                listOf("prompt")
             )
         ),
         spec(
@@ -2081,21 +2713,21 @@ class AgentToolRegistry(
         ),
         spec(
             "run_command",
-            "Выполнить команду в рабочей среде. В плагине internal использует общий Bash Termux без SSH и сохраняет cd/export. В обычной версии internal использует Android shell. Для удалённого SSH укажи server.",
+            "Выполнить разовую команду с точным exit_code и stdout/stderr. Предпочитай run_command вместо terminal_send для всех неинтерактивных команд, скриптов и сборок (terminal_send — только для интерактивных REPL/TUI/паролей/Ctrl+C). С мостом/плагином Termux использует Bash Termux; для приватных путей 'internal' или без моста — Android shell.",
             objSchema(
                 mapOf(
                     "command" to strProp("Команда bash/sh, например 'ls -la', 'python3 app.py', 'git status'"),
                     "workdir" to strProp("Рабочая директория (опционально)"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (например 'Termux (локальный)' или 'SSH внешний')"),
-                    "timeout_seconds" to intProp("Таймаут в секундах (по умолчанию 35)")
+                    "timeout_seconds" to intProp("Таймаут в секундах (5..180, по умолчанию 35)")
                 ),
                 listOf("command")
             )
         ),
         spec(
             "run_command_async",
-            "Запустить команду в фоне и получить сохраняемый task_id для статуса, ожидания и остановки. Среда запуска закрепляется за задачей. Возврат ID ещё не означает завершения команды.",
+            "Запустить команду в фоне и получить сохраняемый task_id (среда закрепляется за задачей). Через Termux bridge (tmux/фон) задача выживает при сворачивании приложения и блокировке экрана; во встроенном Android shell (embedded) процесс зависит от приложения и может быть усыплён при долгой блокировке. Возврат ID не означает завершения.",
             objSchema(
                 mapOf(
                     "command" to strProp("Команда для фонового запуска"),
@@ -2144,7 +2776,7 @@ class AgentToolRegistry(
         ),
         spec(
             "wait_command_tasks",
-            "Подождать завершения группы из 1–8 задач (mode=all) или первой из них (mode=any). Ожидание до 30 секунд; timeout_seconds=0 только читает статус. Истечение ожидания НЕ останавливает команды. UNKNOWN не считается успешным завершением.",
+            "Подождать завершения 1–8 фоновых задач (mode=all или any, до 30с). Если часть задач завершилась, а часть нет при истечении timeout_seconds — незавершённые задачи НЕ останавливаются и продолжают выполняться в фоне. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом.",
             objSchema(mapOf(
                 "task_ids" to buildJsonObject {
                     put("type", JsonPrimitive("array"))
@@ -2152,7 +2784,7 @@ class AgentToolRegistry(
                     put("minItems", JsonPrimitive(1)); put("maxItems", JsonPrimitive(8))
                 },
                 "mode" to strProp("all (по умолчанию) или any"),
-                "timeout_seconds" to intProp("0–30, по умолчанию 10"),
+                "timeout_seconds" to intProp("0–30, по умолчанию 10; истечение не убивает незавершённые задачи"),
                 "lines" to intProp("Строк вывода на задачу: по умолчанию 30, максимум 100")
             ), listOf("task_ids"))
         ),
@@ -2184,21 +2816,21 @@ class AgentToolRegistry(
         ),
         spec(
             "web_scrape_site",
-            "СКРАПЕР САЙТОВ В MARKDOWN: параллельно обойти целый сайт/документацию (включая /sitemap.xml и /llms.txt) и выгрузить единую структурную MD-вёрстку всего сайта с картой навигации (INDEX.md), оглавлением заголовков и полным контентом страниц (опционально сохраняя пакет .md файлов на диск).",
+            "Параллельно обойти сайт/документацию в Markdown (INDEX.md + FULL_SITE.md + страницы). robots.txt НЕ парсит (подхватывает /sitemap.xml и /llms.txt); нагрузка ограничена concurrency (1..8) и паузами ~450 мс между запросами. Передай save_to_path='auto' для сохранения в 'internal/_temp/scraped/<host>_<ts>/'.",
             objSchema(
                 mapOf(
                     "start_url" to strProp("Стартовый URL сайта или раздела документации (https://...)"),
                     "max_pages" to intProp("Максимум страниц для обхода (1..50, по умолчанию 12)"),
                     "max_depth" to intProp("Глубина переходов по внутренним ссылкам (0..5, по умолчанию 2)"),
-                    "concurrency" to intProp("Параллельных потоков загрузки (1..8, по умолчанию 6)"),
+                    "concurrency" to intProp("Параллельных потоков загрузки (1..8, по умолчанию 6; между запросами пауза ~450 мс)"),
                     "same_path_prefix" to boolProp("Оставаться только внутри текущего префикса пути, например /docs/ (по умолчанию false)"),
                     "url_filter" to strProp("Опциональный фильтр/regex для URL страниц"),
-                    "include_sitemap" to boolProp("Автоматически подхватывать /sitemap.xml и /llms.txt (по умолчанию true)"),
+                    "include_sitemap" to boolProp("Автоматически подхватывать /sitemap.xml и /llms.txt (по умолчанию true; robots.txt не читается)"),
                     "render_js_first_page" to boolProp("Отрендерить стартовую SPA-страницу через WebView JS (по умолчанию false)"),
                     "headers_json" to strProp("JSON объект дополнительных HTTP-заголовков"),
                     "max_chars_per_page" to intProp("Лимит символов Markdown на одну страницу (по умолчанию 14000)"),
                     "max_chars" to intProp("Общий лимит символов в ответе инструмента (по умолчанию 40000)"),
-                    "save_to_path" to strProp("Опциональная папка в рабочей среде для сохранения INDEX.md, FULL_SITE.md и 01_*.md по страницам"),
+                    "save_to_path" to strProp("Папка в рабочей среде для INDEX.md, FULL_SITE.md и 01_*.md; передай 'auto' для сохранения в 'internal/_temp/scraped/<host>_<ts>/'"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (если save_to_path сохраняется в termux_ssh)")
                 ),
@@ -2215,12 +2847,11 @@ class AgentToolRegistry(
         ),
         spec(
             "screen_read_windows",
-            "Прочитать все открытые на экране Android окна ([W1..Wn]: основное приложение, split-screen, плавающие окна, клавиатура) и превратить их интерфейс и текст в точные теги [#1..#k] без угадывания по скриншоту. Своё плавающее окно ForgeMind автоматически скрыто (если include_self=false).",
+            "Прочитать все видимые внешние окна Android ([W1..Wn]) и элементы ([#1..#k]) без угадывания по скриншоту. Видит основное приложение, окна split-screen, плавающие окна других приложений и клавиатуру; окна оконного режима и кнопки ForgeMind всегда полностью скрыты и защищены от нажатий.",
             objSchema(
                 mapOf(
                     "window_filter" to strProp("Фильтр по пакету или заголовку окна (опционально)"),
                     "only_interactive" to boolProp("Показывать только кликабельные/редактируемые/скроллируемые элементы (по умолчанию false — включает весь видимый текст)"),
-                    "include_self" to boolProp("Включать ли окна самого ForgeMind (по умолчанию false)"),
                     "max_nodes" to intProp("Максимум тегов в снимке (по умолчанию 260)")
                 )
             )
@@ -2240,7 +2871,7 @@ class AgentToolRegistry(
         ),
         spec(
             "screen_act_batch",
-            "Выполнить цепочку действий на экране Android в реальном времени за один запрос без сетевых пауз между шагами (клики по [#tag], по тексту label или координатам x,y, мгновенная вставка Unicode/русского текста без клавиатуры, свайпы, ожидание появления надписи wait_text, запуск приложения open_app и возврат свежего Window-Tag DOM).",
+            "Выполнить цепочку действий на экране Android за один запрос (клики, текст, свайпы, wait_text, open_app). Если элемент исчез между шагами: при stop_on_error=true (по умолчанию) пакет останавливается с ошибкой и сразу возвращает отчёт + свежий DOM (если return_dom=true); при stop_on_error=false фиксирует ошибку и продолжает.",
             objSchema(
                 mapOf(
                     "steps" to buildJsonObject {
@@ -2273,9 +2904,8 @@ class AgentToolRegistry(
                             )
                         )
                     },
-                    "stop_on_error" to boolProp("Остановить выполнение пакета при первой ошибке шага (по умолчанию true)"),
+                    "stop_on_error" to boolProp("true (по умолчанию) — остановиться при первой ошибке (например исчезнувшем элементе) и вернуть свежий DOM; false — пропустить с записью ошибки и идти дальше"),
                     "return_dom" to boolProp("Сразу вернуть обновлённый снимок Window-Tag DOM после завершения шагов (по умолчанию true)"),
-                    "include_self" to boolProp("Включать ли окна самого ForgeMind в итоговый DOM (по умолчанию false)"),
                     "only_interactive" to boolProp("В итоговом DOM оставить только интерактивные элементы (по умолчанию false)"),
                     "window_filter" to strProp("Фильтр пакета/заголовка для итогового DOM (опционально)"),
                     "max_nodes" to intProp("Максимум тегов в итоговом DOM (по умолчанию 220)")
@@ -2285,7 +2915,7 @@ class AgentToolRegistry(
         ),
         spec(
             "screen_capture",
-            "Сделать мгновенный аппаратный снимок экрана Android по запросу (Android 11+, без фоновой записи кадров) и вернуть изображение (webp/jpeg/png) + при необходимости свежий Window-Tag DOM.",
+            "Сделать мгновенный аппаратный снимок экрана Android (Android 11+) и сохранить в 'internal/_temp/images/'. Возвращает изображение (webp/jpeg/png) + при include_dom=true свежий Window-Tag DOM.",
             objSchema(
                 mapOf(
                     "format" to buildJsonObject {
@@ -2317,12 +2947,12 @@ class AgentToolRegistry(
         ),
         spec(
             "mcp_connect",
-            "Подключиться к внешнему MCP-серверу (Streamable HTTP, SSE или SSH Stdio), получить список его инструментов и сделать их доступными для вызова.",
+            "Подключить внешний или локальный MCP-сервер (Streamable HTTP, SSE или Termux SSH_STDIO). При transport='SSH_STDIO' (например url='python3 ~/my_mcp.py') команда запускается через Termux bridge/SSH и общается напрямую по stdin/stdout JSON-RPC 2.0 (initialize -> notifications/initialized -> call), всегда требуя подтверждения владельца; для постоянных серверов предпочтительнее STREAMABLE_HTTP на http://127.0.0.1:<port>/mcp.",
             objSchema(
                 mapOf(
                     "name" to strProp("Короткое имя сервера"),
-                    "url" to strProp("HTTP/SSE URL сервера или команда для SSH_STDIO"),
-                    "transport" to strProp("STREAMABLE_HTTP | HTTP_SSE | SSH_STDIO"),
+                    "url" to strProp("HTTP/SSE URL (в т.ч. http://127.0.0.1:<port>/mcp) или команда запуска для SSH_STDIO (например 'python3 ~/my_mcp.py')"),
+                    "transport" to strProp("STREAMABLE_HTTP | HTTP_SSE | SSH_STDIO (stdin/stdout JSON-RPC 2.0 через Termux bridge/SSH)"),
                     "headers_json" to strProp("JSON заголовки авторизации, например {\"Authorization\":\"Bearer ...\"}")
                 ),
                 listOf("name", "url")
@@ -2421,23 +3051,27 @@ class AgentToolRegistry(
             "memory" to "подтверждённая память чата, ассистента, папки, модели и всех чатов",
             "editor" to "редактор кода и локальный preview",
             "mcp" to "внешние MCP-серверы: подключение и вызов их инструментов",
-            "app" to "уведомления, голос, навигация по приложению, отзывы разработчику",
-            "environment" to "карта сред и этот каталог"
+            "app" to "уведомления, буфер обмена, голос, навигация по приложению, отзывы разработчику",
+            "local_ai" to "локальные on-device модели анализа изображений (Vision), пакетного сравнения и текста с многошаговыми сессиями + встроенный HTTP-эндпоинт",
+            "environment" to "карта сред и этот каталог",
+            "schedules" to "расписание отложенных и ежедневных запусков промптов"
         )
 
         fun toolArea(name: String): String = when {
+            name.startsWith("local_") -> "local_ai"
             name.startsWith("memory_") -> "memory"
-            name == "check_environment_status" || name == "capabilities_catalog" -> "environment"
+            name.startsWith("schedule_") -> "schedules"
+            name in setOf("check_environment_status", "capabilities_catalog", "agent_workspace_status", "codemode_search", "codemode_execute") -> "environment"
             name.startsWith("browser_") || name.startsWith("web_") -> "browser"
             name.startsWith("screen_") -> "screen"
             name.startsWith("terminal_") ||
                 name in setOf("run_command", "run_command_async", "check_command_status", "kill_command", "list_command_tasks", "wait_command_tasks") -> "terminal"
             name.startsWith("file_") || name.startsWith("archive_") || name.startsWith("snapshot_") ||
                 name in setOf("list_files", "search_files", "search_codebase", "create_folder", "transfer_file", "send_file_to_chat") -> "files"
-            name.startsWith("chat_") || name == "context_compact" -> "chat"
+            name.startsWith("chat_") || name == "context_compact" || name == "session_audit_log" -> "chat"
             name.startsWith("editor_") || name == "preview_server_control" -> "editor"
             name.startsWith("mcp_") -> "mcp"
-            name in setOf("notify_user", "report_tool_issue", "voice_speak", "app_navigate") -> "app"
+            name in setOf("notify_user", "report_tool_issue", "voice_speak", "app_navigate", "device_clipboard") -> "app"
             else -> "other"
         }
 
@@ -2534,7 +3168,14 @@ class AgentToolRegistry(
             "file_delete",
             "create_folder",
             "transfer_file",
+            "file_inspect_image",
+            "local_ai_status",
+            "local_analyze_image",
+            "local_analyze_images",
+            "local_analyze_text",
+            "device_clipboard",
             "send_file_to_chat",
+            "agent_workspace_status",
             "web_search",
             "web_scrape",
             "browser_agent_navigate",

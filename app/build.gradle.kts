@@ -18,14 +18,19 @@ val releaseSigningProps = Properties().also { props ->
     if (source.isFile) source.inputStream().use { stream -> props.load(stream) }
 }
 
+val isDemoBuild = providers.gradleProperty("forgemindDemo")
+    .map { it.equals("true", ignoreCase = true) }.getOrElse(false)
+
 android {
     namespace = "com.forgemind.app"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = providers.gradleProperty("appIdOverride").orElse("com.forgemind.app").get()
-        manifestPlaceholders["appLabel"] = providers.gradleProperty("appNameOverride").orElse("@string/app_name").get()
+        applicationId = providers.gradleProperty("appIdOverride")
+            .orElse(if (isDemoBuild) "com.forgemind.app.demo" else "com.forgemind.app").get()
+        manifestPlaceholders["appLabel"] = providers.gradleProperty("appNameOverride")
+            .orElse(if (isDemoBuild) "ForgeMind Demo" else "@string/app_name").get()
         minSdk = 29
         targetSdk = 36
         buildConfigField("boolean", "TERMUX_PLUGIN", "false")
@@ -33,10 +38,14 @@ android {
             .map { it.equals("true", ignoreCase = true) }
             .getOrElse(false)
         buildConfigField("boolean", "PLAY_STORE_BUILD", isPlayStoreBuild.toString())
-        versionCode = 16
-        versionName = "0.2.14-alpha"
+        require(!isDemoBuild || !isPlayStoreBuild) { "Demo is a separate direct build, not the paid Play edition" }
+        require(!isDemoBuild || applicationId?.endsWith(".demo") == true) { "Demo must use a separate .demo application ID" }
+        require(isDemoBuild || applicationId?.endsWith(".demo") != true) { "A .demo application ID requires forgemindDemo=true" }
+        buildConfigField("boolean", "DEMO_BUILD", isDemoBuild.toString())
+        versionCode = 17
+        versionName = if (isDemoBuild) "0.2.15-alpha-demo" else "0.2.15-alpha"
 
-        testInstrumentationRunner = if (providers.gradleProperty("bridgeTests").orNull == "true")
+        testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -156,6 +165,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation(project(":local-ai-bridge"))
     implementation(libs.okhttp)
     implementation(libs.okhttp.sse)
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {

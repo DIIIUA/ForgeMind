@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.forgemind.app.BuildConfig
+import com.forgemind.app.R
 import com.forgemind.termuxbridge.api.ITermuxBridge
 import com.termux.terminal.RemotePty
 import kotlinx.coroutines.*
@@ -40,6 +41,8 @@ class RemoteTermuxClient private constructor(private val context: Context) {
 
     fun installationStatus(): String = runCatching {
         if (TermuxDaemonApi.configured(context)) return "available"
+        // Demo must configure its own helper namespace; never attach a full edition's legacy APK bridge.
+        if (BuildConfig.DEMO_BUILD) return context.getString(R.string.conn_termux_shared_setup)
         val pm = context.packageManager
         val termux = pm.getApplicationInfo("com.termux", 0)
         val cert = TERMUX_CERT.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -67,6 +70,7 @@ class RemoteTermuxClient private constructor(private val context: Context) {
                 throw failure
             }
         }
+        check(!BuildConfig.DEMO_BUILD) { context.getString(R.string.conn_termux_shared_setup) }
         api?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
         val state = installationStatus()
         check(state == "available") { state }
@@ -107,11 +111,13 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { false }
 
-    suspend fun start(command: String, cwd: String, env: Map<String, String> = emptyMap()): AsyncCommandStart {
+    suspend fun start(command: String, cwd: String, env: Map<String, String> = emptyMap(), recordTask: Boolean = true): AsyncCommandStart {
         val service = connect()
         val id = UUID.randomUUID().toString()
-        CommandTaskStore(java.io.File(context.filesDir, "command-tasks")).create(
-            backend = CommandTaskBackend.REMOTE_BRIDGE, pid = "bridge:$id", logFile = "bridge:$id", workDir = cwd.ifBlank { HOME })
+        if (recordTask) {
+            CommandTaskStore(java.io.File(context.filesDir, "command-tasks")).create(
+                backend = CommandTaskBackend.REMOTE_BRIDGE, pid = "bridge:$id", logFile = "bridge:$id", workDir = cwd.ifBlank { HOME })
+        }
         val request = Bundle().apply {
             putString("action", "start"); putString("id", id); putString("command", command); putString("cwd", cwd)
             putBundle("env", Bundle().apply { env.forEach { (k,v) -> putString(k,v) } })
@@ -134,8 +140,8 @@ class RemoteTermuxClient private constructor(private val context: Context) {
     suspend fun task(id: String, action: String = "status"): Bundle = withContext(Dispatchers.IO) {
         connect().tasks(Bundle().apply { putString("action", action); putString("id", id.removePrefix("bridge:")) })
     }
-    suspend fun execute(command: String, cwd: String, timeoutSeconds: Int): CommandExecResult {
-        val started = start(command, cwd)
+    suspend fun execute(command: String, cwd: String, timeoutSeconds: Int, recordTask: Boolean = true): CommandExecResult {
+        val started = start(command, cwd, recordTask = recordTask)
         try {
             val end = System.currentTimeMillis() + timeoutSeconds.coerceIn(1,600) * 1000L
             while (true) {

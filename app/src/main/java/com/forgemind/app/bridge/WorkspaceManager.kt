@@ -1,9 +1,15 @@
 package com.forgemind.app.bridge
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.forgemind.app.data.db.FileSnapshotDao
@@ -22,6 +28,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
@@ -29,6 +36,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class WriteOrEditResult(
     val message: String,
@@ -89,6 +98,27 @@ class WorkspaceManager(
         val safe = projectName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
         return File(workspacesRoot, safe).apply { mkdirs() }
     }
+
+    fun tempRootDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_ROOT_REL).apply { mkdirs() }
+
+    fun tempBrowserDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_BROWSER_REL).apply { mkdirs() }
+
+    fun tempScrapedDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_SCRAPED_REL).apply { mkdirs() }
+
+    fun tempImagesDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_IMAGES_REL).apply { mkdirs() }
+
+    fun tempDownloadsDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_DOWNLOADS_REL).apply { mkdirs() }
+
+    fun tempExportsDir(internalProject: String = "default"): File =
+        File(getInternalProjectDir(internalProject), TEMP_EXPORTS_REL).apply { mkdirs() }
+
+    fun termuxPackagesFile(internalProject: String = "default"): File =
+        File(tempRootDir(internalProject), TEMP_TERMUX_PACKAGES_NAME)
 
     private fun readFileCreatedAtMillis(file: File): Long {
         val modified = file.lastModified()
@@ -551,16 +581,18 @@ class WorkspaceManager(
             if (saveSnapshot && sessionId != null && messageId != null) {
                 snapId = UUID.randomUUID().toString()
                 snapshotDao.upsert(
-                    FileSnapshotEntity(
-                        id = snapId,
-                        sessionId = sessionId,
-                        messageId = messageId,
-                        envType = env.id,
-                        filePath = path,
-                        fileExistedBefore = existed,
-                        previousContent = prevText,
-                        newContent = content,
-                        diffPreview = diff
+                    com.forgemind.app.data.db.SqliteRowBounds.sanitizeSnapshot(
+                        FileSnapshotEntity(
+                            id = snapId,
+                            sessionId = sessionId,
+                            messageId = messageId,
+                            envType = env.id,
+                            filePath = path,
+                            fileExistedBefore = existed,
+                            previousContent = prevText,
+                            newContent = content,
+                            diffPreview = diff
+                        )
                     )
                 )
             }
@@ -601,16 +633,18 @@ class WorkspaceManager(
             if (saveSnapshot && sessionId != null && messageId != null) {
                 snapId = UUID.randomUUID().toString()
                 snapshotDao.upsert(
-                    FileSnapshotEntity(
-                        id = snapId,
-                        sessionId = sessionId,
-                        messageId = messageId,
-                        envType = env.id,
-                        filePath = path,
-                        fileExistedBefore = true,
-                        previousContent = current,
-                        newContent = updated,
-                        diffPreview = diff
+                    com.forgemind.app.data.db.SqliteRowBounds.sanitizeSnapshot(
+                        FileSnapshotEntity(
+                            id = snapId,
+                            sessionId = sessionId,
+                            messageId = messageId,
+                            envType = env.id,
+                            filePath = path,
+                            fileExistedBefore = true,
+                            previousContent = current,
+                            newContent = updated,
+                            diffPreview = diff
+                        )
                     )
                 )
             }
@@ -663,16 +697,18 @@ class WorkspaceManager(
             if (saveSnapshot && sessionId != null && messageId != null) {
                 snapId = UUID.randomUUID().toString()
                 snapshotDao.upsert(
-                    FileSnapshotEntity(
-                        id = snapId,
-                        sessionId = sessionId,
-                        messageId = messageId,
-                        envType = env.id,
-                        filePath = path,
-                        fileExistedBefore = true,
-                        previousContent = current,
-                        newContent = applied.text,
-                        diffPreview = diff
+                    com.forgemind.app.data.db.SqliteRowBounds.sanitizeSnapshot(
+                        FileSnapshotEntity(
+                            id = snapId,
+                            sessionId = sessionId,
+                            messageId = messageId,
+                            envType = env.id,
+                            filePath = path,
+                            fileExistedBefore = true,
+                            previousContent = current,
+                            newContent = applied.text,
+                            diffPreview = diff
+                        )
                     )
                 )
             }
@@ -740,13 +776,81 @@ class WorkspaceManager(
             snapshot.fileExistedBefore, snapshot.previousContent != null)
     }
 
+    suspend fun previewSnapshotRestore(
+        snapshotId: String,
+        internalProject: String = "default"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found: $snapshotId")
+            val env = WorkspaceEnvType.fromId(snap.envType)
+            val currentBytes = readRawBytes(env, snap.filePath, internalProject).getOrNull()
+            val currentText = currentBytes?.toString(Charsets.UTF_8).orEmpty()
+            val targetText = if (snap.fileExistedBefore) snap.previousContent.orEmpty() else ""
+            buildString {
+                appendLine("=== DRY RUN snapshot_restore: id=${snap.id} ===")
+                appendLine("Target: ${snap.envType}:${snap.filePath} | existedBefore=${snap.fileExistedBefore} | restored=${snap.restored}")
+                if (!snap.fileExistedBefore) {
+                    appendLine("Action: file did not exist before edit; restore would DELETE '${snap.filePath}' (${currentBytes?.size ?: 0} bytes currently).")
+                } else if (snap.previousContent == null) {
+                    appendLine("Action: CANNOT restore automatically — previous file content exceeded SQLite row limit and was omitted from the snapshot.")
+                } else if (currentBytes != null && currentText == targetText) {
+                    appendLine("Action: current file already matches snapshot content (no diff).")
+                } else {
+                    val diff = DiffUtils.generateUnifiedDiff(snap.filePath, currentText, targetText)
+                    appendLine("Action: would restore previous content (${targetText.length} chars vs current ${currentText.length} chars):")
+                    appendLine(diff.take(6_000))
+                }
+            }.trimEnd()
+        }
+    }
+
+    suspend fun restoreSnapshotsBatch(
+        snapshotIds: List<String>,
+        internalProject: String = "default",
+        userConfirmed: Boolean = false,
+        dryRun: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ids = snapshotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            require(ids.isNotEmpty()) { "Provide at least one snapshot_id" }
+            val lines = mutableListOf<String>()
+            var okCount = 0
+            var failCount = 0
+            for (id in ids) {
+                val r = if (dryRun) {
+                    previewSnapshotRestore(id, internalProject)
+                } else {
+                    restoreSnapshot(id, internalProject, userConfirmed)
+                }
+                r.fold(
+                    onSuccess = { msg ->
+                        okCount++
+                        lines += msg
+                    },
+                    onFailure = { err ->
+                        failCount++
+                        lines += "ERROR [$id]: ${err.message}"
+                    }
+                )
+            }
+            val header = if (dryRun) {
+                "DRY RUN batch preview (${ids.size} snapshot(s): ok=$okCount, errors=$failCount):"
+            } else {
+                "Batch snapshot restore finished (${ids.size} snapshot(s): restored=$okCount, errors=$failCount):"
+            }
+            "$header\n\n${lines.joinToString("\n\n")}"
+        }
+    }
+
     suspend fun restoreSnapshot(snapshotId: String, internalProject: String = "default", userConfirmed: Boolean = false): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found")
                 val env = WorkspaceEnvType.fromId(snap.envType)
-                if (snap.fileExistedBefore && snap.previousContent != null) {
-                    writeRawBytes(env, snap.filePath, snap.previousContent.toByteArray(Charsets.UTF_8), internalProject).getOrThrow()
+                if (snap.fileExistedBefore) {
+                    val prev = snap.previousContent
+                        ?: error("Snapshot '${snap.filePath}' omitted full previous content (file exceeded SQLite row limit) and cannot be restored automatically.")
+                    writeRawBytes(env, snap.filePath, prev.toByteArray(Charsets.UTF_8), internalProject).getOrThrow()
                 } else {
                     deleteFile(env, snap.filePath, internalProject, userConfirmed = userConfirmed).getOrThrow()
                 }
@@ -812,16 +916,16 @@ class WorkspaceManager(
     }
 
     private fun writeSafBytes(parent: DocumentFile, fileName: String, bytes: ByteArray) {
+        val mime = guessMime(fileName)
         val existing = parent.findFile(fileName)
         if (existing != null) {
-            val wroteExisting = tryWriteUri(existing.uri, bytes, modes = listOf("wt", "rwt"))
+            val wroteExisting = tryWriteUri(existing.uri, bytes, modes = listOf("wt", "rwt"), mimeType = mime)
             if (wroteExisting) return
             if (!existing.delete()) {
                 error("Failed to overwrite SAF file $fileName")
             }
         }
 
-        val mime = guessMime(fileName)
         var created = parent.createFile(mime, fileName)
             ?: parent.createFile("application/octet-stream", fileName)
             ?: error("Failed to create SAF file $fileName")
@@ -831,21 +935,34 @@ class WorkspaceManager(
             parent.findFile(fileName)?.let { created = it }
         }
 
-        if (!tryWriteUri(created.uri, bytes, modes = listOf("wt", "rwt", "w"))) {
+        if (!tryWriteUri(created.uri, bytes, modes = listOf("wt", "rwt", "w"), mimeType = mime)) {
             error("Failed to write SAF file $fileName")
         }
     }
 
-    private fun tryWriteUri(uri: Uri, bytes: ByteArray, modes: List<String>): Boolean {
+    private fun tryWriteUri(uri: Uri, bytes: ByteArray, modes: List<String>, mimeType: String? = null): Boolean {
         for (mode in modes) {
             val ok = runCatching {
-                context.contentResolver.openOutputStream(uri, mode)?.use { out ->
-                    out.write(bytes)
-                    out.flush()
+                val pfd = context.contentResolver.openFileDescriptor(uri, mode)
+                if (pfd != null) {
+                    ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { pfd.fileDescriptor.sync() }
+                    }
                     true
-                } ?: false
+                } else {
+                    context.contentResolver.openOutputStream(uri, mode)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        true
+                    } ?: false
+                }
             }.getOrDefault(false)
-            if (ok) return true
+            if (ok) {
+                notifySafFileWritten(context, uri, bytes.size.toLong(), mimeType)
+                return true
+            }
         }
         return false
     }
@@ -1523,13 +1640,120 @@ class WorkspaceManager(
         }
     }
 
+    data class InspectedImageResult(
+        val attachment: ChatAttachment,
+        val width: Int,
+        val height: Int,
+        val originalWidth: Int,
+        val originalHeight: Int,
+        val originalSizeBytes: Long
+    )
+
+    suspend fun prepareImageForInspection(
+        env: WorkspaceEnvType,
+        path: String,
+        internalProject: String = "default",
+        sshServer: String? = null,
+        maxEdge: Int = 1280,
+        quality: Int = 82,
+        attachToChat: Boolean = false
+    ): Result<InspectedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = readRawBytes(env, path, internalProject, sshServer).getOrThrow()
+            if (rawBytes.isEmpty()) error("Image file '$path' is empty (0 bytes)")
+            val safeEdge = maxEdge.coerceIn(256, 2048)
+            val safeQuality = quality.coerceIn(30, 95)
+            val baseName = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.png" }
+            val safeStem = baseName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image" }.take(40)
+            val inspectDir = tempImagesDir(internalProject)
+
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+            val origW = boundsOpts.outWidth
+            val origH = boundsOpts.outHeight
+
+            val outFile: File
+            val outMime: String
+            val finalW: Int
+            val finalH: Int
+
+            if (origW > 0 && origH > 0) {
+                var sampleSize = 1
+                val maxOrig = maxOf(origW, origH)
+                while (maxOrig / (sampleSize * 2) >= safeEdge) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val decoded = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: error("Failed to decode image '$path'")
+                val scaled = if (maxOf(decoded.width, decoded.height) > safeEdge) {
+                    val ratio = safeEdge.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                    val tw = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                    val th = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                    android.graphics.Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+                finalW = scaled.width
+                finalH = scaled.height
+                val usePng = baseName.endsWith(".png", ignoreCase = true) && finalW * finalH <= 900_000
+                val ext = if (usePng) "png" else "jpg"
+                outMime = if (usePng) "image/png" else "image/jpeg"
+                outFile = File(inspectDir, "inspect_${System.currentTimeMillis()}_${safeStem}.$ext")
+                try {
+                    java.io.FileOutputStream(outFile).use { fos ->
+                        val fmt = if (usePng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG
+                        if (!scaled.compress(fmt, safeQuality, fos)) {
+                            error("Failed to compress image '$path'")
+                        }
+                        fos.flush()
+                    }
+                } finally {
+                    scaled.recycle()
+                }
+            } else {
+                // Fallback for headless unit tests or raw image bytes when Android BitmapFactory isn't loaded.
+                val tmp = File(inspectDir, "inspect_${System.currentTimeMillis()}_${baseName.replace("..", "_")}")
+                tmp.writeBytes(rawBytes)
+                val headerMime = detectImageMimeByHeader(tmp)
+                    ?: guessMime(baseName).takeIf { it.startsWith("image/") }
+                    ?: run {
+                        tmp.delete()
+                        error("File '$path' does not look like a supported image (png/jpg/webp/gif).")
+                    }
+                outFile = tmp
+                outMime = headerMime
+                finalW = 0
+                finalH = 0
+            }
+
+            val att = buildChatAttachment(
+                outFile,
+                outMime,
+                baseName,
+                isFromAssistant = true
+            ).copy(hiddenFromChatUi = !attachToChat)
+
+            InspectedImageResult(
+                attachment = att,
+                width = finalW,
+                height = finalH,
+                originalWidth = origW,
+                originalHeight = origH,
+                originalSizeBytes = rawBytes.size.toLong()
+            )
+        }
+    }
+
     suspend fun exportLocalFileToUri(localPath: String, targetUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val f = File(localPath)
             if (!f.exists()) error("Local file not found")
-            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+            writeStreamToSafUri(context, targetUri, guessMime(f.name)) { out ->
                 f.inputStream().use { it.copyTo(out) }
-            } ?: error("Failed to open output stream")
+            }
             Unit
         }
     }
@@ -1915,5 +2139,281 @@ class WorkspaceManager(
                 else -> decoded
             }
         }
+
+        fun resolveExternalStoragePathFromSafDocumentId(
+            authority: String?,
+            documentId: String?,
+            externalStorageRoot: String = "/storage/emulated/0"
+        ): String? {
+            val auth = authority?.trim()?.lowercase() ?: return null
+            val rawId = documentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val root = externalStorageRoot.trimEnd('/').ifEmpty { "/storage/emulated/0" }
+            return when (auth) {
+                "com.android.externalstorage.documents" -> {
+                    val colon = rawId.indexOf(':')
+                    if (colon < 0) return null
+                    val volume = rawId.substring(0, colon)
+                    val rel = rawId.substring(colon + 1).trimStart('/')
+                    when {
+                        volume.equals("primary", ignoreCase = true) ->
+                            if (rel.isEmpty()) root else "$root/$rel"
+                        volume.equals("home", ignoreCase = true) ->
+                            if (rel.isEmpty()) "$root/Documents" else "$root/Documents/$rel"
+                        volume.isNotBlank() ->
+                            if (rel.isEmpty()) "/storage/$volume" else "/storage/$volume/$rel"
+                        else -> null
+                    }
+                }
+                "com.android.providers.downloads.documents" -> {
+                    if (rawId.startsWith("raw:", ignoreCase = true)) {
+                        rawId.substring(4).takeIf { it.startsWith("/") }
+                    } else null
+                }
+                else -> null
+            }
+        }
+
+        fun extractMediaStoreIdFromSafDocumentId(authority: String?, documentId: String?): Long? {
+            val auth = authority?.trim()?.lowercase() ?: return null
+            val rawId = documentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return when (auth) {
+                "com.android.providers.downloads.documents" -> when {
+                    rawId.startsWith("msf:", ignoreCase = true) -> rawId.substring(4).toLongOrNull()
+                    rawId.all { it.isDigit() } -> rawId.toLongOrNull()
+                    else -> null
+                }
+                "com.android.providers.media.documents" -> {
+                    val colon = rawId.indexOf(':')
+                    if (colon > 0) rawId.substring(colon + 1).toLongOrNull() else null
+                }
+                else -> null
+            }
+        }
+
+        fun resolveExternalStoragePathFromSafUri(context: Context, uri: Uri): String? {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: uri.lastPathSegment
+            val root = runCatching { Environment.getExternalStorageDirectory().absolutePath }
+                .getOrDefault("/storage/emulated/0")
+            resolveExternalStoragePathFromSafDocumentId(uri.authority, docId, root)?.let { return it }
+
+            val mediaId = extractMediaStoreIdFromSafDocumentId(uri.authority, docId) ?: return null
+            val queryUris = buildList {
+                add(MediaStore.Files.getContentUri("external"))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+                }
+            }
+            for (collection in queryUris) {
+                val found = runCatching {
+                    val cols = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        arrayOf(
+                            MediaStore.MediaColumns.DATA,
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            MediaStore.MediaColumns.DISPLAY_NAME
+                        )
+                    } else {
+                        arrayOf(MediaStore.MediaColumns.DATA)
+                    }
+                    context.contentResolver.query(
+                        collection,
+                        cols,
+                        "${MediaStore.MediaColumns._ID}=?",
+                        arrayOf(mediaId.toString()),
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                            val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                            if (!dataPath.isNullOrBlank()) return@use dataPath
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                val rel = if (relIdx >= 0) cursor.getString(relIdx)?.trim('/') else null
+                                val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim('/') else null
+                                if (!name.isNullOrBlank()) {
+                                    val prefix = root.trimEnd('/')
+                                    return@use if (rel.isNullOrBlank()) "$prefix/$name" else "$prefix/$rel/$name"
+                                }
+                            }
+                        }
+                        null
+                    }
+                }.getOrNull()
+                if (!found.isNullOrBlank()) return found
+            }
+            return null
+        }
+
+        private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
+            var bytesWritten: Long = 0L
+                private set
+
+            override fun write(b: Int) {
+                delegate.write(b)
+                bytesWritten++
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                delegate.write(b, off, len)
+                bytesWritten += len.toLong()
+            }
+
+            override fun flush() {
+                delegate.flush()
+            }
+        }
+
+        /**
+         * Writes content to a SAF [targetUri] using `"wt"` + `AutoCloseOutputStream` + `fd.sync()`,
+         * then forces Android MediaStore / MediaScanner re-indexing so Chrome's `<input type="file">`
+         * and DocumentsUI immediately see the real file size instead of a cached `0 B`.
+         */
+        suspend fun <R> writeStreamToSafUri(
+            context: Context,
+            targetUri: Uri,
+            mimeType: String? = null,
+            writer: suspend (OutputStream) -> R
+        ): R {
+            val resolver = context.contentResolver
+            var writtenBytes = 0L
+            val result: R
+            val pfd = runCatching { resolver.openFileDescriptor(targetUri, "wt") }.getOrNull()
+            if (pfd != null) {
+                result = ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { baseOut ->
+                    val counting = CountingOutputStream(baseOut)
+                    val r = writer(counting)
+                    counting.flush()
+                    baseOut.flush()
+                    runCatching { pfd.fileDescriptor.sync() }
+                    writtenBytes = counting.bytesWritten
+                    r
+                }
+            } else {
+                val fallback = resolver.openOutputStream(targetUri, "wt")
+                    ?: resolver.openOutputStream(targetUri)
+                    ?: error("Failed to open output stream for $targetUri")
+                result = fallback.use { baseOut ->
+                    val counting = CountingOutputStream(baseOut)
+                    val r = writer(counting)
+                    counting.flush()
+                    baseOut.flush()
+                    writtenBytes = counting.bytesWritten
+                    r
+                }
+            }
+            notifySafFileWritten(context, targetUri, writtenBytes, mimeType)
+            return result
+        }
+
+        fun writeBytesToSafUri(
+            context: Context,
+            targetUri: Uri,
+            bytes: ByteArray,
+            mimeType: String? = null
+        ): Long {
+            val resolver = context.contentResolver
+            val pfd = runCatching { resolver.openFileDescriptor(targetUri, "wt") }.getOrNull()
+            if (pfd != null) {
+                ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { baseOut ->
+                    baseOut.write(bytes)
+                    baseOut.flush()
+                    runCatching { pfd.fileDescriptor.sync() }
+                }
+            } else {
+                val fallback = resolver.openOutputStream(targetUri, "wt")
+                    ?: resolver.openOutputStream(targetUri)
+                    ?: error("Failed to open output stream for $targetUri")
+                fallback.use { baseOut ->
+                    baseOut.write(bytes)
+                    baseOut.flush()
+                }
+            }
+            notifySafFileWritten(context, targetUri, bytes.size.toLong(), mimeType)
+            return bytes.size.toLong()
+        }
+
+        fun notifySafFileWritten(
+            context: Context,
+            targetUri: Uri,
+            writtenBytes: Long = -1L,
+            mimeType: String? = null
+        ) {
+            val resolver = context.contentResolver
+            runCatching { resolver.notifyChange(targetUri, null) }
+
+            val docId = runCatching { DocumentsContract.getDocumentId(targetUri) }.getOrNull()
+                ?: targetUri.lastPathSegment
+            val mediaId = extractMediaStoreIdFromSafDocumentId(targetUri.authority, docId)
+            val realPath = runCatching { resolveExternalStoragePathFromSafUri(context, targetUri) }.getOrNull()
+            val diskSize = realPath?.let { path ->
+                runCatching { File(path).takeIf { it.exists() && it.isFile }?.length() }.getOrNull()
+            } ?: -1L
+            val effectiveSize = if (diskSize > 0L) diskSize else writtenBytes
+
+            if (effectiveSize >= 0L) {
+                val nowSec = System.currentTimeMillis() / 1000L
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.SIZE, effectiveSize)
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, nowSec)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                }
+                if (mediaId != null) {
+                    runCatching {
+                        val fileUri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), mediaId)
+                        resolver.update(fileUri, values, null, null)
+                        resolver.notifyChange(fileUri, null)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching {
+                            val dlUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, mediaId)
+                            resolver.update(dlUri, values, null, null)
+                            resolver.notifyChange(dlUri, null)
+                        }
+                    }
+                }
+                if (!realPath.isNullOrBlank()) {
+                    runCatching {
+                        resolver.update(
+                            MediaStore.Files.getContentUri("external"),
+                            values,
+                            "${MediaStore.MediaColumns.DATA}=?",
+                            arrayOf(realPath)
+                        )
+                    }
+                }
+            }
+
+            if (!realPath.isNullOrBlank()) {
+                runCatching {
+                    val latch = CountDownLatch(1)
+                    // Pass null mimeTypes so Android's ModernMediaScanner re-stats the real file size
+                    // and updates MediaStore/DocumentsUI cleanly for Chrome's file picker.
+                    MediaScannerConnection.scanFile(
+                        context.applicationContext,
+                        arrayOf(realPath),
+                        null
+                    ) { _, scannedUri ->
+                        if (scannedUri != null) {
+                            runCatching { resolver.notifyChange(scannedUri, null) }
+                        }
+                        latch.countDown()
+                    }
+                    latch.await(1500, TimeUnit.MILLISECONDS)
+                }
+                runCatching { resolver.notifyChange(targetUri, null) }
+            }
+        }
+
+        const val TEMP_ROOT_REL = "_temp"
+        const val TEMP_BROWSER_REL = "_temp/browser"
+        const val TEMP_SCRAPED_REL = "_temp/scraped"
+        const val TEMP_IMAGES_REL = "_temp/images"
+        const val TEMP_DOWNLOADS_REL = "_temp/downloads"
+        const val TEMP_EXPORTS_REL = "_temp/exports"
+        const val TEMP_TERMUX_PACKAGES_NAME = "termux_packages.txt"
+        const val TEMP_TERMUX_PACKAGES_REL = "_temp/termux_packages.txt"
     }
 }

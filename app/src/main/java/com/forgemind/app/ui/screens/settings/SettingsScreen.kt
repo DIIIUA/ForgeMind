@@ -143,6 +143,7 @@ import com.forgemind.app.data.model.SearchSettings
 import com.forgemind.app.data.model.SttProviderType
 import com.forgemind.app.data.model.TtsProviderType
 import com.forgemind.app.data.model.UiThemeSettings
+import com.forgemind.app.data.model.VoiceInterruptMode
 import com.forgemind.app.data.model.VoiceSettings
 import com.forgemind.app.data.model.WireProtocol
 import com.forgemind.app.data.prefs.SettingsRepository
@@ -195,7 +196,9 @@ import com.forgemind.app.ui.theme.FmIcons
 
 private enum class SettingsTab(@StringRes val labelRes: Int) {
     PROVIDERS(R.string.settings_tab_providers),
+    LOCAL_AI(R.string.settings_tab_local_ai),
     ENVIRONMENTS(R.string.settings_tab_envs),
+    TERMUX_SETUP(R.string.settings_tab_termux_setup),
     EDGE_WORKSPACE(R.string.settings_tab_edge_workspace),
     THEME(R.string.settings_tab_theme),
     VOICE(R.string.settings_tab_voice),
@@ -209,6 +212,7 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     WEB_SEARCH(R.string.settings_tab_web_search),
     SCREEN_CONTROL(R.string.settings_tab_screen_control),
     CHAT_READING(R.string.settings_tab_chat_reading),
+    STORAGE(R.string.settings_tab_storage),
     BACKUPS(R.string.settings_tab_backups),
     LICENSE(R.string.settings_tab_license)
 }
@@ -364,7 +368,13 @@ fun SettingsScreen(
             ) {
                 when (tab) {
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
-                    SettingsTab.ENVIRONMENTS -> EnvironmentsSettingsPane(vm, onPickSafFolder)
+                    SettingsTab.LOCAL_AI -> LocalAiSettingsPane(vm)
+                    SettingsTab.ENVIRONMENTS -> EnvironmentsSettingsPane(
+                        vm = vm,
+                        onPickSafFolder = onPickSafFolder,
+                        onOpenTermuxSetup = { activeTab = SettingsTab.TERMUX_SETUP }
+                    )
+                    SettingsTab.TERMUX_SETUP -> TermuxAndAdbSettingsPane(vm, onOpenEnvironments = { activeTab = SettingsTab.ENVIRONMENTS })
                     SettingsTab.EDGE_WORKSPACE -> EdgeWorkspaceSettingsPane(vm, onHideToDesktop = onHideToDesktop)
                     SettingsTab.THEME -> ThemeSettingsPane(vm)
                     SettingsTab.VOICE -> VoiceSettingsPane(vm)
@@ -376,6 +386,7 @@ fun SettingsScreen(
                     SettingsTab.WEB_SEARCH -> WebSearchSettingsPane(vm)
                     SettingsTab.SCREEN_CONTROL -> ScreenControlSettingsPane(vm)
                     SettingsTab.CHAT_READING -> ChatReadingSettingsPane(vm)
+                    SettingsTab.STORAGE -> TempStorageSettingsPane(vm)
                     SettingsTab.BACKUPS -> BackupsAndTransferPane(vm, onExportZip, onImportZip)
                     SettingsTab.LICENSE -> LicenseSettingsPane(vm)
                 }
@@ -410,18 +421,37 @@ private fun SettingsHub(
     val sshProfiles by vm.sshProfiles.collectAsState()
     val connectedSsh by vm.connectedSshProfileIds.collectAsState()
     val licenseState by vm.licenseState.collectAsState()
+    val localAiState by vm.localAiState.collectAsState()
     val a11yConnected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
 
     val enabledMcp = mcpServers.count { it.enabled }
     val okMcp = mcpServers.count { it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null }
     val activeSsh = sshProfiles.firstOrNull { it.enabled && it.isDefault } ?: sshProfiles.firstOrNull { it.enabled }
+    val hubContext = LocalContext.current
+    val hubResume = resumeRevision()
+    val termuxBridgeReady = remember(hubResume, connectedSsh) { vm.isTermuxBridgeReady() }
+    val adbClient = remember(hubContext) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) com.forgemind.app.setup.LocalAdb.get(hubContext) else null
+    }
+    val adbState = adbClient?.state?.collectAsState()?.value
 
     val rows = buildList {
         add(HubRow(0, FmIcons.AiSpark, stringResource(R.string.setup_title), stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() })
 
         val models = R.string.settings_group_models_only
         add(HubRow(models, FmIcons.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
+        add(HubRow(models, FmIcons.AiSpark, stringResource(R.string.settings_tab_local_ai), stringResource(R.string.settings_row_local_ai_sub), trailing = {
+            val badge = when {
+                localAiState.visionReady && localAiState.textReady -> "Vision · Text"
+                localAiState.visionReady -> "Vision"
+                localAiState.textReady -> "Text"
+                else -> null
+            }
+            if (badge != null) {
+                ForgeBadge(badge, ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.LOCAL_AI) })
         add(HubRow(models, FmIcons.Assistant, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
 
         val agent = R.string.settings_group_agent
@@ -437,6 +467,18 @@ private fun SettingsHub(
                 ForgeBadge("SSH", if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
             }
         }) { onOpen(SettingsTab.ENVIRONMENTS) })
+        add(HubRow(tools, FmIcons.Turbo, stringResource(R.string.settings_tab_termux_setup), stringResource(R.string.settings_row_termux_setup_sub), trailing = {
+            val adbConnected = adbState?.connected == true
+            val badgeLabel = when {
+                termuxBridgeReady && adbConnected -> "Termux · ADB"
+                termuxBridgeReady -> "Termux"
+                adbConnected -> "ADB"
+                else -> null
+            }
+            if (badgeLabel != null) {
+                ForgeBadge(badgeLabel, ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.TERMUX_SETUP) })
         add(HubRow(tools, FmIcons.Mcp, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
             if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
         }) { onOpen(SettingsTab.MCP) })
@@ -483,6 +525,7 @@ private fun SettingsHub(
             onClick = onLanguage))
 
         val data = R.string.settings_group_data
+        add(HubRow(data, FmIcons.Delete, stringResource(R.string.settings_tab_storage), stringResource(R.string.settings_row_storage_sub)) { onOpen(SettingsTab.STORAGE) })
         add(HubRow(data, FmIcons.FileZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
         if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
             val (badgeText, badgeColor) = when (licenseState.status) {
@@ -513,6 +556,7 @@ private fun SettingsHub(
             color = ForgeColors.TextPrimary,
             modifier = Modifier.padding(start = ForgeSpace.XXS, top = ForgeSpace.L, bottom = ForgeSpace.S)
         )
+        com.forgemind.app.ui.components.EditionSummaryCard(vm) { onOpen(SettingsTab.LICENSE) }
         ForgeSearchField(
             query = query,
             onQueryChange = { query = it },
@@ -2492,6 +2536,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     var sttModel by remember(saved) { mutableStateOf(saved.sttModel) }
     var sttLanguage by remember(saved) { mutableStateOf(saved.sttLanguage) }
     var autoSendVoice by remember(saved) { mutableStateOf(saved.autoSendAfterVoice) }
+    var voiceInterruptMode by remember(saved) { mutableStateOf(saved.voiceInterruptMode) }
     var sttFallback by remember(saved) { mutableStateOf(saved.sttAutoFallback) }
 
     var ttsProvider by remember(saved) { mutableStateOf(saved.ttsProvider) }
@@ -2538,6 +2583,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         sttModel = sttModel,
         sttLanguage = sttLanguage,
         autoSendAfterVoice = autoSendVoice,
+        voiceInterruptMode = voiceInterruptMode,
         sttAutoFallback = sttFallback,
         ttsProvider = ttsProvider,
         edgeTtsVoice = edgeTtsVoice.ifBlank { "auto" },
@@ -2620,6 +2666,38 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     SwitchRow(stringResource(R.string.settings_auto_send_voice), autoSendVoice) {
         autoSendVoice = it
         vm.saveVoiceSettings(currentDraft().copy(autoSendAfterVoice = it))
+    }
+    Text(
+        stringResource(R.string.settings_voice_interrupt_title),
+        fontSize = ForgeType.Meta,
+        fontWeight = FontWeight.SemiBold,
+        color = ForgeColors.TextPrimary
+    )
+    Text(
+        stringResource(R.string.settings_voice_interrupt_desc),
+        fontSize = ForgeType.Caption,
+        color = ForgeColors.TextSecondary
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(
+            VoiceInterruptMode.OFF to R.string.settings_voice_interrupt_off,
+            VoiceInterruptMode.CLASSIC_ONLY to R.string.settings_voice_interrupt_classic,
+            VoiceInterruptMode.WINDOWED_ONLY to R.string.settings_voice_interrupt_windowed,
+            VoiceInterruptMode.BOTH to R.string.settings_voice_interrupt_both
+        ).forEach { (mode, labelRes) ->
+            FilterChip(
+                selected = voiceInterruptMode == mode,
+                onClick = {
+                    voiceInterruptMode = mode
+                    vm.saveVoiceSettings(currentDraft().copy(voiceInterruptMode = mode))
+                },
+                label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
+            )
+        }
     }
     SwitchRow(
         stringResource(R.string.settings_stt_fallback),
@@ -3371,6 +3449,13 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
             }
 
             SwitchRow(
+                title = stringResource(R.string.mcp_host_code_mode),
+                checked = hostCfg.codeModeOnly,
+                subtitle = stringResource(R.string.mcp_host_code_mode_sub),
+                onCheckedChange = { vm.updateMcpHostSettings(hostCfg.copy(codeModeOnly = it)) }
+            )
+
+            SwitchRow(
                 title = stringResource(R.string.mcp_host_expose_shell),
                 checked = hostCfg.exposeShellAndWriteTools,
                 subtitle = stringResource(R.string.mcp_host_expose_shell_sub),
@@ -3977,7 +4062,8 @@ private fun McpServerEditorDialog(
 internal fun EnvironmentsSettingsPane(
     vm: MainViewModel,
     onPickSafFolder: () -> Unit,
-    showLegacyBridge: Boolean = true
+    showLegacyBridge: Boolean = true,
+    onOpenTermuxSetup: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val safTreeUri by vm.safTreeUri.collectAsState()
@@ -4069,7 +4155,7 @@ internal fun EnvironmentsSettingsPane(
         copyValue = "pkg update -y && pkg install -y openssh && passwd && sshd -p 2222",
         onCopied = { vm.showToast(context.getString(R.string.copied_to_clipboard)) }
     )
-    if (showLegacyBridge) com.forgemind.app.ui.components.TermuxBridgeCard(vm)
+    if (showLegacyBridge) com.forgemind.app.ui.components.TermuxBridgeCard(vm, onOpenTermuxSetup = onOpenTermuxSetup)
 
     // ---- Card 1: Android SAF Folder for AI ----
     Card(
@@ -4524,7 +4610,7 @@ private fun BackupsAndTransferPane(
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,

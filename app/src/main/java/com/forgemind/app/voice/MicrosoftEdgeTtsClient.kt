@@ -1,8 +1,11 @@
 package com.forgemind.app.voice
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -355,6 +358,20 @@ object MicrosoftEdgeTtsClient {
         else -> 5
     }
 
+    fun hasSpeakableContent(raw: String): Boolean = raw.any { it.isLetterOrDigit() }
+
+    internal fun stripNonSpeakableSymbols(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch.isLetterOrDigit() || ch.isWhitespace() || ch in ".,!?:;-—–'\"()%+/") {
+                sb.append(ch)
+            } else {
+                sb.append(' ')
+            }
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
     suspend fun synthesizeMp3(
         httpClient: OkHttpClient,
         text: String,
@@ -365,11 +382,15 @@ object MicrosoftEdgeTtsClient {
         onWebSocketClosed: (WebSocket) -> Unit = {},
         isStillActive: () -> Boolean = { true }
     ): ByteArray = withContext(Dispatchers.IO) {
-        val escaped = sanitizeAndEscapeForSsml(text).trim()
+        if (!hasSpeakableContent(text)) return@withContext ByteArray(0)
+        var currentText = text
+        var escaped = sanitizeAndEscapeForSsml(currentText).trim()
         if (escaped.isEmpty()) return@withContext ByteArray(0)
 
         var lastError: Throwable? = null
-        for (attempt in 0..1) {
+        var cleanedRetryDone = false
+        val backoffsMs = longArrayOf(450L, 1100L, 2200L)
+        for (attempt in 0..3) {
             if (!isStillActive()) return@withContext ByteArray(0)
             try {
                 return@withContext synthesizeSingleAttempt(
@@ -378,23 +399,61 @@ object MicrosoftEdgeTtsClient {
                     voice = voice,
                     rate = formatRatePercent(rateMultiplier),
                     pitch = formatPitchHz(pitchHz),
-                    allowSkewRetry = (attempt == 0),
+                    allowSkewRetry = (attempt < 2),
                     onWebSocketOpened = onWebSocketOpened,
                     onWebSocketClosed = onWebSocketClosed,
                     isStillActive = isStillActive
                 )
+            } catch (cancelled: CancellationException) {
+                if (!isStillActive()) return@withContext ByteArray(0)
+                // TimeoutCancellationException from withTimeout is a CancellationException subclass — treat as retryable timeout.
+                if (cancelled is kotlinx.coroutines.TimeoutCancellationException) {
+                    lastError = IllegalStateException("Microsoft Edge TTS WebSocket timeout (${WS_SYNTH_TIMEOUT_MS / 1000}s)", cancelled)
+                    if (attempt < backoffsMs.size) {
+                        delay(backoffsMs[attempt])
+                        continue
+                    }
+                    break
+                }
+                throw cancelled
             } catch (skew: EdgeClockSkewRetryException) {
                 lastError = skew
+                if (attempt < backoffsMs.size) delay(250L)
                 continue
+            } catch (empty: EdgeEmptyAudioException) {
+                lastError = empty
+                if (!cleanedRetryDone) {
+                    cleanedRetryDone = true
+                    val simplified = stripNonSpeakableSymbols(currentText)
+                    if (!hasSpeakableContent(simplified)) {
+                        return@withContext ByteArray(0)
+                    }
+                    currentText = simplified
+                    escaped = sanitizeAndEscapeForSsml(currentText).trim()
+                    if (escaped.isEmpty()) return@withContext ByteArray(0)
+                    delay(350L)
+                    continue
+                }
+                // Microsoft returned turn.end with 0 audio bytes even after stripping symbols:
+                // skip this unpronounceable chunk gracefully instead of aborting the whole stream.
+                return@withContext ByteArray(0)
             } catch (t: Throwable) {
                 lastError = t
+                if (!isStillActive()) return@withContext ByteArray(0)
+                if (attempt < backoffsMs.size) {
+                    delay(backoffsMs[attempt])
+                    continue
+                }
                 break
             }
         }
         throw (lastError ?: IllegalStateException("Microsoft Edge TTS synthesis failed"))
     }
 
+    private const val WS_SYNTH_TIMEOUT_MS = 22_000L
+
     private class EdgeClockSkewRetryException(message: String) : RuntimeException(message)
+    private class EdgeEmptyAudioException(message: String) : RuntimeException(message)
 
     private suspend fun synthesizeSingleAttempt(
         httpClient: OkHttpClient,
@@ -461,7 +520,7 @@ object MicrosoftEdgeTtsClient {
                     runCatching { webSocket.close(1000, "done") }
                     if (bytes.isEmpty()) {
                         resultDeferred.completeExceptionally(
-                            IllegalStateException("Microsoft TTS returned empty audio for $voice")
+                            EdgeEmptyAudioException("Microsoft TTS returned empty audio for $voice")
                         )
                     } else {
                         resultDeferred.complete(bytes)
@@ -533,7 +592,9 @@ object MicrosoftEdgeTtsClient {
 
         onWebSocketOpened(ws)
         try {
-            return resultDeferred.await()
+            return withTimeout(WS_SYNTH_TIMEOUT_MS) {
+                resultDeferred.await()
+            }
         } finally {
             onWebSocketClosed(ws)
             runCatching { ws.cancel() }

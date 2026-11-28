@@ -199,7 +199,8 @@ fun PreviewScreen(vm: MainViewModel) {
         if (watchAgent) {
             vm.createNewAgentBrowserTab()
         } else {
-            vm.browserController.createOrSelectUserTab()
+            try { vm.browserController.createOrSelectUserTab() }
+            catch (_: com.forgemind.app.license.EditionLimitException) { return }
         }
         urlInput = ""
         showTabsGrid = false

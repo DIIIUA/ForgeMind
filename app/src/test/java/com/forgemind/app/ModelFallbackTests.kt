@@ -153,6 +153,26 @@ class ModelFallbackTests {
         assertTrue(fresh.await())
     }
 
+    @Test fun `generation retry policy enforces 7 attempts with 1s + 5s linear backoff before model switch`() {
+        assertEquals(7, GenerationRetryPolicy.MAX_ATTEMPTS_BEFORE_FALLBACK)
+        assertEquals(listOf(1, 6, 11, 16, 21, 26), GenerationRetryPolicy.retryDelaysSeconds())
+
+        assertNull(GenerationRetryPolicy.nextRetryDelaySeconds(0))
+        assertEquals(1, GenerationRetryPolicy.nextRetryDelaySeconds(1))
+        assertEquals(6, GenerationRetryPolicy.nextRetryDelaySeconds(2))
+        assertEquals(11, GenerationRetryPolicy.nextRetryDelaySeconds(3))
+        assertEquals(16, GenerationRetryPolicy.nextRetryDelaySeconds(4))
+        assertEquals(21, GenerationRetryPolicy.nextRetryDelaySeconds(5))
+        assertEquals(26, GenerationRetryPolicy.nextRetryDelaySeconds(6))
+        // After the 7th failed attempt, retries stop and model switch prompt is allowed
+        assertNull(GenerationRetryPolicy.nextRetryDelaySeconds(7))
+        assertNull(GenerationRetryPolicy.nextRetryDelaySeconds(8))
+
+        assertEquals(1_000L, GenerationRetryPolicy.nextRetryDelayMs(1))
+        assertEquals(26_000L, GenerationRetryPolicy.nextRetryDelayMs(6))
+        assertNull(GenerationRetryPolicy.nextRetryDelayMs(7))
+    }
+
     @Test fun `fallback history keeps tool result and partial answer but omits status and errors`() {
         fun msg(i: Int, role: LlmRole, text: String) = ChatMessageEntity(
             id = "m$i", sessionId = "s", orderIndex = i, role = role.name, content = text)

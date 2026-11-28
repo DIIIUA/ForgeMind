@@ -2,12 +2,17 @@ package com.forgemind.app.mcp
 
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.agent.AgentToolRegistry
+import com.forgemind.app.agent.ToolRunOutput
+import com.forgemind.app.agent.codemode.CodeModeEngine
+import com.forgemind.app.agent.codemode.CodeModeInnerToolInvoker
+import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.AttachmentKind
 import com.forgemind.app.data.model.McpHostRuntimeState
 import com.forgemind.app.data.model.McpHostSettings
 import com.forgemind.app.data.model.SearchSettings
 import com.forgemind.app.data.model.WorkspaceEnvType
+import com.forgemind.app.localai.LocalAiModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +31,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.BufferedInputStream
@@ -52,7 +59,9 @@ class ForgeMcpHostServer(
     private val toolRegistryProvider: () -> AgentToolRegistry,
     private val searchSettingsProvider: () -> SearchSettings = { SearchSettings() },
     private val defaultEnvProvider: () -> WorkspaceEnvType = { WorkspaceEnvType.INTERNAL },
-    private val defaultProjectProvider: () -> String = { "default" }
+    private val defaultProjectProvider: () -> String = { "default" },
+    private val localAiManagerProvider: () -> LocalAiModelManager? = { null },
+    private val workspaceManagerProvider: () -> WorkspaceManager? = { null }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -100,14 +109,21 @@ class ForgeMcpHostServer(
         }
     }
 
-    fun start(port: Int = 8765, requireAuth: Boolean = false, authToken: String = "", exposeShellAndWrite: Boolean = true): Result<Int> {
+    fun start(
+        port: Int = 8765,
+        requireAuth: Boolean = false,
+        authToken: String = "",
+        exposeShellAndWrite: Boolean = true,
+        codeModeOnly: Boolean = false
+    ): Result<Int> {
         synchronized(lock) {
             activeSettings = McpHostSettings(
                 enabled = true,
                 port = port,
                 requireAuth = requireAuth,
                 authToken = authToken,
-                exposeShellAndWriteTools = exposeShellAndWrite
+                exposeShellAndWriteTools = exposeShellAndWrite,
+                codeModeOnly = codeModeOnly
             )
             stopLocked()
             return startLocked(port)
@@ -174,6 +190,9 @@ class ForgeMcpHostServer(
             val req = readHttpRequest(input) ?: return
             val path = req.target.substringBefore('?').ifBlank { "/" }
             val method = req.method.uppercase()
+            if (path.startsWith("/api/local-ai") || path.startsWith("/v1/") || path == "/mcp" || path == "/") {
+                sock.soTimeout = 600_000
+            }
 
             when {
                 method == "OPTIONS" -> {
@@ -190,8 +209,15 @@ class ForgeMcpHostServer(
                 method == "GET" && path == "/health" -> {
                     val cfg = activeSettings
                     val specsCount = runCatching {
-                        toolRegistryProvider().buildHostServerToolSpecs(cfg.exposeShellAndWriteTools).size
+                        toolRegistryProvider().buildHostServerToolSpecs(cfg.exposeShellAndWriteTools, cfg.codeModeOnly).size
                     }.getOrDefault(0)
+                    val builtInCount = runCatching {
+                        toolRegistryProvider().buildHostServerToolSpecs(cfg.exposeShellAndWriteTools, codeModeOnly = false).size
+                    }.getOrDefault(0)
+                    val localSt = localAiManagerProvider()?.let { mgr ->
+                        mgr.refreshState()
+                        mgr.state.value
+                    }
                     val healthJson = buildJsonObject {
                         put("ok", JsonPrimitive(true))
                         put("server", JsonPrimitive(SERVER_NAME))
@@ -199,11 +225,58 @@ class ForgeMcpHostServer(
                         put("port", JsonPrimitive(_runtimeState.value.boundPort))
                         put("requireAuth", JsonPrimitive(cfg.requireAuth && cfg.authToken.isNotBlank()))
                         put("exposeShellAndWriteTools", JsonPrimitive(cfg.exposeShellAndWriteTools))
+                        put("codeModeOnly", JsonPrimitive(cfg.codeModeOnly))
                         put("a11yConnected", JsonPrimitive(ForgeAccessibilityService.instance != null))
                         put("toolsCount", JsonPrimitive(specsCount))
+                        put("builtInToolsCount", JsonPrimitive(builtInCount))
                         put("requestsHandled", JsonPrimitive(requestCounter.get()))
+                        put("localAiVisionReady", JsonPrimitive(localSt?.visionReady == true))
+                        put("localAiTextReady", JsonPrimitive(localSt?.textReady == true))
                     }.toString()
                     writeJsonResponse(out, 200, "OK", healthJson)
+                }
+
+                method == "GET" && path == "/api/local-ai/status" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    val mgr = localAiManagerProvider()
+                    if (mgr == null) {
+                        writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Local AI manager unavailable"}""")
+                        return
+                    }
+                    val port = _runtimeState.value.boundPort
+                    val baseUrl = if (port > 0) "http://127.0.0.1:$port" else null
+                    writeJsonResponse(out, 200, "OK", mgr.buildStatusJson(baseUrl).toString())
+                }
+
+                method == "POST" && path == "/api/local-ai/analyze-image" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleLocalAiAnalyzeImage(req, out)
+                }
+
+                method == "POST" && path == "/api/local-ai/analyze-images" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleLocalAiAnalyzeImages(req, out)
+                }
+
+                method == "POST" && path == "/api/local-ai/analyze-text" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleLocalAiAnalyzeText(req, out)
+                }
+
+                method == "GET" && path == "/v1/models" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleOpenAiModels(out)
+                }
+
+                method == "POST" && path == "/v1/chat/completions" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleOpenAiChatCompletions(req, out)
                 }
 
                 method == "GET" && (path == "/mcp" || path == "/") -> {
@@ -338,11 +411,458 @@ class ForgeMcpHostServer(
                         out = out,
                         statusCode = 404,
                         statusText = "Not Found",
-                        jsonBody = """{"error":"Not Found: use POST /mcp or GET /health"}"""
+                        jsonBody = """{"error":"Not Found: use POST /mcp, GET /health, /api/local-ai/*, or /v1/chat/completions"}"""
                     )
                 }
             }
         }
+    }
+
+    private fun verifyAuthOrWrite401(req: RawHttpRequest, cfg: McpHostSettings, out: OutputStream): Boolean {
+        if (!cfg.requireAuth || cfg.authToken.isBlank()) return true
+        val authHdr = req.headers["authorization"].orEmpty().trim()
+        val provided = if (authHdr.startsWith("Bearer ", ignoreCase = true)) {
+            authHdr.substring(7).trim()
+        } else ""
+        val ok = provided.isNotEmpty() && MessageDigest.isEqual(
+            provided.toByteArray(Charsets.UTF_8),
+            cfg.authToken.toByteArray(Charsets.UTF_8)
+        )
+        if (!ok) {
+            val unauthorized = buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put("error", JsonPrimitive("Unauthorized: valid Authorization: Bearer <token> header required"))
+            }.toString()
+            writeHttpResponse(
+                out = out,
+                statusCode = 401,
+                statusText = "Unauthorized",
+                contentType = "application/json; charset=utf-8",
+                body = unauthorized.toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"ForgeMind-LocalAI\"")
+            )
+            return false
+        }
+        return true
+    }
+
+    private suspend fun handleLocalAiAnalyzeImage(req: RawHttpRequest, out: OutputStream) {
+        val mgr = localAiManagerProvider()
+        if (mgr == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Local AI manager unavailable"}""")
+            return
+        }
+        val bodyStr = req.body.toString(Charsets.UTF_8).trim()
+        val obj = runCatching { json.parseToJsonElement(bodyStr).jsonObject }.getOrNull()
+        if (obj == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid JSON body"}""")
+            return
+        }
+        val count = requestCounter.incrementAndGet()
+        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_image")
+
+        val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull
+            ?: obj["question"]?.jsonPrimitive?.contentOrNull
+            ?: "Describe this image in detail, including any visible text."
+        val system = obj["system"]?.jsonPrimitive?.contentOrNull
+        val modelHint = obj["model"]?.jsonPrimitive?.contentOrNull ?: obj["model_id"]?.jsonPrimitive?.contentOrNull
+        val cropBox = obj["crop_box"]?.jsonPrimitive?.contentOrNull ?: obj["box"]?.jsonPrimitive?.contentOrNull
+        val maxTokens = obj["max_tokens"]?.jsonPrimitive?.intOrNull ?: 512
+        val maxEdge = obj["max_edge"]?.jsonPrimitive?.intOrNull
+            ?: com.forgemind.app.localai.LocalAiModelManager.DEFAULT_VLM_IMAGE_EDGE
+        val localSessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val resetSession = obj["reset_session"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val temperature = obj["temperature"]?.jsonPrimitive?.doubleOrNull ?: 0.2
+        val rawB64 = obj["image_base64"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val rawPath = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val envStr = obj["env"]?.jsonPrimitive?.contentOrNull ?: obj["target_env"]?.jsonPrimitive?.contentOrNull
+        val project = obj["project"]?.jsonPrimitive?.contentOrNull ?: defaultProjectProvider()
+        val server = obj["server"]?.jsonPrimitive?.contentOrNull
+
+        var imageBytes: ByteArray? = null
+        var directPath: String? = null
+        try {
+            when {
+                rawB64.isNotBlank() -> {
+                    val cleanB64 = if (rawB64.contains("base64,", ignoreCase = true)) {
+                        rawB64.substringAfter("base64,").trim()
+                    } else rawB64
+                    imageBytes = Base64.getDecoder().decode(cleanB64)
+                }
+                rawPath.isNotBlank() -> {
+                    val directFile = File(rawPath)
+                    if (rawPath.startsWith("/") && directFile.isFile && directFile.canRead()) {
+                        directPath = directFile.absolutePath
+                    } else {
+                        val wm = workspaceManagerProvider()
+                            ?: error("Workspace manager unavailable to resolve '$rawPath'")
+                        val env = parseEnvOrDefault(envStr)
+                        imageBytes = wm.readRawBytes(env, rawPath, project, server).getOrThrow()
+                    }
+                }
+                localSessionId != null && !resetSession -> Unit
+                else -> error("Provide either 'path' or 'image_base64' (or an active 'session_id')")
+            }
+        } catch (e: Exception) {
+            val errJson = buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put("error", JsonPrimitive(e.message ?: "Failed to load image"))
+            }.toString()
+            writeJsonResponse(out, 400, "Bad Request", errJson)
+            return
+        }
+
+        val res = mgr.analyzeImage(
+            imageBytes = imageBytes,
+            imageFilePath = directPath,
+            prompt = prompt,
+            systemPrompt = system,
+            maxOutputTokens = maxTokens,
+            temperature = temperature,
+            preferredModelId = modelHint,
+            cropBox = cropBox,
+            maxEdge = maxEdge,
+            sessionId = localSessionId,
+            resetSession = resetSession
+        )
+        val payload = buildJsonObject {
+            put("ok", JsonPrimitive(res.ok))
+            put("model_id", JsonPrimitive(res.modelId))
+            put("model_title", JsonPrimitive(res.modelTitle))
+            put("backend", JsonPrimitive(res.backend))
+            put("duration_ms", JsonPrimitive(res.durationMs))
+            put("source_modified", JsonPrimitive(false))
+            if (res.maxEdgeUsed > 0) put("max_edge", JsonPrimitive(res.maxEdgeUsed))
+            if (res.sessionId.isNotBlank()) {
+                put("session_id", JsonPrimitive(res.sessionId))
+                put("turn_count", JsonPrimitive(res.turnCount))
+            }
+            if (res.imageWidth > 0 || res.imageBytes > 0L) {
+                put("image_info", buildJsonObject {
+                    put("width", JsonPrimitive(res.imageWidth))
+                    put("height", JsonPrimitive(res.imageHeight))
+                    put("size_bytes", JsonPrimitive(res.imageBytes))
+                    put("sha256", JsonPrimitive(res.imageSha256))
+                })
+            }
+            if (res.ok) {
+                put("result", JsonPrimitive(res.text))
+            } else {
+                put("error", JsonPrimitive(res.error ?: "Local image analysis failed"))
+            }
+        }.toString()
+        val code = if (res.ok) 200 else 503
+        writeJsonResponse(out, code, if (res.ok) "OK" else "Service Unavailable", payload)
+    }
+
+    private suspend fun handleLocalAiAnalyzeImages(req: RawHttpRequest, out: OutputStream) {
+        val mgr = localAiManagerProvider()
+        if (mgr == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Local AI manager unavailable"}""")
+            return
+        }
+        val bodyStr = req.body.toString(Charsets.UTF_8).trim()
+        val obj = runCatching { json.parseToJsonElement(bodyStr).jsonObject }.getOrNull()
+        if (obj == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid JSON body"}""")
+            return
+        }
+        val count = requestCounter.incrementAndGet()
+        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_images")
+
+        val paths = com.forgemind.app.agent.AppLeverTools.parseStringListArg(obj["paths"])
+        if (paths.isEmpty()) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Provide non-empty 'paths' array"}""")
+            return
+        }
+        val perImagePrompts = com.forgemind.app.agent.AppLeverTools.parseStringListArg(obj["per_image_prompts"])
+        val mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "per_image"
+        val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull ?: obj["question"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val system = obj["system"]?.jsonPrimitive?.contentOrNull
+        val modelHint = obj["model"]?.jsonPrimitive?.contentOrNull ?: obj["model_id"]?.jsonPrimitive?.contentOrNull
+        val maxEdge = obj["max_edge"]?.jsonPrimitive?.intOrNull
+        val maxTokens = obj["max_tokens"]?.jsonPrimitive?.intOrNull
+        val temperature = obj["temperature"]?.jsonPrimitive?.doubleOrNull ?: 0.2
+        val continueOnError = obj["continue_on_error"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+        val localSessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val resetSession = obj["reset_session"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val envStr = obj["env"]?.jsonPrimitive?.contentOrNull ?: obj["target_env"]?.jsonPrimitive?.contentOrNull
+        val project = obj["project"]?.jsonPrimitive?.contentOrNull ?: defaultProjectProvider()
+        val server = obj["server"]?.jsonPrimitive?.contentOrNull
+
+        val inputs = mutableListOf<com.forgemind.app.localai.LocalAiBatchItemInput>()
+        val wm = workspaceManagerProvider()
+        val env = parseEnvOrDefault(envStr)
+        paths.forEachIndexed { idx, rawPath ->
+            val p = rawPath.trim()
+            val directFile = File(p)
+            val loaded = runCatching {
+                if (p.startsWith("/") && directFile.isFile && directFile.canRead()) {
+                    null to directFile.absolutePath
+                } else {
+                    val mgrWs = wm ?: error("Workspace manager unavailable to resolve '$p'")
+                    mgrWs.readRawBytes(env, p, project, server).getOrThrow() to null
+                }
+            }
+            val itemPrompt = perImagePrompts.getOrNull(idx)?.takeIf { it.isNotBlank() }
+            if (loaded.isSuccess) {
+                val (bytes, fp) = loaded.getOrThrow()
+                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, bytes, fp, itemPrompt)
+            } else {
+                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, null, p, itemPrompt)
+            }
+        }
+
+        val res = mgr.analyzeImages(
+            items = inputs,
+            sharedPrompt = prompt,
+            mode = mode,
+            systemPrompt = system,
+            maxEdge = maxEdge,
+            maxOutputTokens = maxTokens,
+            temperature = temperature,
+            preferredModelId = modelHint,
+            continueOnError = continueOnError,
+            sessionId = localSessionId,
+            resetSession = resetSession
+        )
+        val payload = buildJsonObject {
+            put("ok", JsonPrimitive(res.ok))
+            put("mode", JsonPrimitive(res.mode))
+            put("model_id", JsonPrimitive(res.modelId))
+            put("model_title", JsonPrimitive(res.modelTitle))
+            put("backend", JsonPrimitive(res.backend))
+            put("max_edge", JsonPrimitive(res.maxEdge))
+            put("total_count", JsonPrimitive(res.totalCount))
+            put("succeeded_count", JsonPrimitive(res.succeededCount))
+            put("failed_count", JsonPrimitive(res.failedCount))
+            put("total_duration_ms", JsonPrimitive(res.totalDurationMs))
+            put("source_modified", JsonPrimitive(false))
+            if (res.sessionId.isNotBlank()) {
+                put("session_id", JsonPrimitive(res.sessionId))
+                put("turn_count", JsonPrimitive(res.turnCount))
+            }
+            res.comparisonText?.let { put("comparison", JsonPrimitive(it)) }
+            res.error?.let { put("error", JsonPrimitive(it)) }
+            put("results", buildJsonArray {
+                res.results.forEach { item ->
+                    add(buildJsonObject {
+                        put("index", JsonPrimitive(item.index))
+                        put("path", JsonPrimitive(item.path))
+                        put("ok", JsonPrimitive(item.ok))
+                        if (item.durationMs > 0L) put("duration_ms", JsonPrimitive(item.durationMs))
+                        if (item.imageWidth > 0 || item.imageBytes > 0L) {
+                            put("image_info", buildJsonObject {
+                                put("width", JsonPrimitive(item.imageWidth))
+                                put("height", JsonPrimitive(item.imageHeight))
+                                put("size_bytes", JsonPrimitive(item.imageBytes))
+                                put("sha256", JsonPrimitive(item.imageSha256))
+                            })
+                        }
+                        if (item.analysis.isNotBlank()) put("analysis", JsonPrimitive(item.analysis))
+                        item.error?.let { put("error", JsonPrimitive(it)) }
+                    })
+                }
+            })
+        }.toString()
+        val code = if (res.ok) 200 else 503
+        writeJsonResponse(out, code, if (res.ok) "OK" else "Service Unavailable", payload)
+    }
+
+    private suspend fun handleLocalAiAnalyzeText(req: RawHttpRequest, out: OutputStream) {
+        val mgr = localAiManagerProvider()
+        if (mgr == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Local AI manager unavailable"}""")
+            return
+        }
+        val bodyStr = req.body.toString(Charsets.UTF_8).trim()
+        val obj = runCatching { json.parseToJsonElement(bodyStr).jsonObject }.getOrNull()
+        if (obj == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid JSON body"}""")
+            return
+        }
+        val count = requestCounter.incrementAndGet()
+        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_text")
+
+        val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull
+            ?: obj["instruction"]?.jsonPrimitive?.contentOrNull
+            ?: "Analyze and summarize the text clearly."
+        val system = obj["system"]?.jsonPrimitive?.contentOrNull
+        val modelHint = obj["model"]?.jsonPrimitive?.contentOrNull ?: obj["model_id"]?.jsonPrimitive?.contentOrNull
+        val maxTokens = obj["max_tokens"]?.jsonPrimitive?.intOrNull ?: 768
+        val temperature = obj["temperature"]?.jsonPrimitive?.doubleOrNull ?: 0.2
+        val localSessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val resetSession = obj["reset_session"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val directText = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val rawPath = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val envStr = obj["env"]?.jsonPrimitive?.contentOrNull ?: obj["target_env"]?.jsonPrimitive?.contentOrNull
+        val project = obj["project"]?.jsonPrimitive?.contentOrNull ?: defaultProjectProvider()
+        val server = obj["server"]?.jsonPrimitive?.contentOrNull
+
+        val inputText = try {
+            when {
+                directText.isNotBlank() -> directText
+                rawPath.isNotBlank() -> {
+                    val directFile = File(rawPath)
+                    if (rawPath.startsWith("/") && directFile.isFile && directFile.canRead() && !rawPath.endsWith(".pdf", true)) {
+                        directFile.readText(Charsets.UTF_8)
+                    } else {
+                        val wm = workspaceManagerProvider()
+                            ?: error("Workspace manager unavailable to resolve '$rawPath'")
+                        val env = parseEnvOrDefault(envStr)
+                        if (rawPath.endsWith(".pdf", true)) {
+                            wm.readFile(env, rawPath, 1, 1000, project, server).getOrThrow()
+                        } else {
+                            wm.readRawText(env, rawPath, project, server).getOrThrow()
+                        }
+                    }
+                }
+                else -> ""
+            }
+        } catch (e: Exception) {
+            val errJson = buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put("error", JsonPrimitive(e.message ?: "Failed to read text input"))
+            }.toString()
+            writeJsonResponse(out, 400, "Bad Request", errJson)
+            return
+        }
+
+        val res = mgr.analyzeText(
+            text = inputText,
+            instruction = prompt,
+            systemPrompt = system,
+            maxOutputTokens = maxTokens,
+            temperature = temperature,
+            preferredModelId = modelHint,
+            sessionId = localSessionId,
+            resetSession = resetSession
+        )
+        val payload = buildJsonObject {
+            put("ok", JsonPrimitive(res.ok))
+            put("model_id", JsonPrimitive(res.modelId))
+            put("model_title", JsonPrimitive(res.modelTitle))
+            put("backend", JsonPrimitive(res.backend))
+            put("duration_ms", JsonPrimitive(res.durationMs))
+            if (res.sessionId.isNotBlank()) {
+                put("session_id", JsonPrimitive(res.sessionId))
+                put("turn_count", JsonPrimitive(res.turnCount))
+            }
+            if (res.ok) {
+                put("result", JsonPrimitive(res.text))
+            } else {
+                put("error", JsonPrimitive(res.error ?: "Local text analysis failed"))
+            }
+        }.toString()
+        val code = if (res.ok) 200 else 503
+        writeJsonResponse(out, code, if (res.ok) "OK" else "Service Unavailable", payload)
+    }
+
+    private fun handleOpenAiModels(out: OutputStream) {
+        val mgr = localAiManagerProvider()
+        mgr?.refreshState()
+        val installed = mgr?.state?.value?.entries?.filter { it.installed }.orEmpty()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val payload = buildJsonObject {
+            put("object", JsonPrimitive("list"))
+            put("data", buildJsonArray {
+                if (installed.any { it.spec.supportsVision }) {
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive("local-vision"))
+                        put("object", JsonPrimitive("model"))
+                        put("created", JsonPrimitive(nowSec))
+                        put("owned_by", JsonPrimitive("forgemind-local"))
+                    })
+                }
+                if (installed.any { it.spec.supportsText }) {
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive("local-text"))
+                        put("object", JsonPrimitive("model"))
+                        put("created", JsonPrimitive(nowSec))
+                        put("owned_by", JsonPrimitive("forgemind-local"))
+                    })
+                }
+                installed.forEach { entry ->
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive(entry.spec.id))
+                        put("object", JsonPrimitive("model"))
+                        put("created", JsonPrimitive(nowSec))
+                        put("owned_by", JsonPrimitive("forgemind-local"))
+                    })
+                }
+            })
+        }.toString()
+        writeJsonResponse(out, 200, "OK", payload)
+    }
+
+    private suspend fun handleOpenAiChatCompletions(req: RawHttpRequest, out: OutputStream) {
+        val mgr = localAiManagerProvider()
+        if (mgr == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"error":{"message":"Local AI manager unavailable","type":"server_error"}}""")
+            return
+        }
+        val bodyStr = req.body.toString(Charsets.UTF_8).trim()
+        val obj = runCatching { json.parseToJsonElement(bodyStr).jsonObject }.getOrNull()
+        val messages = obj?.get("messages") as? JsonArray
+        if (obj == null || messages == null || messages.isEmpty()) {
+            writeJsonResponse(out, 400, "Bad Request", """{"error":{"message":"Invalid request: 'messages' array required","type":"invalid_request_error"}}""")
+            return
+        }
+        val count = requestCounter.incrementAndGet()
+        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:v1_chat_completions")
+
+        val requestedModel = obj["model"]?.jsonPrimitive?.contentOrNull
+        val maxTokens = obj["max_tokens"]?.jsonPrimitive?.intOrNull
+            ?: obj["max_completion_tokens"]?.jsonPrimitive?.intOrNull
+            ?: 768
+        val temperature = obj["temperature"]?.jsonPrimitive?.doubleOrNull ?: 0.2
+
+        val res = mgr.runOpenAiChatCompletion(
+            messages = messages,
+            requestedModel = requestedModel,
+            maxTokens = maxTokens,
+            temperature = temperature
+        )
+        if (!res.ok) {
+            val err = buildJsonObject {
+                put("error", buildJsonObject {
+                    put("message", JsonPrimitive(res.error ?: "Local inference failed"))
+                    put("type", JsonPrimitive("server_error"))
+                })
+            }.toString()
+            writeJsonResponse(out, 503, "Service Unavailable", err)
+            return
+        }
+        val created = System.currentTimeMillis() / 1000L
+        val completion = buildJsonObject {
+            put("id", JsonPrimitive("chatcmpl-local-${UUID.randomUUID().toString().take(12)}"))
+            put("object", JsonPrimitive("chat.completion"))
+            put("created", JsonPrimitive(created))
+            put("model", JsonPrimitive(res.modelId.ifBlank { requestedModel ?: "local-ai" }))
+            put("choices", buildJsonArray {
+                add(buildJsonObject {
+                    put("index", JsonPrimitive(0))
+                    put("message", buildJsonObject {
+                        put("role", JsonPrimitive("assistant"))
+                        put("content", JsonPrimitive(res.text))
+                    })
+                    put("finish_reason", JsonPrimitive("stop"))
+                })
+            })
+            put("forgemind_meta", buildJsonObject {
+                put("backend", JsonPrimitive(res.backend))
+                put("duration_ms", JsonPrimitive(res.durationMs))
+            })
+        }.toString()
+        writeJsonResponse(out, 200, "OK", completion)
+    }
+
+    private fun parseEnvOrDefault(raw: String?): WorkspaceEnvType = when (raw?.trim()?.lowercase()) {
+        "internal" -> WorkspaceEnvType.INTERNAL
+        "device_storage", "device", "storage" -> WorkspaceEnvType.DEVICE_STORAGE
+        "saf" -> WorkspaceEnvType.SAF
+        "termux", "termux_ssh", "ssh" -> WorkspaceEnvType.TERMUX_SSH
+        else -> defaultEnvProvider()
     }
 
     private suspend fun handleSingleRpc(req: JsonObject, cfg: McpHostSettings): JsonObject? {
@@ -395,7 +915,7 @@ class ForgeMcpHostServer(
             )
 
             "tools/list" -> {
-                val specs = toolRegistryProvider().buildHostServerToolSpecs(cfg.exposeShellAndWriteTools)
+                val specs = toolRegistryProvider().buildHostServerToolSpecs(cfg.exposeShellAndWriteTools, cfg.codeModeOnly)
                 val toolsJson = buildJsonArray {
                     for (spec in specs) {
                         add(
@@ -459,6 +979,7 @@ class ForgeMcpHostServer(
 
                 val execSettings = AgentSettings(
                     enableTools = true,
+                    codeModeTools = cfg.codeModeOnly,
                     autoApproveAll = cfg.exposeShellAndWriteTools,
                     autoApproveSafe = true,
                     autoApproveRead = true,
@@ -470,6 +991,42 @@ class ForgeMcpHostServer(
                     autoApproveChatManage = true
                 )
 
+                val allowedBuiltIns = registry.buildHostServerToolSpecs(cfg.exposeShellAndWriteTools, codeModeOnly = false)
+                    .map { it.name }
+                    .toSet()
+
+                val hostInnerInvoker = if (toolName == CodeModeEngine.TOOL_EXECUTE) {
+                    CodeModeInnerToolInvoker { innerToolName, innerArgsJson ->
+                        val innerDisallowed = !cfg.exposeShellAndWriteTools && (
+                            innerToolName in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS ||
+                                (innerToolName == "browser_agent_batch" && AgentToolRegistry.hasBrowserEvalJsStep(innerArgsJson)) ||
+                                ((innerToolName == "web_scrape_site" || innerToolName == "browser_agent_markdown") && AgentToolRegistry.hasNonBlankSavePath(innerArgsJson))
+                            )
+                        if (innerDisallowed) {
+                            return@CodeModeInnerToolInvoker ToolRunOutput(
+                                "Tool '$innerToolName' (or its write/JS arguments) is disabled in ForgeMind MCP Host settings.",
+                                isError = true
+                            )
+                        }
+                        if (registry.isDangerousCommand(innerToolName, innerArgsJson)) {
+                            return@CodeModeInnerToolInvoker ToolRunOutput(
+                                "Blocked potentially destructive shell command via MCP Host Code Mode ($innerToolName).",
+                                isError = true
+                            )
+                        }
+                        registry.execute(
+                            toolName = innerToolName,
+                            argsJson = innerArgsJson,
+                            defaultEnv = defaultEnvProvider(),
+                            internalProject = defaultProjectProvider(),
+                            sessionId = "mcp_host_session",
+                            messageId = "mcp_call_${requestCounter.get()}",
+                            agentSettings = execSettings,
+                            searchSettings = searchSettingsProvider()
+                        )
+                    }
+                } else null
+
                 val output = registry.execute(
                     toolName = toolName,
                     argsJson = argsJson,
@@ -478,7 +1035,9 @@ class ForgeMcpHostServer(
                     sessionId = "mcp_host_session",
                     messageId = "mcp_call_${requestCounter.get()}",
                     agentSettings = execSettings,
-                    searchSettings = searchSettingsProvider()
+                    searchSettings = searchSettingsProvider(),
+                    codeModeInnerInvoker = hostInnerInvoker,
+                    codeModeAllowedBuiltIns = if (toolName == CodeModeEngine.TOOL_SEARCH || toolName == CodeModeEngine.TOOL_EXECUTE) allowedBuiltIns else null
                 )
 
                 val contentBlocks = buildJsonArray {
@@ -523,6 +1082,10 @@ class ForgeMcpHostServer(
     private fun buildHostInstructions(cfg: McpHostSettings): String = buildString {
         val a11yUp = ForgeAccessibilityService.instance != null
         appendLine("ForgeMind Native Android MCP Host (127.0.0.1:${_runtimeState.value.boundPort}).")
+        if (cfg.codeModeOnly) {
+            appendLine("- Cloudflare-style Code Mode ACTIVE: `tools/list` exposes `codemode_search` and `codemode_execute` covering all built-in tools (files, Termux/SSH, browser, Window-Tag DOM, Local AI) and connected MCP servers via sandboxed JS (`tools.*`, `mcp.*`). Direct `tools/call` by built-in tool name remains supported.")
+        }
+        appendLine("- Termux installed packages snapshot is auto-refreshed at `internal/_temp/termux_packages.txt` on app launch and Termux connect.")
         appendLine("- Accessibility Window-Tag DOM: ${if (a11yUp) "ACTIVE" else "INACTIVE (enable ForgeMind in Android Accessibility Settings)"}.")
         appendLine("- Fast real-time UI control: call `screen_read_windows` to inspect [W1..Wn] windows (foreground APP windows prioritized first; floating chat automatically yields focus) and [#1..#k] tags in <15ms, then call `screen_act_batch` or `screen_act_tag` to execute clicks, Unicode/Cyrillic `set_text`, swipes, `back` (with native + system nav + edge-gesture fallback), `wait_text`, and `open_app`.")
         appendLine("- Multi-Tab Parallel Background Browser, Cookies & Shared ⚡ Turbo Mode: call `browser_agent_tabs(action='open_parallel', urls=[...])` to open up to 20 sites simultaneously in background WebViews, `inspect_all` / `markdown_all` to read them all, `browser_agent_cookies(action='export'|'import'|'clear', format='json'|'netscape')` to manage tab cookies, and pass `tab_id` to any `browser_agent_*` tool (or per-step `tab_id` in `browser_agent_batch`) to interact across multiple sites freely. Toggle shared `⚡ Turbo` via `browser_agent_mode(action='turbo_on'|'turbo_off')` (blocks ad/tracker/font/heavy-media payloads, 0s CSS animations, and early DOM-ready return on ad-heavy pages; lights up a visible `⚡ Turbo` badge for the user; does not bypass raw server latency or JS Markdown traversal).")

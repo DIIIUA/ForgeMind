@@ -94,6 +94,24 @@ class TtsManager(private val context: Context) {
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+    private val _firstAudioLatencyMs = MutableStateFlow<Long?>(null)
+    val firstAudioLatencyMs: StateFlow<Long?> = _firstAudioLatencyMs.asStateFlow()
+    private var timedSpeechToken = -1L
+    private var speechStartedNanos = 0L
+
+    private fun beginLatencyMeasurement(token: Long) = synchronized(playbackLock) {
+        timedSpeechToken = token
+        speechStartedNanos = System.nanoTime()
+        _firstAudioLatencyMs.value = null
+    }
+
+    private fun recordMediaPlaybackStarted(token: Long) = synchronized(playbackLock) {
+        if (activeSpeakToken.get() == token && timedSpeechToken == token && _firstAudioLatencyMs.value == null) {
+            val latency = (System.nanoTime() - speechStartedNanos) / 1_000_000L
+            _firstAudioLatencyMs.value = latency
+            android.util.Log.i("ForgeMindTts", "event=first_audio latency_ms=$latency")
+        }
+    }
 
     private val _isPaused = MutableStateFlow(false)
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
@@ -200,16 +218,21 @@ class TtsManager(private val context: Context) {
         }
 
         val token = cancelPlayback(resetState = false)
+        beginLatencyMeasurement(token)
         liveSpeed.set(clampTtsSpeed(settings.ttsSpeed))
         _lastError.value = null
 
         val firstTarget = streamingFirstBatchLimitFor(settings.ttsProvider)
         val nextTarget = streamingBatchLimitFor(settings.ttsProvider)
-        val minNextChars = minOf(nextTarget / 2, STREAM_NEXT_MIN_CHARS)
+        val isEdgeStream = settings.ttsProvider == TtsProviderType.MICROSOFT_EDGE
+        val minNextChars = minOf(
+            nextTarget / 2,
+            if (isEdgeStream) EDGE_STREAM_NEXT_MIN_CHARS else STREAM_NEXT_MIN_CHARS
+        )
 
         val launched = scope.launch {
             val rawQueue = Channel<Pair<String, String>>(STREAM_RAW_QUEUE_CAPACITY)
-            val chunkChannel = Channel<SpeechTextChunk>(8)
+            val chunkChannel = Channel<SpeechTextChunk>(32)
             try {
                 coroutineScope {
                     // Decoupled from AgentEngine.stream.collect: coalesces live text snapshots off the
@@ -217,7 +240,7 @@ class TtsManager(private val context: Context) {
                     val extractorJob = launch(Dispatchers.Default) {
                         var activeMsgId: String? = null
                         var consumedText = ""
-                        var sentenceBuffer = StreamingSpeechText()
+                        var sentenceBuffer = StreamingSpeechText(firstTarget, nextTarget)
 
                         suspend fun processSnapshot(msgId: String, fullText: String) {
                             if (activeMsgId != null && activeMsgId != msgId) {
@@ -226,7 +249,7 @@ class TtsManager(private val context: Context) {
                                     rawQueue.send(prevId to tail)
                                 }
                                 consumedText = ""
-                                sentenceBuffer = StreamingSpeechText()
+                                sentenceBuffer = StreamingSpeechText(firstTarget, nextTarget)
                             }
                             activeMsgId = msgId
                             if (fullText.length > consumedText.length && fullText.startsWith(consumedText)) {
@@ -264,7 +287,13 @@ class TtsManager(private val context: Context) {
 
                         try {
                             while (isActive && activeSpeakToken.get() == token && !voiceInputActive) {
-                                val sig = wake.receiveCatching()
+                                val sig = withTimeoutOrNull(STREAM_TEXT_IDLE_FLUSH_MS) { wake.receiveCatching() }
+                                if (sig == null) {
+                                    activeMsgId?.let { id ->
+                                        for (part in sentenceBuffer.append("", flushPartial = true)) rawQueue.send(id to part)
+                                    }
+                                    continue
+                                }
                                 val closed = drainSnapshots()
                                 if (closed || sig.isClosed) break
                             }
@@ -293,8 +322,16 @@ class TtsManager(private val context: Context) {
                                 val batch = StringBuilder(first.second.trim())
                                 val targetLen = if (isFirstBatch) firstTarget else nextTarget
                                 val minDesiredChars = if (isFirstBatch) STREAM_FIRST_MIN_CHARS else minNextChars
-                                val stepWaitMs = if (isFirstBatch) STREAM_FIRST_WAIT_MS else STREAM_NEXT_WAIT_MS
-                                val maxWaitMs = if (isFirstBatch) STREAM_FIRST_WAIT_MS else STREAM_NEXT_MAX_WAIT_MS
+                                val stepWaitMs = when {
+                                    isFirstBatch -> STREAM_FIRST_WAIT_MS
+                                    isEdgeStream -> EDGE_STREAM_NEXT_WAIT_MS
+                                    else -> STREAM_NEXT_WAIT_MS
+                                }
+                                val maxWaitMs = when {
+                                    isFirstBatch -> STREAM_FIRST_WAIT_MS
+                                    isEdgeStream -> EDGE_STREAM_NEXT_MAX_WAIT_MS
+                                    else -> STREAM_NEXT_MAX_WAIT_MS
+                                }
                                 val waitDeadline = System.currentTimeMillis() + maxWaitMs
 
                                 // Drain everything already queued for this message up to targetLen.
@@ -471,6 +508,7 @@ class TtsManager(private val context: Context) {
             return
         }
         val token = cancelPlayback(resetState = false)
+        beginLatencyMeasurement(token)
         liveSpeed.set(clampTtsSpeed(settings.ttsSpeed))
 
         val chunks = splitIntoProgressiveChunks(
@@ -852,19 +890,86 @@ class TtsManager(private val context: Context) {
     ) = coroutineScope {
         val audioChannel = Channel<PreparedEdgeChunk>(EDGE_PREFETCH_CAPACITY)
 
-        // Prefetch up to 3 large paragraph-sized MP3 chunks ahead so playback never pauses to reload.
+        // Keep at most 1 pre-synthesized MP3 ahead and coalesce any queued text chunks into larger
+        // requests (up to EDGE_CHUNK_MAX_LEN) with gentle pacing so Microsoft Edge Read Aloud never
+        // rate-limits or drops connections after 3-5 streaming sentences.
         val producerJob = launch(Dispatchers.IO) {
             try {
-                for (item in chunkChannel) {
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val sentence = item.text.trim()
-                    if (sentence.isEmpty()) continue
-                    val reqSpeed = liveSpeed.get().coerceIn(0.6f, 2.0f)
+                val fallbackLang = settings.sttLanguage.ifBlank { settings.xttsLanguage }
+                var carryItem: SpeechTextChunk? = null
+                var isFirstSynthesized = true
+                var lastRequestAtMs = 0L
+
+                while (activeSpeakToken.get() == token && isActive) {
+                    val first = carryItem ?: chunkChannel.receiveCatching().getOrNull() ?: break
+                    carryItem = null
+                    val initialText = first.text.trim()
+                    if (!MicrosoftEdgeTtsClient.hasSpeakableContent(initialText)) continue
+
+                    val msgId = first.messageId
+                    val requestLimit = edgeRequestLimit(isFirstSynthesized)
                     val resolvedVoice = MicrosoftEdgeTtsClient.resolveVoiceForText(
                         selectedVoice = settings.edgeTtsVoice,
-                        text = sentence,
-                        fallbackLanguage = settings.sttLanguage.ifBlank { settings.xttsLanguage }
+                        text = initialText,
+                        fallbackLanguage = fallbackLang
                     )
+                    val combined = StringBuilder(initialText)
+
+                    fun tryMergeCandidate(candidate: SpeechTextChunk): Boolean {
+                        val ct = candidate.text.trim()
+                        if (!MicrosoftEdgeTtsClient.hasSpeakableContent(ct)) return true
+                        if (candidate.messageId != msgId) return false
+                        val candidateVoice = MicrosoftEdgeTtsClient.resolveVoiceForText(
+                            selectedVoice = settings.edgeTtsVoice,
+                            text = ct,
+                            fallbackLanguage = fallbackLang
+                        )
+                        if (candidateVoice != resolvedVoice) return false
+                        if (combined.length + 1 + ct.length > requestLimit) return false
+                        combined.append(' ').append(ct)
+                        return true
+                    }
+
+                    // 1) Immediately merge any chunks already queued while the previous chunk was playing.
+                    while (carryItem == null && combined.length < requestLimit) {
+                        val next = chunkChannel.tryReceive().getOrNull() ?: break
+                        if (!tryMergeCandidate(next)) {
+                            carryItem = next
+                        }
+                    }
+
+                    // 2) After the first quick chunk has started playback, wait briefly if the next
+                    //    chunk is still short so rapidly streaming sentences combine into one request.
+                    if (!isFirstSynthesized && carryItem == null && combined.length < EDGE_COALESCE_MIN_CHARS) {
+                        val deadline = System.currentTimeMillis() + EDGE_COALESCE_WAIT_MS
+                        while (carryItem == null && combined.length < EDGE_COALESCE_MIN_CHARS &&
+                            activeSpeakToken.get() == token && isActive
+                        ) {
+                            val remain = deadline - System.currentTimeMillis()
+                            if (remain <= 0L) break
+                            val extra = withTimeoutOrNull(remain) { chunkChannel.receiveCatching() } ?: break
+                            if (extra.isClosed) break
+                            val next = extra.getOrNull() ?: break
+                            if (!tryMergeCandidate(next)) {
+                                carryItem = next
+                            }
+                        }
+                    }
+
+                    val sentence = combined.toString().trim()
+                    if (!MicrosoftEdgeTtsClient.hasSpeakableContent(sentence)) continue
+
+                    // Gentle pacing prevents rapid back-to-back WebSocket bursts from tripping Edge limits.
+                    val now = System.currentTimeMillis()
+                    val sinceLast = now - lastRequestAtMs
+                    if (lastRequestAtMs > 0L && sinceLast < EDGE_MIN_REQUEST_GAP_MS) {
+                        delay(EDGE_MIN_REQUEST_GAP_MS - sinceLast)
+                    }
+                    if (activeSpeakToken.get() != token || !isActive) break
+                    lastRequestAtMs = System.currentTimeMillis()
+
+                    val reqSpeed = liveSpeed.get().coerceIn(0.6f, 2.0f)
+                    android.util.Log.i("ForgeMindTts", "event=edge_synthesis first=$isFirstSynthesized chars=${sentence.length}")
                     val mp3Bytes = MicrosoftEdgeTtsClient.synthesizeMp3(
                         httpClient = client,
                         text = sentence,
@@ -876,7 +981,8 @@ class TtsManager(private val context: Context) {
                         isStillActive = { activeSpeakToken.get() == token && isActive }
                     )
                     if (mp3Bytes.isNotEmpty() && activeSpeakToken.get() == token && isActive) {
-                        audioChannel.send(PreparedEdgeChunk(item.messageId, mp3Bytes, reqSpeed))
+                        isFirstSynthesized = false
+                        audioChannel.send(PreparedEdgeChunk(msgId, mp3Bytes, reqSpeed))
                     }
                 }
             } finally {
@@ -931,6 +1037,7 @@ class TtsManager(private val context: Context) {
                             publishedToActive = true
                             if (!_isPaused.value) {
                                 mp.start()
+                                recordMediaPlaybackStarted(token)
                                 val ratio = (liveSpeed.get() / synth.synthesizedSpeed).coerceIn(0.5f, 2.0f)
                                 if (abs(ratio - 1.0f) > 0.02f) {
                                     applyLiveSpeedToMediaPlayer(mp)
@@ -1065,6 +1172,7 @@ class TtsManager(private val context: Context) {
                             publishedToActive = true
                             if (!_isPaused.value) {
                                 mp.start()
+                                recordMediaPlaybackStarted(token)
                                 val ratio = (liveSpeed.get() / prepared.synthesizedSpeed).coerceIn(0.5f, 2.0f)
                                 if (abs(ratio - 1.0f) > 0.02f) {
                                     applyLiveSpeedToMediaPlayer(mp)
@@ -1609,20 +1717,28 @@ class TtsManager(private val context: Context) {
         }
 
         const val XTTS_CHUNK_MAX_LEN = 220
-        const val EDGE_FIRST_CHUNK_MAX_LEN = 520
+        const val EDGE_FIRST_CHUNK_MAX_LEN = 160
         const val EDGE_CHUNK_MAX_LEN = 1500
-        const val OPENAI_FIRST_CHUNK_MAX_LEN = 900
+        fun edgeRequestLimit(first: Boolean): Int = if (first) EDGE_FIRST_CHUNK_MAX_LEN else EDGE_CHUNK_MAX_LEN
+        const val OPENAI_FIRST_CHUNK_MAX_LEN = 240
         const val OPENAI_CHUNK_MAX_LEN = 3800
         const val ANDROID_TTS_CHUNK_MAX_LEN = 1000
         private const val XTTS_PREFETCH_CAPACITY = 3
-        private const val EDGE_PREFETCH_CAPACITY = 3
+        private const val EDGE_PREFETCH_CAPACITY = 1
         private const val OPENAI_PREFETCH_CAPACITY = 2
         private const val STREAM_RAW_QUEUE_CAPACITY = 1024
-        private const val STREAM_FIRST_MIN_CHARS = 110
+        private const val STREAM_FIRST_MIN_CHARS = 32
         private const val STREAM_NEXT_MIN_CHARS = 420
-        private const val STREAM_FIRST_WAIT_MS = 450L
+        private const val EDGE_STREAM_NEXT_MIN_CHARS = 620
+        private const val STREAM_FIRST_WAIT_MS = 100L
+        private const val STREAM_TEXT_IDLE_FLUSH_MS = 700L
         private const val STREAM_NEXT_WAIT_MS = 650L
         private const val STREAM_NEXT_MAX_WAIT_MS = 1400L
+        private const val EDGE_STREAM_NEXT_WAIT_MS = 1100L
+        private const val EDGE_STREAM_NEXT_MAX_WAIT_MS = 2600L
+        private const val EDGE_COALESCE_MIN_CHARS = 320
+        private const val EDGE_COALESCE_WAIT_MS = 450L
+        private const val EDGE_MIN_REQUEST_GAP_MS = 420L
 
         fun firstChunkLimitFor(provider: TtsProviderType): Int = when (provider) {
             TtsProviderType.XTTS_V2, TtsProviderType.XTTS_EXTERNAL -> XTTS_CHUNK_MAX_LEN
@@ -1640,9 +1756,9 @@ class TtsManager(private val context: Context) {
 
         fun streamingFirstBatchLimitFor(provider: TtsProviderType): Int = when (provider) {
             TtsProviderType.XTTS_V2, TtsProviderType.XTTS_EXTERNAL -> XTTS_CHUNK_MAX_LEN
-            TtsProviderType.MICROSOFT_EDGE -> 360
-            TtsProviderType.OPENAI_TTS -> 500
-            TtsProviderType.ANDROID_TTS -> 320
+            TtsProviderType.MICROSOFT_EDGE -> EDGE_FIRST_CHUNK_MAX_LEN
+            TtsProviderType.OPENAI_TTS -> OPENAI_FIRST_CHUNK_MAX_LEN
+            TtsProviderType.ANDROID_TTS -> 160
         }
 
         fun streamingBatchLimitFor(provider: TtsProviderType): Int = when (provider) {

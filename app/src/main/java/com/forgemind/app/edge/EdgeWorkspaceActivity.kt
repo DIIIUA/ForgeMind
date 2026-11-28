@@ -157,6 +157,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
     private var pendingAttachmentToSave: ChatAttachment? = null
     private var pendingBatchSessionIds: Set<String> = emptySet()
+    private var pendingMarkdownExportSessionId: String? = null
     private var pendingPickTarget: PickTarget = PickTarget.CHAT
     private var pendingCameraUri: Uri? = null
     private val awaitingSystemPickerState = mutableStateOf(false)
@@ -260,7 +261,9 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri ->
         awaitingSystemPickerState.value = false
-        uri?.let { vm.exportCurrentSessionMarkdown(it) }
+        val sid = pendingMarkdownExportSessionId
+        pendingMarkdownExportSessionId = null
+        uri?.let { vm.exportCurrentSessionMarkdown(it, sid) }
     }
 
     private val createZipBackup = registerForActivityResult(
@@ -303,7 +306,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private val requestAudioPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.toggleVoiceRecording()
+        if (granted) vm.toggleVoiceRecording(isWindowed = true)
         else vm.showToast(getString(R.string.perm_mic_required))
     }
 
@@ -371,7 +374,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         when (action) {
             EdgeQuickAction.VOICE_INPUT -> {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    vm.toggleVoiceRecording()
+                    vm.toggleVoiceRecording(isWindowed = true)
                 } else {
                     requestAudioPerm.launch(Manifest.permission.RECORD_AUDIO)
                 }
@@ -412,6 +415,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             }
             EdgeQuickAction.EXPORT_MARKDOWN -> {
                 awaitingSystemPickerState.value = true
+                pendingMarkdownExportSessionId = vm.currentSessionId.value
                 createMarkdownExport.launch("forgemind_chat.md")
             }
             EdgeQuickAction.OPEN_EDGE_DESIGNER -> openSettingsWindow("EDGE_WORKSPACE")
@@ -476,6 +480,20 @@ class EdgeWorkspaceActivity : ComponentActivity() {
      */
     private fun openSettingsWindow(tabName: String? = null) {
         vm.setPendingSettingsTabOnly(tabName?.takeIf { it.isNotBlank() } ?: "__ROOT__")
+        val cfg = vm.edgeWorkspaceConfig.value
+        val openIds = EdgeWorkspaceBridge.openTriggerIds.value
+        val openSettingsTrigger = openIds.asReversed().firstNotNullOfOrNull { id ->
+            cfg.triggers.firstOrNull { tr ->
+                tr.id == id &&
+                    tr.quickAction == null &&
+                    EdgeModuleType.APP_SCREEN_PORTAL in tr.modules &&
+                    tr.portalSection.equals("SETTINGS", ignoreCase = true)
+            }
+        }
+        if (openSettingsTrigger != null) {
+            EdgeWorkspaceBridge.openTriggerWindow(this, openSettingsTrigger.id, cfg.allowMultiWindow)
+            return
+        }
         openOrAddModuleWindow(EdgeModuleType.APP_SCREEN_PORTAL, getString(R.string.nav_settings))
     }
 
@@ -487,13 +505,56 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        activeInstance = this
         EdgeWorkspaceBridge.setStageVisible(true)
     }
 
     override fun onStop() {
         super.onStop()
+        if (activeInstance === this) activeInstance = null
         EdgeWorkspaceBridge.setStageVisible(false)
         (application as ForgeMindApp).container.chatDrafts.flushSoon()
+    }
+
+    companion object {
+        @Volatile
+        private var activeInstance: EdgeWorkspaceActivity? = null
+
+        /**
+         * Temporarily marks the transparent windowed-mode stage Activity as non-touchable
+         * while an AI Accessibility gesture targets an external app outside ForgeMind's windows,
+         * preventing the transparent backdrop from swallowing the tap or dismissing the user's windows.
+         */
+        suspend fun <T> withStagePassthroughForGesture(block: suspend () -> T): T {
+            val inst = activeInstance ?: return block()
+            val addedFlags = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                runCatching {
+                    val win = inst.window ?: return@runCatching false
+                    win.addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    )
+                    true
+                }.getOrDefault(false)
+            }
+            if (addedFlags) {
+                kotlinx.coroutines.delay(25L)
+            }
+            return try {
+                block()
+            } finally {
+                if (addedFlags) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        runCatching {
+                            inst.window?.clearFlags(
+                                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -523,7 +584,11 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     createAttachmentSave.launch(att.name)
                 }
             },
-            onExportMarkdown = { createMarkdownExport.launch("forgemind_chat.md") },
+            onExportMarkdown = {
+                awaitingSystemPickerState.value = true
+                pendingMarkdownExportSessionId = vm.currentSessionId.value
+                createMarkdownExport.launch("forgemind_chat.md")
+            },
             onExportZip = { createZipBackup.launch("forgemind_backup.zip") },
             onExportSelectedZip = { ids ->
                 pendingBatchSessionIds = ids
@@ -548,12 +613,14 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
         setContent {
             ForgeMindTheme {
+                com.forgemind.app.ui.components.EditionAccessDialog(vm)
                 val edgeConfig by vm.edgeWorkspaceConfig.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
                 val settingsLoaded by vm.settingsLoaded.collectAsState()
                 val showSetupWizard = setupProgress.opensAutomatically
                 val showButtonsTutorial by EdgeWorkspaceBridge.showButtonsTutorial.collectAsState()
                 val openIds by EdgeWorkspaceBridge.openTriggerIds.collectAsState()
+                val hiddenForScreenCapture by EdgeWorkspaceBridge.hiddenForScreenCapture.collectAsState()
                 val pendingEditId by EdgeWorkspaceBridge.pendingEditTriggerId.collectAsState()
                 val pendingQuickAction by EdgeWorkspaceBridge.pendingQuickAction.collectAsState()
                 val toastMessage by vm.toastMessage.collectAsState()
@@ -657,7 +724,11 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     }
                 }
 
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (hiddenForScreenCapture) 0f else 1f }
+                ) {
                     val fullStageW = constraints.maxWidth.coerceAtLeast(1)
                     val fullStageH = constraints.maxHeight.coerceAtLeast(1)
 
@@ -1071,6 +1142,11 @@ private fun EdgeFloatingWindowCard(
         )
     }
 
+    val hostView = LocalView.current
+    DisposableEffect(trigger.id) {
+        onDispose { EdgeWorkspaceBridge.removeOpenWindowScreenBounds(trigger.id) }
+    }
+
     Surface(
         color = bgBaseColor.copy(alpha = trigger.windowAlpha),
         shape = RoundedCornerShape(cornerDp),
@@ -1092,6 +1168,20 @@ private fun EdgeFloatingWindowCard(
                 val h = curH().roundToInt()
                 val placeable = measurable.measure(Constraints.fixed(w, h))
                 layout(w, h) { placeable.place(0, 0) }
+            }
+            .onGloballyPositioned { coords ->
+                val wRect = coords.boundsInWindow()
+                val winLoc = IntArray(2)
+                hostView.getLocationOnScreen(winLoc)
+                EdgeWorkspaceBridge.setOpenWindowScreenBounds(
+                    trigger.id,
+                    android.graphics.Rect(
+                        (winLoc[0] + wRect.left).roundToInt(),
+                        (winLoc[1] + wRect.top).roundToInt(),
+                        (winLoc[0] + wRect.right).roundToInt(),
+                        (winLoc[1] + wRect.bottom).roundToInt()
+                    )
+                )
             }
             .clip(RoundedCornerShape(cornerDp))
             .clickable(

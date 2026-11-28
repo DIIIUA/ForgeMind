@@ -21,7 +21,10 @@ private data class FeatureState(val grants: List<ToolGrant> = emptyList(), val c
     val runs: List<com.forgemind.app.scheduling.ScheduledRun> = emptyList())
 
 /** Private feature state. Grants contain no credentials or command arguments; schedules contain the user's own prompts. */
-class ConversationFeatureStore(context: Context) {
+class ConversationFeatureStore(
+    context: Context,
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
+) {
     private val prefs = context.getSharedPreferences("conversation_features", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var state = runCatching { json.decodeFromString<FeatureState>(prefs.getString("state", "{}")!!) }.getOrDefault(FeatureState())
@@ -48,10 +51,15 @@ class ConversationFeatureStore(context: Context) {
         if(index>=0) save(state.copy(compactions=state.compactions.mapIndexed {i,event -> if(i==index)event.copy(restored=true)else event}))
     }
     @Synchronized fun saveSchedule(task: com.forgemind.app.scheduling.ScheduledPrompt) {
+        if (task.enabled && state.schedules.none { it.id == task.id && it.enabled }) {
+            editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.ACTIVE_SCHEDULES, state.schedules.count { it.enabled })
+        }
         require(state.schedules.size < 100 || state.schedules.any { it.id == task.id }) { "Не больше 100 расписаний" }
         save(state.copy(schedules = state.schedules.filterNot { it.id == task.id } + task))
     }
     @Synchronized fun removeSchedule(id: String) = save(state.copy(schedules = state.schedules.filterNot { it.id == id }))
+    @Synchronized fun canRunSchedule(id: String): Boolean = state.schedules.filter { it.enabled }.sortedBy { it.id }
+        .take(editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.ACTIVE_SCHEDULES)).any { it.id == id }
     @Synchronized fun replaceSchedule(task: com.forgemind.app.scheduling.ScheduledPrompt, expectedRevision: Long): Boolean {
         if (state.schedules.none { it.id == task.id && it.revision == expectedRevision }) return false
         saveSchedule(task)

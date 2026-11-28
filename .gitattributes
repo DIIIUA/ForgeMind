@@ -1,0 +1,2 @@
+# Keep the SDK's original legal notices byte-for-byte.
+/app/src/main/assets/licenses/LITERT-LM-*.txt -text -whitespace

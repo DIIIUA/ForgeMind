@@ -28,3 +28,12 @@
 -dontwarn ai.onnxruntime.**
 # SPAKE2 JNI native bindings used by Local ADB wireless pairing.
 -keep class io.github.muntashirakon.crypto.spake2.** { *; }
+# Google AI Edge LiteRT-LM JNI bindings & model runtime classes.
+-keep class com.google.ai.edge.litertlm.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**
+-keep class com.forgemind.app.localai.LiteRtLmBridge { *; }
+# Cloudflare-style Code Mode WebView @JavascriptInterface bridge
+-keep class com.forgemind.app.agent.codemode.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

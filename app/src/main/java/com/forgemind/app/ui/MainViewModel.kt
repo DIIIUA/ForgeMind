@@ -24,6 +24,7 @@ import com.forgemind.app.data.db.ChatMessageEntity
 import com.forgemind.app.data.db.ChatSessionEntity
 import com.forgemind.app.data.db.FileSnapshotEntity
 import com.forgemind.app.data.db.McpServerEntity
+import com.forgemind.app.data.db.SqliteRowBounds
 import com.forgemind.app.data.db.SshProfileEntity
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.ChatAttachment
@@ -65,12 +66,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,6 +141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { setupWizard.recordPreparationAttempt() }
                 com.forgemind.app.setup.TermuxHelperSetup.prepare(getApplication())
                 check(c.termuxBridge.remote.available())
+                c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "termux_setup", force = true)
                 setupTermuxResult.value = str(R.string.daemon_ready)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -206,7 +210,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.agentEngine.isRunning,
             c.agentEngine.statusBanner,
             _currentSessionId.flatMapLatest { sid ->
-                if (sid == null) flowOf(null) else c.db.messageDao().observeLatestAssistant(sid)
+                if (sid == null) flowOf(null)
+                else c.db.messageDao().observeLatestAssistant(sid)
+                    .retryWhen { cause, attempt ->
+                        if (attempt == 0L && SqliteRowBounds.isCursorWindowOverflow(cause)) {
+                            withContext(Dispatchers.IO) { c.db.repairOversizedRows() }
+                            true
+                        } else false
+                    }
+                    .catch { cause ->
+                        android.util.Log.e("MainViewModel", "Failed to observe latest assistant for $sid", cause)
+                        emit(null)
+                    }
             }
         ) { live, running, banner, latestDb ->
             when {
@@ -397,6 +412,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun downloadSemanticModel() = semanticUiAction("download") { c.semanticSearch.download() }
     fun removeSemanticModel() = semanticUiAction("remove") { c.semanticSearch.remove(); semanticMemoryResults.value = null }
+
+    // ---- Local On-Device Vision & Text AI Models (LiteRT-LM) ----
+    val localAiState = c.localAiManager.state
+
+    fun refreshLocalAiState() {
+        c.localAiManager.refreshState()
+    }
+
+    fun downloadLocalAiModel(modelId: String) {
+        c.localAiManager.startDownload(modelId)
+    }
+
+    fun cancelLocalAiDownload() {
+        c.localAiManager.cancelDownload()
+    }
+
+    fun importCustomLocalAiModel(uri: Uri, kind: com.forgemind.app.localai.LocalAiTaskKind) {
+        viewModelScope.launch {
+            c.localAiManager.importCustomModelFromUri(uri, kind).fold(
+                onSuccess = { showToast("${it.title} ✓") },
+                onFailure = { showToast(it.message ?: "Import failed") }
+            )
+        }
+    }
+
+    fun deleteLocalAiModel(modelId: String) {
+        viewModelScope.launch {
+            c.localAiManager.deleteModel(modelId)
+        }
+    }
+
+    fun setActiveLocalAiModel(modelId: String, kind: com.forgemind.app.localai.LocalAiTaskKind) {
+        viewModelScope.launch {
+            c.localAiManager.setActiveModel(modelId, kind)
+        }
+    }
+
+    fun setLocalAiBackendPref(pref: com.forgemind.app.localai.LocalAiBackendPref) {
+        viewModelScope.launch {
+            c.localAiManager.setBackendPref(pref)
+        }
+    }
+
+    fun setLocalAiRamGuard(enabled: Boolean) {
+        viewModelScope.launch {
+            c.localAiManager.setEnforceRamGuard(enabled)
+        }
+    }
+
+    fun unloadLocalAiRuntime() {
+        c.localAiManager.releaseRuntime()
+    }
+
+    suspend fun testLocalAiImageUri(uri: Uri, prompt: String): com.forgemind.app.localai.LocalAiInferenceResult {
+        val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            getApplication<ForgeMindApp>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: return com.forgemind.app.localai.LocalAiInferenceResult(
+            ok = false,
+            text = "",
+            modelId = "",
+            modelTitle = "",
+            backend = "NONE",
+            durationMs = 0L,
+            error = "Cannot open selected image"
+        )
+        return c.localAiManager.analyzeImage(
+            imageBytes = bytes,
+            prompt = prompt
+        )
+    }
+
+    suspend fun testLocalAiText(text: String, prompt: String): com.forgemind.app.localai.LocalAiInferenceResult {
+        return c.localAiManager.analyzeText(
+            text = text,
+            instruction = prompt
+        )
+    }
     fun searchMemoryByMeaning() {
         val context = memoryContext.value ?: return
         val query = memoryQuery.value
@@ -468,7 +560,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val currentMessages: StateFlow<List<ChatMessageEntity>> = combine(
         _currentSessionId.flatMapLatest { sid ->
-            if (sid == null) flowOf(emptyList()) else c.db.messageDao().observeForSession(sid)
+            if (sid == null) flowOf(emptyList())
+            else c.db.messageDao().observeForSession(sid)
+                .retryWhen { cause, attempt ->
+                    if (attempt == 0L && SqliteRowBounds.isCursorWindowOverflow(cause)) {
+                        withContext(Dispatchers.IO) { c.db.repairOversizedRows() }
+                        true
+                    } else false
+                }
+                .catch { cause ->
+                    android.util.Log.e("MainViewModel", "Failed to observe messages for $sid", cause)
+                    emit(emptyList())
+                }
         },
         _currentSessionId,
         c.agentEngine.liveStreamingMessage
@@ -494,7 +597,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val currentSnapshots: StateFlow<List<FileSnapshotEntity>> = _currentSessionId.flatMapLatest { sid ->
-        if (sid == null) flowOf(emptyList()) else c.db.snapshotDao().observeForSession(sid)
+        if (sid == null) flowOf(emptyList())
+        else c.db.snapshotDao().observeForSession(sid)
+            .retryWhen { cause, attempt ->
+                if (attempt == 0L && SqliteRowBounds.isCursorWindowOverflow(cause)) {
+                    withContext(Dispatchers.IO) { c.db.repairOversizedRows() }
+                    true
+                } else false
+            }
+            .catch { cause ->
+                android.util.Log.e("MainViewModel", "Failed to observe snapshots for $sid", cause)
+                emit(emptyList())
+            }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _commandMode = MutableStateFlow(false)
@@ -1487,7 +1601,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Voice (STT & TTS) ----
-    fun toggleVoiceRecording() {
+    private fun handleRecognizedVoiceInput(
+        recognized: String,
+        settings: VoiceSettings,
+        fromWindowed: Boolean
+    ) {
+        if (recognized.isBlank()) {
+            _toastMessage.value = str(R.string.toast_recording_empty)
+            return
+        }
+        _toastMessage.value = null
+        if (settings.voiceInterruptMode.shouldInterrupt(fromWindowed)) {
+            sendVoiceImmediately(recognized)
+        } else if (settings.autoSendAfterVoice) {
+            sendMessage(recognized)
+        } else {
+            val cur = _composerText.value
+            updateComposerText(if (cur.isBlank()) recognized else "$cur $recognized")
+        }
+    }
+
+    private fun sendVoiceImmediately(recognized: String) {
+        val text = recognized.trim()
+        if (text.isEmpty()) return
+        val sid = _currentSessionId.value ?: run {
+            val cur = _composerText.value
+            updateComposerText(if (cur.isBlank()) text else "$cur $text")
+            return
+        }
+        if (_compactionBusy.value) {
+            val cur = _composerText.value
+            updateComposerText(if (cur.isBlank()) text else "$cur $text")
+            showToast(str(R.string.vm_toast_wait_or_cancel_compaction))
+            return
+        }
+        val atts = _draftAttachments.value
+        _draftAttachments.value = emptyList()
+        persistComposer()
+        val onReply: (String) -> Unit = { replyText ->
+            c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
+        }
+        viewModelScope.launch {
+            try {
+                val sent = c.agentEngine.sendUserTurnImmediately(sid, text, atts, onReply)
+                if (!sent) {
+                    val cur = _composerText.value
+                    updateComposerText(if (cur.isBlank()) text else "$cur $text")
+                    if (atts.isNotEmpty()) {
+                        _draftAttachments.value = atts + _draftAttachments.value
+                        persistComposer()
+                    }
+                    showToast(str(R.string.floating_send_stopped))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val cur = _composerText.value
+                updateComposerText(if (cur.isBlank()) text else "$cur $text")
+                if (atts.isNotEmpty()) {
+                    _draftAttachments.value = atts + _draftAttachments.value
+                    persistComposer()
+                }
+                showToast(failure.message ?: str(R.string.vm_toast_send_failed_draft_kept))
+            }
+        }
+    }
+
+    fun toggleVoiceRecording(isWindowed: Boolean = false) {
         if (c.audioRecorder.isRecording.value) {
             viewModelScope.launch {
                 val wav = try {
@@ -1515,17 +1695,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { wav.delete() }
                 res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }.fold(
                     onSuccess = { recognized ->
-                        if (recognized.isBlank()) {
-                            _toastMessage.value = str(R.string.toast_recording_empty)
-                            return@fold
-                        }
-                        if (v.autoSendAfterVoice) {
-                            sendMessage(recognized)
-                        } else {
-                            val cur = _composerText.value
-                            updateComposerText(if (cur.isBlank()) recognized else "$cur $recognized")
-                        }
-                        _toastMessage.value = null
+                        handleRecognizedVoiceInput(
+                            recognized = recognized,
+                            settings = c.settingsRepo.voiceSettings.value,
+                            fromWindowed = isWindowed
+                        )
                     },
                     onFailure = { _toastMessage.value = "STT: ${it.message}" }
                 )
@@ -1541,16 +1715,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
                             .fold(
                                 onSuccess = { recognized ->
-                                    if (recognized.isBlank()) {
-                                        _toastMessage.value = str(R.string.toast_recording_empty)
-                                        return@fold
-                                    }
-                                    if (v.autoSendAfterVoice) {
-                                        sendMessage(recognized)
-                                    } else {
-                                        val cur = _composerText.value
-                                        updateComposerText(if (cur.isBlank()) recognized else "$cur $recognized")
-                                    }
+                                    // Release barge-in suppression before auto-send can start AgentEngine on IO.
+                                    c.ttsManager.onUserMicFinished()
+                                    handleRecognizedVoiceInput(
+                                        recognized = recognized,
+                                        settings = c.settingsRepo.voiceSettings.value,
+                                        fromWindowed = isWindowed
+                                    )
                                 },
                                 onFailure = { _toastMessage.value = "STT: ${it.message}" }
                             )
@@ -1995,6 +2166,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.activeEditorTabId.value = existing.id
             return
         }
+        try { c.editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.EDITOR_TABS, c.editorTabs.value.size) }
+        catch (_: com.forgemind.app.license.EditionLimitException) { return }
         val proj = currentSession.value?.workspacePath ?: "default"
         val appCtx = getApplication<ForgeMindApp>()
         val cacheKey = "${item.envType.id}:${item.sshServerId.orEmpty()}:${item.path}:${item.lastModified}:${item.sizeBytes}"
@@ -2120,7 +2293,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-                    c.editorTabs.value = c.editorTabs.value + tab
+                    try { c.addEditorTab(tab) }
+                    catch (_: com.forgemind.app.license.EditionLimitException) { return@fold }
                     c.activeEditorTabId.value = tab.id
                 },
                 onFailure = { _toastMessage.value = str(R.string.toast_open_err_fmt, it.message.orEmpty()) }
@@ -2190,12 +2364,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openLocalShellTab() {
         val proj = currentSession.value?.workspacePath ?: "default"
         val dir = c.workspaceManager.getInternalProjectDir(proj)
-        c.terminalManager.openLocalShell(dir)
+        try { c.terminalManager.openLocalShell(dir) }
+        catch (_: com.forgemind.app.license.EditionLimitException) { }
     }
 
     fun openSshTerminalTab(profile: SshProfileEntity? = null) {
         val prof = profile ?: c.termuxBridge.activeProfile
-        c.terminalManager.openSshTerminal(prof, prof.name)
+        try { c.terminalManager.openSshTerminal(prof, prof.name) }
+        catch (_: com.forgemind.app.license.EditionLimitException) { }
     }
 
     private val _terminalBusy = MutableStateFlow(false)
@@ -2262,7 +2438,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createNewAgentBrowserTab() {
-        c.browserController.createOrSelectTab(requestedTabId = null, initialUrl = "", makeActive = true)
+        try { c.browserController.createOrSelectTab(requestedTabId = null, initialUrl = "", makeActive = true) }
+        catch (_: com.forgemind.app.license.EditionLimitException) { }
     }
 
     fun closeAgentBrowserTab(tabId: String) {
@@ -2666,14 +2843,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 instructions = if (sameEndpoint) existing!!.instructions else "",
                 lastConnectedAt = if (sameEndpoint) existing!!.lastConnectedAt else null
             )
-            c.db.mcpServerDao().upsert(server)
+            try { c.mcpManager.saveServer(server) }
+            catch (_: com.forgemind.app.license.EditionLimitException) { return@launch }
             testMcpServer(server.id)
         }
     }
 
     fun toggleMcpServer(server: McpServerEntity, enabled: Boolean) {
         viewModelScope.launch {
-            c.db.mcpServerDao().upsert(server.copy(enabled = enabled))
+            try { c.mcpManager.saveServer(server.copy(enabled = enabled)) }
+            catch (_: com.forgemind.app.license.EditionLimitException) { return@launch }
             if (!enabled) {
                 c.mcpManager.resetServerSession(server.id)
             }
@@ -2779,7 +2958,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testSshConnection(profile: SshProfileEntity, onResult: (String) -> Unit) {
         viewModelScope.launch {
             c.termuxBridge.testSshConnection(profile).fold(
-                onSuccess = { onResult(it) },
+                onSuccess = {
+                    if (profile.id == "default_termux" ||
+                        profile.host == "127.0.0.1" ||
+                        profile.host.equals("localhost", ignoreCase = true)
+                    ) {
+                        c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "ssh_test", force = true)
+                    }
+                    onResult(it)
+                },
                 onFailure = { onResult(str(R.string.toast_generic_err_fmt, it.message.orEmpty())) }
             )
         }
@@ -2831,6 +3018,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sshRes == null -> str(R.string.status_ssh_not_set)
                 else -> str(R.string.status_ssh_err)
             }
+            if (sharedTermuxBuild || (sshRes != null && sshRes.isSuccess) || sshReach["default_termux"] == true) {
+                c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "connection_refresh", force = true)
+            }
             _toastMessage.value = listOfNotNull(mcpSummary, termuxSummary,
                 sshSummary.takeIf { !sharedTermuxBuild || sshProf != null }).joinToString(" • ")
         }
@@ -2869,7 +3059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastMessage.value = str(R.string.settings_transfer_import_ok)
                 } else {
                     val bytes = transfer.export(password)
-                    resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Cannot write backup")
+                    WorkspaceManager.writeBytesToSafUri(context, uri, bytes, "application/octet-stream")
                     val readback = resolver.openInputStream(uri)?.use {
                         com.forgemind.app.data.archive.SettingsBackupCipher.readBounded(it)
                     } ?: error("Cannot verify backup")
@@ -2898,9 +3088,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAllArchiveZip(targetUri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                getApplication<ForgeMindApp>().contentResolver.openOutputStream(targetUri)?.use { out ->
+                WorkspaceManager.writeStreamToSafUri(
+                    getApplication<ForgeMindApp>(),
+                    targetUri,
+                    "application/zip"
+                ) { out ->
                     c.archiveManager.exportFullZip(out)
-                } ?: error(str(R.string.toast_cannot_open_write))
+                }
             }.fold(
                 onSuccess = { stats ->
                     _toastMessage.value = str(
@@ -2963,15 +3157,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportCurrentSessionMarkdown(targetUri: Uri) {
-        val s = currentSession.value ?: return
-        val msgs = currentMessages.value
+    private fun writeUtf8ToSafUri(targetUri: Uri, content: String, mimeType: String = "text/markdown") {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        WorkspaceManager.writeBytesToSafUri(
+            context = getApplication<ForgeMindApp>(),
+            targetUri = targetUri,
+            bytes = bytes,
+            mimeType = mimeType
+        )
+    }
+
+    fun exportCurrentSessionMarkdown(targetUri: Uri, explicitSessionId: String? = null) {
+        val fallbackSession = currentSession.value
+        val fallbackMsgs = currentMessages.value
+        val targetId = explicitSessionId ?: _currentSessionId.value ?: fallbackSession?.id
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val md = c.archiveManager.exportSessionToMarkdown(s, msgs)
-                getApplication<ForgeMindApp>().contentResolver.openOutputStream(targetUri)?.use { out ->
-                    out.write(md.toByteArray(Charsets.UTF_8))
-                } ?: error(str(R.string.toast_open_err_fmt, targetUri.toString()))
+                val session = (targetId?.let { c.db.sessionDao().getById(it) })
+                    ?: fallbackSession
+                    ?: c.db.sessionDao().getAll().maxByOrNull { it.updatedAt }
+                    ?: error("Активный чат не найден")
+                val dbMsgs = c.db.messageDao().getForSession(session.id)
+                val msgs = if (dbMsgs.isNotEmpty() || fallbackSession?.id != session.id) dbMsgs else fallbackMsgs
+                val md = c.archiveManager.exportSessionToMarkdown(session, msgs)
+                writeUtf8ToSafUri(targetUri, md)
             }.fold(
                 onSuccess = { _toastMessage.value = str(R.string.toast_exported_md) },
                 onFailure = { _toastMessage.value = str(R.string.toast_export_err_fmt, it.message.orEmpty()) }
@@ -2983,9 +3192,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (ids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                getApplication<ForgeMindApp>().contentResolver.openOutputStream(targetUri)?.use { out ->
+                WorkspaceManager.writeStreamToSafUri(
+                    getApplication<ForgeMindApp>(),
+                    targetUri,
+                    "application/zip"
+                ) { out ->
                     c.archiveManager.exportFullZip(out, sessionIds = ids)
-                } ?: error(str(R.string.toast_cannot_open_write))
+                }
             }.fold(
                 onSuccess = { stats ->
                     _toastMessage.value = str(
@@ -3019,10 +3232,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val docFile = rootDoc.createFile("text/markdown", fileName)
                         ?: rootDoc.createFile("application/octet-stream", fileName)
                         ?: continue
-                    app.contentResolver.openOutputStream(docFile.uri)?.use { out ->
-                        out.write(md.toByteArray(Charsets.UTF_8))
-                        written++
-                    }
+                    writeUtf8ToSafUri(docFile.uri, md)
+                    written++
                 }
                 written
             }.fold(
@@ -3034,9 +3245,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val tempStorageManager by lazy {
+        com.forgemind.app.bridge.TempStorageManager(getApplication(), c.workspaceManager)
+    }
+
+    private val _tempStorageReport = MutableStateFlow<com.forgemind.app.bridge.TempStorageReport?>(null)
+    val tempStorageReport: StateFlow<com.forgemind.app.bridge.TempStorageReport?> = _tempStorageReport.asStateFlow()
+
+    private val _tempStorageBusy = MutableStateFlow(false)
+    val tempStorageBusy: StateFlow<Boolean> = _tempStorageBusy.asStateFlow()
+
+    private suspend fun collectReferencedAttachmentPaths(): Set<String> {
+        val allMsgs = c.db.messageDao().getAll()
+        val paths = HashSet<String>(allMsgs.size)
+        for (m in allMsgs) {
+            if (m.attachmentsJson.isBlank() || m.attachmentsJson == "[]") continue
+            val atts = runCatching {
+                com.forgemind.app.llm.LlmHttpFactory.json.decodeFromString<List<ChatAttachment>>(m.attachmentsJson)
+            }.getOrDefault(emptyList())
+            for (att in atts) {
+                if (!att.hiddenFromChatUi && att.localPath.isNotBlank()) {
+                    paths += att.localPath
+                }
+            }
+        }
+        return paths
+    }
+
+    fun refreshTempStorageReport() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _tempStorageBusy.value = true
+            try {
+                val refs = collectReferencedAttachmentPaths()
+                _tempStorageReport.value = tempStorageManager.inspect(refs)
+            } finally {
+                _tempStorageBusy.value = false
+            }
+        }
+    }
+
+    fun clearTempStorageCategory(category: com.forgemind.app.bridge.TempStorageCategory) {
+        if (_tempStorageBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _tempStorageBusy.value = true
+            try {
+                if (category == com.forgemind.app.bridge.TempStorageCategory.BROWSER ||
+                    category == com.forgemind.app.bridge.TempStorageCategory.APP_CACHE
+                ) {
+                    c.browserController.clearBrowserDiskCache()
+                }
+                val refs = collectReferencedAttachmentPaths()
+                val res = tempStorageManager.clearCategory(category, refs)
+                _tempStorageReport.value = tempStorageManager.inspect(refs)
+                val sizeStr = com.forgemind.app.bridge.TempStorageManager.formatBytes(res.freedBytes)
+                _toastMessage.value = str(R.string.storage_toast_cleared_fmt, res.deletedFiles, sizeStr)
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "Cleanup failed"
+            } finally {
+                _tempStorageBusy.value = false
+            }
+        }
+    }
+
+    fun clearAllTempStorage() {
+        if (_tempStorageBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _tempStorageBusy.value = true
+            try {
+                c.browserController.clearBrowserDiskCache()
+                val refs = collectReferencedAttachmentPaths()
+                val res = tempStorageManager.clearAll(refs)
+                _tempStorageReport.value = tempStorageManager.inspect(refs)
+                val sizeStr = com.forgemind.app.bridge.TempStorageManager.formatBytes(res.freedBytes)
+                _toastMessage.value = str(R.string.storage_toast_cleared_fmt, res.deletedFiles, sizeStr)
+            } catch (e: Exception) {
+                _toastMessage.value = e.message ?: "Cleanup failed"
+            } finally {
+                _tempStorageBusy.value = false
+            }
+        }
+    }
+
     val licenseState: StateFlow<com.forgemind.app.license.LicenseState> = c.licenseManager.state
 
     fun hasLicenseFeature(feature: String): Boolean = c.licenseManager.hasFeature(feature)
+    val editionAccess get() = c.editionAccess
 
     fun activateLicense(rawToken: String): com.forgemind.app.license.LicenseVerificationResult {
         val result = c.licenseManager.activate(rawToken)

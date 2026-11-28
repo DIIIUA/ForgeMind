@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
     }
     private var pendingAttachmentToSave: ChatAttachment? = null
     private var pendingBatchSessionIds: Set<String> = emptySet()
+    private var pendingMarkdownExportSessionId: String? = null
     private var pendingPickTarget: PickTarget = PickTarget.CHAT
     private var pendingCameraUri: Uri? = null
     private val forceClassicState = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -317,7 +318,9 @@ class MainActivity : ComponentActivity() {
     private val createMarkdownExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri ->
-        uri?.let { vm.exportCurrentSessionMarkdown(it) }
+        val sid = pendingMarkdownExportSessionId
+        pendingMarkdownExportSessionId = null
+        uri?.let { vm.exportCurrentSessionMarkdown(it, sid) }
     }
 
     private val createZipBackup = registerForActivityResult(
@@ -361,7 +364,7 @@ class MainActivity : ComponentActivity() {
     private val requestAudioPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.toggleVoiceRecording()
+        if (granted) vm.toggleVoiceRecording(isWindowed = false)
         else vm.showToast(getString(R.string.perm_mic_required))
     }
 
@@ -474,6 +477,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             ForgeMindTheme {
+                com.forgemind.app.ui.components.EditionAccessDialog(vm)
                 com.forgemind.app.ui.screens.chat.ArchiveImportDialog(vm)
                 val section by vm.selectedSection.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
@@ -588,7 +592,7 @@ class MainActivity : ComponentActivity() {
                                         if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
                                             == PackageManager.PERMISSION_GRANTED
                                         ) {
-                                            vm.toggleVoiceRecording()
+                                            vm.toggleVoiceRecording(isWindowed = false)
                                         } else {
                                             requestAudioPerm.launch(Manifest.permission.RECORD_AUDIO)
                                         }
@@ -607,6 +611,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onExportMarkdown = {
+                                        pendingMarkdownExportSessionId = vm.currentSessionId.value
                                         createMarkdownExport.launch("forgemind_chat.md")
                                     },
                                     onExportZip = {

@@ -58,7 +58,10 @@ internal class AppLeverTools(
     private val onListEditorTabs: () -> List<EditorTabSnapshot>,
     private val onPreviewPortChanged: (Int) -> Unit,
     private val onCompactContext: suspend (String) -> Result<String>,
-    private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") }
+    private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
+    private val mcpManager: com.forgemind.app.mcp.McpClientManager? = null,
+    private val termuxPackageInventory: com.forgemind.app.bridge.TermuxPackageInventoryManager? = null,
+    private val summarizeCommandTasks: suspend (Int) -> List<String> = { emptyList() }
 ) {
 
     /** Current text of a terminal tab; native PTY tabs are read straight from the emulator on the main thread. */
@@ -73,7 +76,7 @@ internal class AppLeverTools(
     fun safeApprovalTools(): Set<String> = setOf("file_move", "snapshot_restore", "terminal_send", "browser_agent_eval_js")
 
     fun specs(): List<LlmToolSpec> = listOf(
-        spec("schedule_manage", "List or manage scheduled prompts in existing chats. Writes always require the owner's confirmation. Android may defer execution for network/battery restrictions.",
+        spec("schedule_manage", "List or manage scheduled prompts in existing chats. Uses Android WorkManager with NetworkType.CONNECTED + 30s backoff: if the device is offline or in Doze at scheduled time, the task is deferred and runs once network returns (not skipped, and unknown outcomes after interruption are not auto-duplicated). Writes always require owner confirmation.",
             objSchema(mapOf(
                 "action" to strProp("list/create/update/pause/enable/delete/run_now"),
                 "id" to strProp("Schedule ID for update/pause/enable/delete/run_now"),
@@ -109,13 +112,24 @@ internal class AppLeverTools(
         ),
         spec(
             "snapshot_list",
-            "List saved file rollback snapshots in the current session.",
-            objSchema(mapOf("limit" to intProp("Maximum entries (default 20)")))
+            "List saved file rollback snapshots in the current session, with optional diff previews.",
+            objSchema(
+                mapOf(
+                    "limit" to intProp("Maximum entries (default 20)"),
+                    "include_diff" to boolProp("Include a compact unified diff preview for each snapshot (default false)")
+                )
+            )
         ),
         spec(
             "snapshot_restore",
-            "Restore a file from a saved snapshot by snapshot_id.",
-            objSchema(mapOf("snapshot_id" to strProp("Snapshot ID from snapshot_list")), listOf("snapshot_id"))
+            "Restore one file (snapshot_id) or a batch (snapshot_ids), or preview diffs with dry_run=true. Batch snapshot_ids execute strictly in the given order, NOT atomically (each ID reports its own ok/error status; one failure does not roll back others).",
+            objSchema(
+                mapOf(
+                    "snapshot_id" to strProp("Single snapshot ID from snapshot_list"),
+                    "snapshot_ids" to strArrayProp("Array of snapshot IDs executed strictly in given order (non-atomic; per-ID status returned)"),
+                    "dry_run" to boolProp("Preview exact diff of what restore would change without touching any files (default false; read-only)")
+                )
+            )
         ),
         spec(
             "editor_open_file",
@@ -136,11 +150,14 @@ internal class AppLeverTools(
         ),
         spec(
             "preview_server_control",
-            "Start, check, or stop the built-in local HTTP preview server for the internal project directory ('internal').",
+            "Control the built-in local HTTP preview server for 'internal' with loopback reverse-proxy routes. Binds a random free port on 127.0.0.1 until stop (returned by start/status) and supports any number of concurrent proxy routes (longest prefix wins; targets restricted strictly to 127.0.0.1/localhost).",
             objSchema(
                 mapOf(
-                    "action" to strProp("start | stop | status"),
-                    "open_in_browser" to boolProp("Immediately open the local URL in the background Agent Browser (default true on start)")
+                    "action" to strProp("start | stop | status | add_proxy | remove_proxy | clear_proxies"),
+                    "open_in_browser" to boolProp("Immediately open the local URL in the background Agent Browser (default true on start)"),
+                    "proxy_prefix" to strProp("URL path prefix to proxy, e.g. '/api' (multiple concurrent prefixes supported; longest prefix wins)"),
+                    "proxy_target" to strProp("Loopback backend base URL, e.g. 'http://127.0.0.1:3000' (strictly 127.0.0.1 or localhost)"),
+                    "strip_prefix" to boolProp("Strip proxy_prefix before forwarding to proxy_target (default false)")
                 ),
                 listOf("action")
             )
@@ -169,16 +186,16 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_cookies",
-            "AGENT BROWSER COOKIES: export, import, or clear cookies for a background AI tab or URL in JSON (Cookie-Editor/EditThisCookie/Playwright) or Netscape cookies.txt format, with optional workspace file load/save.",
+            "AGENT BROWSER COOKIES: export, import, or clear cookies in JSON or Netscape cookies.txt format. Netscape import expects tab-separated lines with >=6 columns (domain, includeSubdomains, path, secure, expiry, name[, value]); domain (or url fallback) and name are required, #HttpOnly_ prefix is supported, and # comments are skipped. Pass save_to_path='auto' to save to 'internal/_temp/browser/'.",
             objSchema(
                 mapOf(
                     "action" to strProp("export | import | clear"),
                     "tab_id" to strProp("Background AI window ID (defaults to active window)"),
                     "url" to strProp("Optional target URL/domain override (e.g. 'https://example.com')"),
                     "format" to strProp("Format: 'json' | 'netscape' (export default 'json'; import default 'auto')"),
-                    "cookies_data" to strProp("Cookie payload to import (JSON array/object, Netscape cookies.txt, or Cookie header)"),
+                    "cookies_data" to strProp("Cookie payload to import (JSON array/object, Netscape cookies.txt with >=6 tab-separated columns, or Cookie header)"),
                     "load_from_path" to strProp("Optional workspace file path to read cookies_data from during import"),
-                    "save_to_path" to strProp("Optional workspace file path to save exported cookies to disk"),
+                    "save_to_path" to strProp("Optional workspace file path to save exported cookies ('auto' saves to 'internal/_temp/browser/cookies_<ts>.json|.txt')"),
                     "reload" to boolProp("Reload target tab after importing cookies (default false)"),
                     "all_domains" to boolProp("For action='clear': clear cookies for all domains instead of only the tab domain (default false)"),
                     "target_env" to envProp(),
@@ -217,14 +234,14 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_markdown",
-            "AGENT BROWSER: export the currently rendered live page of window tab_id (including authenticated SPAs and dynamic tabs) into structured GFM Markdown with headings, tables, links, code blocks, and interactive elements [0..N].",
+            "AGENT BROWSER: export the rendered live page of window tab_id into structured GFM Markdown. Pass save_to_path='auto' to save into 'internal/_temp/scraped/page_<ts>.md'.",
             objSchema(
                 mapOf(
                     "tab_id" to strProp("Background AI window ID (defaults to active window)"),
                     "max_chars" to intProp("Maximum Markdown characters (default 18000)"),
                     "selector" to strProp("Optional CSS selector of root container (defaults to main/article/body)"),
                     "include_interactive" to boolProp("Append indexed interactive elements [0..N] at the end (default true)"),
-                    "save_to_path" to strProp("Optional workspace file path to save the .md output directly to disk"),
+                    "save_to_path" to strProp("Optional workspace file path to save .md ('auto' saves to 'internal/_temp/scraped/page_<ts>.md')"),
                     "target_env" to envProp(),
                     "server" to strProp("SSH server name or ID (when saving save_to_path into termux_ssh)")
                 )
@@ -248,14 +265,14 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_batch",
-            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to 60 sequential actions in one fast burst with zero LLM round-trip delay between steps (including cross-window steps via tab_id / switch_tab) and return the final DOM/Markdown in a single response.",
+            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to 60 sequential actions in one burst with zero LLM round-trip delay. If >60 steps are passed, executes the first 60 and prompts to continue from step 61; no hard overall batch timeout (per-step timeouts apply, eval_js=10s); screenshot steps save to 'internal/_temp/browser/'.",
             objSchema(
                 mapOf(
                     "steps" to buildJsonObject {
                         put("type", JsonPrimitive("array"))
                         put(
                             "description",
-                            JsonPrimitive("Array of steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
+                            JsonPrimitive("Array of up to 60 steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
                         )
                         put("items", buildJsonObject { put("type", JsonPrimitive("object")) })
                     },
@@ -271,10 +288,10 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_eval_js",
-            "AGENT BROWSER: execute custom JavaScript on the currently open live page of window tab_id and return the result.",
+            "AGENT BROWSER: execute custom JavaScript on window tab_id and return the JSON-encoded result (10s timeout, 16,000-char cap). Supports primitives, arrays, and nested objects (use JSON.stringify(obj) for reliable complex structures).",
             objSchema(
                 mapOf(
-                    "script" to strProp("JavaScript code (expression or IIFE)"),
+                    "script" to strProp("JavaScript expression or IIFE; returns JSON-encoded primitives, arrays, or objects (10s timeout, 16k chars max)"),
                     "tab_id" to strProp("Background AI window ID (defaults to active window)")
                 ),
                 listOf("script")
@@ -282,22 +299,26 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_screenshot",
-            "AGENT BROWSER: capture a full PNG screenshot of window tab_id (automatically loads images even when ⚡ Turbo is ON) and attach it to chat / save it in the project.",
+            "AGENT BROWSER: capture a full PNG screenshot of window tab_id into 'internal/_temp/browser/'. Automatically loads images even when ⚡ Turbo is ON and optionally attaches to chat.",
             objSchema(
                 mapOf(
                     "tab_id" to strProp("Background AI window ID (defaults to active window)"),
-                    "filename" to strProp("File name (default browser_shot_<ts>.png)"),
+                    "filename" to strProp("File name saved inside 'internal/_temp/browser/' (default browser_<ts>.png)"),
                     "attach_to_chat" to boolProp("Attach screenshot directly to the chat message (default true)")
                 )
             )
         ),
         spec(
             "browser_agent_mode",
-            "AGENT BROWSER (background): check all open windows & ⚡ Turbo status, toggle shared high-speed mode (turbo_on / turbo_off — synchronously updates the visible ⚡ Turbo badge for the user), read its action log, or reset a window.",
+            "AGENT BROWSER (background): check all open windows & ⚡ Turbo status, toggle shared high-speed mode (turbo_on / turbo_off), read action logs (logs), inspect captured HTTP/network requests, errors & Turbo blocks (network), or reset a window (home).",
             objSchema(
                 mapOf(
-                    "action" to strProp("status | logs | home | turbo_on | turbo_off"),
-                    "tab_id" to strProp("Optional window ID when action='home'")
+                    "action" to strProp("status | logs | network | home | turbo_on | turbo_off"),
+                    "tab_id" to strProp("Optional window ID for action='home' or action='network' (defaults to active window)"),
+                    "filter" to strProp("Optional substring filter on URL/method/error for action='network'"),
+                    "limit" to intProp("Maximum network log entries to return (1..200, default 60)"),
+                    "only_errors" to boolProp("For action='network': show only HTTP 4xx/5xx, network errors, and Turbo-blocked requests (default false)"),
+                    "clear" to boolProp("For action='network': clear the captured network log buffer after reading (default false)")
                 ),
                 listOf("action")
             )
@@ -323,7 +344,7 @@ internal class AppLeverTools(
         ),
         spec(
             "terminal_send",
-            "Send a command or control signal (Ctrl+C, Tab, Esc, clear) to a terminal tab and return only the new output. Waits until the output stops changing (up to wait_ms). For a one-off command with an exit code prefer run_command; terminal_send is for interactive programs and open sessions.",
+            "Send input or control signals (Ctrl+C, Tab, Esc, clear) to an interactive terminal tab. Use ONLY for interactive REPL/TUI programs (python, node, ssh, vim, password prompts, control keys); for one-off commands needing an exit_code always prefer run_command / run_command_async.",
             objSchema(
                 mapOf(
                     "command" to strProp("Command line (without trailing \\n)"),
@@ -383,23 +404,23 @@ internal class AppLeverTools(
         ),
         spec(
             "chat_export_markdown",
-            "Export a chat session as Markdown (.md) into the internal project folder and optionally attach it to chat.",
+            "Export a chat session as Markdown (.md) into 'internal/_temp/exports/' (by default) and optionally attach it to chat.",
             objSchema(
                 mapOf(
                     "session_id" to strProp("Session ID (defaults to current session)"),
-                    "filename" to strProp("Optional .md file name"),
+                    "filename" to strProp("Optional .md path inside 'internal' (defaults to '_temp/exports/chat_<id>.md')"),
                     "attach_to_chat" to boolProp("Attach exported file to chat (default true)")
                 )
             )
         ),
         spec(
             "context_compact",
-            "Compact the current conversation context (summarize long history to save tokens).",
+            "Compact earlier conversation turns into compactedSummary to save tokens without deleting DB originals. Original messages and full tool results remain persisted in Room DB (readable via chat_read_session(message_id=...) or restorable via Undo compaction), the last 3 user turns stay pinned verbatim, and the post-compaction prefix stays KV-cache stable.",
             emptyObjSchema()
         ),
         spec(
             "app_navigate",
-            "Switch the active app tab (call ONLY when the user explicitly asked to switch their screen).",
+            "Switch the active app tab ONLY on an explicit user request. A direct text request from the user in chat (e.g. 'open terminal', 'go to settings') is sufficient; never call proactively without the user asking.",
             objSchema(
                 mapOf("section" to strProp("chat | files | terminal | preview | settings")),
                 listOf("section")
@@ -414,6 +435,25 @@ internal class AppLeverTools(
                     "text" to strProp("Text to speak aloud (when action='speak')")
                 ),
                 listOf("action")
+            )
+        ),
+        spec(
+            "agent_workspace_status",
+            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status.",
+            objSchema(
+                mapOf(
+                    "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)")
+                )
+            )
+        ),
+        spec(
+            "session_audit_log",
+            "Chronological audit log of agent actions in the current session, persisted across app restarts. Built from persisted Room DB (TOOL calls, file rollback snapshots) and persisted background command_tasks.",
+            objSchema(
+                mapOf(
+                    "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
+                    "category" to strProp("all | files | commands | browser | codemode | local_ai | snapshots (default all)")
+                )
             )
         )
     )
@@ -437,9 +477,20 @@ internal class AppLeverTools(
 
         return when (toolName) {
             "schedule_manage" -> {
-                if (str("action") != "list" && !userConfirmed) ToolRunOutput("Owner confirmation required for schedule changes", isError = true)
-                else runCatching { onManageSchedule(sessionId, args) }.fold(
-                    onSuccess = { ToolRunOutput(it) }, onFailure = { ToolRunOutput(it.message.orEmpty(), isError = true) })
+                val action = str("action")?.trim()?.lowercase().orEmpty()
+                if (action.isEmpty()) {
+                    ToolRunOutput(
+                        "Missing required parameter: action for schedule_manage (expected: list | create | update | pause | enable | delete | run_now).",
+                        isError = true
+                    )
+                } else if (action != "list" && !userConfirmed) {
+                    ToolRunOutput("Owner confirmation required for schedule changes", isError = true)
+                } else {
+                    runCatching { onManageSchedule(sessionId, args) }.fold(
+                        onSuccess = { ToolRunOutput(it) },
+                        onFailure = { ToolRunOutput(it.message.orEmpty(), isError = true) }
+                    )
+                }
             }
             "file_info" -> {
                 val path = str("path") ?: return ToolRunOutput("Missing required parameter: path", isError = true)
@@ -460,22 +511,43 @@ internal class AppLeverTools(
 
             "snapshot_list" -> {
                 val limit = int("limit", 20).coerceIn(1, 50)
+                val includeDiff = bool("include_diff", false)
                 val list = workspaceManager.listSessionSnapshots(sessionId, limit)
                 if (list.isEmpty()) {
                     ToolRunOutput("No rollback snapshots have been created in this session yet.")
                 } else {
                     val fmt = SimpleDateFormat("HH:mm:ss dd.MM", Locale.getDefault())
-                    val text = list.joinToString("\n") { s ->
-                        val state = if (s.restored) "[restored]" else "[ready]"
-                        "- id=${s.id} | ${s.envType}:${s.filePath} | existedBefore=${s.fileExistedBefore} | ${fmt.format(Date(s.createdAt))} $state"
-                    }
+                    val text = buildString {
+                        list.forEach { s ->
+                            val state = if (s.restored) "[restored]" else "[ready]"
+                            appendLine("- id=${s.id} | ${s.envType}:${s.filePath} | existedBefore=${s.fileExistedBefore} | ${fmt.format(Date(s.createdAt))} $state")
+                            if (includeDiff && s.diffPreview.isNotBlank()) {
+                                appendLine("```diff\n${s.diffPreview.take(900)}\n```")
+                            }
+                        }
+                    }.trimEnd()
                     ToolRunOutput(text)
                 }
             }
 
             "snapshot_restore" -> {
-                val snapId = str("snapshot_id") ?: return ToolRunOutput("Missing required parameter: snapshot_id", isError = true)
-                workspaceManager.restoreSnapshot(snapId, internalProject, userConfirmed).fold(
+                val dryRun = bool("dry_run", false)
+                val batchIds = parseStringListArg(args["snapshot_ids"])
+                val singleId = str("snapshot_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val targetIds = if (batchIds.isNotEmpty()) batchIds else listOfNotNull(singleId)
+                if (targetIds.isEmpty()) {
+                    return ToolRunOutput("Missing required parameter: snapshot_id or snapshot_ids", isError = true)
+                }
+                val result = if (targetIds.size == 1) {
+                    if (dryRun) {
+                        workspaceManager.previewSnapshotRestore(targetIds.first(), internalProject)
+                    } else {
+                        workspaceManager.restoreSnapshot(targetIds.first(), internalProject, userConfirmed)
+                    }
+                } else {
+                    workspaceManager.restoreSnapshotsBatch(targetIds, internalProject, userConfirmed, dryRun)
+                }
+                result.fold(
                     onSuccess = { ToolRunOutput(it) },
                     onFailure = { ToolRunOutput("snapshot_restore error: ${it.message}", isError = true) }
                 )
@@ -522,8 +594,21 @@ internal class AppLeverTools(
             "preview_server_control" -> {
                 val srv = localPreviewServer ?: return ToolRunOutput("Local preview server is unavailable", isError = true)
                 val act = str("action")?.lowercase() ?: "status"
+                fun formatProxies(): String {
+                    val routes = srv.listProxyRoutes()
+                    if (routes.isEmpty()) return "Proxy routes: none"
+                    return "Proxy routes:\n" + routes.joinToString("\n") { r ->
+                        "- ${r.prefix} -> ${r.targetBaseUrl}" + if (r.stripPrefix) " (strip_prefix=true)" else ""
+                    }
+                }
                 when (act) {
                     "start" -> {
+                        val proxyPrefix = str("proxy_prefix")?.trim()?.takeIf { it.isNotEmpty() }
+                        val proxyTarget = str("proxy_target")?.trim()?.takeIf { it.isNotEmpty() }
+                        if (proxyPrefix != null && proxyTarget != null) {
+                            runCatching { srv.setProxyRoute(proxyPrefix, proxyTarget, bool("strip_prefix", false)) }
+                                .onFailure { return ToolRunOutput("preview_server_control proxy error: ${it.message}", isError = true) }
+                        }
                         val dir = workspaceManager.getInternalProjectDir(internalProject)
                         val port = srv.start(dir)
                         onPreviewPortChanged(port)
@@ -531,7 +616,33 @@ internal class AppLeverTools(
                         if (bool("open_in_browser", true)) {
                             browserController?.navigate(url, enableAgentMode = false, waitFinishMs = 6000L)
                         }
-                        ToolRunOutput("Local HTTP server started over ${dir.name}: $url")
+                        ToolRunOutput("Local HTTP server started over ${dir.name}: $url\n${formatProxies()}")
+                    }
+                    "add_proxy" -> {
+                        val proxyPrefix = str("proxy_prefix")
+                            ?: return ToolRunOutput("Missing required parameter: proxy_prefix (e.g. '/api')", isError = true)
+                        val proxyTarget = str("proxy_target")
+                            ?: return ToolRunOutput("Missing required parameter: proxy_target (e.g. 'http://127.0.0.1:3000')", isError = true)
+                        runCatching { srv.setProxyRoute(proxyPrefix, proxyTarget, bool("strip_prefix", false)) }.fold(
+                            onSuccess = { route ->
+                                val baseInfo = if (srv.port > 0) "http://127.0.0.1:${srv.port}${route.prefix}" else "(server currently stopped; call action='start')"
+                                ToolRunOutput("Reverse proxy added: ${route.prefix} -> ${route.targetBaseUrl} (strip_prefix=${route.stripPrefix}). Endpoint: $baseInfo")
+                            },
+                            onFailure = { ToolRunOutput("add_proxy error: ${it.message}", isError = true) }
+                        )
+                    }
+                    "remove_proxy" -> {
+                        val proxyPrefix = str("proxy_prefix")
+                            ?: return ToolRunOutput("Missing required parameter: proxy_prefix", isError = true)
+                        val removed = runCatching { srv.removeProxyRoute(proxyPrefix) }.getOrDefault(false)
+                        ToolRunOutput(
+                            if (removed) "Removed reverse proxy route '$proxyPrefix'.\n${formatProxies()}"
+                            else "Proxy route '$proxyPrefix' was not found.\n${formatProxies()}"
+                        )
+                    }
+                    "clear_proxies" -> {
+                        srv.clearProxyRoutes()
+                        ToolRunOutput("Cleared all reverse proxy routes.")
                     }
                     "stop" -> {
                         srv.stop()
@@ -541,8 +652,8 @@ internal class AppLeverTools(
                     else -> {
                         val port = srv.port
                         ToolRunOutput(
-                            if (port > 0) "Local HTTP server is active: http://127.0.0.1:$port/"
-                            else "Local HTTP server is stopped."
+                            (if (port > 0) "Local HTTP server is active: http://127.0.0.1:$port/"
+                            else "Local HTTP server is stopped.") + "\n${formatProxies()}"
                         )
                     }
                 }
@@ -719,7 +830,17 @@ internal class AppLeverTools(
                 when (act) {
                     "export", "get", "list" -> {
                         val fmt = str("format") ?: "json"
-                        val savePath = str("save_to_path")?.trim()?.takeIf { it.isNotEmpty() }
+                        val rawSavePath = str("save_to_path")?.trim()?.takeIf { it.isNotEmpty() }
+                        val savePath = when {
+                            rawSavePath == null -> null
+                            rawSavePath.equals("auto", ignoreCase = true) ||
+                                rawSavePath.equals("temp", ignoreCase = true) ||
+                                rawSavePath.equals(WorkspaceManager.TEMP_ROOT_REL, ignoreCase = true) -> {
+                                val ext = if (fmt.equals("netscape", ignoreCase = true)) "txt" else "json"
+                                "${WorkspaceManager.TEMP_BROWSER_REL}/cookies_${System.currentTimeMillis()}.$ext"
+                            }
+                            else -> rawSavePath
+                        }
                         ctrl.exportCookies(
                             forAgent = true,
                             tabId = tabId,
@@ -842,7 +963,15 @@ internal class AppLeverTools(
                 val maxChars = int("max_chars", 18_000)
                 val sel = str("selector")
                 val withInteractive = bool("include_interactive", true)
-                val savePath = str("save_to_path")?.trim()?.takeIf { it.isNotEmpty() }
+                val rawSavePath = str("save_to_path")?.trim()?.takeIf { it.isNotEmpty() }
+                val savePath = when {
+                    rawSavePath == null -> null
+                    rawSavePath.equals("auto", ignoreCase = true) ||
+                        rawSavePath.equals("temp", ignoreCase = true) ||
+                        rawSavePath.equals(WorkspaceManager.TEMP_ROOT_REL, ignoreCase = true) ->
+                        "${WorkspaceManager.TEMP_SCRAPED_REL}/page_${System.currentTimeMillis()}.md"
+                    else -> rawSavePath
+                }
                 val tabId = str("tab_id")
                 ctrl.extractMarkdown(maxChars, sel, withInteractive, tabId = tabId).fold(
                     onSuccess = { md ->
@@ -915,7 +1044,7 @@ internal class AppLeverTools(
                         val clean = (rawName?.trim()?.ifBlank { null } ?: "browser_${System.currentTimeMillis()}.png")
                             .substringAfterLast('/').substringAfterLast('\\').replace("..", "_")
                             .ifBlank { "browser_${System.currentTimeMillis()}.png" }
-                        File(workspaceManager.chatFilesDir, clean)
+                        File(workspaceManager.tempBrowserDir(internalProject), clean)
                     }
                 ).fold(
                     onSuccess = { outcome ->
@@ -952,14 +1081,14 @@ internal class AppLeverTools(
                     ?: "browser_${System.currentTimeMillis()}.png")
                 val safeName = rawName.substringAfterLast('/').substringAfterLast('\\').replace("..", "_")
                     .ifBlank { "browser_${System.currentTimeMillis()}.png" }
-                val outFile = File(workspaceManager.chatFilesDir, safeName)
+                val outFile = File(workspaceManager.tempBrowserDir(internalProject), safeName)
                 val tabId = str("tab_id")
                 ctrl.captureScreenshot(outFile, tabId = tabId).fold(
                     onSuccess = { saved ->
                         val attach = bool("attach_to_chat", true)
                         val atts = if (attach) listOf(workspaceManager.buildAttachmentFromLocalFile(saved, isFromAssistant = true)) else emptyList()
                         ToolRunOutput(
-                            text = "Agent Browser [${tabId ?: ctrl.activeAgentTabId.value}] screenshot saved: ${saved.name} (${saved.length()} bytes)" +
+                            text = "Agent Browser [${tabId ?: ctrl.activeAgentTabId.value}] screenshot saved to '${WorkspaceManager.TEMP_BROWSER_REL}/${saved.name}' (${saved.length()} bytes)" +
                                 if (attach) " and attached to chat." else ".",
                             outgoingAttachments = atts
                         )
@@ -991,10 +1120,27 @@ internal class AppLeverTools(
                             else logs.joinToString("\n")
                         )
                     }
+                    "network" -> {
+                        val tid = str("tab_id")
+                        val filter = str("filter")
+                        val limit = int("limit", 60).coerceIn(1, 200)
+                        val onlyErrors = bool("only_errors", false)
+                        val clear = bool("clear", false)
+                        ToolRunOutput(
+                            ctrl.getNetworkLog(
+                                tabId = tid,
+                                filter = filter,
+                                limit = limit,
+                                onlyErrorsOrBlocked = onlyErrors,
+                                clear = clear
+                            )
+                        )
+                    }
                     else -> {
                         ToolRunOutput(
                             "User view mode: ${if (ctrl.agentModeEnabled.value) "Watching Agent (Live)" else "In Regular Browser"}\n" +
                                 "Shared high-speed mode (⚡ Turbo): ${if (ctrl.turboModeEnabled.value) "ON (⚡ Turbo badge visible to user)" else "off"}\n" +
+                                "Captured network requests across tabs: ${ctrl.totalNetworkLogCount()}\n" +
                                 "${ctrl.listTabsSummary()}\n" +
                                 "Last agent action: ${ctrl.lastActionBanner.value ?: "none"}"
                         )
@@ -1269,7 +1415,8 @@ internal class AppLeverTools(
                     ?: return ToolRunOutput("Session '$sid' not found", isError = true)
                 val msgs = database.messageDao().getForSession(sid)
                 val md = am.exportSessionToMarkdown(s, msgs)
-                val safeName = (str("filename")?.trim()?.ifBlank { null } ?: "chat_${s.id.take(8)}.md")
+                val safeName = (str("filename")?.trim()?.ifBlank { null }
+                    ?: "${WorkspaceManager.TEMP_EXPORTS_REL}/chat_${s.id.take(8)}.md")
                     .replace("..", "_")
                 workspaceManager.writeFile(
                     env = WorkspaceEnvType.INTERNAL,
@@ -1337,6 +1484,152 @@ internal class AppLeverTools(
                 }
             }
 
+            "agent_workspace_status" -> {
+                val includeEditorContent = bool("include_editor_content", false)
+                val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
+                val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
+                val tabs = onListEditorTabs()
+                val snapshots = workspaceManager.listSessionSnapshots(sessionId, 8)
+                val savedTasks = runCatching { summarizeCommandTasks(10) }.getOrDefault(emptyList())
+                val mcpServers = runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList())
+                val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.ensureConnectedOrSelfHeal() != null
+                val out = buildString {
+                    appendLine("=== UNIFIED AGENT WORKSPACE STATUS ===")
+                    appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
+                    termuxPackageInventory?.let { inv ->
+                        appendLine("Termux packages snapshot: ${inv.formatStatusLine(internalProject)}")
+                    }
+                    appendLine("Window-Tag DOM (Accessibility): ${if (a11yActive) "ACTIVE (ForgeMind windows hidden by default via include_self=false)" else "OFF"}")
+                    appendLine()
+                    appendLine("-- Terminal & Background Tasks --")
+                    val tm = terminalManager
+                    if (tm != null) {
+                        val ai = tm.aiTerminalState.value
+                        appendLine("Embedded AI shell: alive=${ai.isAlive}, pid=${ai.pid ?: "?"}, cwd=${ai.workDir}, running=${ai.isRunningCommand}")
+                        val tTabs = tm.tabs.value
+                        if (tTabs.isEmpty()) {
+                            appendLine("Interactive terminal tabs: none")
+                        } else {
+                            tTabs.forEach { t ->
+                                val act = if (t.id == tm.activeTabId.value) " *ACTIVE*" else ""
+                                appendLine("  - [${t.id}$act] ${t.title} (${t.mode.name}, alive=${t.isAlive}, dir=${t.workDir})")
+                            }
+                        }
+                    } else {
+                        appendLine("Terminal manager: unavailable")
+                    }
+                    if (savedTasks.isEmpty()) {
+                        appendLine("Saved async command tasks: none")
+                    } else {
+                        appendLine("Saved async command tasks (${savedTasks.size}):")
+                        savedTasks.forEach { appendLine("  - $it") }
+                    }
+                    appendLine()
+                    appendLine("-- Background Code Editor (${tabs.size} tabs) --")
+                    if (tabs.isEmpty()) {
+                        appendLine("No editor tabs open.")
+                    } else {
+                        tabs.forEach { t ->
+                            val flags = listOfNotNull(if (t.isActive) "ACTIVE" else null, if (t.isDirty) "UNSAVED" else null).joinToString(",")
+                            appendLine("  - [${t.id}] ${t.title} (${t.env.id}:${t.path}) ${if (flags.isNotBlank()) "[$flags]" else ""}")
+                            if (includeEditorContent) {
+                                appendLine("    preview: ${t.content.take(300).replace('\n', ' ')}")
+                            }
+                        }
+                    }
+                    appendLine()
+                    appendLine("-- Agent Browser --")
+                    val ctrl = browserController
+                    if (ctrl != null) {
+                        appendLine(ctrl.listTabsSummary())
+                        appendLine("Captured network log entries across tabs: ${ctrl.totalNetworkLogCount()}")
+                    } else {
+                        appendLine("Browser controller: unavailable")
+                    }
+                    appendLine()
+                    appendLine("-- Local HTTP Preview Server --")
+                    val srv = localPreviewServer
+                    if (srv != null && srv.port > 0) {
+                        appendLine("Active: http://127.0.0.1:${srv.port}/")
+                    } else {
+                        appendLine("Stopped")
+                    }
+                    val proxies = srv?.listProxyRoutes().orEmpty()
+                    if (proxies.isNotEmpty()) {
+                        proxies.forEach { r -> appendLine("  proxy: ${r.prefix} -> ${r.targetBaseUrl} (strip_prefix=${r.stripPrefix})") }
+                    }
+                    appendLine()
+                    appendLine("-- Session Snapshots (recent ${snapshots.size}) --")
+                    if (snapshots.isEmpty()) {
+                        appendLine("None in this session.")
+                    } else {
+                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+                        snapshots.forEach { s ->
+                            val st = if (s.restored) "restored" else "ready"
+                            appendLine("  - id=${s.id} | ${s.envType}:${s.filePath} | ${fmt.format(Date(s.createdAt))} [$st]")
+                        }
+                    }
+                    appendLine()
+                    appendLine("-- Connected MCP Servers (${mcpServers.size}) --")
+                    if (mcpServers.isEmpty()) {
+                        appendLine("None configured.")
+                    } else {
+                        mcpServers.forEach { s ->
+                            val st = when {
+                                !s.enabled -> "disabled"
+                                !s.lastError.isNullOrBlank() -> "error: ${s.lastError.take(60)}"
+                                else -> "enabled"
+                            }
+                            appendLine("  - ${s.name} (id=${s.id}, transport=${s.transport}, $st)")
+                        }
+                    }
+                }.trimEnd()
+                ToolRunOutput(out)
+            }
+
+            "session_audit_log" -> {
+                val limit = int("limit", 40).coerceIn(1, 100)
+                val category = (str("category") ?: "all").trim().lowercase()
+                val fmt = SimpleDateFormat("HH:mm:ss dd.MM", Locale.getDefault())
+                val events = mutableListOf<Pair<Long, String>>()
+
+                val database = db
+                if (database != null && category in setOf("all", "files", "commands", "browser", "codemode", "local_ai")) {
+                    val msgs = database.messageDao().getForSession(sessionId)
+                    for (m in msgs) {
+                        if (m.role != LlmRole.TOOL.name) continue
+                        val tool = m.toolName.orEmpty().ifBlank { "tool" }
+                        val cat = classifyAuditTool(tool)
+                        if (category != "all" && cat != category) continue
+                        val status = if (m.isError) "ERR" else "OK"
+                        val snippet = formatAuditSnippet(tool, m.content)
+                        events += m.createdAt to "[${fmt.format(Date(m.createdAt))}] [$cat/$status] $tool -> $snippet"
+                    }
+                }
+                if (category in setOf("all", "snapshots", "files")) {
+                    val snaps = workspaceManager.listSessionSnapshots(sessionId, limit)
+                    for (s in snaps) {
+                        val st = if (s.restored) "restored" else "ready"
+                        events += s.createdAt to "[${fmt.format(Date(s.createdAt))}] [snapshot/$st] id=${s.id} ${s.envType}:${s.filePath} (existedBefore=${s.fileExistedBefore})"
+                    }
+                }
+                if (category in setOf("all", "commands")) {
+                    val tasks = runCatching { summarizeCommandTasks(15) }.getOrDefault(emptyList())
+                    if (tasks.isNotEmpty()) {
+                        events += Long.MAX_VALUE to "Saved async command tasks:\n" + tasks.joinToString("\n") { "  - $it" }
+                    }
+                }
+                val sorted = events.sortedBy { it.first }.takeLast(limit)
+                if (sorted.isEmpty()) {
+                    ToolRunOutput("Session audit log is empty for category='$category'.")
+                } else {
+                    ToolRunOutput(
+                        "=== SESSION AUDIT LOG (category=$category, entries=${sorted.size}) ===\n" +
+                            sorted.joinToString("\n") { it.second }
+                    )
+                }
+            }
+
             else -> null
         }
     }
@@ -1398,6 +1691,33 @@ internal class AppLeverTools(
     }
 
     companion object {
+        internal fun classifyAuditTool(tool: String): String = when {
+            tool.startsWith("codemode_") -> "codemode"
+            tool.startsWith("local_") -> "local_ai"
+            tool.startsWith("file_") || tool.startsWith("archive_") || tool.startsWith("snapshot_") ||
+                tool in setOf("transfer_file", "create_folder", "send_file_to_chat", "list_files", "search_files", "search_codebase") -> "files"
+            tool.startsWith("run_command") || tool.startsWith("terminal_") ||
+                tool in setOf("kill_command", "check_command_status", "wait_command_tasks", "list_command_tasks") -> "commands"
+            tool.startsWith("browser_") || tool.startsWith("web_") || tool.startsWith("screen_") -> "browser"
+            else -> "other"
+        }
+
+        internal fun formatAuditSnippet(tool: String, content: String): String {
+            val firstLine = content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+            if (tool == "codemode_execute") {
+                val traceTargets = content.lineSequence()
+                    .filter { it.startsWith("#") && it.contains("] ") }
+                    .mapNotNull { line -> line.substringAfter("] ", "").trim().takeIf { it.isNotEmpty() } }
+                    .take(6)
+                    .toList()
+                if (traceTargets.isNotEmpty()) {
+                    val callsSummary = "calls=[${traceTargets.joinToString(", ")}]"
+                    return "$callsSummary | ${firstLine.take(90)}"
+                }
+            }
+            return firstLine.take(140)
+        }
+
         internal fun parseStringListArg(raw: kotlinx.serialization.json.JsonElement?): List<String> = when (raw) {
             is JsonArray -> raw.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
             is JsonPrimitive -> {

@@ -211,6 +211,12 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
     ForgeCard {
         ForgeSwitchRow(stringResource(R.string.settings_enable_tools), a.enableTools) { put(a.copy(enableTools = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(
+            title = stringResource(R.string.settings_code_mode_tools),
+            checked = a.codeModeTools,
+            subtitle = stringResource(R.string.settings_code_mode_tools_sub)
+        ) { put(a.copy(codeModeTools = it)) }
+        HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_fallback_ask), a.askBeforeModelFallback, stringResource(R.string.settings_fallback_sub)) { put(a.copy(askBeforeModelFallback = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_parallel_calls), a.parallelToolCalls) { put(a.copy(parallelToolCalls = it)) }

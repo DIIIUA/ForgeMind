@@ -67,7 +67,7 @@ class AppLeverToolsTests {
     }
 
     @Test
-    fun `tool registry exposes 68 unique built-in tools including schedules and browser cookies`() = runTest {
+    fun `tool registry exposes 76 unique built-in tools including local AI batch, clipboard, schedules, browser cookies, and workspace tools`() = runTest {
         val tempDir = Files.createTempDirectory("forgemind_tools_spec_test").toFile()
         try {
             val bridge = TermuxBridge(ContextWrapper(null))
@@ -83,9 +83,34 @@ class AppLeverToolsTests {
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
             val names = specs.map { it.name }
 
-            assertEquals(68, names.size)
-            assertEquals(68, names.toSet().size)
+            assertEquals(76, names.size)
+            assertEquals(76, names.toSet().size)
+            assertTrue("file_inspect_image" in names)
+            assertTrue("local_ai_status" in names)
+            assertTrue("local_analyze_image" in names)
+            assertTrue("local_analyze_images" in names)
+            assertTrue("local_analyze_text" in names)
+            assertTrue("device_clipboard" in names)
+            assertTrue("agent_workspace_status" in names)
+            assertTrue("session_audit_log" in names)
             assertTrue("schedule_manage" in names)
+            assertEquals("codemode", com.forgemind.app.agent.AppLeverTools.classifyAuditTool("codemode_execute"))
+            assertEquals("codemode", com.forgemind.app.agent.AppLeverTools.classifyAuditTool("codemode_search"))
+            assertEquals("local_ai", com.forgemind.app.agent.AppLeverTools.classifyAuditTool("local_analyze_images"))
+            val snippet = com.forgemind.app.agent.AppLeverTools.formatAuditSnippet(
+                "codemode_execute",
+                "{\"ok\":true}\n\n--- trace (2 calls, 2 ok, 140ms) ---\n#1 [OK 10ms] tool:local_ai_status\n#2 [OK 30ms] tool:list_files"
+            )
+            assertTrue("Expected inner calls in audit snippet: $snippet", snippet.contains("calls=[tool:local_ai_status, tool:list_files]"))
+            val unassignedAreas = names.filter { AgentToolRegistry.toolArea(it) !in AgentToolRegistry.AREA_TITLES }
+            assertTrue("All 71 built-in tools must belong to a named area, unassigned=$unassignedAreas", unassignedAreas.isEmpty())
+            val fullOverview = com.forgemind.app.agent.ToolCatalog.render(specs, emptyMap())
+            assertTrue("Catalog overview exceeded budget: ${fullOverview.length}", fullOverview.length <= com.forgemind.app.agent.ToolCatalog.OVERVIEW_BUDGET)
+            for (areaKey in AgentToolRegistry.AREA_TITLES.keys) {
+                val areaRendered = com.forgemind.app.agent.ToolCatalog.render(specs, emptyMap(), area = areaKey)
+                assertFalse("Area '$areaKey' should not error: $areaRendered", areaRendered.contains("\"error\""))
+                assertFalse("Area '$areaKey' overflowed into names_only: $areaRendered", areaRendered.contains("\"names_only\""))
+            }
             assertNotEquals(registry.approvalFingerprint("file_read","""{"target_env":"internal"}"""),
                 registry.approvalFingerprint("file_read","""{"target_env":"termux_ssh","server":"different"}"""))
             assertTrue(names.containsAll(listOf("list_command_tasks", "wait_command_tasks")))

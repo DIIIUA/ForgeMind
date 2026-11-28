@@ -6,6 +6,7 @@ import com.forgemind.app.agent.AgentToolRegistry
 import com.forgemind.app.agent.EditorTabSnapshot
 import com.forgemind.app.bridge.TerminalSessionManager
 import com.forgemind.app.bridge.TermuxBridge
+import com.forgemind.app.bridge.TermuxPackageInventoryManager
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.archive.ChatArchiveManager
 import com.forgemind.app.data.db.ForgeMindDatabase
@@ -39,10 +40,14 @@ import org.eclipse.tm4e.core.registry.IThemeSource
 
 class AppContainer(app: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val conversationFeatures by lazy { com.forgemind.app.data.prefs.ConversationFeatureStore(app) }
+    val editionAccess by lazy {
+        com.forgemind.app.license.EditionAccessPolicy(BuildConfig.DEMO_BUILD, licenseManager::hasFeature)
+    }
+    val conversationFeatures by lazy { com.forgemind.app.data.prefs.ConversationFeatureStore(app, editionAccess) }
     val chatDrafts by lazy { com.forgemind.app.data.prefs.ChatDraftStore(app, appScope) }
     val schedules by lazy { com.forgemind.app.scheduling.ScheduleService(app, conversationFeatures, db) }
     val semanticSearch by lazy { com.forgemind.app.data.memory.LocalSemanticSearch(app) }
+    val localAiManager by lazy { com.forgemind.app.localai.LocalAiModelManager(app, settingsRepo, editionAccess) }
     val db: ForgeMindDatabase by lazy { ForgeMindDatabase.build(app) }
     val settingsRepo: SettingsRepository by lazy { SettingsRepository(app) }
     val licenseManager: com.forgemind.app.license.LicenseManager by lazy {
@@ -57,15 +62,21 @@ class AppContainer(app: Application) {
     val workspaceManager: WorkspaceManager by lazy {
         WorkspaceManager(app, termuxBridge, db.snapshotDao())
     }
+    val termuxPackageInventory: TermuxPackageInventoryManager by lazy {
+        TermuxPackageInventoryManager(workspaceManager, termuxBridge)
+    }
     val terminalManager: TerminalSessionManager by lazy {
         TerminalSessionManager(
             termuxBridge = termuxBridge,
+            editionAccess = editionAccess,
             dynamicEnvProvider = {
                 val cfg = settingsRepo.mcpHostSettings.value
                 val port = mcpHostServer.boundPort.takeIf { it > 0 } ?: cfg.port
                 buildMap {
                     put("FORGEMIND_MCP_PORT", port.toString())
                     put("FORGEMIND_MCP_URL", "http://127.0.0.1:$port/mcp")
+                    put("FORGEMIND_LOCAL_AI_URL", "http://127.0.0.1:$port/api/local-ai")
+                    put("FORGEMIND_LOCAL_OPENAI_URL", "http://127.0.0.1:$port/v1")
                     put("FORGEMIND_MCP_TOKEN", if (cfg.requireAuth) cfg.authToken else "")
                 }
             }
@@ -74,17 +85,19 @@ class AppContainer(app: Application) {
         }
     }
     val mcpManager: McpClientManager by lazy {
-        McpClientManager(db.mcpServerDao(), termuxBridge, workspaceManager.chatFilesDir)
+        McpClientManager(db.mcpServerDao(), termuxBridge, workspaceManager.chatFilesDir, editionAccess)
     }
     val mcpHostServer: ForgeMcpHostServer by lazy {
         ForgeMcpHostServer(
             toolRegistryProvider = { toolRegistry },
-            searchSettingsProvider = { settingsRepo.searchSettings.value }
+            searchSettingsProvider = { settingsRepo.searchSettings.value },
+            localAiManagerProvider = { localAiManager },
+            workspaceManagerProvider = { workspaceManager }
         )
     }
     val webScraper: WebScraperEngine by lazy { WebScraperEngine(app) }
     val localPreviewServer: LocalPreviewServer by lazy { LocalPreviewServer() }
-    val browserController: AgentBrowserController by lazy { AgentBrowserController(app) }
+    val browserController: AgentBrowserController by lazy { AgentBrowserController(app, editionAccess) }
     val archiveManager: ChatArchiveManager by lazy {
         ChatArchiveManager(db, workspaceManager.chatFilesDir, conversationFeatures)
     }
@@ -92,6 +105,11 @@ class AppContainer(app: Application) {
     val selectedSection = kotlinx.coroutines.flow.MutableStateFlow(AppSection.CHAT)
     val editorTabs = kotlinx.coroutines.flow.MutableStateFlow<List<OpenEditorTab>>(emptyList())
     val activeEditorTabId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    /** Both manual UI and agent callbacks commit through this admission boundary. */
+    fun addEditorTab(tab: OpenEditorTab) = synchronized(editorTabs) {
+        editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.EDITOR_TABS, editorTabs.value.size)
+        editorTabs.value = editorTabs.value + tab
+    }
     val previewPort = kotlinx.coroutines.flow.MutableStateFlow(0)
     /** Shared ViewModelStore so MainActivity (classic) and EdgeWorkspaceActivity (frameless) share the exact same live state. */
     val sharedMainViewModelStore = androidx.lifecycle.ViewModelStore()
@@ -115,6 +133,15 @@ class AppContainer(app: Application) {
             terminalManager = terminalManager,
             archiveManager = archiveManager,
             semanticSearch = semanticSearch,
+            localAiManager = localAiManager,
+            termuxPackageInventory = termuxPackageInventory,
+            editionAccess = editionAccess,
+            appContext = app,
+            localAiEndpointBaseUrlProvider = {
+                val st = mcpHostServer.runtimeState.value
+                val port = st.boundPort.takeIf { it > 0 } ?: settingsRepo.mcpHostSettings.value.port
+                if (st.isRunning && port > 0) "http://127.0.0.1:$port" else null
+            },
             db = db,
             settingsRepo = settingsRepo,
             ttsManager = ttsManager,
@@ -151,7 +178,7 @@ class AppContainer(app: Application) {
                         content = content,
                         sshServerId = sshId
                     )
-                    editorTabs.value = editorTabs.value + tab
+                    addEditorTab(tab)
                     // Never steal or hijack user's active view/tab when agent opens a file in the background
                 }
                 cleanName
@@ -222,6 +249,7 @@ class ForgeMindApp : Application() {
 
         appScope.launch {
             container.settingsRepo.loadAll()
+            container.localAiManager.refreshState()
             container.licenseManager.refreshFromStorage()
             container.schedules.restore()
             appScope.launch {
@@ -265,15 +293,17 @@ class ForgeMindApp : Application() {
                 container.termuxBridge.updateProfiles(updatedList)
             }
             container.termuxBridge.updateMcpServers(container.db.mcpServerDao().getAll())
-            // Silently wake configured local Termux helper & sshd in background after reboot/kill
+            // Silently wake configured local Termux helper & sshd in background after reboot/kill,
+            // then snapshot installed Termux packages into internal/_temp/termux_packages.txt.
             appScope.launch {
                 runCatching {
                     com.forgemind.app.setup.TermuxHelperSetup.ensureRunningOnLaunch(applicationContext)
                 }
-            }
-            appScope.launch {
                 runCatching {
                     container.termuxBridge.ensureLocalTermuxSshdRunning()
+                }
+                runCatching {
+                    container.termuxPackageInventory.refresh(reason = "app_launch", force = true)
                 }
             }
         }
@@ -281,8 +311,14 @@ class ForgeMindApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (this::container.isInitialized && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        if (!this::container.isInitialized) return
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching { container.semanticSearch.releaseRuntime() }
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            runCatching { container.localAiManager.releaseRuntime() }
         }
     }
 

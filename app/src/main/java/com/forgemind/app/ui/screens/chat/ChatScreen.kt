@@ -421,8 +421,16 @@ fun ChatScreen(
             val contextPct = (contextRatio.coerceIn(0f, 1f) * 100f).toInt()
             val openAiWindowsCount = agentBrowserTabs.size
             val headerTitle = session?.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.floating_new_chat)
+            val modelShort = (session?.modelId ?: activeProvCfg.modelId).substringAfterLast('/')
+            val modelDot = resolveProviderStatusDotColor(
+                config = activeProvCfg,
+                activeProviderId = activeProvId,
+                providerHealth = providerHealth
+            ) ?: ForgeColors.AccentAmber
+            val modelChipDesc = stringResource(R.string.chat_model_chip_desc, modelShort)
+            val connSheetLabel = stringResource(R.string.conn_sheet_title)
 
-            // 56 dp header: chats · title + status line · floating chat · context ring · menu
+            // 56 dp header: chats · title + model picker · floating chat · context ring · menu
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -437,13 +445,13 @@ fun ChatScreen(
                     size = 48.dp,
                     iconSize = 22.dp
                 )
-                val connSheetLabel = stringResource(R.string.conn_sheet_title)
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .clip(ForgeRadius.ShapeS)
-                        .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
+                        .clickable(onClickLabel = modelChipDesc) { showModelSheet = true }
+                        .semantics(mergeDescendants = true) { contentDescription = modelChipDesc }
                         .padding(horizontal = 4.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -469,70 +477,39 @@ fun ChatScreen(
                             icon = null
                         )
                         else -> Row(
+                            modifier = Modifier
+                                .height(22.dp)
+                                .clip(ForgeRadius.ShapeM)
+                                .background(ForgeColors.SurfaceElevated)
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            // Turbo is always visible and toggles in one tap (dim when off).
-                            val turboDesc = stringResource(if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on)
-                            run {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(ForgeRadius.ShapeXS)
-                                        .clickable(onClickLabel = turboDesc) { vm.toggleAgentBrowserTurbo() }
-                                        .semantics(mergeDescendants = true) { contentDescription = turboDesc },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    val turboColor = if (agentBrowserTurbo) ForgeColors.AccentText else ForgeColors.TextTertiary
-                                    Icon(
-                                        FmIcons.Turbo,
-                                        contentDescription = null,
-                                        tint = turboColor,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = when {
-                                            agentBrowserTurbo && openAiWindowsCount > 1 ->
-                                                stringResource(R.string.turbo_status_fmt, openAiWindowsCount)
-                                            else -> "Turbo"
-                                        },
-                                        fontSize = ForgeType.Caption,
-                                        lineHeight = 16.sp,
-                                        fontWeight = if (agentBrowserTurbo) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = turboColor,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            connSummary.mcpText?.let { HeaderStatusDot(it, connSummary.mcpColor) }
-                            connSummary.sshText?.let {
-                                HeaderStatusDot(it, connSummary.sshColor, hollow = connSummary.sshHollow)
-                            }
-                            HeaderStatusDot("SAF", ForgeColors.AccentEmerald, hollow = !connSummary.safOn)
-                            val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
-                            Row(
-                                modifier = Modifier
-                                    .clip(ForgeRadius.ShapeXS)
-                                    .clickable { vm.toggleAiTicker() },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
+                            StatusDot(color = modelDot)
+                            Text(
+                                text = modelShort,
+                                fontSize = ForgeType.Caption,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (activeProvCfg.enableThinking) {
                                 Icon(
-                                    FmIcons.Ticker,
-                                    contentDescription = stringResource(R.string.edge_ticker_title),
-                                    tint = tickerColor,
+                                    FmIcons.Thinking,
+                                    contentDescription = null,
+                                    tint = ForgeColors.AccentAmber,
                                     modifier = Modifier.size(13.dp)
                                 )
-                                Text(
-                                    text = stringResource(R.string.edge_ticker_short),
-                                    fontSize = ForgeType.Caption,
-                                    lineHeight = 16.sp,
-                                    fontWeight = if (tickerEnabled) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = tickerColor,
-                                    maxLines = 1
-                                )
                             }
+                            Icon(
+                                FmIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = ForgeColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
                 }
@@ -1218,41 +1195,84 @@ fun ChatScreen(
                         iconSize = 19.dp
                     )
                     Box(modifier = Modifier.weight(1f)) {
-                        val modelShort = (session?.modelId ?: activeProvCfg.modelId).substringAfterLast('/')
-                        val modelDot = resolveProviderStatusDotColor(
-                            config = activeProvCfg,
-                            activeProviderId = activeProvId,
-                            providerHealth = providerHealth
-                        ) ?: ForgeColors.AccentAmber
-                        val chipDesc = stringResource(R.string.chat_model_chip_desc, modelShort)
+                        val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
+                        val turboDesc = stringResource(if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on)
                         Row(
                             modifier = Modifier
                                 .height(32.dp)
                                 .clip(ForgeRadius.ShapeM)
                                 .background(ForgeColors.SurfaceElevated)
-                                .clickable(onClickLabel = chipDesc) { showModelSheet = true }
-                                .semantics(mergeDescendants = true) { contentDescription = chipDesc }
+                                .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
+                                .semantics { contentDescription = connSheetLabel }
                                 .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            StatusDot(color = modelDot)
-                            Text(
-                                text = modelShort,
-                                fontSize = ForgeType.Meta,
-                                fontWeight = FontWeight.Medium,
-                                color = ForgeColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (activeProvCfg.enableThinking) {
-                                Icon(
-                                    FmIcons.Thinking,
-                                    contentDescription = null,
-                                    tint = ForgeColors.AccentAmber,
-                                    modifier = Modifier.size(14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HeaderStatusDot(
+                                    label = connSummary.sshText ?: "SSH",
+                                    color = if (connSummary.sshText != null) connSummary.sshColor else ForgeColors.TextTertiary,
+                                    hollow = connSummary.sshText == null || connSummary.sshHollow
                                 )
+                                connSummary.mcpText?.let { HeaderStatusDot(it, connSummary.mcpColor) }
+                                HeaderStatusDot("SAF", ForgeColors.AccentEmerald, hollow = !connSummary.safOn)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(ForgeRadius.ShapeXS)
+                                        .clickable(onClickLabel = turboDesc) { vm.toggleAgentBrowserTurbo() }
+                                        .semantics(mergeDescendants = true) { contentDescription = turboDesc },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    val turboColor = if (agentBrowserTurbo) ForgeColors.AccentText else ForgeColors.TextTertiary
+                                    Icon(
+                                        FmIcons.Turbo,
+                                        contentDescription = null,
+                                        tint = turboColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            agentBrowserTurbo && openAiWindowsCount > 1 ->
+                                                stringResource(R.string.turbo_status_fmt, openAiWindowsCount)
+                                            else -> "Turbo"
+                                        },
+                                        fontSize = ForgeType.Caption,
+                                        lineHeight = 16.sp,
+                                        fontWeight = if (agentBrowserTurbo) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = turboColor,
+                                        maxLines = 1
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(ForgeRadius.ShapeXS)
+                                        .clickable { vm.toggleAiTicker() },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
+                                    Icon(
+                                        FmIcons.Ticker,
+                                        contentDescription = stringResource(R.string.edge_ticker_title),
+                                        tint = tickerColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.edge_ticker_short),
+                                        fontSize = ForgeType.Caption,
+                                        lineHeight = 16.sp,
+                                        fontWeight = if (tickerEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = tickerColor,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                             Icon(
                                 FmIcons.ChevronDown,

@@ -367,10 +367,10 @@ class Wave1RegressionTests {
             assertFalse(browserCtrl.agentModeEnabled.value)
             assertTrue("browser_agent_mode must stay passive", navCalls.isEmpty())
 
-            // Verify every single built-in tool (68 total) is documented in AgentEngine.buildAppLeversManual()
+            // Verify every single built-in tool (76 total) is documented in AgentEngine.buildAppLeversManual()
             val manual = AgentEngine.buildAppLeversManual()
             val allBuiltInNames = registry.buildToolSpecs(AgentSettings()).map { it.name }
-            assertEquals(68, allBuiltInNames.size)
+            assertEquals(76, allBuiltInNames.size)
             assertTrue("schedule_manage" in allBuiltInNames)
             for (toolName in allBuiltInNames) {
                 assertTrue("Missing '$toolName' in buildAppLeversManual()", manual.contains(toolName))
