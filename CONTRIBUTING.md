@@ -36,3 +36,6 @@ Before publishing, scan the complete public source and APK contents for private 
 Keep changes focused. Add meaningful regression coverage for parser/state/ownership changes and migration checks for schema changes. Preserve explicit memory approval, scope filtering and inert code examples. Describe verified behavior and remaining device/provider limitations.
 
 Contributions follow the [GPL-3.0 license](LICENSE) and the existing [contributor license grant](README.md#license--commercial-rights).
+
+
+Official GitHub Releases contain exactly one owner-signed Demo APK (`com.forgemind.app.demo`, `-PforgemindDemo=true`). CI tests both source configurations and uploads only Demo Debug QA artifacts. Do not attach Full/Play/personal APKs, signing material or CI artifacts to a release. Full source is available through its source tag; public main defaults to Demo. GitHub provides source ZIP/tar archives automatically.
