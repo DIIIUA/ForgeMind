@@ -54,7 +54,7 @@ ForgeMind — нативное приложение на Kotlin / Jetpack Compos
 
 Android-пакеты разные: **`com.forgemind.app`** у Full/Play и **`com.forgemind.app.demo`** у демо. Kotlin namespace общий. После SF1-активации демо сохраняет свой пакет и данные. Корни помощников Termux и порты MCP-хоста по умолчанию разделены, версии могут стоять рядом.
 
-Нужны JDK 17+, Android SDK 36 и NDK 28.2.13676358. Команды приведены в [English README](README.md#source-tags-and-building); на Windows используй `gradlew.bat`. Для демо передавай `-PforgemindDemo=true`, для полной исходной сборки — `-PforgemindDemo=false`. Конфигурация подписи и keystore хранятся вне репозитория. CI проверяет обе конфигурации, публикует только отладочный артефакт демо для QA; в Releases — оптимизированный APK с подписью владельца.
+Нужны JDK 21+ (LiteRT-LM 0.19.1 содержит классы Java 21), Android SDK 36 и NDK 28.2.13676358. Целевой байткод приложения остаётся Java 17. Команды приведены в [English README](README.md#source-tags-and-building); на Windows используй `gradlew.bat`. Для демо передавай `-PforgemindDemo=true`, для полной исходной сборки — `-PforgemindDemo=false`. Конфигурация подписи и keystore хранятся вне репозитория. CI проверяет обе конфигурации, публикует только отладочный артефакт демо для QA; в Releases — оптимизированный APK с подписью владельца.
 
 ## Лицензия и обратная связь
 

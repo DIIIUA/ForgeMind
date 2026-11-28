@@ -57,7 +57,7 @@ One GPL-3.0 codebase builds both editions. The tags `v0.2.15-alpha` (full-source
 
 Android application IDs differ: **`com.forgemind.app`** for Full/Play and **`com.forgemind.app.demo`** for Demo. The Kotlin namespace is shared. Activated Demo keeps its own app ID/data. Helper directories and default MCP-host ports are separate, allowing coexistence.
 
-Requirements: JDK 17+, Android SDK 36, NDK 28.2.13676358. Run with your platform's Gradle wrapper (`gradlew.bat` on Windows):
+Requirements: JDK 21+ (LiteRT-LM 0.19.1 contains Java 21 classes), Android SDK 36, NDK 28.2.13676358. The app still targets Java 17 bytecode. Run with your platform's Gradle wrapper (`gradlew.bat` on Windows):
 
 ```sh
 # Demo QA

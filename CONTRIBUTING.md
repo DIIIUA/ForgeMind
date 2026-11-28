@@ -1,6 +1,6 @@
 # Contributing to ForgeMind
 
-Use JDK 17+ and Android SDK 36 (minimum device API 29). Configure SDK location locally; never commit `local.properties`, keys, signing stores, APKs, personal endpoints or device exports.
+Use JDK 21+ and Android SDK 36 (minimum device API 29). LiteRT-LM 0.19.1 contains Java 21 classes; the app's own bytecode target remains Java 17. Configure SDK location locally; never commit `local.properties`, keys, signing stores, APKs, personal endpoints or device exports.
 
 ## Build and checks
 
@@ -10,7 +10,7 @@ Use JDK 17+ and Android SDK 36 (minimum device API 29). Configure SDK location l
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The main JVM suite has 290 tests in v0.2.6-alpha, with 33 additional tests in the experimental bridge module. Android instrumentation and native semantic inference are separate checks; when reporting results, identify the package/build variant and actual device coverage. On memory-constrained hosts, run Gradle and the emulator sequentially and limit workers/heap.
+The v0.2.15-alpha JVM suites contain 439 app tests and 33 bridge tests, checked for both Demo and Full source configurations. Android instrumentation and native semantic inference are separate checks; when reporting results, identify the package/build variant and actual device coverage. On memory-constrained hosts, run Gradle and the emulator sequentially and limit workers/heap.
 
 Building the optional Termux bridge APK requires the public GitHub Termux test keystore outside the repository. Pass its path as `-PtermuxBridgeKeystore=/path/to/app_dev_keystore.jks` to `:termux-bridge:assembleRelease`. The signing task verifies the certificate fingerprint. Debug bridge clients require an explicit SHA-256 certificate property, `-PbridgeDebugCertificate=<64-hex-digits>`; release bridges never enable this debug allowance. The synthetic bridge test client is included only with `-PbridgeTests=true` and must only be used on an emulator, never included in release assets. The main app's ordinary build and bridge JVM tests do not need this keystore.
 
@@ -25,9 +25,9 @@ Building the optional Termux bridge APK requires the public GitHub Termux test k
 
 ## Release practice
 
-Publish exactly one main app APK per release: `ForgeMind-v<version>.apk`, built from this public repository with package `com.forgemind.app`. The bundled Python helper is shipped inside this main APK. Do not attach the experimental companion `com.forgemind.termuxbridge` or a personal APK to the release. Personal builds, alternate main-app packages and test clients must not be included in release assets or release validation reports.
+Publish exactly one owner-signed Demo APK per official GitHub release: `ForgeMind-<version>-demo.apk`, package `com.forgemind.app.demo`, built with `-PforgemindDemo=true`. The bundled Python helper ships inside this APK. Do not attach Full/Play/personal APKs, the experimental companion `com.forgemind.termuxbridge`, signing material or test clients. Full source remains available through its source tag; public main defaults to Demo. GitHub automatically provides source ZIP/tar archives.
 
-CI runs unit tests and builds an APK artifact on main/PRs. It does **not** upload release APKs: ephemeral runner debug keys caused incompatible signatures in earlier releases. Release assets are built locally with `assembleRelease`, signed with the release key kept outside the repository (see `app/build.gradle.kts`), and verified by the maintainer with explicit package IDs, certificate fingerprints and SHA256SUMS. Do not publish a CI artifact over a stable-signature asset.
+CI runs unit tests for both source configurations and builds only a Demo Debug QA artifact on main/PRs. It does **not** upload release APKs: ephemeral runner debug keys caused incompatible signatures in earlier releases. Release assets are built locally with `assembleRelease`, signed with the release key kept outside the repository (see `app/build.gradle.kts`), and verified by the maintainer with explicit package IDs, certificate fingerprints and SHA256SUMS. Do not publish a CI artifact over a stable-signature asset.
 
 Before publishing, scan the complete public source and APK contents for private data/credentials, inspect new binary assets and licensing, verify version/package/signature, and update both READMEs, the bilingual portal, changelog and release notes. Keep credentials and private signing material outside git. Do not use a shared-UID Termux build as the ordinary public APK.
 
@@ -38,4 +38,3 @@ Keep changes focused. Add meaningful regression coverage for parser/state/owners
 Contributions follow the [GPL-3.0 license](LICENSE) and the existing [contributor license grant](README.md#license--commercial-rights).
 
 
-Official GitHub Releases contain exactly one owner-signed Demo APK (`com.forgemind.app.demo`, `-PforgemindDemo=true`). CI tests both source configurations and uploads only Demo Debug QA artifacts. Do not attach Full/Play/personal APKs, signing material or CI artifacts to a release. Full source is available through its source tag; public main defaults to Demo. GitHub provides source ZIP/tar archives automatically.
