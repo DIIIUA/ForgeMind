@@ -10,15 +10,16 @@ class MemoryPolicyTests {
         val note = MemoryPolicy.note(context, MemoryScope.CHAT, "Name", "Text")
         assertTrue(context.allows(note)); assertFalse(context.copy(chatId = "b").allows(note))
     }
-    @Test fun folderSharingAndIsolation() {
-        val note = MemoryPolicy.note(context, MemoryScope.FOLDER, "Name", "Text")
-        assertTrue(context.copy(chatId = "b").allows(note)); assertFalse(context.copy(folderId = null).allows(note))
-        assertFalse(context.copy(folderId = "other").allows(note))
-    }
-    @Test fun modelRequiresSameProvider() {
-        val note = MemoryPolicy.note(context, MemoryScope.MODEL, "Name", "Text")
-        assertTrue(context.copy(chatId = "b", folderId = null).allows(note))
-        assertFalse(context.copy(providerId = "other").allows(note)); assertFalse(context.copy(modelId = "other").allows(note))
+    @Test fun folderAndModelMemoryArePreservedForReviewButNotInherited() {
+        for (scope in listOf(MemoryScope.FOLDER, MemoryScope.MODEL)) {
+            val note = MemoryPolicy.note(context, MemoryScope.CHAT, "Name", "Text").copy(
+                scopeType = scope.name, scopeKey = context.key(scope), chatId = null,
+                folderId = if (scope == MemoryScope.FOLDER) context.folderId else null)
+            MemoryPolicy.validateStored(note)
+            assertFalse(context.allows(note)); assertFalse(context.copy(chatId = "b").allows(note))
+            assertTrue(MemoryPolicy.needsOwnerReview(note))
+            assertTrue(runCatching { MemoryPolicy.note(context, scope, "Name", "Text") }.isFailure)
+        }
     }
     @Test fun globalIsExplicitAndShared() {
         val note = MemoryPolicy.note(context, MemoryScope.GLOBAL, "Name", "Text")

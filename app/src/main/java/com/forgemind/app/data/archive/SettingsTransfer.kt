@@ -23,63 +23,36 @@ data class PortableSettings(
     val longs: Map<String, Long> = emptyMap(),
     val floats: Map<String, Float> = emptyMap(),
     val doubles: Map<String, Double> = emptyMap(),
-    val stringSets: Map<String, Set<String>> = emptyMap()
-)
-
-@Serializable
-private data class SettingsTransferBundle(
-    val version: Int = 1,
-    val settings: PortableSettings,
-    val mcpServers: List<McpServerEntity>,
-    val sshProfiles: List<SshProfileEntity>,
-    val language: String
+    val stringSets: Map<String, Set<String>> = emptyMap(),
+    val proxySecrets: Map<String,com.forgemind.app.data.prefs.ProviderProxyCredential>? = null
 )
 
 class SettingsTransfer(private val context: Context, private val settings: SettingsRepository,
-                       private val db: ForgeMindDatabase) {
+                       private val db: ForgeMindDatabase,
+                       private val credentials: com.forgemind.app.data.credentials.CredentialVault? = null,
+                       private val skills: com.forgemind.app.data.skills.SkillRepository? = null) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 
-    suspend fun export(password: CharArray): ByteArray {
+    suspend fun export(password:CharArray):ByteArray {
+        val gate=com.forgemind.app.data.config.AndroidConfigurationStore.gate(context)
+        val id=java.util.UUID.randomUUID().toString();gate.freeze(id)
+        return try{gate.owned(id){
         val bundle = db.withTransaction {
-            SettingsTransferBundle(settings = settings.exportPortableSettings(),
+            com.forgemind.app.data.config.ConfigurationDocument(settings = settings.exportPortableSettings(),
                 mcpServers = db.mcpServerDao().getAll(), sshProfiles = db.sshProfileDao().getAll(),
-                language = LocaleHelper.getSavedLanguageCode(context))
+                language = LocaleHelper.getSavedLanguageCode(context), credentials=credentials?.ownerExport(),skills=skills?.ownerExport())
         }
-        val plain = json.encodeToString(bundle).toByteArray(Charsets.UTF_8)
-        return try { SettingsBackupCipher.encrypt(plain, password) } finally { plain.fill(0) }
+        val value=json.encodeToJsonElement(com.forgemind.app.data.config.ConfigurationDocument.serializer(),bundle) as kotlinx.serialization.json.JsonObject
+        val plain = kotlinx.serialization.json.JsonObject(value-"edgeMirror").toString().toByteArray(Charsets.UTF_8)
+        try { SettingsBackupCipher.encrypt(plain, password) } finally { plain.fill(0) }
+        }}finally{gate.release(id)}
     }
 
-    suspend fun restore(encrypted: ByteArray, password: CharArray) {
-        val plain = SettingsBackupCipher.decrypt(encrypted, password)
-        val bundle = try { json.decodeFromString<SettingsTransferBundle>(plain.toString(Charsets.UTF_8)) }
-            finally { plain.fill(0) }
-        require(bundle.version == 1)
-        settings.validatePortableSettings(bundle.settings)
-        require(bundle.mcpServers.size <= 1000 && bundle.sshProfiles.size <= 1000)
-        require(bundle.mcpServers.all { it.id.isNotBlank() } && bundle.sshProfiles.all { it.id.isNotBlank() && it.port in 1..65535 })
-        require(bundle.mcpServers.distinctBy { it.id }.size == bundle.mcpServers.size)
-        require(bundle.sshProfiles.distinctBy { it.id }.size == bundle.sshProfiles.size)
-        val before = settings.exportPortableSettings()
-        val oldLanguage = LocaleHelper.getSavedLanguageCode(context)
-        // No partial apply on coroutine cancellation. Database rollback plus the captured preferences
-        // restore the old configuration on ordinary write failures; process death is not transactional.
-        withContext(NonCancellable) {
-            try {
-                db.withTransaction {
-                    db.mcpServerDao().getAll().forEach { db.mcpServerDao().deleteById(it.id) }
-                    db.sshProfileDao().getAll().forEach { db.sshProfileDao().deleteById(it.id) }
-                    bundle.mcpServers.forEach { db.mcpServerDao().upsert(it) }
-                    bundle.sshProfiles.forEach { db.sshProfileDao().upsert(it) }
-                    settings.importPortableSettings(bundle.settings, dropUnavailableGrants = true)
-                    LocaleHelper.setSavedLanguageCode(context, bundle.language)
-                }
-            } catch (error: Throwable) {
-                settings.importPortableSettings(before, dropUnavailableGrants = false)
-                LocaleHelper.setSavedLanguageCode(context, oldLanguage)
-                settings.loadAll()
-                throw error
-            }
-            settings.loadAll()
-        }
+    fun preview(encrypted:ByteArray,password:CharArray)=com.forgemind.app.data.config.ConfigurationDocuments.preview(encrypted,password,settings::validatePortableSettings)
+
+    suspend fun restore(encrypted:ByteArray,password:CharArray) {
+        val app=context.applicationContext as? com.forgemind.app.ForgeMindApp
+            ?:error("Application configuration recovery unavailable")
+        preview(encrypted,password).use{app.container.configurationRecovery.apply(it)}
     }
 }

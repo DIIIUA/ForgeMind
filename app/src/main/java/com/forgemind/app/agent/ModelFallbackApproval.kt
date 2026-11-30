@@ -20,7 +20,7 @@ class ModelFallbackApproval {
     val pending = state.asStateFlow()
     private var waiter: CompletableDeferred<Boolean>? = null
 
-    suspend fun await(request: PendingModelFallback): Boolean {
+    suspend fun await(request: PendingModelFallback, stillRelevant: suspend () -> Boolean = { true }): Boolean {
         val context = currentCoroutineContext()
         val deferred = CompletableDeferred<Boolean>(context[Job])
         synchronized(lock) {
@@ -30,6 +30,9 @@ class ModelFallbackApproval {
             state.value = request
         }
         try {
+            // Publish the waiter before checking: a selection before publication is caught here;
+            // a later selection can resolve this exact request without approving its old target.
+            if (!stillRelevant()) resolve(request.id, false)
             return deferred.await()
         } finally {
             synchronized(lock) {

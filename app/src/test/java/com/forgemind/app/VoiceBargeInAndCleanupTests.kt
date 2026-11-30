@@ -73,7 +73,7 @@ class VoiceBargeInAndCleanupTests {
     @Test
     fun `TTS chunk budgets allow full Russian sentences and paragraphs without mid-sentence chopping`() {
         assertTrue(TtsManager.XTTS_CHUNK_MAX_LEN >= 220)
-        assertTrue(TtsManager.EDGE_CHUNK_MAX_LEN >= 1000)
+        assertTrue(TtsManager.EDGE_CHUNK_MAX_LEN in 240..640)
         assertTrue(TtsManager.ANDROID_TTS_CHUNK_MAX_LEN >= 1000)
         assertEquals(TtsManager.EDGE_CHUNK_MAX_LEN, TtsManager.streamingBatchLimitFor(TtsProviderType.MICROSOFT_EDGE))
         assertEquals(TtsManager.XTTS_CHUNK_MAX_LEN, TtsManager.streamingBatchLimitFor(TtsProviderType.XTTS_V2))
@@ -85,7 +85,8 @@ class VoiceBargeInAndCleanupTests {
 
         val multiParagraph = List(4) { normalRussianSentence }.joinToString(" ")
         val edgeChunks = TtsManager.splitIntoChunks(multiParagraph, TtsManager.EDGE_CHUNK_MAX_LEN)
-        assertEquals(1, edgeChunks.size)
+        assertTrue(edgeChunks.size > 1)
+        assertEquals(multiParagraph.split(Regex("\\s+")), edgeChunks.joinToString(" ").split(Regex("\\s+")))
     }
 
     @Test

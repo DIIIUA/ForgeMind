@@ -80,7 +80,8 @@ class Wave1RegressionTests {
         )
 
         val wire = AgentEngine.buildWireHistory("sys", "", msgs)
-        // Expected: SYSTEM, USER("Start"), ASSISTANT(2 calls), TOOL(tc_1), TOOL(tc_2 interrupted), ASSISTANT("Step 2 plan"), USER(continuation)
+        // Missing output means an unknown action outcome, not proof that the command failed.
+        // Expected: SYSTEM, USER, ASSISTANT(2 calls), TOOL(tc_1), TOOL(tc_2 unknown), ASSISTANT, USER(continuation)
         assertEquals(LlmRole.SYSTEM, wire[0].role)
         assertEquals(LlmRole.USER, wire[1].role)
         assertEquals(LlmRole.ASSISTANT, wire[2].role)
@@ -88,7 +89,9 @@ class Wave1RegressionTests {
         assertEquals("tc_1", wire[3].toolCallId)
         assertEquals(LlmRole.TOOL, wire[4].role)
         assertEquals("tc_2", wire[4].toolCallId)
-        assertTrue(wire[4].content.contains("Interrupted", ignoreCase = true) || wire[4].content.contains("Прервано"))
+        assertTrue(wire[4].content.contains("не сохранён"))
+        assertTrue(wire[4].content.contains("могло выполниться"))
+        assertTrue(wire[4].content.contains("Перед повтором проверь фактическое состояние"))
         assertEquals(LlmRole.ASSISTANT, wire[5].role)
         assertEquals(LlmRole.USER, wire.last().role)
     }
@@ -154,7 +157,7 @@ class Wave1RegressionTests {
 
             // 3. Approval hardening checks
             val safeApproved = AgentSettings(autoApproveSafe = true, autoApproveAll = false)
-            val strictSettings = AgentSettings(autoApproveSafe = false, autoApproveAll = false)
+            val strictSettings = com.forgemind.app.agent.ToolPermissionPolicy.preset(AgentSettings(), "ASK")
             assertTrue(registry.requiresApproval("terminal_send", """{"command":"rm -rf /tmp/x"}""", safeApproved))
             assertTrue(registry.requiresApproval("mcp_connect", """{"name":"x","transport":"SSH_STDIO","url":"python3"}""", safeApproved))
             assertTrue(registry.requiresApproval("terminal_send", """{"command":"ls"}""", strictSettings))
@@ -367,10 +370,10 @@ class Wave1RegressionTests {
             assertFalse(browserCtrl.agentModeEnabled.value)
             assertTrue("browser_agent_mode must stay passive", navCalls.isEmpty())
 
-            // Verify every single built-in tool (76 total) is documented in AgentEngine.buildAppLeversManual()
+            // Verify every single built-in tool (81 total) is documented in AgentEngine.buildAppLeversManual()
             val manual = AgentEngine.buildAppLeversManual()
             val allBuiltInNames = registry.buildToolSpecs(AgentSettings()).map { it.name }
-            assertEquals(76, allBuiltInNames.size)
+            assertEquals(81, allBuiltInNames.size)
             assertTrue("schedule_manage" in allBuiltInNames)
             for (toolName in allBuiltInNames) {
                 assertTrue("Missing '$toolName' in buildAppLeversManual()", manual.contains(toolName))

@@ -5,6 +5,7 @@ import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ToolCallInfo
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -39,7 +40,7 @@ class GeminiClient(
     ): Flow<LlmStreamEvent> = flow {
         val rawKeys = config.parsedKeys()
         if (config.requiresApiKey() && rawKeys.isEmpty()) {
-            emit(LlmStreamEvent.Error("Не указан API-ключ Google Gemini.", retryable = false))
+            emitTracked(LlmStreamEvent.Error("Не указан API-ключ Google Gemini.", retryable = false))
             return@flow
         }
 
@@ -53,12 +54,13 @@ class GeminiClient(
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
             if (keyIdx > 0 && !config.autoRotateKeys) break
-            if (keyIdx > 0) emit(LlmStreamEvent.StatusNote("Ротация ключа Gemini (${keyIdx + 1}/${keyPool.size})..."))
+            if (keyIdx > 0) emitTracked(LlmStreamEvent.StatusNote("Ротация ключа Gemini (${keyIdx + 1}/${keyPool.size})..."))
 
             var attempts = 0
             while (attempts < 3) {
                 attempts++
                 var emittedAny = false
+                var retryAfterMillis:Long?=null
                 var rotateKey = false
                 var retrySame = false
 
@@ -79,55 +81,66 @@ class GeminiClient(
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
 
                 val call = httpClient.newCall(reqBuilder.build())
+                val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
                     call.execute().use { resp ->
+                        retryAfterMillis=TransportRecoveryPolicy.retryAfterMillis(resp.header("Retry-After"))
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true)
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 rotateKey = true
                                 return@use
                             }
-                            if (LlmHttpFactory.isTransientHttpCode(code) && attempts < 3) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true)
+                            if (LlmHttpFactory.isTransientHttpCode(code) && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 retrySame = true
                                 return@use
                             }
-                            emit(LlmStreamEvent.Error("Gemini HTTP $code: $errText", code, false))
+                            emitTracked(LlmStreamEvent.Error("Gemini HTTP $code: $errText", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                             return@flow
                         }
 
                         val source = resp.body?.source()
                         if (source == null) {
-                            emit(LlmStreamEvent.Error("Пустой поток ответа Gemini", retryable = true))
+                            emitTracked(LlmStreamEvent.Error("Пустой поток ответа Gemini", retryable = true))
                             return@flow
                         }
 
                         var finishReason = "STOP"
+                        var terminal=false
+                        var streamFailure:LlmStreamEvent.Error?=null
                         val dataLines = mutableListOf<String>()
 
                         suspend fun flushChunk() {
                             if (dataLines.isEmpty()) return
                             val raw = dataLines.joinToString("\n").trim()
                             dataLines.clear()
-                            if (raw.isEmpty() || raw == "[DONE]") return
+                            if (raw.isEmpty()) return
+                            if(raw=="[DONE]") {terminal=true;return}
 
                             val root = runCatching {
                                 LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
                             }.getOrNull() ?: return
 
-                            root["usageMetadata"]?.jsonObject?.let { u ->
-                                val p = u["promptTokenCount"]?.jsonPrimitive?.intOrNull ?: 0
-                                val c = u["candidatesTokenCount"]?.jsonPrimitive?.intOrNull ?: 0
-                                if (p > 0 || c > 0) emit(LlmStreamEvent.Usage(p, c))
+                            (root["error"] as? JsonObject)?.let {error ->
+                                val code=error["code"]?.jsonPrimitive?.intOrNull
+                                streamFailure=LlmStreamEvent.Error(error["message"]?.jsonPrimitive?.contentOrNull ?: error.toString(),code,TransportRecoveryPolicy.transientHttp(code),retryAfterMillis)
+                                return
+                            }
+                            (root["usageMetadata"] as? JsonObject)?.let { u ->
+                                val terminal=(root["candidates"] as? JsonArray)?.any {
+                                    ((it as? JsonObject)?.get("finishReason") as? JsonPrimitive)?.contentOrNull!=null
+                                }==true
+                                ProviderUsageParser.gemini(u)?.let { emitTracked(it.copy(finalSnapshot=terminal)) }
                             }
 
                             val candidates = root["candidates"]?.jsonArray ?: return
                             for (candEl in candidates) {
                                 val cand = candEl.jsonObject
-                                cand["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
+                                cand["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it;terminal=true }
                                 val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: continue
                                 for (partEl in parts) {
                                     val part = partEl.jsonObject
@@ -135,8 +148,8 @@ class GeminiClient(
                                     val text = part["text"]?.jsonPrimitive?.contentOrNull
                                     if (!text.isNullOrEmpty()) {
                                         emittedAny = true
-                                        if (isThought) emit(LlmStreamEvent.ThinkingDelta(text))
-                                        else emit(LlmStreamEvent.TextDelta(text))
+                                        if (isThought) emitTracked(LlmStreamEvent.ThinkingDelta(text))
+                                        else emitTracked(LlmStreamEvent.TextDelta(text))
                                     }
 
                                     val inline = (part["inlineData"] as? JsonObject) ?: (part["inline_data"] as? JsonObject)
@@ -147,7 +160,7 @@ class GeminiClient(
                                         val iData = (inline["data"] as? JsonPrimitive)?.contentOrNull
                                         if (!iData.isNullOrBlank() && iMime.startsWith("image/", ignoreCase = true)) {
                                             emittedAny = true
-                                            emit(LlmStreamEvent.ImageGenerated("data:$iMime;base64,$iData", iMime))
+                                            emitTracked(LlmStreamEvent.ImageGenerated("data:$iMime;base64,$iData", iMime))
                                         }
                                     }
 
@@ -158,7 +171,7 @@ class GeminiClient(
                                         val args = fc["args"]?.toString() ?: "{}"
                                         val sig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
                                         if (name.isNotBlank()) {
-                                            emit(
+                                            emitTracked(
                                                 LlmStreamEvent.ToolCallReady(
                                                     ToolCallInfo(
                                                         id = "gem_${System.nanoTime()}",
@@ -174,7 +187,7 @@ class GeminiClient(
                             }
                         }
 
-                        while (!source.exhausted()) {
+                        while (!terminal && streamFailure==null && !source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
                                 flushChunk()
@@ -183,31 +196,41 @@ class GeminiClient(
                             }
                         }
                         flushChunk()
-                        emit(LlmStreamEvent.Done(finishReason))
+                        if(streamFailure!=null) {emitTracked(streamFailure!!);return@flow}
+                        if(!terminal) throw IncompleteStreamException()
+                        emitTracked(LlmStreamEvent.Done(finishReason))
                         return@flow
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    lastError = LlmStreamEvent.Error("Сетевая ошибка Gemini: ${e.message}", retryable = true)
-                    if (!emittedAny && attempts < 3) retrySame = true
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    lastError = TransportRecoveryPolicy.failure("Сетевая ошибка Gemini: ${e.message}",e).copy(retryAfterMillis=retryAfterMillis)
+                    if (!emittedAny && lastError?.retryable==true && e !is IncompleteStreamException && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) retrySame = true
                     else {
-                        emit(lastError!!)
+                        emitTracked(lastError!!)
                         return@flow
                     }
                 } finally {
                     cancelHook.dispose()
+                    usageMeter?.finish(call.isCanceled())
                 }
 
-                if (rotateKey) continue@keyLoop
+                if (rotateKey) {
+                    if(lastError?.retryAfterMillis!=null) {
+                        if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
+                        TransportRecoveryPolicy.clientWait(attempts,lastError)
+                    }
+                    continue@keyLoop
+                }
                 if (retrySame) {
-                    delay(750L * attempts)
+                    TransportRecoveryPolicy.clientWait(attempts,lastError)
                     continue
                 }
                 break
             }
         }
-        emit(lastError ?: LlmStreamEvent.Error("Все ключи Gemini недоступны.", retryable = false))
+        emitTracked(lastError ?: LlmStreamEvent.Error("Все ключи Gemini недоступны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
     private fun buildRequestBody(

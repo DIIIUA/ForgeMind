@@ -6,8 +6,8 @@ internal fun ChatMessageEntity.texts() = mapOf("content" to content,"thinking" t
 internal fun ChatMessageEntity.withTexts(v: Map<String,String?>) = copy(content=v.required("content"),thinking=v.required("thinking"),toolCallsJson=v.required("toolCallsJson"),toolCardsJson=v.required("toolCardsJson"),attachmentsJson=v.required("attachmentsJson"))
 internal fun LargeTextStorage.restore(v: ChatMessageEntity) = v.withTexts(v.texts().mapValues { (f,s) -> text("chat_messages",v.id,f,s) })
 
-internal fun ChatSessionEntity.texts() = mapOf("compactedSummary" to compactedSummary,"customSystemPrompt" to customSystemPrompt,"branchSelectionsJson" to branchSelectionsJson)
-internal fun ChatSessionEntity.withTexts(v: Map<String,String?>) = copy(compactedSummary=v.required("compactedSummary"),customSystemPrompt=v.required("customSystemPrompt"),branchSelectionsJson=v.required("branchSelectionsJson"))
+internal fun ChatSessionEntity.texts() = mapOf("compactedSummary" to compactedSummary,"customSystemPrompt" to customSystemPrompt,"branchSelectionsJson" to branchSelectionsJson,"agentTaskJson" to agentTaskJson)
+internal fun ChatSessionEntity.withTexts(v: Map<String,String?>) = copy(compactedSummary=v.required("compactedSummary"),customSystemPrompt=v.required("customSystemPrompt"),branchSelectionsJson=v.required("branchSelectionsJson"),agentTaskJson=v.required("agentTaskJson"))
 internal fun LargeTextStorage.restore(v: ChatSessionEntity) = v.withTexts(v.texts().mapValues { (f,s) -> text("chat_sessions",v.id,f,s) })
 
 internal fun FileSnapshotEntity.texts() = mapOf("previousContent" to previousContent,"newContent" to newContent,"diffPreview" to diffPreview)

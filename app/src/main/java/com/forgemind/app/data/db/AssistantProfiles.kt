@@ -40,8 +40,8 @@ interface AssistantProfileDao {
     suspend fun assign(chatId: String, profileId: String?)
     @Query("UPDATE chat_sessions SET assistantId = NULL WHERE assistantId = :id")
     suspend fun detachAll(id: String)
-    @Query("DELETE FROM memory_notes WHERE scopeType = 'ASSISTANT' AND scopeKey = :id")
-    suspend fun deleteMemory(id: String)
-    @Query("DELETE FROM memory_proposals WHERE scopeType = 'ASSISTANT' AND scopeKey = :id")
-    suspend fun deleteProposals(id: String)
+    @Query("UPDATE memory_notes SET scopeType = 'LEGACY_ASSISTANT' WHERE scopeType = 'ASSISTANT' AND scopeKey = :id")
+    suspend fun detachMemoryForReview(id: String)
+    @Query("UPDATE memory_proposals SET scopeType = 'LEGACY_ASSISTANT' WHERE scopeType = 'ASSISTANT' AND scopeKey = :id")
+    suspend fun detachProposalsForReview(id: String)
 }

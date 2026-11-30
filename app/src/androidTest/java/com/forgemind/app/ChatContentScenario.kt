@@ -101,7 +101,7 @@ object ChatContentScenario {
                             }
                         }; old.version=9
                     }
-                    val migrated=Room.databaseBuilder(ctx,ForgeMindDatabase::class.java,dbName).addMigrations(ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
+                    val migrated=Room.databaseBuilder(ctx,ForgeMindDatabase::class.java,dbName).addMigrations(ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {val row=migrated.messageDao().getForSession("legacy-chat").single();check(row.content=="LEGACY_MIGRATION_9"&&!row.excludedFromContext)}finally {migrated.close();ctx.deleteDatabase(dbName)}
                     pass("room9_to10_preserves_history_with_exclusion_off_by_default")
 

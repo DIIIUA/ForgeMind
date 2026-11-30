@@ -622,7 +622,7 @@ class SiteScraperAndTurboBrowserTests {
     }
 
     @Test
-    fun `agent browser supports 20 parallel tabs before eviction and cookie save_to_path honors approval rules`() = runTest {
+    fun `agent browser retains 20 tabs and rejects overflow while cookie save_to_path honors approval rules`() = runTest {
         val tempDir = Files.createTempDirectory("fm_20_tabs_test").toFile()
         try {
             val fakeCtx = object : ContextWrapper(null) {
@@ -638,11 +638,16 @@ class SiteScraperAndTurboBrowserTests {
             assertTrue(ctrl.agentTabs.value.any { it.id == "tab_1" })
             assertTrue(ctrl.agentTabs.value.any { it.id == "src_20" })
 
-            // 21st tab evicts oldest non-active tab and stays capped at 20
-            ctrl.createOrSelectTab(requestedTabId = "src_21", initialUrl = "https://site21.example.org", makeActive = true, recordAction = false)
-            assertEquals(20, ctrl.agentTabs.value.size)
-            assertTrue(ctrl.agentTabs.value.any { it.id == "src_21" })
-            assertFalse(ctrl.agentTabs.value.any { it.id == "src_2" })
+            // Overflow preserves every open page and the active tab. Reusing an ID needs no free slot.
+            val beforeIds = ctrl.agentTabs.value.map { it.id }
+            val beforeActive = ctrl.activeAgentTabId.value
+            assertTrue(runCatching {
+                ctrl.createOrSelectTab(requestedTabId = "src_21", initialUrl = "https://site21.example.org", makeActive = true, recordAction = false)
+            }.exceptionOrNull() is IllegalStateException)
+            assertEquals(beforeIds, ctrl.agentTabs.value.map { it.id })
+            assertEquals(beforeActive, ctrl.activeAgentTabId.value)
+            assertEquals("src_2", ctrl.createOrSelectTab("src_2", makeActive = false, recordAction = false))
+            assertEquals(beforeIds, ctrl.agentTabs.value.map { it.id })
 
             // Approval rules for browser_agent_cookies
             val bridge = TermuxBridge(fakeCtx)

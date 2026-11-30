@@ -11,21 +11,21 @@ import org.junit.Test
 class CapabilityCatalogTests {
 
     private val builtInNames = """
-        web_download notify_user report_tool_issue check_environment_status capabilities_catalog list_files
-        search_files search_codebase file_read file_write file_edit file_patch file_append file_delete
-        create_folder archive_create archive_extract transfer_file send_file_to_chat run_command
-        run_command_async check_command_status kill_command list_command_tasks wait_command_tasks web_search web_scrape web_scrape_site browser_open
-        screen_read_windows screen_act_tag screen_act_batch screen_capture mcp_list_servers mcp_connect
-        mcp_call_tool mcp_read_resource file_info file_move snapshot_list snapshot_restore editor_open_file
-        editor_list_tabs preview_server_control browser_agent_tabs browser_agent_cookies browser_agent_navigate browser_agent_inspect
-        browser_agent_markdown browser_agent_act browser_agent_batch browser_agent_eval_js browser_agent_screenshot
-        browser_agent_mode terminal_list_tabs terminal_open_tab terminal_send chat_list_sessions
-        chat_search_history chat_read_session chat_manage chat_export_markdown context_compact app_navigate voice_speak
+        skill_manage credential_manager agent_team knowledge_search knowledge_manage memory_search memory_propose web_download device_clipboard notify_user
+        report_tool_issue capabilities_catalog check_environment_status list_files search_files search_codebase file_read file_write
+        file_edit file_patch file_append file_delete create_folder archive_create archive_extract transfer_file
+        file_inspect_image local_ai_status local_analyze_image local_analyze_images local_analyze_text send_file_to_chat run_command run_command_async
+        check_command_status kill_command list_command_tasks wait_command_tasks web_search web_scrape web_scrape_site browser_open
+        screen_read_windows screen_act_tag screen_act_batch screen_capture mcp_list_servers mcp_connect mcp_call_tool mcp_read_resource
+        schedule_manage file_info file_move snapshot_list snapshot_restore editor_open_file editor_list_tabs preview_server_control
+        browser_agent_tabs browser_agent_cookies browser_agent_navigate browser_agent_inspect browser_agent_markdown browser_agent_act browser_agent_batch browser_agent_eval_js
+        browser_agent_screenshot browser_agent_mode terminal_list_tabs terminal_open_tab terminal_send chat_list_sessions chat_search_history chat_read_session
+        chat_manage chat_export_markdown context_compact app_navigate voice_speak agent_workspace_status session_audit_log
     """.trim().split(Regex("\\s+"))
 
     @Test
     fun `every built-in tool belongs to a named area`() {
-        assertEquals(65, builtInNames.size)
+        assertEquals(81, builtInNames.size)
         val unassigned = builtInNames.filter { AgentToolRegistry.toolArea(it) !in AgentToolRegistry.AREA_TITLES }
         assertTrue("unassigned: $unassigned", unassigned.isEmpty())
         assertEquals("terminal", AgentToolRegistry.toolArea("run_command_async"))

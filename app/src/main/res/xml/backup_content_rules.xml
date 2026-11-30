@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Device-bound encrypted preferences and legacy plaintext copies use owner-protected export only. -->
+    <exclude domain="sharedpref" path="forgemind_secrets.xml" />
+    <exclude domain="sharedpref" path="forgemind_secrets_fallback.xml" />
+    <exclude domain="file" path="archive_export_staging/" />
+        <exclude domain="file" path="archive_import_staging/" />
+    <!-- Keystore-backed credentials are not portable; a new device must opt in again. -->
+    <exclude domain="sharedpref" path="forgemind_webdav_credentials.xml" />
+        <exclude domain="sharedpref" path="forgemind_credentials.xml" />
+        <exclude domain="sharedpref" path="forgemind_configuration_key.xml" />
+        <exclude domain="sharedpref" path="forgemind_provider_proxy.xml" />
+        <exclude domain="file" path="skills/" />
+    <exclude domain="sharedpref" path="forgemind_webdav_backup.xml" />
+</full-backup-content>

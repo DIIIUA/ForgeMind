@@ -18,41 +18,96 @@ import androidx.room.RoomDatabase
         MemoryProposalEntity::class,
         AssistantProfileEntity::class,
         LargeTextFieldEntity::class,
-        LargeTextChunkEntity::class
+        LargeTextChunkEntity::class,
+        ApiRequestLogEntity::class,
+        UsageAttemptEntity::class,
+        MessageReadMetadataEntity::class,
+        com.forgemind.app.data.knowledge.KnowledgeDocumentEntity::class,
+        com.forgemind.app.data.knowledge.KnowledgeChunkEntity::class,
+        com.forgemind.app.data.knowledge.KnowledgeFtsEntity::class
     ],
-    version = 11,
+    version = 17,
     exportSchema = true
 )
 abstract class ForgeMindDatabase : RoomDatabase() {
-    abstract fun folderDao(): ChatFolderDao
+    protected abstract fun rawFolderDao(): ChatFolderDao
     protected abstract fun rawSessionDao(): ChatSessionDao
     protected abstract fun rawMessageDao(): ChatMessageDao
     protected abstract fun rawMcpServerDao(): McpServerDao
-    abstract fun sshProfileDao(): SshProfileDao
+    abstract fun knowledgeDao(): com.forgemind.app.data.knowledge.KnowledgeDao
+    abstract fun apiRequestLogDao(): ApiRequestLogDao
+    abstract fun usageLedgerDao(): UsageLedgerDao
+    protected abstract fun rawSshProfileDao(): SshProfileDao
     protected abstract fun rawSnapshotDao(): FileSnapshotDao
 
     protected abstract fun rawMemoryDao(): MemoryDao
     protected abstract fun rawAssistantDao(): AssistantProfileDao
+    protected abstract fun rawArchiveExportDao(): ArchiveExportDao
 
+    private var configurationGate=com.forgemind.app.data.config.ConfigurationWriteGate()
+    private val safeSsh by lazy{ConfigurationSshDao(rawSshProfileDao(),configurationGate)}
+    fun sshProfileDao():SshProfileDao=safeSsh
     private val largeTextStorage by lazy { LargeTextStorage(this) }
+    private val safeFolders by lazy { HierarchicalFolderDao(this, rawFolderDao()) }
     private val safeSessions by lazy { LosslessChatSessionDao(this,rawSessionDao(),largeTextStorage) }
     private val safeMessages by lazy { LosslessChatMessageDao(this,rawMessageDao(),largeTextStorage) }
-    private val safeMcpServers by lazy { LosslessMcpServerDao(rawMcpServerDao(),largeTextStorage) }
+    private val safeMcpServers by lazy { ConfigurationMcpDao(LosslessMcpServerDao(rawMcpServerDao(),largeTextStorage),configurationGate) }
     private val safeSnapshots by lazy { LosslessFileSnapshotDao(rawSnapshotDao(),largeTextStorage) }
     private val safeMemory by lazy { LosslessMemoryDao(rawMemoryDao(),largeTextStorage) }
     private val safeAssistants by lazy { LosslessAssistantProfileDao(rawAssistantDao(),largeTextStorage) }
 
+    fun folderDao(): ChatFolderDao = safeFolders
     fun sessionDao(): ChatSessionDao = safeSessions
     fun messageDao(): ChatMessageDao = safeMessages
     fun mcpServerDao(): McpServerDao = safeMcpServers
     fun snapshotDao(): FileSnapshotDao = safeSnapshots
     fun memoryDao(): MemoryDao = safeMemory
     fun assistantDao(): AssistantProfileDao = safeAssistants
+    suspend fun archiveCheckpoint(id:String):CompactionCheckpointEntity? = largeTextStorage.read {
+        rawArchiveExportDao().checkpoint(id)?.let {largeTextStorage.restore(it)}
+    }
 
     fun repairOversizedRows(): Int =
         LargeTextSqlite.spillOversizedRows(openHelper.writableDatabase)
 
     companion object {
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16,17) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(MessageReadMetadataSql.CREATE)
+                db.execSQL(MessageReadMetadataSql.GRAPH_INDEX)
+                MessageReadMetadataSql.installTriggers(db)
+                MessageReadMetadataSql.repairMissing(db)
+            }
+        }
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15,16) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                UsageLedgerSql.schema.forEach { db.execSQL(it) }
+            }
+        }
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                com.forgemind.app.data.knowledge.KnowledgeSql.schema.forEach { db.execSQL(it) }
+            }
+        }
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_sessions ADD COLUMN agentTaskJson TEXT NOT NULL DEFAULT '{}'")
+            }
+        }
+
+        val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS api_request_log (id TEXT NOT NULL, groupId TEXT NOT NULL, sessionId TEXT NOT NULL, purpose TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, origin TEXT NOT NULL, startedAt INTEGER NOT NULL, durationMs INTEGER NOT NULL, firstByteMs INTEGER, bytesRead INTEGER NOT NULL, httpCode INTEGER, exchanges INTEGER NOT NULL, outcome TEXT NOT NULL, failure TEXT NOT NULL, PRIMARY KEY(id))")
+            }
+        }
+
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_folders ADD COLUMN parentId TEXT DEFAULT NULL REFERENCES chat_folders(id) ON UPDATE NO ACTION ON DELETE SET NULL")
+                db.execSQL("ALTER TABLE chat_folders ADD COLUMN colorHex TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_chat_folders_parentId ON chat_folders(parentId)")
+            }
+        }
         val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 LargeTextSqlite.createSchema(db)
@@ -63,10 +118,13 @@ abstract class ForgeMindDatabase : RoomDatabase() {
         val LOSSLESS_STORAGE_CALLBACK = object : RoomDatabase.Callback() {
             override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 LargeTextSqlite.installCleanupTriggers(db)
+                MessageReadMetadataSql.installTriggers(db)
             }
             override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 LargeTextSqlite.installCleanupTriggers(db)
                 LargeTextSqlite.spillOversizedRows(db)
+                MessageReadMetadataSql.installTriggers(db)
+                MessageReadMetadataSql.repairMissing(db)
             }
         }
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -136,13 +194,19 @@ abstract class ForgeMindDatabase : RoomDatabase() {
             }
         }
 
-        fun build(context: Context): ForgeMindDatabase =
-            Room.databaseBuilder(
+        fun build(context: Context, name: String = "forgemind.db",
+            factory: androidx.sqlite.db.SupportSQLiteOpenHelper.Factory? = null): ForgeMindDatabase {
+            val builder = Room.databaseBuilder(
                 context.applicationContext,
                 ForgeMindDatabase::class.java,
-                "forgemind.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                name
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .addCallback(LOSSLESS_STORAGE_CALLBACK)
-                .build()
+            if (factory != null) builder.openHelperFactory(factory)
+            if (factory is com.forgemind.app.data.recovery.PreservingSQLiteFactory) {
+                builder.setQueryCoroutineContext(com.forgemind.app.data.recovery.preservingRoomQueryContext())
+            }
+            return builder.build().also{it.configurationGate=com.forgemind.app.data.config.AndroidConfigurationStore.gate(context)}
+        }
     }
 }

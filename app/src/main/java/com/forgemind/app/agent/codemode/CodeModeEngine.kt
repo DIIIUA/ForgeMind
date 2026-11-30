@@ -418,6 +418,8 @@ class CodeModeEngine(
         appendLine("// Sandbox globals inside codemode_execute:")
         appendLine("//   await tools.<toolName>(args)            // call any built-in tool (auto-parses JSON)")
         appendLine("//   await tools.raw.<toolName>(args)        // returns { ok, text, isError, diff, snapshotId }")
+        appendLine("//   History tools return objects: chat_read_session({}) -> {messages,next_cursor}; chat_list_sessions({}) -> {sessions}.")
+        appendLine("//   Other tools may return formatted text. Inspect the exact tool Result contract before assuming object properties.")
         appendLine("//   await mcp.<serverSlug>.<toolName>(args) // call any connected MCP server tool")
         appendLine("//   await mcp.connect({ name, url, transport?, headers_json? }) // connect new MCP server")
         appendLine("//   await mcp.servers() / mcp.tools(server) / mcp.call(server, tool, args) / mcp.readResource(server, uri)")
@@ -456,6 +458,7 @@ class CodeModeEngine(
                 appendLine("=== BUILT-IN TOOL: ${builtIn.name} (area: ${AgentToolRegistry.toolArea(builtIn.name)}) ===")
                 appendLine("TS: ${toTypeScriptSignature("tools.${builtIn.name}", builtIn.parametersSchema)}")
                 appendLine("Description: ${builtIn.description}")
+                appendLine("Result: ${ToolCatalog.resultContract(builtIn.name)}")
                 appendLine("JSON Schema:")
                 append(builtIn.parametersSchema.toString())
             }
@@ -619,7 +622,7 @@ class CodeModeEngine(
             ),
             LlmToolSpec(
                 name = TOOL_EXECUTE,
-                description = "Cloudflare-style Code Mode execution: run async JavaScript in an isolated sandbox to call, compose, filter, and chain ANY ForgeMind built-in tool (`await tools.<name>(args)`) and ANY MCP server (`await mcp.<serverSlug>.<tool>(args)`, `await mcp.connect({ name, url, transport?, headers_json? })`, `await mcp.servers()`, `await mcp.tools(server)`, `await mcp.call(server, tool, args)`, `await mcp.readResource(server, uri)`), plus `await search(opts)` and `console.log`. Every inner call obeys ForgeMind's security and user-approval rules. Pass either an `async () => { ... }` function or top-level async JS statements ending with `return ...`.",
+                description = "Cloudflare-style Code Mode execution: run async JavaScript in an isolated sandbox to call, compose, filter, and chain ANY ForgeMind built-in tool (`await tools.<name>(args)`) and ANY MCP server (`await mcp.<serverSlug>.<tool>(args)`, `await mcp.connect({ name, url, transport?, headers_json? })`, `await mcp.servers()`, `await mcp.tools(server)`, `await mcp.call(server, tool, args)`, `await mcp.readResource(server, uri)`), plus `await search(opts)` and `console.log`. Budget: at most $MAX_CALLS_PER_SCRIPT inner calls per script; timeout 5..${MAX_TIMEOUT_MS / 1000}s (default ${DEFAULT_TIMEOUT_MS / 1000}s). Split larger jobs across scripts. Every inner call obeys ForgeMind's security and user-approval rules. Pass either an `async () => { ... }` function or top-level async JS statements. Prefer an explicit `return ...` or console.log. Without either, automatic_output exposes the last invoked tool result; undefined does not mean that tool data was empty. Inspect actual result types: some tools return formatted text rather than JSON objects.",
                 parametersSchema = buildJsonObject {
                     put("type", JsonPrimitive("object"))
                     put("properties", buildJsonObject {
@@ -629,7 +632,10 @@ class CodeModeEngine(
                         })
                         put("timeout_seconds", buildJsonObject {
                             put("type", JsonPrimitive("integer"))
-                            put("description", JsonPrimitive("Execution timeout in seconds (5..600, default 120). Use higher values (e.g. 300-600) for multi-image local vision batches or long Termux builds."))
+                            put("minimum", JsonPrimitive(5))
+                            put("maximum", JsonPrimitive(MAX_TIMEOUT_MS / 1000))
+                            put("default", JsonPrimitive(DEFAULT_TIMEOUT_MS / 1000))
+                            put("description", JsonPrimitive("Execution timeout in seconds (5..${MAX_TIMEOUT_MS / 1000}, default ${DEFAULT_TIMEOUT_MS / 1000}). Use higher values for multi-image local vision batches or long Termux builds."))
                         })
                     })
                     put("required", buildJsonArray { add(JsonPrimitive("code")) })

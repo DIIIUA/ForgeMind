@@ -6,6 +6,7 @@ import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.ToolCallInfo
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -41,7 +42,7 @@ class OpenAiCompatibleClient(
         val providerTitle = config.customDisplayName.ifBlank { provider.displayName }
         val rawKeys = config.parsedKeys()
         if (config.requiresApiKey() && rawKeys.isEmpty()) {
-            emit(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle. Откройте Настройки -> Провайдеры.", retryable = false))
+            emitTracked(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle. Откройте Настройки -> Провайдеры.", retryable = false))
             return@flow
         }
 
@@ -66,13 +67,14 @@ class OpenAiCompatibleClient(
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
             if (keyIdx > 0 && !config.autoRotateKeys) break
             if (keyIdx > 0) {
-                emit(LlmStreamEvent.StatusNote("Ротация API-ключа (${keyIdx + 1}/${keyPool.size})..."))
+                emitTracked(LlmStreamEvent.StatusNote("Ротация API-ключа (${keyIdx + 1}/${keyPool.size})..."))
             }
 
             var attempts = 0
             while (attempts < 3) {
                 attempts++
                 var emittedContent = false
+                var retryAfterMillis:Long?=null
                 var shouldRotateKey = false
                 var shouldRetrySameKey = false
 
@@ -123,9 +125,11 @@ class OpenAiCompatibleClient(
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
 
                 val call = httpClient.newCall(reqBuilder.build())
+                val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
                     call.execute().use { response ->
+                        retryAfterMillis=TransportRecoveryPolicy.retryAfterMillis(response.header("Retry-After"))
                         if (!response.isSuccessful) {
                             val errText = response.body?.string().orEmpty().take(1500)
                             val code = response.code
@@ -136,7 +140,7 @@ class OpenAiCompatibleClient(
                                 if (limit != null) {
                                     contextRecoveryAttempts++
                                     recoveredOutput = limit
-                                    emit(LlmStreamEvent.StatusNote("Сервер сообщил предел контекста; лимит ответа уменьшен до $limit токенов."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Сервер сообщил предел контекста; лимит ответа уменьшен до $limit токенов."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     shouldRetrySameKey = true
                                     return@use
@@ -147,7 +151,7 @@ class OpenAiCompatibleClient(
                             if (hasImagesInRequest && ContextBudgetRecovery.isImageInputUnsupportedError(code, errText)) {
                                 if (!relaxProviderRouting && ContextBudgetRecovery.relaxRestrictiveProviderRouting(bodyJson) != null) {
                                     relaxProviderRouting = true
-                                    emit(LlmStreamEvent.StatusNote("Снимаю ограничения маршрутизации, чтобы использовать официальные vision-эндпоинты..."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Снимаю ограничения маршрутизации, чтобы использовать официальные vision-эндпоинты..."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     shouldRetrySameKey = true
                                     return@use
@@ -159,7 +163,7 @@ class OpenAiCompatibleClient(
                                     includeTools = false
                                     includeReasoning = false
                                     relaxProviderRouting = true
-                                    emit(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     shouldRetrySameKey = true
                                     return@use
@@ -170,7 +174,7 @@ class OpenAiCompatibleClient(
                                         includeTools = savedToolsBeforeImageFallback
                                         includeReasoning = savedReasoningBeforeImageFallback
                                     }
-                                    emit(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     shouldRetrySameKey = true
                                     return@use
@@ -191,12 +195,12 @@ class OpenAiCompatibleClient(
                                 return@use
                             }
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true)
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 shouldRotateKey = true
                                 return@use
                             }
-                            if (LlmHttpFactory.isTransientHttpCode(code) && attempts < 3) {
-                                lastError = LlmStreamEvent.Error("Временная ошибка HTTP $code: $errText", code, retryable = true)
+                            if (LlmHttpFactory.isTransientHttpCode(code) && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                                lastError = LlmStreamEvent.Error("Временная ошибка HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 shouldRetrySameKey = true
                                 return@use
                             }
@@ -207,14 +211,14 @@ class OpenAiCompatibleClient(
                             } else {
                                 "$providerTitle HTTP $code: $errText"
                             }
-                            emit(LlmStreamEvent.Error(finalErrMessage, code, retryable = false))
+                            emitTracked(LlmStreamEvent.Error(finalErrMessage, code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
                         }
 
                         val source = response.body?.source()
                         if (source == null) {
                             lastError = LlmStreamEvent.Error("Пустой поток ответа", retryable = true)
-                            shouldRetrySameKey = attempts < 3
+                            shouldRetrySameKey = TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)
                             return@use
                         }
 
@@ -222,6 +226,8 @@ class OpenAiCompatibleClient(
                         val reportedIdxToBufferKey = mutableMapOf<Int, Int>()
                         val emittedImageSigs = HashSet<String>()
                         var finishReason = "stop"
+                        var terminal=false
+                        var stopReading=false
                         var eventDataLines = mutableListOf<String>()
 
                         suspend fun flushSseEvent() {
@@ -229,7 +235,7 @@ class OpenAiCompatibleClient(
                             val payload = eventDataLines.joinToString("\n").trim()
                             eventDataLines.clear()
                             if (payload.isEmpty()) return
-                            if (payload == "[DONE]") return
+                            if (payload == "[DONE]") {terminal=true;stopReading=true;return}
 
                             val root = runCatching {
                                 LlmHttpFactory.json.parseToJsonElement(payload).jsonObject
@@ -240,27 +246,27 @@ class OpenAiCompatibleClient(
                                 val errObj = errEl as? JsonObject
                                 val msg = runCatching { errObj?.get("message")?.jsonPrimitive?.content }.getOrNull()
                                     ?: errEl.toString()
-                                val embeddedCode = runCatching { errObj?.get("code")?.jsonPrimitive?.intOrNull }.getOrNull() ?: 200
+                                val embeddedCode = TransportRecoveryPolicy.providerCode(
+                                    runCatching {errObj?.get("code")?.jsonPrimitive?.intOrNull}.getOrNull(),
+                                    errObj?.get("type")?.jsonPrimitive?.contentOrNull ?: errObj?.get("code")?.jsonPrimitive?.contentOrNull) ?: 200
                                 throw StreamEmbeddedException(msg, embeddedCode, errEl.toString())
                             }
 
-                            root["usage"]?.let { uEl ->
-                                runCatching {
-                                    val u = uEl.jsonObject
-                                    val p = u["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                                    val c = u["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-                                    if (p > 0 || c > 0) {
-                                        emit(LlmStreamEvent.Usage(p, c))
-                                    }
-                                }
+                            (root["usage"] as? JsonObject)?.let { u ->
+                                val choices=root["choices"] as? JsonArray
+                                val terminal=choices?.isEmpty()==true || choices?.any {
+                                    ((it as? JsonObject)?.get("finish_reason") as? JsonPrimitive)?.contentOrNull!=null
+                                }==true
+                                ProviderUsageParser.openAi(u,config)?.let { emitTracked(it.copy(finalSnapshot=terminal)) }
                             }
 
                             val choices = root["choices"] as? JsonArray ?: return
                             for (choiceEl in choices) {
                                 val choice = choiceEl as? JsonObject ?: continue
                                 (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.let { fr ->
-                                    if (fr.isNotBlank()) finishReason = fr
+                                    if (fr.isNotBlank()) {finishReason = fr;terminal=true}
                                 }
+                                if(choice["message"] is JsonObject) terminal=true
                                 val delta = (choice["delta"] as? JsonObject) ?: (choice["message"] as? JsonObject) ?: continue
 
                                 val reasoning = (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull
@@ -268,19 +274,19 @@ class OpenAiCompatibleClient(
                                     ?: (delta["thinking"] as? JsonPrimitive)?.contentOrNull
                                 if (!reasoning.isNullOrEmpty()) {
                                     emittedContent = true
-                                    emit(LlmStreamEvent.ThinkingDelta(reasoning))
+                                    emitTracked(LlmStreamEvent.ThinkingDelta(reasoning))
                                 }
 
                                 val (extractedText, extractedImages) = extractMediaFromChoiceObject(delta)
                                 if (extractedText.isNotEmpty()) {
                                     emittedContent = true
-                                    emit(LlmStreamEvent.TextDelta(extractedText))
+                                    emitTracked(LlmStreamEvent.TextDelta(extractedText))
                                 }
                                 for ((imgData, imgMime) in extractedImages) {
                                     val sig = "${imgData.length}:${imgData.take(64)}:${imgData.takeLast(32)}"
                                     if (emittedImageSigs.add(sig)) {
                                         emittedContent = true
-                                        emit(LlmStreamEvent.ImageGenerated(dataOrUrl = imgData, mimeType = imgMime))
+                                        emitTracked(LlmStreamEvent.ImageGenerated(dataOrUrl = imgData, mimeType = imgMime))
                                     }
                                 }
 
@@ -305,7 +311,9 @@ class OpenAiCompatibleClient(
                                         (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.let { n ->
                                             if (n.isNotEmpty() && buf.name != n) buf.name += n
                                         }
-                                        (fn?.get("arguments") as? JsonPrimitive)?.contentOrNull?.let { buf.args.append(it) }
+                                        val fragment=(fn?.get("arguments") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                        buf.args.append(fragment)
+                                        emitTracked(LlmStreamEvent.ToolCallDraft("oa:$targetKey",buf.id,buf.name,fragment))
                                     }
                                 }
                             }
@@ -313,7 +321,7 @@ class OpenAiCompatibleClient(
 
                         val rawNonSseLines = mutableListOf<String>()
                         var sawSseData = false
-                        while (!source.exhausted()) {
+                        while (!stopReading && !source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
                                 flushSseEvent()
@@ -332,22 +340,23 @@ class OpenAiCompatibleClient(
                             flushSseEvent()
                         }
 
+                        if(!terminal) throw IncompleteStreamException()
                         for ((idx, buf) in toolBuffers.toSortedMap()) {
                             if (buf.name.isNotBlank()) {
                                 val finalId = buf.id.ifBlank { "call_${System.nanoTime()}_$idx" }
                                 val argsText = buf.args.toString().ifBlank { "{}" }
-                                emit(
+                                emitTracked(
                                     LlmStreamEvent.ToolCallReady(
                                         ToolCallInfo(
                                             id = finalId,
                                             name = buf.name.trim(),
                                             argumentsJson = argsText
-                                        )
+                                        ),draftKey="oa:$idx"
                                     )
                                 )
                             }
                         }
-                        emit(LlmStreamEvent.Done(finishReason))
+                        emitTracked(LlmStreamEvent.Done(finishReason))
                         return@flow
                     }
                 } catch (ce: CancellationException) {
@@ -363,7 +372,7 @@ class OpenAiCompatibleClient(
                             includeTools = false
                             includeReasoning = false
                             relaxProviderRouting = true
-                            emit(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
+                            emitTracked(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
                             attempts = (attempts - 1).coerceAtLeast(0)
                             shouldRetrySameKey = true
                         } else if (!stripImages) {
@@ -372,50 +381,63 @@ class OpenAiCompatibleClient(
                                 includeTools = savedToolsBeforeImageFallback
                                 includeReasoning = savedReasoningBeforeImageFallback
                             }
-                            emit(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
+                            emitTracked(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
                             attempts = (attempts - 1).coerceAtLeast(0)
                             shouldRetrySameKey = true
                         }
                     }
                     if (!shouldRetrySameKey) {
-                        if (!emittedContent && msg.contains("rate", ignoreCase = true)) {
+                        val embeddedCode = e.code.takeIf { it in 400..599 }
+                        val transient = embeddedCode in setOf(408, 429, 500, 502, 503, 504, 520, 524, 529)
+                        if (!emittedContent && transient && embeddedCode != 429 && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                            shouldRetrySameKey = true
+                            lastError = LlmStreamEvent.Error(msg, embeddedCode, retryable = true,retryAfterMillis=retryAfterMillis)
+                        } else if (!emittedContent && embeddedCode == 429) {
                             if (keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
                                 shouldRotateKey = true
-                                lastError = LlmStreamEvent.Error(msg, retryable = true)
-                            } else if (attempts < 3) {
+                                lastError = LlmStreamEvent.Error(msg, embeddedCode, retryable = true,retryAfterMillis=retryAfterMillis)
+                            } else if (TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
                                 shouldRetrySameKey = true
-                                lastError = LlmStreamEvent.Error(msg, retryable = true)
+                                lastError = LlmStreamEvent.Error(msg, embeddedCode, retryable = true,retryAfterMillis=retryAfterMillis)
                             } else {
-                                emit(LlmStreamEvent.Error(msg, retryable = false))
+                                emitTracked(LlmStreamEvent.Error(msg, embeddedCode, retryable = TransportRecoveryPolicy.transientHttp(embeddedCode),retryAfterMillis=retryAfterMillis))
                                 return@flow
                             }
                         } else {
-                            emit(LlmStreamEvent.Error(msg, retryable = false))
+                            emitTracked(LlmStreamEvent.Error(msg, embeddedCode, retryable = transient,retryAfterMillis=retryAfterMillis))
                             return@flow
                         }
                     }
                 } catch (e: Exception) {
-                    lastError = LlmStreamEvent.Error("Сетевая ошибка: ${e.message ?: e::class.simpleName}", retryable = true)
-                    if (!emittedContent && attempts < 3) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    lastError = TransportRecoveryPolicy.failure("Сетевая ошибка: ${e.message ?: e::class.simpleName}",e).copy(retryAfterMillis=retryAfterMillis)
+                    if (!emittedContent && lastError?.retryable==true && e !is IncompleteStreamException && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
                         shouldRetrySameKey = true
                     } else {
-                        emit(lastError!!)
+                        emitTracked(lastError!!)
                         return@flow
                     }
                 } finally {
                     cancelHook.dispose()
+                    usageMeter?.finish(call.isCanceled())
                 }
 
-                if (shouldRotateKey) continue@keyLoop
+                if (shouldRotateKey) {
+                    if(lastError?.retryAfterMillis!=null) {
+                        if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
+                        TransportRecoveryPolicy.clientWait(attempts,lastError)
+                    }
+                    continue@keyLoop
+                }
                 if (shouldRetrySameKey) {
-                    delay(750L * attempts.coerceAtLeast(1))
+                    TransportRecoveryPolicy.clientWait(attempts,lastError)
                     continue
                 }
                 break
             }
         }
 
-        emit(lastError ?: LlmStreamEvent.Error("Все API-ключи исчерпаны или недоступны.", retryable = false))
+        emitTracked(lastError ?: LlmStreamEvent.Error("Все API-ключи исчерпаны или недоступны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
     private class MutableToolCallBuffer(

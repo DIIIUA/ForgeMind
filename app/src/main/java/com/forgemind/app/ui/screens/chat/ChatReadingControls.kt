@@ -28,12 +28,14 @@ class ChatReadingState(val listState: LazyListState) {
     var programmatic by mutableStateOf(false)
     var initialized by mutableStateOf(false)
     var count by mutableIntStateOf(0)
+    var leadingItems by mutableIntStateOf(0)
     val atBottom: Boolean get() = !listState.canScrollForward
     suspend fun jump(index: Int) {
         programmatic = true
         try { listState.scrollToItem(index.coerceIn(0, count)) }
         finally { programmatic = false }
     }
+    suspend fun jumpMessage(index:Int) {jump(index+leadingItems)}
     suspend fun bottom() { follow = true; jump(count) }
 }
 
@@ -43,22 +45,26 @@ fun rememberChatReadingState(
     messages: List<ChatMessageEntity>,
     running: Boolean,
     autoFollow: Boolean,
-    pinStart: Boolean
+    pinStart: Boolean,
+    leadingItems:Int=0,
+    latestWindow:Boolean=true,
+    hasNewer:Boolean=false
 ): ChatReadingState {
     val state = remember(sessionId) { ChatReadingState(LazyListState()) }
-    state.count = messages.size
+    state.leadingItems=leadingItems
+    state.count = messages.size+leadingItems+if(hasNewer) 1 else 0
     val last = messages.lastOrNull()
     LaunchedEffect(state, last?.id) {
         if (last == null) return@LaunchedEffect
-        if (!state.initialized) { state.initialized = true; state.bottom() }
-        else if (last.role == "USER") state.bottom()
-        else if (running && pinStart && last.role == "ASSISTANT") {
+        if (!state.initialized) { state.initialized = true;if(latestWindow) state.bottom() }
+        else if (latestWindow && last.role == "USER") state.bottom()
+        else if (latestWindow && running && pinStart && last.role == "ASSISTANT") {
             state.follow = false
-            state.jump(messages.lastIndex)
-        } else if (autoFollow && state.follow) state.bottom()
+            state.jumpMessage(messages.lastIndex)
+        } else if (latestWindow && autoFollow && state.follow) state.bottom()
     }
     LaunchedEffect(state, last?.content?.length, last?.thinking?.length, last?.toolCardsJson?.length) {
-        if (autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized) state.bottom()
+        if (latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized) state.bottom()
     }
     LaunchedEffect(state) {
         snapshotFlow { state.listState.isScrollInProgress to state.listState.canScrollForward }
@@ -89,7 +95,10 @@ fun ChatReadingControls(
     autoFollow: Boolean,
     pinStart: Boolean,
     onSettings: (Boolean, Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onJumpToStart:(()->Unit)?=null,
+    onPreviousPage:(()->Unit)?=null,
+    onNextPage:(()->Unit)?=null
 ) {
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(false) }
@@ -105,17 +114,17 @@ fun ChatReadingControls(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
-                onClick = { scope.launch { state.follow = false; state.jump(0) } },
+                onClick = {state.follow=false;if(onJumpToStart!=null) onJumpToStart() else scope.launch {state.jump(0)}},
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
             ) { androidx.compose.material3.Icon(FmIcons.JumpTop, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
-                onClick = { scope.launch { state.follow = false; state.jump(state.listState.firstVisibleItemIndex - 1) } },
+                onClick = {state.follow=false;if(state.listState.firstVisibleItemIndex<=state.leadingItems && onPreviousPage!=null) onPreviousPage() else scope.launch {state.jump(state.listState.firstVisibleItemIndex-1)}},
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
             ) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
-                onClick = { scope.launch { state.follow = false; state.jump(state.listState.firstVisibleItemIndex + 1) } },
+                onClick = {state.follow=false;if(!state.listState.canScrollForward && onNextPage!=null) onNextPage() else scope.launch {state.jump(state.listState.firstVisibleItemIndex+1)}},
                 contentPadding = compactPadding,
                 modifier = Modifier.height(30.dp)
             ) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }

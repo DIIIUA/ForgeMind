@@ -19,7 +19,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.tanh
 
 /** All text/vector computation stays on-device. Download only fetches fixed public model files. */
-class LocalSemanticSearch(context: Context) {
+class LocalSemanticSearch(context: Context) : SemanticEmbedder {
+    override val embeddingModelId get()=MODEL_ID
+    override val embeddingsReady get()=ready.value
     val modelDirectory = File(context.noBackupFilesDir, "semantic-model-v1")
     private val cacheDirectory = File(context.cacheDir, "semantic-vectors-v1")
     val status = MutableStateFlow(if(filesPresent()) "Модель готова к локальному поиску" else "Модель поиска не загружена")
@@ -121,7 +123,23 @@ class LocalSemanticSearch(context: Context) {
                 verified = true
             }
             cacheDirectory.mkdirs()
-            val runtime = cachedRuntime ?: run {
+            val runtime=runtimeLocked()
+            val q = vectorLocked(runtime,query)
+            val hits = documents.mapIndexed { index, document ->
+                ensureActive(); status.value = "Поиск по смыслу: ${index + 1}/${documents.size}"
+                SemanticHit(document.id, SemanticMath.score(q,vectorLocked(runtime,document.text)))
+            }.sortedWith(compareByDescending<SemanticHit> { it.score }.thenBy { it.id })
+            // A disposable, content-addressed cache. Edits never reuse a stale vector.
+            cacheDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.json")) }?.sortedByDescending { it.lastModified() }?.drop(1024)?.forEach { it.delete() }
+            scheduleIdleUnloadLocked()
+            status.value = "Поиск завершён: ${documents.size} записей"
+            hits
+        } catch (cancel: CancellationException) { status.value = "Поиск отменён"; throw cancel }
+        catch (error: Exception) { closeCachedRuntimeLocked(); status.value = error.message.orEmpty(); throw error }
+        finally { busy.value = false; ready.value = filesPresent() }
+    } }
+
+    private fun runtimeLocked():LoadedRuntime = cachedRuntime ?: run {
                 status.value = "Загрузка модели поиска в память..."
                 val tokenizer = WordPieceTokenizer(File(modelDirectory, "vocab.txt").readLines())
                 val dense = DenseProjection(File(modelDirectory, "dense.safetensors").readBytes())
@@ -133,17 +151,19 @@ class LocalSemanticSearch(context: Context) {
                 }
                 LoadedRuntime(environment, session, tokenizer, dense).also { cachedRuntime = it }
             }
+
+    private suspend fun vectorLocked(runtime:LoadedRuntime,text:String,cache:Boolean=true):List<FloatArray> {
             val environment = runtime.environment
             val session = runtime.session
             val tokenizer = runtime.tokenizer
             val dense = runtime.dense
-            suspend fun vector(text: String): List<FloatArray> {
+
                 val key = MessageDigest.getInstance("SHA-256").digest((MODEL_ID + "\n" + text).toByteArray()).joinToString("") { "%02x".format(it) }
                 val file = File(cacheDirectory,"$key.json")
-                val cached = runCatching { Json.decodeFromString<List<List<Float>>>(file.readText()).map { it.toFloatArray() } }.getOrNull()
+                val cached = if(!cache) null else runCatching { Json.decodeFromString<List<List<Float>>>(file.readText()).map { it.toFloatArray() } }.getOrNull()
                 if (cached != null && cached.isNotEmpty() && cached.all { it.size == 512 && it.all(Float::isFinite) }) return cached
                 val result = tokenizer.chunks(text).map { ids ->
-                    ensureActive()
+                    currentCoroutineContext().ensureActive()
                     val shape = longArrayOf(1,ids.size.toLong())
                     OnnxTensor.createTensor(environment,LongBuffer.wrap(ids),shape).use { input ->
                         OnnxTensor.createTensor(environment,LongBuffer.wrap(LongArray(ids.size) { 1L }),shape).use { mask ->
@@ -157,24 +177,29 @@ class LocalSemanticSearch(context: Context) {
                         }
                     }
                 }
-                ensureActive()
-                file.writeText(Json.encodeToString(result.map { it.toList() }))
+                currentCoroutineContext().ensureActive()
+                if(cache) file.writeText(Json.encodeToString(result.map { it.toList() }))
                 return result
             }
-            val q = vector(query)
-            val hits = documents.mapIndexed { index, document ->
-                ensureActive(); status.value = "Поиск по смыслу: ${index + 1}/${documents.size}"
-                SemanticHit(document.id, SemanticMath.score(q,vector(document.text)))
-            }.sortedWith(compareByDescending<SemanticHit> { it.score }.thenBy { it.id })
-            // A disposable, content-addressed cache. Edits never reuse a stale vector.
-            cacheDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.json")) }?.sortedByDescending { it.lastModified() }?.drop(1024)?.forEach { it.delete() }
+
+    /** One fragment per lock acquisition: a foreground query never waits for the whole corpus. */
+    override suspend fun embed(text:String):List<FloatArray> = withContext(Dispatchers.Default) {lock.withLock {
+        require(text.length<=8000)
+        check(filesPresent()) {"Download the local search model first"}
+        busy.value=true
+        try {
+            if(!verified) {
+                check(MODEL_FILES.all {sha(File(modelDirectory,it.name))==it.sha256}) {"Search model integrity check failed"}
+                verified=true
+            }
+            // The history index persists its own vectors; do not duplicate its corpus in the 1024-file note cache.
+            val result=vectorLocked(runtimeLocked(),text,cache=false)
             scheduleIdleUnloadLocked()
-            status.value = "Поиск завершён: ${documents.size} записей"
-            hits
-        } catch (cancel: CancellationException) { status.value = "Поиск отменён"; throw cancel }
-        catch (error: Exception) { closeCachedRuntimeLocked(); status.value = error.message.orEmpty(); throw error }
-        finally { busy.value = false; ready.value = filesPresent() }
-    } }
+            result
+        } catch(cancelled:CancellationException) {throw cancelled}
+        catch(error:Exception) {closeCachedRuntimeLocked();throw error}
+        finally {busy.value=false;ready.value=filesPresent()}
+    }}
 
     private class DenseProjection(bytes: ByteArray) {
         private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)

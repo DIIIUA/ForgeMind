@@ -2,6 +2,7 @@ package com.forgemind.app.data.archive
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.Closeable
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -18,6 +19,31 @@ object SettingsBackupCipher {
     private const val TAG_SIZE = 16
     private const val ITERATIONS = 600_000
     private val headerSize = magic.size + SALT_SIZE + IV_SIZE
+
+    /** Structure only. Authentication still requires decrypting with the owner's password. */
+    internal fun isEnvelope(data:ByteArray):Boolean=data.size in (headerSize+TAG_SIZE)..(headerSize+TAG_SIZE+MAX_PLAIN) &&
+        data.copyOfRange(0,magic.size).contentEquals(magic)
+
+    /** Review keeps a derived key in RAM rather than a password. Nothing here is serializable. */
+    internal class Writer internal constructor(private var key:ByteArray?,private val salt:ByteArray):Closeable {
+        private val random=SecureRandom();private val used=mutableSetOf<String>()
+        @Synchronized fun encrypt(plain:ByteArray):ByteArray {
+            val current=checkNotNull(key){"Settings snapshot writer was closed"}
+            require(plain.size<=MAX_PLAIN){"Settings backup is too large"}
+            var nonce:ByteArray?=null
+            repeat(16){if(nonce==null){val next=ByteArray(IV_SIZE).also(random::nextBytes)
+                if(used.add(java.util.Base64.getEncoder().encodeToString(next)))nonce=next}}
+            val iv=checkNotNull(nonce){"Cannot allocate a settings snapshot nonce"};val header=magic+salt+iv
+            return header+cryptWithKey(Cipher.ENCRYPT_MODE,plain,current,iv,header)
+        }
+        @Synchronized override fun close(){key?.fill(0);key=null;used.clear();salt.fill(0)}
+        override fun toString()="SettingsSnapshotWriter(key=redacted)"
+    }
+    internal fun writer(password:CharArray):Writer {
+        require(password.size>=12){"Use at least 12 characters"}
+        val salt=ByteArray(SALT_SIZE).also(SecureRandom()::nextBytes);val key=derive(password,salt)
+        return try{Writer(key,salt)}catch(error:Throwable){key.fill(0);throw error}
+    }
 
     fun encrypt(plain: ByteArray, password: CharArray): ByteArray {
         require(password.size >= 12) { "Use at least 12 characters" }
@@ -53,15 +79,16 @@ object SettingsBackupCipher {
 
     private fun crypt(mode: Int, data: ByteArray, password: CharArray, salt: ByteArray,
                       iv: ByteArray, header: ByteArray): ByteArray {
-        val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
-        val key = try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
-            finally { spec.clearPassword() }
-        return try {
-            Cipher.getInstance("AES/GCM/NoPadding").run {
-                init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-                updateAAD(header)
-                doFinal(data)
-            }
-        } finally { key.fill(0) }
+        val key=derive(password,salt)
+        return try{cryptWithKey(mode,data,key,iv,header)}finally{key.fill(0)}
     }
+    private fun derive(password:CharArray,salt:ByteArray):ByteArray {
+        val spec = PBEKeySpec(password, salt, ITERATIONS, 256)
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
+            finally { spec.clearPassword() }
+    }
+    private fun cryptWithKey(mode:Int,data:ByteArray,key:ByteArray,iv:ByteArray,header:ByteArray):ByteArray=
+        Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(mode,SecretKeySpec(key,"AES"),GCMParameterSpec(128,iv));updateAAD(header);doFinal(data)
+        }
 }

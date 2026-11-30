@@ -14,6 +14,20 @@ import org.junit.Test
 
 class ContextControlsTests {
     private fun msg(index: Int, role: String, content: String = "message $index") = ChatMessageEntity("id$index", "test", index, role, content)
+    @Test fun currentTurnDoesNotShiftTheHistoryPrefixAsToolsArrive() {
+        val prefix=listOf(msg(0,"USER"),msg(1,"ASSISTANT"),msg(2,"USER"),msg(3,"ASSISTANT"),msg(4,"USER"))
+        val before=ContextHistoryPolicy.select(prefix,3,false,8)
+        val after=ContextHistoryPolicy.select(prefix+msg(5,"ASSISTANT")+msg(6,"TOOL"),3,false,8)
+        assertEquals(before.omittedMessages,after.omittedMessages)
+        assertEquals(before.messages,after.messages.take(before.messages.size))
+    }
+    @Test fun metadataDoesNotConsumeHistorySlotsOrBreakParentResolution() {
+        val rows=listOf(msg(0,"USER"),msg(1,"SYSTEM").copy(toolName="agent_team_record"),msg(2,"ASSISTANT"),msg(3,"USER"))
+        val result=ContextHistoryPolicy.select(rows,2,false,8)
+        assertEquals(listOf("id2","id3"),result.messages.map { it.id })
+        assertEquals(listOf("id0","id2","id3"),result.sourceMessages.map { it.id })
+        assertEquals(1,result.omittedMessages)
+    }
     @Test fun limitRetainsCurrentUserTurnAndToolBatch() {
         val messages = listOf(msg(0,"USER"),msg(1,"ASSISTANT"),msg(2,"USER"),msg(3,"ASSISTANT"),msg(4,"TOOL"),msg(5,"TOOL"))
         assertEquals(messages.drop(2), ContextHistoryPolicy.select(messages, 1, false, 8).messages)

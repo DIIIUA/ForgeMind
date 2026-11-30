@@ -44,7 +44,7 @@ object ContextGuardScenario {
                 }
                 old.version=5
             }
-            val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_5_6, ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
+            val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_5_6, ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
             try {
                 val session=db.sessionDao().getById("qa-chat")!!
                 check(session.historyMessageLimit==-1 && session.compactedSummary=="old memory")

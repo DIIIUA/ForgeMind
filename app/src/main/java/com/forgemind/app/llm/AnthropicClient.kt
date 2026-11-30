@@ -5,6 +5,7 @@ import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ToolCallInfo
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -36,7 +37,7 @@ class AnthropicClient(
     ): Flow<LlmStreamEvent> = flow {
         val rawKeys = config.parsedKeys()
         if (config.requiresApiKey() && rawKeys.isEmpty()) {
-            emit(LlmStreamEvent.Error("Не указан API-ключ Anthropic.", retryable = false))
+            emitTracked(LlmStreamEvent.Error("Не указан API-ключ Anthropic.", retryable = false))
             return@flow
         }
 
@@ -53,12 +54,13 @@ class AnthropicClient(
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
             if (keyIdx > 0 && !config.autoRotateKeys) break
-            if (keyIdx > 0) emit(LlmStreamEvent.StatusNote("Ротация ключа Anthropic (${keyIdx + 1}/${keyPool.size})..."))
+            if (keyIdx > 0) emitTracked(LlmStreamEvent.StatusNote("Ротация ключа Anthropic (${keyIdx + 1}/${keyPool.size})..."))
 
             var attempts = 0
             while (attempts < 3) {
                 attempts++
                 var emittedAny = false
+                var retryAfterMillis:Long?=null
                 var rotateKey = false
                 var retrySame = false
 
@@ -80,34 +82,38 @@ class AnthropicClient(
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
 
                 val call = httpClient.newCall(reqBuilder.build())
+                val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
                     call.execute().use { resp ->
+                        retryAfterMillis=TransportRecoveryPolicy.retryAfterMillis(resp.header("Retry-After"))
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true)
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 rotateKey = true
                                 return@use
                             }
-                            if (LlmHttpFactory.isTransientHttpCode(code) && attempts < 3) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true)
+                            if (LlmHttpFactory.isTransientHttpCode(code) && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 retrySame = true
                                 return@use
                             }
-                            emit(LlmStreamEvent.Error("Anthropic HTTP $code: $errText", code, false))
+                            emitTracked(LlmStreamEvent.Error("Anthropic HTTP $code: $errText", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                             return@flow
                         }
 
                         val source = resp.body?.source()
                         if (source == null) {
-                            emit(LlmStreamEvent.Error("Пустой ответ от Anthropic", retryable = true))
+                            emitTracked(LlmStreamEvent.Error("Пустой ответ от Anthropic", retryable = true))
                             return@flow
                         }
 
                         val activeToolBlocks = mutableMapOf<Int, Triple<String, String, StringBuilder>>()
                         var stopReason = "end_turn"
+                        var terminalUsage = false
+                        var cumulativeUsage = JsonObject(emptyMap())
                         var inputTokens = 0
                         var outputTokens = 0
                         var streamFailed = false
@@ -127,6 +133,8 @@ class AnthropicClient(
                                 "message_start" -> {
                                     val usage = root["message"]?.jsonObject?.get("usage")?.jsonObject
                                     inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: inputTokens
+                                    if(usage!=null) { cumulativeUsage=JsonObject(cumulativeUsage+usage)
+                                        ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=false)) } }
                                 }
                                 "content_block_start" -> {
                                     val idx = root["index"]?.jsonPrimitive?.intOrNull ?: 0
@@ -134,7 +142,10 @@ class AnthropicClient(
                                     if (cb["type"]?.jsonPrimitive?.contentOrNull == "tool_use") {
                                         val id = cb["id"]?.jsonPrimitive?.contentOrNull ?: "toolu_$idx"
                                         val name = cb["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                        activeToolBlocks[idx] = Triple(id, name, StringBuilder())
+                                        val initial=cb["input"]?.takeIf {it is JsonObject && it.isNotEmpty()}?.toString().orEmpty()
+                                        activeToolBlocks[idx] = Triple(id, name, StringBuilder(initial))
+                                        emittedAny=true
+                                        emitTracked(LlmStreamEvent.ToolCallDraft("anthropic:$idx",id,name,initial))
                                     }
                                 }
                                 "content_block_delta" -> {
@@ -145,19 +156,20 @@ class AnthropicClient(
                                             val t = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                             if (t.isNotEmpty()) {
                                                 emittedAny = true
-                                                emit(LlmStreamEvent.TextDelta(t))
+                                                emitTracked(LlmStreamEvent.TextDelta(t))
                                             }
                                         }
                                         "thinking_delta" -> {
                                             val t = delta["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                             if (t.isNotEmpty()) {
                                                 emittedAny = true
-                                                emit(LlmStreamEvent.ThinkingDelta(t))
+                                                emitTracked(LlmStreamEvent.ThinkingDelta(t))
                                             }
                                         }
                                         "input_json_delta" -> {
                                             val part = delta["partial_json"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                             activeToolBlocks[idx]?.third?.append(part)
+                                            emitTracked(LlmStreamEvent.ToolCallDraft("anthropic:$idx",argumentsDelta=part))
                                         }
                                     }
                                 }
@@ -166,13 +178,13 @@ class AnthropicClient(
                                     activeToolBlocks.remove(idx)?.let { (id, name, buf) ->
                                         if (name.isNotBlank()) {
                                             emittedAny = true
-                                            emit(
+                                            emitTracked(
                                                 LlmStreamEvent.ToolCallReady(
                                                     ToolCallInfo(
                                                         id = id,
                                                         name = name,
                                                         argumentsJson = buf.toString().ifBlank { "{}" }
-                                                    )
+                                                    ),draftKey="anthropic:$idx"
                                                 )
                                             )
                                         }
@@ -180,20 +192,24 @@ class AnthropicClient(
                                 }
                                 "message_delta" -> {
                                     val delta = root["delta"]?.jsonObject
-                                    delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { stopReason = it }
+                                    delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { stopReason = it;terminalUsage=true }
                                     val usage = root["usage"]?.jsonObject
                                     outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull ?: outputTokens
+                                    if(usage!=null) { cumulativeUsage=JsonObject(cumulativeUsage+usage)
+                                        ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=terminalUsage)) } }
                                 }
+                                "message_stop" -> terminalUsage=true
                                 "error" -> {
                                     val msg = root["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
                                         ?: root.toString()
-                                    emit(LlmStreamEvent.Error("Anthropic error: $msg", retryable = false))
+                                    val code=TransportRecoveryPolicy.providerCode(null,root["error"]?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull)
+                                    emitTracked(LlmStreamEvent.Error("Anthropic error: $msg",code,TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                                     streamFailed = true
                                 }
                             }
                         }
 
-                        while (!source.exhausted() && !streamFailed) {
+                        while (!terminalUsage && !source.exhausted() && !streamFailed) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
                                 processEvent()
@@ -204,34 +220,43 @@ class AnthropicClient(
                         if (!streamFailed) processEvent()
                         if (streamFailed) return@flow
 
+                        if(!terminalUsage) throw IncompleteStreamException()
                         if (inputTokens > 0 || outputTokens > 0) {
-                            emit(LlmStreamEvent.Usage(inputTokens, outputTokens))
+                            ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=terminalUsage)) }
                         }
-                        emit(LlmStreamEvent.Done(stopReason))
+                        emitTracked(LlmStreamEvent.Done(if(terminalUsage) stopReason else "incomplete"))
                         return@flow
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    lastError = LlmStreamEvent.Error("Сетевая ошибка Anthropic: ${e.message}", retryable = true)
-                    if (!emittedAny && attempts < 3) retrySame = true
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    lastError = TransportRecoveryPolicy.failure("Сетевая ошибка Anthropic: ${e.message}",e).copy(retryAfterMillis=retryAfterMillis)
+                    if (!emittedAny && lastError?.retryable==true && e !is IncompleteStreamException && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) retrySame = true
                     else {
-                        emit(lastError!!)
+                        emitTracked(lastError!!)
                         return@flow
                     }
                 } finally {
                     cancelHook.dispose()
+                    usageMeter?.finish(call.isCanceled())
                 }
 
-                if (rotateKey) continue@keyLoop
+                if (rotateKey) {
+                    if(lastError?.retryAfterMillis!=null) {
+                        if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
+                        TransportRecoveryPolicy.clientWait(attempts,lastError)
+                    }
+                    continue@keyLoop
+                }
                 if (retrySame) {
-                    delay(750L * attempts)
+                    TransportRecoveryPolicy.clientWait(attempts,lastError)
                     continue
                 }
                 break
             }
         }
-        emit(lastError ?: LlmStreamEvent.Error("Все ключи Anthropic недоступны.", retryable = false))
+        emitTracked(lastError ?: LlmStreamEvent.Error("Все ключи Anthropic недоступны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
     private fun buildRequestBody(

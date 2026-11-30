@@ -92,6 +92,9 @@ class ModelFallbackSequence(initial: FallbackModel, favorites: List<FallbackMode
         /** A visible note about context handling (for example a failed auto-compaction). */
         const val CONTEXT_NOTICE_TOOL_NAME = "context_notice"
         /** SYSTEM rows shown in the chat but never sent to the model. */
-        val UI_EVENT_TOOL_NAMES = setOf(EVENT_TOOL_NAME, CONTEXT_NOTICE_TOOL_NAME)
+        val UI_EVENT_TOOL_NAMES = setOf(EVENT_TOOL_NAME, CONTEXT_NOTICE_TOOL_NAME, ModelHandoffPolicy.EVENT_TOOL_NAME)
+        /** Hidden bookkeeping is neither model instructions nor a visible status banner. */
+        val NON_PROMPT_EVENT_TOOL_NAMES = UI_EVENT_TOOL_NAMES + com.forgemind.app.agent.team.AgentTeamPolicy.RECORD_TOOL +
+            com.forgemind.app.data.archive.ArchiveCopyLinks.TOOL + com.forgemind.app.agent.team.GroupConversationPolicy.TOOL
     }
 }

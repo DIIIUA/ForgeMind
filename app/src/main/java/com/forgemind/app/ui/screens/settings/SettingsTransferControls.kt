@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 @Composable
 fun SettingsTransferControls(vm: MainViewModel) {
     val busy by vm.settingsTransferBusy.collectAsState()
+    val preview by vm.configurationPreview.collectAsState()
     val running by vm.isAgentRunning.collectAsState()
     var restoreDialog by remember { mutableStateOf<Boolean?>(null) }
     var password by remember { mutableStateOf("") }
@@ -59,6 +60,23 @@ fun SettingsTransferControls(vm: MainViewModel) {
         OutlinedButton(onClick = { restoreDialog = true }, enabled = !busy && !running && pending == null) {
             Text(stringResource(R.string.settings_transfer_import))
         }
+    }
+    ConfigurationSnapshotControls((androidx.compose.ui.platform.LocalContext.current.applicationContext as com.forgemind.app.ForgeMindApp).container.configurationRecovery,running=busy)
+    preview?.let{ready->
+        val review=ready.review
+        AlertDialog(onDismissRequest={vm.dismissConfigurationPreview()},
+            title={Text(stringResource(R.string.configuration_review_title))},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.configuration_review_info))
+                Text(stringResource(R.string.configuration_owner_password_notice))
+                Text(stringResource(R.string.configuration_review_counts,review.mcp,review.ssh))
+                Text(stringResource(R.string.configuration_review_optional,
+                    review.credentials?.toString()?:stringResource(R.string.configuration_review_keep),
+                    review.skills?.toString()?:stringResource(R.string.configuration_review_keep)))
+                Text(stringResource(R.string.configuration_review_language,review.language))
+            }},
+            confirmButton={TextButton(enabled=!busy && !running,onClick={vm.confirmConfigurationImport()}){Text(stringResource(R.string.configuration_review_apply))}},
+            dismissButton={TextButton(enabled=!busy,onClick={vm.dismissConfigurationPreview()}){Text(stringResource(android.R.string.cancel))}})
     }
     restoreDialog?.let { restore ->
         fun dismiss() { password = ""; repeated = ""; restoreDialog = null }

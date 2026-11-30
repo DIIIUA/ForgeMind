@@ -36,7 +36,7 @@ fun SearchFocusedText(text: String, offset: Int, modifier: Modifier = Modifier) 
         if (measured != null && text.isNotEmpty()) requester.bringIntoView(measured.getBoundingBox(offset.coerceIn(0, text.lastIndex)))
     }
     Text(highlightChatText(AnnotatedString(text)), modifier = modifier.bringIntoViewRequester(requester),
-        style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it })
+        color = ForgeColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it })
 }
 
 @Composable
@@ -57,9 +57,19 @@ fun highlightChatText(text: AnnotatedString): AnnotatedString {
 fun ChatSearchControls(query: String, onQuery: (String) -> Unit, hits: List<ChatSearchHit>, target: ChatSearchHit?,
     onTarget: (ChatSearchHit?) -> Unit, onClose: () -> Unit) {
     val index = hits.indexOfFirst { target != null && it.messageId == target.messageId && it.offset == target.offset && it.inThinking == target.inThinking }
+    Surface(color=ForgeColors.SurfaceDark,contentColor=ForgeColors.TextPrimary) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        val actionColors=ButtonDefaults.textButtonColors(contentColor=ForgeColors.TextPrimary,
+            disabledContentColor=ForgeColors.TextDisabled)
         OutlinedTextField(query, onQuery, singleLine = true, label = { Text(stringResource(R.string.chat_search_in_chat_label)) },
-            modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton(onClick = onClose) { Text(stringResource(R.string.chat_search_close)) } })
+            modifier = Modifier.fillMaxWidth(),
+            colors=OutlinedTextFieldDefaults.colors(
+                focusedTextColor=ForgeColors.TextPrimary,unfocusedTextColor=ForgeColors.TextPrimary,
+                focusedContainerColor=ForgeColors.SurfaceDark,unfocusedContainerColor=ForgeColors.SurfaceDark,
+                focusedLabelColor=ForgeColors.TextSecondary,unfocusedLabelColor=ForgeColors.TextSecondary,
+                focusedBorderColor=ForgeColors.AccentText,unfocusedBorderColor=ForgeColors.BorderHighlight,
+                cursorColor=ForgeColors.AccentText),
+            trailingIcon = { TextButton(onClick = onClose,colors=actionColors) { Text(stringResource(R.string.chat_search_close)) } })
         Row {
             val suffix = if (hits.size == 1000) stringResource(R.string.chat_search_first_1000) else ""
             Text(
@@ -67,14 +77,15 @@ fun ChatSearchControls(query: String, onQuery: (String) -> Unit, hits: List<Chat
                 else stringResource(R.string.chat_search_match_fmt, index.coerceAtLeast(0) + 1, hits.size, suffix),
                 Modifier.weight(1f)
             )
-            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index - 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, modifier = Modifier.size(18.dp)) }
-            TextButton(enabled = hits.isNotEmpty(), onClick = { onTarget(hits[(index + 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            TextButton(enabled = hits.isNotEmpty(),colors=actionColors, onClick = { onTarget(hits[(index - 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            TextButton(enabled = hits.isNotEmpty(),colors=actionColors, onClick = { onTarget(hits[(index + 1).mod(hits.size)]) }) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) }
         }
         hits.getOrNull(index)?.let { hit ->
             CompositionLocalProvider(LocalChatSearchQuery provides query) {
                 Text(highlightChatText(AnnotatedString(hit.excerpt)), maxLines = 3, style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
     }
 }
 

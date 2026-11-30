@@ -7,6 +7,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import com.forgemind.app.data.credentials.CredentialPrivacy
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -434,13 +435,14 @@ class ForgeAccessibilityService : AccessibilityService() {
                     if (!isRoot && node.childCount <= 0) return
                 }
 
-                val rawText = node.text?.toString()?.trim().orEmpty()
-                val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                val privacyScope=CredentialPrivacy.app(node.packageName?.toString().orEmpty())
+                val rawText = if(node.isPassword) "[credential]" else CredentialPrivacy.redact(privacyScope,node.text?.toString()?.trim().orEmpty())
+                val rawDesc = CredentialPrivacy.redact(privacyScope,node.contentDescription?.toString()?.trim().orEmpty())
                 val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    node.hintText?.toString()?.trim().orEmpty()
+                    CredentialPrivacy.redact(privacyScope,node.hintText?.toString()?.trim().orEmpty())
                 } else ""
                 val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    node.stateDescription?.toString()?.trim().orEmpty()
+                    CredentialPrivacy.redact(privacyScope,node.stateDescription?.toString()?.trim().orEmpty())
                 } else ""
 
                 val clickable = node.isClickable
@@ -579,7 +581,63 @@ class ForgeAccessibilityService : AccessibilityService() {
         return sb.toString()
     }
 
-    suspend fun actOnTag(
+    private val screenActionMutex = Mutex()
+
+    suspend fun credentialTarget(tag: Int): CapturedWindowTag = screenActionMutex.withLock {
+        val captured=tagSnapshot[tag] ?: error("Refresh screen tags before filling a credential")
+        val node=findBestLiveNode(captured) ?: error("Credential target disappeared")
+        val target=node.packageName?.toString().orEmpty()
+        check(target.isNotBlank() && target==captured.packageName && target!=packageName && node.isVisibleToUser) {
+            "Credential target changed; refresh screen tags"
+        }
+        check(captured.editable && node.isEditable) { "Use the editable field tag itself" }
+        captured
+    }
+
+    suspend fun fillCredential(captured: CapturedWindowTag, value: String, password: Boolean): Unit =
+        screenActionMutex.withLock { withContext(Dispatchers.Main) {
+            FloatingChatService.yieldWindowFocusForScreenAction()
+            check(tagSnapshot[captured.tagId] === captured) { "Screen tags changed; refresh before filling" }
+            val expectedPackage=captured.packageName
+            val live=findBestLiveNode(captured) ?: error("Credential target disappeared")
+            check(live.isEditable) { "Credential target is not an editable field" }
+            val field=live
+            val bounds=Rect();field.getBoundsInScreen(bounds)
+            check(field.windowId==captured.windowId && bounds==captured.bounds &&
+                (captured.viewResourceId.isNullOrBlank() || field.viewIdResourceName?.substringAfter('/')==captured.viewResourceId)) { "Credential field moved or changed" }
+            check(expectedPackage!=packageName && captured.packageName==expectedPackage &&
+                live.packageName?.toString()==expectedPackage && field.packageName?.toString()==expectedPackage &&
+                field.isVisibleToUser && field.isEnabled && (!password || field.isPassword)) {
+                "Credential target changed or is not a password field"
+            }
+            CredentialPrivacy.protect(CredentialPrivacy.app(expectedPackage),value)
+            check(applyTextToEditableNode(field,value,false,false,"credential field").isSuccess) {
+                "The target field rejected credential input"
+            }
+        } }
+
+    /** Mask password fields and vault values before a bitmap can leave the device as a tool result. */
+    private fun maskCredentialFields(bitmap: Bitmap) {
+        val canvas=Canvas(bitmap); val paint=Paint().apply { color=Color.BLACK }
+        var visited=0
+        fun visit(node: AccessibilityNodeInfo?) {
+            if(node==null) return
+            check(++visited<=5000) { "Cannot verify screenshot credential masking" }
+            val scope=CredentialPrivacy.app(node.packageName?.toString().orEmpty())
+            if(node.isVisibleToUser && (node.isPassword || CredentialPrivacy.containsEverywhere(node.text?.toString().orEmpty()) ||
+                    CredentialPrivacy.containsEverywhere(node.contentDescription?.toString().orEmpty()))) {
+                val bounds=Rect();node.getBoundsInScreen(bounds);canvas.drawRect(bounds,paint)
+            }
+            for(i in 0 until node.childCount) visit(node.getChild(i))
+        }
+        val roots=windows.orEmpty().mapNotNull { it.root }
+        if(roots.isEmpty()) visit(rootInActiveWindow) else roots.forEach(::visit)
+    }
+
+    suspend fun actOnTag(tagId: Int?, action: String, text: String? = null, submit: Boolean = false): Result<String> =
+        screenActionMutex.withLock { actOnTagInternal(tagId, action, text, submit) }
+
+    private suspend fun actOnTagInternal(
         tagId: Int?,
         action: String,
         text: String? = null,
@@ -711,7 +769,13 @@ class ForgeAccessibilityService : AccessibilityService() {
     /**
      * Executes a multi-step UI sequence in RAM without network round-trip latency between steps.
      */
-    suspend fun executeBatch(
+    suspend fun executeBatch(steps: JsonArray, stopOnError: Boolean = true, returnDom: Boolean = true,
+        includeSelf: Boolean = false, onlyInteractive: Boolean = false, windowFilter: String? = null,
+        maxNodes: Int = 220): Pair<Boolean, String> = screenActionMutex.withLock {
+        executeBatchInternal(steps,stopOnError,returnDom,includeSelf,onlyInteractive,windowFilter,maxNodes)
+    }
+
+    private suspend fun executeBatchInternal(
         steps: JsonArray,
         stopOnError: Boolean = true,
         returnDom: Boolean = true,
@@ -723,8 +787,9 @@ class ForgeAccessibilityService : AccessibilityService() {
         if (steps.isEmpty()) {
             return true to "Передан пустой список шагов steps=[]."
         }
+        if (steps.size > MAX_BATCH_STEPS) return false to "Too many screen steps: ${steps.size}; maximum $MAX_BATCH_STEPS. No steps were executed. Split into sequential batches."
         FloatingChatService.yieldWindowFocusForScreenAction()
-        val cappedSteps = if (steps.size > MAX_BATCH_STEPS) steps.take(MAX_BATCH_STEPS) else steps.toList()
+        val cappedSteps = steps.toList()
         val batchStart = SystemClock.elapsedRealtime()
         val report = StringBuilder()
         var hadError = false
@@ -887,7 +952,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val isLong = action == "long_click" || action == "long_press"
                 val tag = int("tag")
                 if (tag != null) {
-                    return actOnTag(tagId = tag, action = action)
+                    return actOnTagInternal(tagId = tag, action = action)
                 }
                 val label = (str("label") ?: str("target_text"))?.trim()?.takeIf { it.isNotEmpty() }
                 if (label != null) {
@@ -924,7 +989,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 val submit = bool("submit", false)
                 val tag = int("tag")
                 if (tag != null) {
-                    return actOnTag(tagId = tag, action = action, text = value, submit = submit)
+                    return actOnTagInternal(tagId = tag, action = action, text = value, submit = submit)
                 }
                 val label = (str("label") ?: str("target_text"))?.trim()?.takeIf { it.isNotEmpty() }
                 val targetNode: AccessibilityNodeInfo? = if (label != null) {
@@ -957,7 +1022,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             "scroll_forward", "scroll_down", "scroll_backward", "scroll_up" -> {
                 val tag = int("tag")
                 if (tag != null) {
-                    return actOnTag(tagId = tag, action = action)
+                    return actOnTagInternal(tagId = tag, action = action)
                 }
                 val forward = action == "scroll_forward" || action == "scroll_down"
                 val nodeAction = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
@@ -977,7 +1042,7 @@ class ForgeAccessibilityService : AccessibilityService() {
 
             "focus" -> {
                 val tag = int("tag") ?: return Result.failure(IllegalArgumentException("Для focus укажите tag"))
-                actOnTag(tagId = tag, action = "focus")
+                actOnTagInternal(tagId = tag, action = "focus")
             }
 
             else -> Result.failure(IllegalArgumentException("Неизвестное действие шага: '$action'"))
@@ -1014,7 +1079,8 @@ class ForgeAccessibilityService : AccessibilityService() {
                                         ?: error("Не удалось обернуть HardwareBuffer снимка")
                                     val origW = hwBmp.width
                                     val origH = hwBmp.height
-                                    val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                    val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, true)
+                                    maskCredentialFields(softBmp)
                                     hwBmp.recycle()
                                     softBmp to (origW to origH)
                                 } finally {
@@ -1456,6 +1522,10 @@ class ForgeAccessibilityService : AccessibilityService() {
         y2: Float,
         durationMs: Long
     ): Result<Unit> {
+        val dm = resources.displayMetrics
+        val minimum = maxOf(android.view.ViewConfiguration.get(this).scaledTouchSlop * 2f, dm.density * 24f)
+        runCatching { ScreenGesturePolicy.swipe(x1,y1,x2,y2,dm.widthPixels,dm.heightPixels,minimum) }
+            .exceptionOrNull()?.let { return Result.failure(it) }
         val protectedRects = collectProtectedRectsWithSelfWindows()
         ForgeOverlayShield.hitAlongSegment(x1, y1, x2, y2, protectedRects)?.let { hit ->
             return Result.failure(SecurityException(ForgeOverlayShield.formatBlockedSwipeMessage(hit, x1, y1, x2, y2)))
@@ -1503,8 +1573,8 @@ class ForgeAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         showSwipePulse(x1, y1, x2, y2)
         val path = Path().apply {
-            moveTo(x1.coerceAtLeast(1f), y1.coerceAtLeast(1f))
-            lineTo(x2.coerceAtLeast(1f), y2.coerceAtLeast(1f))
+            moveTo(x1, y1)
+            lineTo(x2, y2)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()

@@ -3,6 +3,8 @@ package com.forgemind.app.web
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import com.forgemind.app.data.credentials.CredentialPrivacy
+import com.forgemind.app.data.credentials.CredentialPolicy
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -25,20 +27,22 @@ import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -441,8 +445,8 @@ class AgentBrowserController(
                     add(
                         buildJsonObject {
                             put("id", JsonPrimitive(t.id))
-                            put("url", JsonPrimitive(if (t.url == "about:blank") "" else t.url))
-                            put("title", JsonPrimitive(t.title.take(140)))
+                            put("url", JsonPrimitive(if (t.url == "about:blank") "" else CredentialPrivacy.persistedUrl(t.url)))
+                            put("title", JsonPrimitive(CredentialPrivacy.redactEverywhere(t.title).take(140)))
                         }
                     )
                 }
@@ -563,8 +567,8 @@ class AgentBrowserController(
                     add(
                         buildJsonObject {
                             put("id", JsonPrimitive(t.id))
-                            put("url", JsonPrimitive(if (t.url == "about:blank") "" else t.url))
-                            put("title", JsonPrimitive(t.title.take(140)))
+                            put("url", JsonPrimitive(if (t.url == "about:blank") "" else CredentialPrivacy.persistedUrl(t.url)))
+                            put("title", JsonPrimitive(CredentialPrivacy.redactEverywhere(t.title).take(140)))
                         }
                     )
                 }
@@ -743,7 +747,6 @@ class AgentBrowserController(
         makeActive: Boolean = true,
         recordAction: Boolean = true
     ): String {
-        var evictedWebView: WebView? = null
         val chosenId = synchronized(tabsLock) {
             val cleanReq = sanitizeTabId(requestedTabId)
             if (cleanReq != null && tabSessions.containsKey(cleanReq)) {
@@ -752,11 +755,8 @@ class AgentBrowserController(
                 return cleanReq
             }
             editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, tabSessions.size)
-            if (tabSessions.size >= MAX_AGENT_TABS) {
-                val activeId = _activeAgentTabId.value
-                val victimKey = tabSessions.keys.firstOrNull { it != activeId } ?: tabSessions.keys.first()
-                evictedWebView = tabSessions.remove(victimKey)?.webView
-                removeTabThumbnail(forAgent = true, tabId = victimKey)
+            check(tabSessions.size < MAX_AGENT_TABS) {
+                "Не более $MAX_AGENT_TABS вкладок агента. Закройте ненужную вкладку или используйте открытую."
             }
             val newId = cleanReq ?: allocateFreshTabIdLocked()
             bumpTabSequenceFromId(newId)
@@ -768,7 +768,6 @@ class AgentBrowserController(
             syncActiveAndTabListLocked(persist = true)
             newId
         }
-        destroyWebViewOnMain(evictedWebView)
         if (recordAction) {
             appendAction("Opened tab [$chosenId]")
         }
@@ -916,14 +915,14 @@ class AgentBrowserController(
             }
             collected
         }
-        return formatNetworkEntries(
+        return CredentialPrivacy.observationEverywhere(formatNetworkEntries(
             entries = entries,
             tabLabel = targetTab ?: _activeAgentTabId.value,
             filter = filter,
             limit = limit,
             onlyErrorsOrBlocked = onlyErrorsOrBlocked,
             cleared = clear
-        )
+        ))
     }
 
     fun listTabsSummary(): String {
@@ -953,60 +952,39 @@ class AgentBrowserController(
         includeInspect: Boolean = true,
         includeMarkdown: Boolean = false,
         maxCharsPerTab: Int = 3500
-    ): Result<String> = runCatching {
-        val cleanUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_AGENT_TABS)
-        if (cleanUrls.isEmpty()) error("urls list is empty")
-        // Reject oversized demo batches before creating tabs or starting any network request.
-        editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, 0, cleanUrls.size)
-        if (turbo != null) {
-            setTurboMode(turbo)
-        }
+    ): Result<String> = BrowserParallelWork.attempt {
+        val cleanUrls = urls.map { it.trim() }
         val cappedPerTab = maxCharsPerTab.coerceIn(120, 25_000)
-
-        // Reuse initial blank active tab for the first URL if no explicit tab_id was requested and it is blank
-        val allocatedTargets = cleanUrls.mapIndexed { idx, rawUrl ->
-            val explicitId = tabIds?.getOrNull(idx)?.let { sanitizeTabId(it) }
-            val reuseBlankActive = idx == 0 && explicitId == null && synchronized(tabsLock) {
-                val cur = tabSessions[_activeAgentTabId.value]
-                cur != null && cur.url.value.isBlank() && tabSessions.size == 1
+        // Reserve the entire packet under one lock. Capacity errors have no tab/network side effects.
+        val allocatedTargets = synchronized(tabsLock) {
+            val blank = tabSessions.values.singleOrNull()?.takeIf { it.url.value.isBlank() }?.id
+            val plan = BrowserParallelWork.openPlan(tabSessions.keys, blank, cleanUrls, tabIds)
+            editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, tabSessions.size, plan.additionalTabs)
+            val reserved = (tabSessions.keys + plan.targets.filterNotNull()).toMutableSet()
+            val ids = plan.targets.map { requested -> requested ?: run {
+                var generated = allocateFreshTabIdLocked()
+                while (generated in reserved) generated = allocateFreshTabIdLocked()
+                reserved.add(generated)
+                generated
+            } }
+            ids.forEach { id ->
+                if (id !in tabSessions) { bumpTabSequenceFromId(id); tabSessions[id] = AgentTabSession(id) }
             }
-            val tid = if (reuseBlankActive) {
-                _activeAgentTabId.value
-            } else {
-                createOrSelectTab(
-                    requestedTabId = explicitId,
-                    initialUrl = "",
-                    makeActive = idx == 0,
-                    recordAction = false
-                )
-            }
-            tid to rawUrl
+            _activeAgentTabId.value = ids.first()
+            syncActiveAndTabListLocked(persist = true)
+            ids.zip(cleanUrls)
         }
+        if (turbo != null) setTurboMode(turbo)
 
         val t0 = System.currentTimeMillis()
         appendAction("Parallel open: ${allocatedTargets.size} tabs (turbo=${_turboModeEnabled.value})")
 
-        val concurrencyGate = Semaphore(PARALLEL_NAV_CONCURRENCY)
-        val perTabOutputs = coroutineScope {
-            allocatedTargets.map { (tid, rawUrl) ->
-                async {
-                    concurrencyGate.withPermit {
-                        val res = navigate(
-                            rawUrl = rawUrl,
-                            enableAgentMode = false,
-                            waitFinishMs = waitFinishMs,
-                            turbo = null,
-                            includeInspect = includeInspect,
-                            includeMarkdown = includeMarkdown,
-                            maxChars = cappedPerTab,
-                            tabId = tid,
-                            newTab = false,
-                            switchActiveOnNavigate = false
-                        )
-                        tid to res
-                    }
-                }
-            }.awaitAll()
+        val perTabOutputs = BrowserParallelWork.map(allocatedTargets) { (tid, rawUrl) ->
+            tid to BrowserParallelWork.propagateCancellation(navigate(
+                rawUrl = rawUrl, enableAgentMode = false, waitFinishMs = waitFinishMs,
+                turbo = null, includeInspect = includeInspect, includeMarkdown = includeMarkdown,
+                maxChars = cappedPerTab, tabId = tid, newTab = false, switchActiveOnNavigate = false
+            ))
         }
 
         val totalMs = System.currentTimeMillis() - t0
@@ -1015,6 +993,7 @@ class AgentBrowserController(
                 "Opened ${perTabOutputs.size} tabs in parallel in ${totalMs}ms " +
                     "(⚡ Turbo=${if (_turboModeEnabled.value) "ON" else "off"}, active=[${_activeAgentTabId.value}]):"
             )
+            appendLine(BrowserParallelWork.overview(perTabOutputs.map { (id,res) -> id to res.fold({ "OK ${it.take(350)}" }, { "ERROR: ${it.message}" }) }))
             for ((tid, res) in perTabOutputs) {
                 appendLine()
                 appendLine("=== TAB [$tid] ===")
@@ -1026,15 +1005,52 @@ class AgentBrowserController(
         }.trim()
     }
 
+    private fun selectedSessionsLocked(ids: List<String>?): List<AgentTabSession> {
+        if (ids == null) return tabSessions.values.toList()
+        require(ids.isNotEmpty() && ids.size <= MAX_AGENT_TABS) { "Pass 1..$MAX_AGENT_TABS tab_ids." }
+        return ids.map { raw ->
+            val id = BrowserParallelWork.requireId(raw)
+            tabSessions[id] ?: error("Unknown tab_id '$id'. List tabs first; nothing was created.")
+        }.distinctBy { it.id }
+    }
+
+    suspend fun searchAllTabs(
+        queries: List<String>, tabIds: List<String>? = null, caseSensitive: Boolean = false,
+        maxMatches: Int = 5, startOffset: Int = 0, maxCharsPerTab: Int = 3500
+    ): Result<String> = BrowserParallelWork.attempt {
+        val script = BrowserPageSearch.script(queries, caseSensitive, maxMatches, startOffset, maxCharsPerTab)
+        val sessions = synchronized(tabsLock) { selectedSessionsLocked(tabIds) }
+        appendAction("Search ${queries.size} queries across ${sessions.size} Agent Browser tabs")
+        val results = BrowserParallelWork.map(sessions) { session ->
+            session.id to BrowserParallelWork.attempt {
+                withSerializedAgentOp(session.opMutex) {
+                    ensureSessionHydrated(session)
+                    val found = BrowserParallelWork.propagateCancellation(evalJsOnSession(session, script)).getOrThrow()
+                    BrowserPageSearch.Snapshot(session.url.value,session.title.value,found).also { it.overview() }
+                }
+            }
+        }
+        buildString {
+            appendLine("Search finished across ${results.size} tabs; per-tab errors do not discard other results.")
+            appendLine("Use a single query with next_start_offset to continue a truncated match list.")
+            appendLine(BrowserParallelWork.overview(results.map { (id,out) -> id to out.fold({ it.overview() }, { "ERROR: ${it.message}" }) }))
+            results.forEach { (id, result) ->
+                appendLine("\n=== TAB [$id] ===")
+                appendLine(result.fold({ it.full() }, { "ERROR: ${it.message}" }))
+            }
+        }.trim()
+    }
+
     suspend fun inspectAllTabs(
         format: String = "default",
-        maxCharsPerTab: Int = 3500
-    ): Result<String> = runCatching {
+        maxCharsPerTab: Int = 3500,
+        tabIds: List<String>? = null
+    ): Result<String> = BrowserParallelWork.attempt {
         val openSessions = synchronized(tabsLock) {
-            tabSessions.values.filter { it.url.value.isNotBlank() }
+            selectedSessionsLocked(tabIds).filter { it.url.value.isNotBlank() }
         }
         if (openSessions.isEmpty()) {
-            return@runCatching "No non-blank Agent Browser tabs are currently open.\n${listTabsSummary()}"
+            return@attempt "No non-blank Agent Browser tabs are currently open.\n${listTabsSummary()}"
         }
         val isMd = format.trim().equals("markdown", ignoreCase = true) ||
             format.trim().equals("md", ignoreCase = true)
@@ -1043,9 +1059,7 @@ class AgentBrowserController(
             if (isMd) "Markdown all tabs (${openSessions.size} tabs, max_chars_per_tab=$cappedPerTab)"
             else "Inspect all tabs (${openSessions.size} tabs, max_chars_per_tab=$cappedPerTab)"
         )
-        val perTab = coroutineScope {
-            openSessions.map { s ->
-                async {
+        val perTab = BrowserParallelWork.map(openSessions) { s ->
                     val out = if (isMd) {
                         extractMarkdown(
                             maxChars = cappedPerTab,
@@ -1062,9 +1076,7 @@ class AgentBrowserController(
                             recordAction = false
                         )
                     }
-                    s.id to out
-                }
-            }.awaitAll()
+                    s.id to BrowserParallelWork.propagateCancellation(out)
         }
         buildString {
             appendLine(listTabsSummary())
@@ -1207,14 +1219,14 @@ class AgentBrowserController(
                             view?.loadUrl(fallback)
                         } else {
                             val line = "[NAV] Ignored external intent URI: ${uri.toString().take(120)}"
-                            consoleState.value = (consoleState.value + line).takeLast(150)
+                            consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                             onStateChanged?.invoke(false)
                         }
                         return true
                     }
                     // Prevent ERR_UNKNOWN_URL_SCHEME from replacing the loaded page on tel:/mailto:/market:/tg: links
                     val line = "[NAV] Ignored non-HTTP URI ($scheme): ${uri.toString().take(100)}"
-                    consoleState.value = (consoleState.value + line).takeLast(150)
+                    consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                     onStateChanged?.invoke(false)
                     return true
                 }
@@ -1321,7 +1333,7 @@ class AgentBrowserController(
                         }
                         if (request.isForMainFrame) {
                             val line = "[ERROR] $errMsg — $failedUrl"
-                            consoleState.value = (consoleState.value + line).takeLast(150)
+                            consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                             loadingState.value = false
                             onStateChanged?.invoke(false)
                             onPageLoadedMeta?.invoke(failedUrl, false, errMsg)
@@ -1340,7 +1352,7 @@ class AgentBrowserController(
                         false
                     }
                     val line = "[RENDERER] WebView renderer gone (crashed=$crashed) — will recreate lazily"
-                    consoleState.value = (consoleState.value + line).takeLast(150)
+                    consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                     loadingState.value = false
                     onRendererGone?.invoke(view)
                     destroyWebViewOnMain(view)
@@ -1384,7 +1396,7 @@ class AgentBrowserController(
                 override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                     if (cm != null) {
                         val line = "[${cm.messageLevel()}] ${cm.message()} (:${cm.lineNumber()})"
-                        consoleState.value = (consoleState.value + line).takeLast(150)
+                        consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                         onStateChanged?.invoke(false)
                     }
                     return true
@@ -2087,11 +2099,53 @@ class AgentBrowserController(
     }
 
     /**
-     * Executes up to 30 browser steps back-to-back with sub-50ms polling and zero LLM round-trip overhead.
+     * Executes up to [BATCH_STEP_LIMIT] browser steps back-to-back with sub-50ms polling and zero LLM round-trip overhead.
      * Supports jumping freely across multiple background tabs via per-step `tabId` / `newTab`!
      * Respects persistent shared Turbo state unless `turbo` is explicitly provided.
      */
     suspend fun executeBatch(
+        steps: List<BrowserBatchStep>, turbo: Boolean? = null, stopOnError: Boolean = true,
+        returnInspect: Boolean = true, returnMarkdown: Boolean = false, maxChars: Int = 8000,
+        tabId: String? = null, screenshotFileResolver: ((String?) -> File)? = null,
+        parallel: Boolean = false
+    ): Result<BrowserBatchOutcome> = BrowserParallelWork.attempt {
+        if (!parallel) return@attempt BrowserParallelWork.propagateCancellation(executeSequentialBatch(
+            steps, turbo, stopOnError, returnInspect, returnMarkdown, maxChars, tabId, screenshotFileResolver
+        )).getOrThrow()
+        val lanes = BrowserParallelWork.lanes(steps, tabId ?: _activeAgentTabId.value)
+        synchronized(tabsLock) {
+            val missing = lanes.filter { it.tabId !in tabSessions }
+            missing.forEach { lane ->
+                require(lane.steps.first().value.action.trim().lowercase() in setOf("navigate", "open", "goto") ||
+                    steps[lane.steps.first().index].newTab) { "Unknown tab '${lane.tabId}': its first action must open/navigate it." }
+            }
+            check(tabSessions.size + missing.size <= MAX_AGENT_TABS) { "At most $MAX_AGENT_TABS tabs total; reuse or close tabs explicitly. Nothing was opened." }
+            editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, tabSessions.size, missing.size)
+            missing.forEach { lane -> bumpTabSequenceFromId(lane.tabId); tabSessions[lane.tabId] = AgentTabSession(lane.tabId) }
+            syncActiveAndTabListLocked(persist = true)
+        }
+        if (turbo != null) setTurboMode(turbo)
+        val outputs = BrowserParallelWork.map(lanes) { lane ->
+            lane.tabId to BrowserParallelWork.propagateCancellation(executeSequentialBatch(
+                lane.steps.map { it.value }, null, stopOnError, returnInspect, returnMarkdown, maxChars,
+                lane.tabId, screenshotFileResolver, lane.steps.map { it.index + 1 }, steps.size.coerceAtMost(BATCH_STEP_LIMIT)
+            ))
+        }
+        BrowserBatchOutcome(
+            summaryText = buildString {
+                appendLine("Parallel packet: ${lanes.size} tabs, ${steps.size.coerceAtMost(BATCH_STEP_LIMIT)} total steps. Order is preserved within each tab; stop_on_error applies per tab.")
+                // Status inventory precedes verbose page excerpts, so no tab disappears in truncation.
+                appendLine(BrowserParallelWork.overview(outputs.map { (id,out) ->
+                    id to out.fold({ outcome -> "${if(outcome.hadError) "ERROR" else "OK"}: ${outcome.summaryText.lineSequence().drop(1).take(5).joinToString("; ")}" }, { "ERROR: ${it.message}" })
+                }))
+                outputs.forEach { (id,out) -> appendLine("\n=== TAB [$id] ===\n${out.fold({it.summaryText},{"ERROR: ${it.message}"})}") }
+            }.trim(),
+            capturedFiles = outputs.flatMap { it.second.getOrNull()?.capturedFiles.orEmpty() },
+            hadError = outputs.any { it.second.isFailure || it.second.getOrNull()?.hadError == true }
+        )
+    }
+
+    private suspend fun executeSequentialBatch(
         steps: List<BrowserBatchStep>,
         turbo: Boolean? = null,
         stopOnError: Boolean = true,
@@ -2099,14 +2153,18 @@ class AgentBrowserController(
         returnMarkdown: Boolean = false,
         maxChars: Int = 8000,
         tabId: String? = null,
-        screenshotFileResolver: ((String?) -> File)? = null
-    ): Result<BrowserBatchOutcome> = runCatching {
+        screenshotFileResolver: ((String?) -> File)? = null,
+        originalStepNumbers: List<Int>? = null,
+        packetSize: Int = steps.size.coerceAtMost(BATCH_STEP_LIMIT)
+    ): Result<BrowserBatchOutcome> = BrowserParallelWork.attempt {
         val bounded = steps.take(BATCH_STEP_LIMIT)
         if (bounded.isEmpty()) error("steps list is empty")
 
         if (turbo != null) {
             setTurboMode(turbo)
         }
+
+        var currentBatchSession = resolveSessionForOp(tabId, createIfMissing = tabId != null)
 
         val hasScreenshotStep = bounded.any { it.action.trim().equals("screenshot", ignoreCase = true) }
         if (hasScreenshotStep) {
@@ -2118,12 +2176,12 @@ class AgentBrowserController(
         val stepLogs = mutableListOf<String>()
         val captured = mutableListOf<Pair<File, Boolean>>()
         var hadErr = false
-        var currentBatchSession = resolveSessionForOp(tabId, createIfMissing = tabId != null)
 
         try {
             appendAction("Batch run: ${bounded.size} steps (⚡ Turbo=${_turboModeEnabled.value})")
             for ((i, step) in bounded.withIndex()) {
-                val stepNum = "[${i + 1}/${bounded.size}]"
+                coroutineContext.ensureActive()
+                val stepNum = "[${originalStepNumbers?.get(i) ?: (i + 1)}/$packetSize]"
                 val actName = step.action.trim().lowercase()
                 val tStep = System.currentTimeMillis()
 
@@ -2245,7 +2303,7 @@ class AgentBrowserController(
                                 Result.failure(IllegalArgumentException("eval_js requires script"))
                             } else {
                                 ensureSessionHydrated(session)
-                                evalJsOnSession(session, code).map { it.take(4_000) }
+                                evalAgentJsOnSession(session, code).map { it.take(4_000) }
                             }
                         }
 
@@ -2272,7 +2330,7 @@ class AgentBrowserController(
                             if (resolver == null) {
                                 Result.failure(IllegalStateException("Screenshot resolver unavailable"))
                             } else {
-                                val targetFile = resolver(step.filename)
+                                val targetFile = resolver(BrowserParallelWork.screenshotName(session.id, step.filename))
                                 captureScreenshotSessionUnlocked(session, targetFile).map { saved ->
                                     captured += saved to step.attachToChat
                                     "screenshot saved: ${saved.name} (${saved.length()} bytes)"
@@ -2331,6 +2389,8 @@ class AgentBrowserController(
                     }
                 }
 
+                coroutineContext.ensureActive()
+                BrowserParallelWork.propagateCancellation(stepRes)
                 val stepMs = System.currentTimeMillis() - tStep
                 stepRes.fold(
                     onSuccess = { msg ->
@@ -2362,7 +2422,7 @@ class AgentBrowserController(
                             selector = null,
                             includeInteractive = returnInspect,
                             recordAction = false
-                        ).getOrNull()
+                        ).let { BrowserParallelWork.propagateCancellation(it).getOrNull() }
                     }
                     if (!md.isNullOrBlank()) {
                         appendLine()
@@ -2375,7 +2435,7 @@ class AgentBrowserController(
                             session = finalSession,
                             maxTextChars = maxChars.coerceIn(120, 25_000),
                             recordAction = false
-                        ).getOrNull()
+                        ).let { BrowserParallelWork.propagateCancellation(it).getOrNull() }
                     }
                     if (!snap.isNullOrBlank()) {
                         appendLine()
@@ -2418,15 +2478,49 @@ class AgentBrowserController(
         error("Timeout (${timeoutMs}ms) waiting for $description")
     }
 
+    internal data class CredentialBrowserTarget(val tabId: String,val origin: String,val sessionToken: Any)
+
+    internal suspend fun credentialTarget(tabId: String?): CredentialBrowserTarget {
+        val session=resolveSessionForOp(tabId)
+        return withSerializedAgentOp(session.opMutex) {
+            ensureSessionHydrated(session)
+            withContext(Dispatchers.Main) { CredentialBrowserTarget(session.id,CredentialPolicy.pageOrigin(ensureSessionWebViewOnMain(session).url.orEmpty()),session) }
+        }
+    }
+
+    internal suspend fun fillCredential(target: CredentialBrowserTarget, selector: String, value: String, password: Boolean) {
+        val session=resolveSessionForOp(target.tabId)
+        check(session === target.sessionToken) { "Credential tab changed" }
+        val origin=target.origin
+        withSerializedAgentOp(session.opMutex) {
+            ensureSessionHydrated(session)
+            withContext(Dispatchers.Main) {
+                val wv=ensureSessionWebViewOnMain(session)
+                check(CredentialPolicy.pageOrigin(wv.url.orEmpty())==origin) { "Credential page changed" }
+                CredentialPrivacy.protect(CredentialPrivacy.web(origin),value)
+                CredentialPrivacy.protect(CredentialPrivacy.app(appContext.packageName),value)
+                val script=CredentialBrowserScripts.fill(origin,selector,value,password)
+                val result=evalJsOnSession(session,script,protectOutput=false).getOrThrow()
+                check(result=="credential_filled") { "Credential field unavailable or page changed" }
+            }
+        }
+    }
+
+    private suspend fun evalAgentJsOnSession(session: AgentTabSession, script: String): Result<String> = runCatching {
+        val protected=evalJsOnSession(session,CredentialBrowserScripts.hasProtectedFields,protectOutput=false).getOrThrow()
+        check(protected!="true") { "Arbitrary JavaScript is unavailable while credential fields are present; use normal browser actions" }
+        evalJsOnSession(session,script).getOrThrow()
+    }
+
     suspend fun evalJs(script: String, tabId: String? = null): Result<String> = runCatching {
         val session = resolveSessionForOp(tabId)
         withSerializedAgentOp(session.opMutex) {
             ensureSessionHydrated(session)
-            evalJsOnSession(session, script).getOrThrow()
+            evalAgentJsOnSession(session, script).getOrThrow()
         }
     }
 
-    private suspend fun evalJsOnSession(session: AgentTabSession, script: String): Result<String> = runCatching {
+    private suspend fun evalJsOnSession(session: AgentTabSession, script: String, protectOutput: Boolean = true): Result<String> = runCatching {
         withContext(Dispatchers.Main) {
             val wv = ensureSessionWebViewOnMain(session)
             layoutIfDetached(wv)
@@ -2437,7 +2531,9 @@ class AgentBrowserController(
                     }
                 }
             } ?: error("evaluateJavascript timeout")
-            decodeJsResultString(raw)
+            val decoded=decodeJsResultString(raw)
+            val origin=runCatching { CredentialPolicy.pageOrigin(wv.url.orEmpty()) }.getOrNull()
+            if(origin==null || !protectOutput) decoded else CredentialPrivacy.observation(CredentialPrivacy.web(origin),decoded)
         }
     }
 
@@ -2463,6 +2559,9 @@ class AgentBrowserController(
             val wv = ensureSessionWebViewOnMain(session)
             layoutIfDetached(wv)
             awaitVisualFrameOnMain(wv)
+            val protectedRects=runCatching {
+                Json.parseToJsonElement(evalJsOnSession(session,CredentialBrowserScripts.protectedRects,protectOutput=false).getOrThrow()).jsonArray
+            }.getOrElse { error("Could not verify screenshot credential masking") }
             val w = if (wv.width > 0) wv.width else 1080
             val h = if (wv.height > 0) wv.height else 1920
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -2473,6 +2572,12 @@ class AgentBrowserController(
                 canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
                 wv.draw(canvas)
                 canvas.restore()
+                val privacyPaint=android.graphics.Paint().apply { color=Color.BLACK }
+                protectedRects.forEach { raw ->
+                    val rect=raw.jsonArray.map { it.jsonPrimitive.content.toFloat() }
+                    val scale=w/rect[4]
+                    canvas.drawRect(rect[0]*scale,rect[1]*scale,rect[2]*scale,rect[3]*scale,privacyPaint)
+                }
                 outFile.parentFile?.mkdirs()
                 FileOutputStream(outFile).use { fos ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
@@ -2825,14 +2930,15 @@ class AgentBrowserController(
     }
 
     private fun appendAction(msg: String) {
-        _lastActionBanner.value = msg
-        val stamped = "[${timeFmt.format(Date())}] $msg"
-        _actionLog.value = (_actionLog.value + stamped).takeLast(140)
+        val safe=CredentialPrivacy.redactEverywhere(msg)
+        _lastActionBanner.value = safe
+        val stamped = "[${synchronized(timeFmt) { timeFmt.format(Date()) }}] $safe"
+        _actionLog.update { (it + stamped).takeLast(140) }
     }
 
     companion object {
-        const val MAX_AGENT_TABS = 20
-        const val BATCH_STEP_LIMIT = 60
+        const val MAX_AGENT_TABS = BrowserParallelWork.TAB_LIMIT
+        const val BATCH_STEP_LIMIT = BrowserParallelWork.STEP_LIMIT
         const val MAX_USER_TABS = 24
         const val MAX_NETWORK_LOG_PER_TAB = 250
 
@@ -2880,7 +2986,6 @@ class AgentBrowserController(
                 }
             }.trimEnd()
         }
-        private const val PARALLEL_NAV_CONCURRENCY = 6
         private const val THUMBNAIL_SIZE_PX = 280
         private const val MAX_COOKIE_META_ENTRIES = 500
 

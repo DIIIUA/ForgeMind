@@ -234,7 +234,7 @@ class ForgeMindCoreTests {
     @Test
     fun `contextCompactor thresholds and fallback compaction behave properly`() {
         val compactor = ContextCompactor(LlmRouter())
-        assertFalse(compactor.shouldAutoCompact(estimatedTokens = 90_000, contextWindow = 100_000, thresholdPercent = 80, activeMessagesCount = 4))
+        assertTrue(compactor.shouldAutoCompact(estimatedTokens = 90_000, contextWindow = 100_000, thresholdPercent = 80, activeMessagesCount = 4))
         assertTrue(compactor.shouldAutoCompact(estimatedTokens = 82_000, contextWindow = 100_000, thresholdPercent = 80, activeMessagesCount = 10))
 
         val msgs = listOf(

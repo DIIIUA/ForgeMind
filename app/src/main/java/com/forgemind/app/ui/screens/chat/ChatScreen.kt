@@ -248,13 +248,19 @@ fun ChatScreen(
     onImportZip: () -> Unit,
     onPickSafFolder: () -> Unit,
     onToggleFloatingChat: () -> Unit = {},
-    isFloatingChatActive: Boolean = false
+    isFloatingChatActive: Boolean = false,
+    onOpenSettingsTab: (String) -> Unit = vm::openSettingsTab
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
     val currentSession by vm.currentSession.collectAsState()
-    val branchView by vm.resolvedBranchView.collectAsState()
+    val groupConversation by vm.groupConversation.collectAsState()
+    val historyPresentation by vm.historyPresentation.collectAsState()
+    val branchView = historyPresentation.branch
+    val historyPage = historyPresentation.page
+    var jumpToLatestHistory by remember(currentSession?.id) { mutableStateOf(false) }
+    var jumpToFirstHistory by remember(currentSession?.id) { mutableStateOf(false) }
     val activeSessions by vm.activeSessions.collectAsState()
     val archivedSessions by vm.archivedSessions.collectAsState()
     val folders by vm.folders.collectAsState()
@@ -276,6 +282,8 @@ fun ChatScreen(
     val assistantProfiles by vm.assistantProfiles.collectAsState()
     val memoryProposals by vm.memoryProposals.collectAsState()
     val compactionBusy by vm.compactionBusy.collectAsState()
+    val compactionFailures by vm.compactionFailures.collectAsState()
+    val chatArchiveContext by vm.chatArchiveContext.collectAsState()
     val checkpoints by vm.compactionCheckpoints.collectAsState()
     val contextSettings by vm.agentSettings.collectAsState()
     val isAgentRunning by vm.isAgentRunning.collectAsState()
@@ -297,11 +305,21 @@ fun ChatScreen(
     val agentBrowserTurbo by vm.agentBrowserTurbo.collectAsState()
     val agentBrowserTabs by vm.agentBrowserTabs.collectAsState()
 
+    val usageRecords by vm.usageChatRecords.collectAsState()
+    val usageByMessage=remember(usageRecords) { usageRecords.groupBy { it.messageId } }
+    var showUsage by remember(currentSession?.id) { mutableStateOf(false) }
+    var usageMessage by remember(currentSession?.id) { mutableStateOf<String?>(null) }
+    if(showUsage) com.forgemind.app.ui.components.UsageDetailsDialog(vm,usageMessage) { showUsage=false }
+    var showHistorySyncSettings by remember {mutableStateOf(false)}
+    if(showHistorySyncSettings) com.forgemind.app.ui.components.CompactFeatureDialog(
+        stringResource(R.string.history_sync_settings),{showHistorySyncSettings=false}) {
+        com.forgemind.app.ui.screens.settings.HistorySyncPanel(vm,compact=true)
+    }
     ConversationFeatureDialogs(vm)
     ContextExclusionDialog(vm)
     var showModelSheet by remember { mutableStateOf(false) }
-    var promptDialogSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
-    var showCompactConfirmDialog by remember { mutableStateOf(false) }
+    var promptDialogSession by remember(currentSession?.id) { mutableStateOf<ChatSessionEntity?>(null) }
+    var showCompactConfirmDialog by remember(currentSession?.id) { mutableStateOf(false) }
     var showMemory by remember(currentSession?.id) { mutableStateOf(false) }
     var showAssistants by remember { mutableStateOf(false) }
     var showAiAttachDialog by remember { mutableStateOf(false) }
@@ -309,7 +327,24 @@ fun ChatScreen(
     var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var showConnectionsSheet by remember { mutableStateOf(false) }
     var showChatMenu by remember { mutableStateOf(false) }
+    var showChatPermissions by remember(currentSession?.id) {mutableStateOf(false)}
+    if(showChatPermissions) currentSession?.let {owner ->
+        ChatPermissionsDialog(vm,owner.id) {showChatPermissions=false}
+    }
     val context = LocalContext.current
+    // Keep the selected reasoning outside LazyColumn: new agent rows must not dispose its dialog.
+    var thinkingMessage by remember(currentSession?.id) { mutableStateOf<ChatMessageEntity?>(null) }
+    thinkingMessage?.takeIf {it.sessionId==currentSession?.id}?.let {selected ->
+        com.forgemind.app.ui.components.MessageThinkingDialog(
+            text=selected.thinking,
+            onClose={thinkingMessage=null},
+            onCopy={
+                runCatching {com.forgemind.app.ui.components.copyToClipboard(context,"Thinking",selected.thinking)}
+                    .onSuccess {vm.showToast(context.getString(R.string.copied_to_clipboard))}
+                    .onFailure {vm.showToast(context.getString(R.string.chat_msg_copy_failed))}
+            }
+        )
+    }
     val providerLabels = remember(providerConfigs) {
         providerConfigs.mapValues { (_, cfg) -> cfg.resolvedDisplayName(context) }
     }
@@ -343,15 +378,31 @@ fun ChatScreen(
 
     val readingSettings by vm.agentSettings.collectAsState()
     val reading = rememberChatReadingState(session?.id, visibleMessages, isAgentRunning,
-        readingSettings.chatAutoFollow, readingSettings.chatPinAnswerStart)
+        readingSettings.chatAutoFollow, readingSettings.chatPinAnswerStart,
+        leadingItems=if(historyPage.sessionId==session?.id && historyPage.hasOlder) 1 else 0,
+        latestWindow=!historyPage.hasNewer,hasNewer=historyPage.hasNewer)
     val listState = reading.listState
     val isAtBottom = reading.atBottom
     val searchTargetIndex = visibleMessages.indexOfFirst { it.id == chatTarget?.messageId }
+    LaunchedEffect(session?.id,chatTarget?.messageId) {
+        val target=chatTarget?.messageId
+        if(target!=null && visibleMessages.none {it.id==target}) vm.focusHistoryTarget(target)
+    }
+    LaunchedEffect(historyPage,jumpToFirstHistory) {
+        if(jumpToFirstHistory && historyPage.sessionId==session?.id && !historyPage.loading && !historyPage.hasOlder) {
+            reading.follow=false;reading.jump(0);jumpToFirstHistory=false
+        }
+    }
+    LaunchedEffect(historyPage,jumpToLatestHistory) {
+        if(jumpToLatestHistory && historyPage.sessionId==session?.id && !historyPage.loading && !historyPage.hasNewer) {
+            reading.bottom();jumpToLatestHistory=false
+        }
+    }
     LaunchedEffect(showChatSearch, chatHits, chatTarget) {
         if (showChatSearch && chatTarget == null) vm.chatSearchTarget.value = chatHits.firstOrNull()
     }
     LaunchedEffect(session?.id, chatTarget, searchTargetIndex) {
-        if (showChatSearch && searchTargetIndex >= 0) { reading.follow = false; reading.jump(searchTargetIndex) }
+        if (showChatSearch && searchTargetIndex >= 0) { reading.follow = false; reading.jumpMessage(searchTargetIndex) }
     }
 
     ModalNavigationDrawer(
@@ -378,8 +429,8 @@ fun ChatScreen(
                         vm.openSearchResult(sid)
                         scope.launch { drawerState.close() }
                     },
-                    onCreateFolder = { vm.createFolder(it) },
-                    onRenameFolder = { fid, newName -> vm.renameFolder(fid, newName) },
+                    onCreateFolder = { name, parent, color -> vm.createFolder(name, parent, color) },
+                    onUpdateFolder = { id, name, parent, color -> vm.updateFolder(id, name, parent, color) },
                     onDeleteFolder = { fid, moveMem -> vm.deleteFolder(fid, moveMem) },
                     onOpenFolderMemory = { fid ->
                         vm.memoryFolderOverride.value = fid
@@ -545,7 +596,15 @@ fun ChatScreen(
                 ) {
                     ContextRing(ratio = contextRatio)
                 }
-                IconButton(onClick = { vm.showChatSearch.value = !showChatSearch }) { Icon(FmIcons.Search, stringResource(R.string.chat_search_btn_desc)) }
+                ForgeIconButton(
+                    icon = FmIcons.Search,
+                    contentDescription = stringResource(R.string.chat_search_btn_desc),
+                    onClick = { vm.showChatSearch.value = !showChatSearch },
+                    active = showChatSearch,
+                    tint = ForgeColors.TextPrimary,
+                    size = 48.dp,
+                    iconSize = 22.dp
+                )
                 Box {
                     ForgeIconButton(
                         icon = FmIcons.More,
@@ -613,6 +672,10 @@ fun ChatScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text={Text(stringResource(R.string.team_workspace_title))},
+                            leadingIcon={Icon(FmIcons.Assistant,contentDescription=null)},
+                            onClick={showChatMenu=false;vm.openTeamWorkspace()})
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_assistants)) },
                             leadingIcon = { Icon(FmIcons.Assistant, contentDescription = null) },
                             onClick = { showChatMenu = false; showAssistants = true }
@@ -621,6 +684,11 @@ fun ChatScreen(
                             text = { Text(stringResource(R.string.chat_menu_memory)) },
                             leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
                             onClick = { showChatMenu = false; showMemory = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.knowledge_title)) },
+                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
+                            onClick = { showChatMenu = false; vm.openKnowledge() }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_context)) },
@@ -634,19 +702,40 @@ fun ChatScreen(
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_tool_perms)) },
                             leadingIcon = { Icon(FmIcons.Shield, contentDescription = null) },
-                            onClick = { vm.showToolPermissions.value = true; showChatMenu = false }
+                            onClick = { showChatPermissions = true; showChatMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.usage_title)) },
+                            onClick = { showChatMenu=false;usageMessage=null;showUsage=true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.task_plan_title)) },
+                            leadingIcon = { Icon(FmIcons.Check, contentDescription = null) },
+                            onClick = { vm.openTaskPlan(); showChatMenu = false }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_schedules)) },
                             leadingIcon = { Icon(FmIcons.Clock, contentDescription = null) },
                             onClick = { vm.showSchedules.value = true; showChatMenu = false }
                         )
+                        val syncState by vm.historySyncState.collectAsState()
+                        val syncSettingsBusy by vm.historySyncSettingsBusy.collectAsState()
+                        val syncing=syncState.phase in setOf(
+                            com.forgemind.app.data.sync.HistorySyncPhase.QUEUED,
+                            com.forgemind.app.data.sync.HistorySyncPhase.RUNNING,
+                            com.forgemind.app.data.sync.HistorySyncPhase.WAITING)
+                        DropdownMenuItem(
+                            enabled=syncing || !syncSettingsBusy,
+                            text={Text(stringResource(if(syncing)R.string.history_sync_stop else R.string.history_sync_now))},
+                            onClick={showChatMenu=false;showHistorySyncSettings=true;if(syncing)vm.stopHistorySync()else vm.synchronizeHistory()})
+                        DropdownMenuItem(text={Text(stringResource(R.string.history_sync_settings))},
+                            onClick={showChatMenu=false;showHistorySyncSettings=true})
                         HorizontalDivider(color = ForgeColors.Divider)
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_copy_chat)) },
                             leadingIcon = { Icon(FmIcons.Copy, contentDescription = null) },
                             onClick = {
-                                com.forgemind.app.ui.components.copyToClipboard(context, "ForgeMind", vm.copyCurrentConversation())
+                                vm.copyCurrentConversation { text -> com.forgemind.app.ui.components.copyToClipboard(context,"ForgeMind",text) }
                                 showChatMenu = false
                             }
                         )
@@ -662,6 +751,12 @@ fun ChatScreen(
                 }
             }
 
+            groupConversation.takeIf { it.sessionId==currentSession?.id }?.let { view ->
+                if(view.state?.enabled==true) TextButton(onClick=vm::openTeamWorkspace,modifier=Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.group_banner,view.state.participants.size))
+                }
+                else if(view.error!=null) Text(view.error,color=ForgeColors.AccentAmber,modifier=Modifier.padding(horizontal=12.dp))
+            }
             currentSession?.assistantId?.let { selectedId ->
                 assistantProfiles.firstOrNull { it.id == selectedId }?.let { profile ->
                     TextButton(onClick = { showAssistants = true }) { Text(stringResource(R.string.chat_assistant_chip_fmt, profile.name)) }
@@ -674,6 +769,7 @@ fun ChatScreen(
                 }
             }
 
+            com.forgemind.app.ui.components.TaskPlanStrip(vm)
             // Thin progress line while the agent works; a hairline divider otherwise.
             Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
                 if (isAgentRunning) {
@@ -694,6 +790,11 @@ fun ChatScreen(
             if (showChatSearch) ChatSearchControls(chatQuery, { vm.chatSearchTarget.value = null; vm.chatSearchQuery.value = it }, chatHits, chatTarget,
                 { vm.chatSearchTarget.value = it }, { vm.showChatSearch.value = false; vm.chatSearchQuery.value = ""; vm.chatSearchTarget.value = null })
 
+            if(historyPage.sessionId==session?.id && historyPage.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(historyPage.sessionId==session?.id && historyPage.error) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
+                Text(stringResource(R.string.history_load_error),Modifier.weight(1f))
+                TextButton(onClick=vm::refreshHistoryPage) {Text(stringResource(R.string.history_retry))}
+            }
             // Messages feed
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (visibleMessages.isEmpty()) {
@@ -767,12 +868,12 @@ fun ChatScreen(
                                 needsKey -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_add_key_cta),
                                     action = stringResource(R.string.nav_settings),
-                                    onClick = { vm.openSettingsTab("PROVIDERS") }
+                                    onClick = { onOpenSettingsTab("PROVIDERS") }
                                 )
                                 needsSetup -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_setup_lan_cta),
                                     action = stringResource(R.string.nav_settings),
-                                    onClick = { vm.openSettingsTab("PROVIDERS") }
+                                    onClick = { onOpenSettingsTab("PROVIDERS") }
                                 )
                                 safTreeUri.isNullOrBlank() -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_saf_not_connected),
@@ -794,6 +895,11 @@ fun ChatScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
+                        if(historyPage.sessionId==session?.id && historyPage.hasOlder) item(key="history-load-older") {
+                            TextButton(onClick={reading.follow=false;vm.loadOlderHistory()},modifier=Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.history_older,historyPage.start))
+                            }
+                        }
                         itemsIndexed(visibleMessages, key = { _, it -> it.id }) { idx, msg ->
                             val isUserMsg = msg.role == LlmRole.USER.name
                             val hasCards = msg.toolCardsJson.isNotBlank() && msg.toolCardsJson != "[]"
@@ -826,10 +932,14 @@ fun ChatScreen(
                                 isLastAssistant = msg.id == lastAssistantId,
                                 providerLabel = msg.providerId?.let { providerLabels[it] },
                                 onChangeModel = { showModelSheet = true },
+                                onOpenApiJournal = { vm.openApiJournal(msg.sessionId) },
+                                usageRecords=usageByMessage[msg.id].orEmpty(),
+                                onOpenUsage={usageMessage=msg.id;showUsage=true},
                                 onSelectBranch = { pKey, childId -> vm.selectMessageBranch(pKey, childId) },
                                 onRetryClick = { vm.prepareRegeneration(msg) },
                                 onBranchText = { text -> vm.prepareFragmentBranch(msg, text) },
                                 onQuoteText = vm::quoteFragment,
+                                onOpenThinking = {reading.follow=false;thinkingMessage=msg},
                                 onExcludeContext = if(!msg.isStreaming && msg.role in setOf("USER", "ASSISTANT")) ({ vm.exclusionRequest.value = msg }) else null,
                                 onEditClick = { editingMessage = msg },
                                 onSpeakClick = { vm.speakMessage(msg.id, msg.content) },
@@ -841,16 +951,22 @@ fun ChatScreen(
                             }
                         }
                         item(key = "__bottom_anchor__") {
-                            AnswerStartSpacer(reading, readingSettings.chatPinAnswerStart && isAgentRunning)
+                            AnswerStartSpacer(reading, readingSettings.chatPinAnswerStart && isAgentRunning && !historyPage.hasNewer)
+                        }
+                        if(historyPage.sessionId==session?.id && historyPage.hasNewer) item(key="history-load-newer") {
+                            TextButton(onClick={reading.follow=false;vm.loadNewerHistory()},modifier=Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.history_newer,historyPage.viewRows.size-historyPage.end))
+                            }
                         }
                     }
                     ScrollToBottomFab(
-                        visible = !isAtBottom && visibleMessages.isNotEmpty(),
+                        visible = (!isAtBottom || historyPage.hasNewer) && visibleMessages.isNotEmpty(),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 12.dp),
                         onClick = {
-                            scope.launch { reading.bottom() }
+                            if(historyPage.hasNewer) {jumpToLatestHistory=true;vm.showLatestHistory()}
+                            else scope.launch { reading.bottom() }
                         }
                     )
                     }
@@ -860,7 +976,10 @@ fun ChatScreen(
                             readingSettings.chatAutoFollow,
                             readingSettings.chatPinAnswerStart,
                             { follow, pin -> vm.saveAgentSettings(readingSettings.copy(chatAutoFollow = follow, chatPinAnswerStart = pin)) },
-                            Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            onJumpToStart={reading.follow=false;jumpToFirstHistory=true;vm.showFirstHistory()},
+                            onPreviousPage=if(historyPage.hasOlder) ({vm.loadOlderHistory()}) else null,
+                            onNextPage=if(historyPage.hasNewer) ({vm.loadNewerHistory()}) else null
                         )
                     }
                     }
@@ -1382,7 +1501,7 @@ fun ChatScreen(
             },
             onOpenSettings = {
                 showModelSheet = false
-                vm.openSettingsTab("PROVIDERS")
+                onOpenSettingsTab("PROVIDERS")
             },
             onDismiss = { showModelSheet = false }
         )
@@ -1423,7 +1542,7 @@ fun ChatScreen(
                     )
                     TextButton(onClick = {
                         showConnectionsSheet = false
-                        vm.selectSection(AppSection.SETTINGS)
+                        onOpenSettingsTab("__ROOT__")
                     }) {
                         Text(stringResource(R.string.nav_settings), fontWeight = FontWeight.SemiBold)
                     }
@@ -1519,29 +1638,30 @@ fun ChatScreen(
                     onTestSsh = { prof -> vm.testSshConnection(prof) { res -> vm.showToast(res) } },
                     onOpenSettings = {
                         showConnectionsSheet = false
-                        vm.selectSection(AppSection.SETTINGS)
+                        onOpenSettingsTab("__ROOT__")
                     }
                 )
             }
         }
     }
 
+    val teamParent by vm.teamWorkspaceSession.collectAsState()
+    teamParent?.takeIf { it==currentSession?.id }?.let { TeamWorkspaceDialog(vm,it) }
     if (showAssistants) AssistantProfilesDialog(vm) { showAssistants = false }
     if (showMemory) MemoryManagerDialog(vm) { showMemory = false }
+    KnowledgeManagerDialog(vm)
 
     if (showCompactConfirmDialog && session != null) {
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,
             assistantProfiles.firstOrNull { it.id == session.assistantId }?.historyMessageLimit, activeProvCfg.historyMessageLimit)
-        val effectiveDialogLimit = if (contextSettings.preserveFullHistoryPrefix) {
-            0
-        } else {
-            com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit)
-        }
+        val effectiveDialogLimit = com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit)
         val contextSelection = com.forgemind.app.agent.ContextHistoryPolicy.select(
-            branchView.activeMessages.filter { it.orderIndex >= session.compactedUpToOrder },
-            effectiveDialogLimit,
-            !contextSettings.preserveFullHistoryPrefix && contextSettings.collapseOldToolResults,
-            contextSettings.keepRecentToolResults)
+            com.forgemind.app.agent.ContextExclusionPolicy.eligible(historyPage.branch.activeMessages).filter { it.orderIndex >= session.compactedUpToOrder },
+            effectiveDialogLimit,false,contextSettings.keepRecentToolResults)
+        val recentTools=contextSelection.messages.filter {it.role=="TOOL"}.takeLast(contextSettings.keepRecentToolResults.coerceIn(1,100)).map {it.id}.toSet()
+        val longIds=historyPage.fullHeaders.filter {it.longContent}.map {it.graph.id}.toSet()
+        val foldedCount=if(contextSettings.preserveFullHistoryPrefix || !contextSettings.collapseOldToolResults) 0 else
+            contextSelection.messages.count {it.role=="TOOL" && it.id !in recentTools && it.id in longIds}
         ContextControlsDialog(
             session = session,
             contextWindow = contextWindow,
@@ -1552,10 +1672,13 @@ fun ChatScreen(
             busy = compactionBusy,
             agentBusy = isAgentRunning,
             omitted = contextSelection.omittedMessages,
-            folded = contextSelection.foldedToolResults,
+            folded = foldedCount,
             compactionHistory = compressionEvents.filter { it.sessionId == session.id },
+            autoCompactionPaused = session.id in compactionFailures,
+            databaseMode = chatArchiveContext.databaseMode,
             onLimit = vm::updateChatHistoryLimit,
             onCompact = vm::compactContextNow,
+            onArchive = vm::archiveContextNow,
             onUndo = vm::undoCompaction,
             onCancel = vm::cancelCompaction,
             onDismiss = { showCompactConfirmDialog = false }
@@ -1661,56 +1784,8 @@ fun ChatScreen(
         )
     }
 
-    promptDialogSession?.let { targetSession ->
-        var promptDraft by remember(targetSession.id, targetSession.customSystemPrompt) {
-            mutableStateOf(targetSession.customSystemPrompt)
-        }
-        val rolePresets = listOf(
-            stringResource(R.string.role_preset_clear) to "",
-            stringResource(R.string.role_preset_coder_label) to stringResource(R.string.role_preset_coder_prompt),
-            stringResource(R.string.role_preset_research_label) to stringResource(R.string.role_preset_research_prompt),
-            stringResource(R.string.role_preset_concise_label) to stringResource(R.string.role_preset_concise_prompt),
-            stringResource(R.string.role_preset_operator_label) to stringResource(R.string.role_preset_operator_prompt)
-        )
-        AlertDialog(
-            onDismissRequest = { promptDialogSession = null },
-            title = { Text(stringResource(R.string.chat_prompt_dialog_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        rolePresets.forEach { (label, presetText) ->
-                            FilterChip(
-                                selected = promptDraft.trim() == presetText.trim() && (presetText.isNotEmpty() || promptDraft.isBlank()),
-                                onClick = { promptDraft = presetText },
-                                label = { Text(label, fontSize = ForgeType.Caption) }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = promptDraft,
-                        onValueChange = { promptDraft = it },
-                        placeholder = { Text(stringResource(R.string.chat_prompt_dialog_hint)) },
-                        minLines = 4,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    vm.updateSessionCustomPrompt(promptDraft, targetSession.id)
-                    promptDialogSession = null
-                }) { Text(stringResource(R.string.action_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { promptDialogSession = null }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
+    promptDialogSession?.takeIf {it.id==currentSession?.id}?.let { targetSession ->
+        ChatInstructionsDialog(vm,targetSession) {promptDialogSession=null}
     }
 
     if (showAiAttachDialog) {
@@ -2153,8 +2228,8 @@ private fun ChatDrawerContent(
     onSearchQuery: (String) -> Unit,
     onNewChat: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
-    onCreateFolder: (String) -> Unit,
-    onRenameFolder: (String, String) -> Unit,
+    onCreateFolder: (String, String?, String) -> Unit,
+    onUpdateFolder: (String, String, String?, String) -> Unit,
     onDeleteFolder: (String, Boolean) -> Unit,
     onOpenFolderMemory: (String) -> Unit,
     onCountFolderMemoryNotes: suspend (String) -> Int,
@@ -2199,10 +2274,11 @@ private fun ChatDrawerContent(
     var showBatchFolderDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    val selectedFolderIds = remember(folders, selectedFolderId) { selectedFolderId?.let { com.forgemind.app.data.db.FolderHierarchy.descendants(it, folders) }.orEmpty() }
     val baseList = when {
         query.isNotBlank() -> searchResults
         showArchiveTab -> archivedSessions
-        selectedFolderId != null -> activeSessions.filter { it.folderId == selectedFolderId }
+        selectedFolderId != null -> activeSessions.filter { it.folderId?.let(selectedFolderIds::contains) == true }
         else -> activeSessions
     }
 
@@ -2328,8 +2404,8 @@ private fun ChatDrawerContent(
                         showArchiveTab = false
                         selectedFolderId = folder.id
                     },
-                    leadingIcon = { Icon(FmIcons.Files, null, modifier = Modifier.size(14.dp)) },
-                    label = { Text(folder.name, fontSize = ForgeType.Caption) }
+                    leadingIcon = { Icon(FmIcons.Files, null, modifier = Modifier.size(14.dp), tint = chatFolderTint(folder.colorHex)) },
+                    label = { Text(com.forgemind.app.data.db.FolderHierarchy.path(folder.id, folders), fontSize = ForgeType.Caption) }
                 )
             }
         }
@@ -2345,7 +2421,7 @@ private fun ChatDrawerContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = selectedFolder.name,
+                    text = com.forgemind.app.data.db.FolderHierarchy.path(selectedFolder.id, folders),
                     fontSize = ForgeType.Caption,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.AccentBlue,
@@ -2371,7 +2447,7 @@ private fun ChatDrawerContent(
                     ) {
                         Icon(
                             FmIcons.Edit,
-                            contentDescription = stringResource(R.string.drawer_folder_rename),
+                            contentDescription = stringResource(R.string.folder_edit_title),
                             tint = ForgeColors.TextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
@@ -2538,70 +2614,18 @@ private fun ChatDrawerContent(
     }
 
     if (showNewFolderDialog) {
-        var folderName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewFolderDialog = false },
-            containerColor = ForgeColors.SurfaceCard,
-            titleContentColor = ForgeColors.TextPrimary,
-            textContentColor = ForgeColors.TextPrimary,
-            title = { Text(stringResource(R.string.drawer_new_folder_title)) },
-            text = {
-                OutlinedTextField(
-                    value = folderName,
-                    onValueChange = { folderName = it },
-                    placeholder = { Text(stringResource(R.string.drawer_new_folder_hint)) },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = folderName.isNotBlank(),
-                    onClick = {
-                        onCreateFolder(folderName)
-                        showNewFolderDialog = false
-                    }
-                ) { Text(stringResource(R.string.action_create)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
+        FolderEditorDialog(title = stringResource(R.string.drawer_new_folder_title), folders = folders,
+            initialParentId = selectedFolderId, onDismiss = { showNewFolderDialog = false },
+            onSave = { name, parent, color -> onCreateFolder(name, parent, color); showNewFolderDialog = false })
     }
-
     renameFolderTarget?.let { target ->
-        var newName by remember(target.id) { mutableStateOf(target.name) }
-        AlertDialog(
-            onDismissRequest = { renameFolderTarget = null },
-            containerColor = ForgeColors.SurfaceCard,
-            titleContentColor = ForgeColors.TextPrimary,
-            textContentColor = ForgeColors.TextPrimary,
-            title = { Text(stringResource(R.string.drawer_folder_rename)) },
-            text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    placeholder = { Text(stringResource(R.string.drawer_new_folder_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = newName.trim().isNotEmpty(),
-                    onClick = {
-                        onRenameFolder(target.id, newName)
-                        renameFolderTarget = null
-                    }
-                ) { Text(stringResource(R.string.action_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameFolderTarget = null }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
+        FolderEditorDialog(title = stringResource(R.string.folder_edit_title), folders = folders, editing = target,
+            onDismiss = { renameFolderTarget = null },
+            onSave = { name, parent, color -> onUpdateFolder(target.id, name, parent, color); renameFolderTarget = null })
     }
 
     deleteFolderTarget?.let { target ->
-        var moveMemoryToGlobal by remember(target.id) { mutableStateOf(true) }
+        var keepMemoryForReview by remember(target.id) { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { deleteFolderTarget = null },
             containerColor = ForgeColors.SurfaceCard,
@@ -2611,7 +2635,7 @@ private fun ChatDrawerContent(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = stringResource(R.string.drawer_folder_delete_chats_kept),
+                        text = stringResource(R.string.folder_delete_children_kept),
                         fontSize = ForgeType.Meta,
                         color = ForgeColors.TextSecondary
                     )
@@ -2625,11 +2649,11 @@ private fun ChatDrawerContent(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { moveMemoryToGlobal = !moveMemoryToGlobal }
+                                .clickable { keepMemoryForReview = !keepMemoryForReview }
                         ) {
                             Checkbox(
-                                checked = moveMemoryToGlobal,
-                                onCheckedChange = { moveMemoryToGlobal = it }
+                                checked = keepMemoryForReview,
+                                onCheckedChange = { keepMemoryForReview = it }
                             )
                             Text(
                                 text = stringResource(R.string.drawer_folder_delete_keep_memory_global),
@@ -2643,7 +2667,7 @@ private fun ChatDrawerContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteFolder(target.id, moveMemoryToGlobal && deleteFolderMemoryCount > 0)
+                        onDeleteFolder(target.id, keepMemoryForReview && deleteFolderMemoryCount > 0)
                         if (selectedFolderId == target.id) selectedFolderId = null
                         deleteFolderTarget = null
                     },
@@ -2698,7 +2722,7 @@ private fun ChatDrawerContent(
                         }) {
                             Icon(FmIcons.Files, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentBlue)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(f.name)
+                            Text(com.forgemind.app.data.db.FolderHierarchy.path(f.id, folders))
                         }
                     }
                     Row(
@@ -2716,7 +2740,7 @@ private fun ChatDrawerContent(
                         Button(
                             enabled = inlineFolderName.isNotBlank(),
                             onClick = {
-                                onCreateFolder(inlineFolderName)
+                                onCreateFolder(inlineFolderName, null, "")
                                 inlineFolderName = ""
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
@@ -2909,7 +2933,7 @@ private fun DrawerSessionRow(
                         TextButton(onClick = {
                             onAssignFolder(f.id)
                             folderDialog = false
-                        }) { Text(f.name) }
+                        }) { Text(com.forgemind.app.data.db.FolderHierarchy.path(f.id, folders)) }
                     }
                 }
             },

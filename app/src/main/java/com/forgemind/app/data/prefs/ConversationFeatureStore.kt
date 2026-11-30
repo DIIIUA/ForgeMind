@@ -18,13 +18,19 @@ data class CompactionEvent(val sessionId: String, val before: Int, val after: In
 @Serializable
 private data class FeatureState(val grants: List<ToolGrant> = emptyList(), val compactions: List<CompactionEvent> = emptyList(),
     val schedules: List<com.forgemind.app.scheduling.ScheduledPrompt> = emptyList(),
-    val runs: List<com.forgemind.app.scheduling.ScheduledRun> = emptyList())
+    val runs: List<com.forgemind.app.scheduling.ScheduledRun> = emptyList(),
+    val recoveryBinding:com.forgemind.app.data.recovery.RecoveryStorageBinding?=null)
 
 /** Private feature state. Grants contain no credentials or command arguments; schedules contain the user's own prompts. */
 class ConversationFeatureStore(
     context: Context,
     private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
 ) {
+    val permissionPolicies = ChatPermissionStore(context)
+    val instructionPresets = InstructionPresetStore(context)
+    internal val historySyncScheduleGate=com.forgemind.app.data.config.ConfigurationWriteGate {
+        com.forgemind.app.data.sync.HistorySyncScheduleWriteBlocked()
+    }
     private val prefs = context.getSharedPreferences("conversation_features", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var state = runCatching { json.decodeFromString<FeatureState>(prefs.getString("state", "{}")!!) }.getOrDefault(FeatureState())
@@ -34,9 +40,32 @@ class ConversationFeatureStore(
     val compactions = _compactions.asStateFlow()
     private val _schedules = MutableStateFlow(state.schedules)
     val schedules = _schedules.asStateFlow()
+    private val syncJson=Json{ignoreUnknownKeys=false;encodeDefaults=true}
+    private fun actualState():FeatureState=syncJson.decodeFromString(prefs.getString("state","{}").orEmpty())
     @Synchronized private fun save(next: FeatureState) {
-        check(prefs.edit().putString("state", json.encodeToString(next)).commit()) { "Не удалось сохранить настройки функций" }
-        state = next; _grants.value = state.grants; _compactions.value = state.compactions; _schedules.value = state.schedules
+        fun commit(value:FeatureState) {
+            check(prefs.edit().putString("state",json.encodeToString(value)).commit()){"Не удалось сохранить настройки функций"}
+            state=value;_grants.value=state.grants;_compactions.value=state.compactions;_schedules.value=state.schedules
+        }
+        if(next.schedules!=state.schedules)historySyncScheduleGate.writeNow{commit(next)}
+        else {
+            // Grants/run status may finish while schedule recovery is frozen. An uncertain preferences
+            // commit may have updated its memory map: do not write the stale cached schedules over it.
+            val schedules=if(historySyncScheduleGate.frozen)actualState().schedules else next.schedules
+            commit(next.copy(schedules=schedules))
+        }
+    }
+    @Synchronized internal fun captureSyncSchedules()=
+        com.forgemind.app.data.sync.HistorySyncSchedulePolicy.capture(actualState().schedules)
+    @Synchronized internal fun replaceSyncSchedules(before:List<com.forgemind.app.scheduling.ScheduledPrompt>,
+        after:List<com.forgemind.app.scheduling.ScheduledPrompt>) {
+        com.forgemind.app.data.sync.HistorySyncSchedulePolicy.validate(after)
+        val actual=actualState()
+        check(actual.schedules.sortedBy{it.id}==before.sortedBy{it.id} || actual.schedules.sortedBy{it.id}==after.sortedBy{it.id}) {
+            "Schedules changed outside synchronization"
+        }
+        historySyncScheduleGate.writeNow{save(actual.copy(schedules=after.sortedBy{it.id}))}
+        check(actualState().schedules.sortedBy{it.id}==after.sortedBy{it.id})
     }
     @Synchronized fun allowed(sessionId: String, tool: String, fingerprint: String): Boolean =
         state.grants.any { it.sessionId == sessionId && it.toolName == tool && it.fingerprint == fingerprint }
@@ -44,6 +73,8 @@ class ConversationFeatureStore(
         (state.grants.filterNot { it.sessionId == value.sessionId && it.toolName == value.toolName } + value).takeLast(500)))
     @Synchronized fun revoke(sessionId: String, tool: String) = save(state.copy(grants =
         state.grants.filterNot { it.sessionId == sessionId && it.toolName == tool }))
+    @Synchronized fun clearToolGrants(tools: Set<String>? = null) = save(state.copy(grants =
+        if (tools == null) emptyList() else state.grants.filterNot { it.toolName in tools }))
     @Synchronized fun clearGrants(sessionId: String) = save(state.copy(grants = state.grants.filterNot { it.sessionId == sessionId }))
     @Synchronized fun record(event: CompactionEvent) = save(state.copy(compactions = (state.compactions + event).takeLast(200)))
     @Synchronized fun markCompactionRestored(sessionId: String) {
@@ -58,17 +89,30 @@ class ConversationFeatureStore(
         save(state.copy(schedules = state.schedules.filterNot { it.id == task.id } + task))
     }
     @Synchronized fun removeSchedule(id: String) = save(state.copy(schedules = state.schedules.filterNot { it.id == id }))
-    @Synchronized fun canRunSchedule(id: String): Boolean = state.schedules.filter { it.enabled }.sortedBy { it.id }
-        .take(editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.ACTIVE_SCHEDULES)).any { it.id == id }
+    /** Original bytes are retained by recovery before this explicit full-database switch. Grants are unchanged. */
+    @Synchronized fun recoveryState(): String = prefs.getString("state", "{}").orEmpty()
+    @Synchronized fun recoveryBinding()=state.recoveryBinding
+    @Synchronized fun recoverSchedules(tasks: List<com.forgemind.app.scheduling.ScheduledPrompt>, label: String,
+        binding:com.forgemind.app.data.recovery.RecoveryStorageBinding?=null) {
+        require(tasks.size <= 100 && tasks.distinctBy { it.id }.size == tasks.size)
+        tasks.forEach(com.forgemind.app.scheduling.SchedulePolicy::validate)
+        save(state.copy(schedules = tasks.map { it.copy(enabled = false, nextRunAt = 0,
+            revision = Math.addExact(it.revision, 1), lastStatus = label, lastError = "") },recoveryBinding=binding?:state.recoveryBinding))
+    }
+    @Synchronized fun canRunSchedule(id:String):Boolean = !historySyncScheduleGate.frozen &&
+        state.schedules.filter{it.enabled}.sortedBy{it.id}
+            .take(editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.ACTIVE_SCHEDULES)).any{it.id==id}
     @Synchronized fun replaceSchedule(task: com.forgemind.app.scheduling.ScheduledPrompt, expectedRevision: Long): Boolean {
         if (state.schedules.none { it.id == task.id && it.revision == expectedRevision }) return false
         saveSchedule(task)
         return true
     }
-    @Synchronized fun claimRun(run: com.forgemind.app.scheduling.ScheduledRun): Boolean {
-        if (state.runs.any { it.id == run.id }) return false
-        save(state.copy(runs = (state.runs + run).takeLast(1000)))
-        return true
+    @Synchronized fun claimRun(run:com.forgemind.app.scheduling.ScheduledRun):Boolean {
+        if(historySyncScheduleGate.frozen)return false
+        return try{historySyncScheduleGate.writeNow {
+            if(state.runs.any{it.id==run.id})false
+            else {save(state.copy(runs=(state.runs+run).takeLast(1000)));true}
+        }}catch(_:com.forgemind.app.data.sync.HistorySyncScheduleWriteBlocked){false}
     }
     @Synchronized fun runStatus(id: String): String? = state.runs.firstOrNull { it.id == id }?.status
     @Synchronized fun finishRun(id: String, status: String) = save(state.copy(runs = state.runs.map { if (it.id == id) it.copy(status = status) else it }))

@@ -209,7 +209,7 @@ class AgentWorkspaceUpgradesTest {
         assertTrue(manual.contains("_temp/exports"))
         // Wave C operational clarifications across all 11 areas
         assertTrue(manual.contains("НЕ атомарно"))
-        assertTrue(manual.contains("до **60**"))
+        assertTrue(manual.contains("до **100**"))
         assertTrue(manual.contains("#HttpOnly_"))
         assertTrue(manual.contains("robots.txt"))
         assertTrue(manual.contains("16 000"))

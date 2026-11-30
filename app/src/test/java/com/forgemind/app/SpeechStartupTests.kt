@@ -48,7 +48,7 @@ class SpeechStartupTests {
         assertTrue(parts.size > 1)
         assertTrue(parts.first().length <= 160)
         assertEquals(160,TtsManager.edgeRequestLimit(true))
-        assertEquals(1500,TtsManager.edgeRequestLimit(false))
+        assertEquals(480,TtsManager.edgeRequestLimit(false))
         assertTrue(parts[0].length + 1 + parts[1].length > TtsManager.edgeRequestLimit(true))
     }
 }

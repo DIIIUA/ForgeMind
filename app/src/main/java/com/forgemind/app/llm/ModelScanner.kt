@@ -39,7 +39,7 @@ class ModelScanner(
         }
         val isLocal = config.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
             LlmHttpFactory.isLocalOrPrivateHost(rawBase)
-        val fastClient = LlmHttpFactory.clientForConfig(config, client).newBuilder()
+        val fastClient = runCatching { LlmHttpFactory.clientForConfig(config, client) }.getOrElse { return@withContext false }.newBuilder()
             .connectTimeout(if (isLocal) 2500 else 4000, TimeUnit.MILLISECONDS)
             .readTimeout(if (isLocal) 3500 else 6500, TimeUnit.MILLISECONDS)
             .callTimeout(if (isLocal) 4500 else 8500, TimeUnit.MILLISECONDS)
@@ -181,7 +181,15 @@ class ModelScanner(
             r.isSuccessful || r.code == 429
         }
     }.getOrDefault(false)
-    suspend fun scanModels(config: ProviderConfig): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
+    suspend fun scanModels(config: ProviderConfig): Result<List<ModelInfo>> = try {
+        scanModelsInternal(config).fold(onSuccess={Result.success(it)},onFailure={ failure ->
+            if(failure is kotlinx.coroutines.CancellationException) throw failure
+            Result.failure(IllegalStateException(ProviderProxyPolicy.redact(config.proxy,failure.message ?: "Model discovery failed")))
+        })
+    } catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch(failure: Exception) { Result.failure(IllegalStateException(ProviderProxyPolicy.redact(config.proxy,failure.message ?: "Model discovery failed"))) }
+
+    private suspend fun scanModelsInternal(config: ProviderConfig): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
         val type = ProviderType.fromId(config.providerId)
         val proto = config.effectiveWireProtocol()
         val firstKey = config.parsedKeys().firstOrNull().orEmpty()
@@ -366,7 +374,7 @@ class ModelScanner(
         val cleanModel = modelId.trim()
         if (cleanModel.isEmpty()) return@withContext null
         val firstKey = config.parsedKeys().firstOrNull().orEmpty()
-        val fastClient = LlmHttpFactory.clientForConfig(config, client).newBuilder()
+        val fastClient = runCatching { LlmHttpFactory.clientForConfig(config, client) }.getOrElse { return@withContext null }.newBuilder()
             .connectTimeout(2000, TimeUnit.MILLISECONDS)
             .readTimeout(2500, TimeUnit.MILLISECONDS)
             .callTimeout(3500, TimeUnit.MILLISECONDS)

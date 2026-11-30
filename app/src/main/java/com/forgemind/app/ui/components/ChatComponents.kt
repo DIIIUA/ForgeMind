@@ -491,12 +491,16 @@ fun ChatMessageBubble(
     isLastAssistant: Boolean = false,
     providerLabel: String? = null,
     onChangeModel: () -> Unit = {},
+    onOpenApiJournal: (() -> Unit)? = null,
+    usageRecords: List<com.forgemind.app.data.usage.UsageAttemptRecord> = emptyList(),
+    onOpenUsage: () -> Unit = {},
     onSelectBranch: (String, String) -> Unit = { _, _ -> },
     onRetryClick: () -> Unit = {},
     onEditClick: () -> Unit = {},
     onBranchText: (String) -> Unit = {},
     onQuoteText: (String) -> Unit = {},
     onExcludeContext: (() -> Unit)? = null,
+    onOpenThinking: (() -> Unit)? = null,
     onSpeakClick: () -> Unit,
     onCopyText: (String) -> Unit,
     onSaveAttachment: (ChatAttachment) -> Unit,
@@ -522,6 +526,10 @@ fun ChatMessageBubble(
             }
         }
     }
+    if (message.role == LlmRole.SYSTEM.name && message.toolName == com.forgemind.app.agent.ModelHandoffPolicy.EVENT_TOOL_NAME) {
+        ModelHandoffCard(message, onCopyText)
+        return
+    }
     if (message.role == LlmRole.SYSTEM.name &&
         message.toolName in com.forgemind.app.agent.ModelFallbackSequence.UI_EVENT_TOOL_NAMES) {
         Text(
@@ -536,6 +544,7 @@ fun ChatMessageBubble(
         decodeAttachments(message.attachmentsJson).filterNot { it.hiddenFromChatUi }
     }
     var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var showThinking by remember(message.sessionId, message.id) { mutableStateOf(false) }
     var justCopied by remember(message.id) { mutableStateOf(false) }
 
     LaunchedEffect(justCopied) {
@@ -683,7 +692,8 @@ fun ChatMessageBubble(
                     details = message.content,
                     canRetry = canRetry,
                     onRetry = onRetryClick,
-                    onChangeModel = onChangeModel
+                    onChangeModel = onChangeModel,
+                    onOpenApiJournal = onOpenApiJournal
                 )
             } else if (message.content.isNotBlank()) {
                 com.forgemind.app.ui.screens.chat.BranchableSelection(onBranchText, onQuoteText) {
@@ -716,14 +726,14 @@ fun ChatMessageBubble(
                 }
             }
 
+            MessageUsageLabel(usageRecords,onOpenUsage)
             val hasTokens = message.promptTokens > 0 || message.completionTokens > 0
-            if (showActions && (message.content.isNotBlank() || hasBranch || (canRetry && !message.isError) || hasTokens)) {
+            if (showActions && (message.content.isNotBlank() || message.thinking.isNotBlank() || hasBranch || (canRetry && !message.isError) || hasTokens)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .offset(x = (-10).dp)
                 ) {
                     if (message.content.isNotBlank() && !message.isError) {
                         MessageActionIcon(
@@ -742,9 +752,10 @@ fun ChatMessageBubble(
                     contextAction()
                     if (canEdit) MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
                     if (message.thinking.isNotBlank()) TextButton(onClick = {
-                        copyToClipboard(context, "Thinking", message.thinking)
-                        onCopyText(context.getString(R.string.copied_to_clipboard))
-                    }) { Text(stringResource(R.string.chat_msg_thoughts)) }
+                        if (onOpenThinking != null) onOpenThinking() else showThinking = true
+                    }) {
+                        Text(stringResource(R.string.chat_msg_thoughts))
+                    }
                     if (message.content.isNotBlank()) TextButton(onClick = { onBranchText(message.content) }) { Text(stringResource(R.string.selection_branch)) }
                     if (canRetry && !message.isError) {
                         MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
@@ -765,6 +776,15 @@ fun ChatMessageBubble(
         }
     }
 
+    if (showThinking && message.thinking.isNotBlank()) MessageThinkingDialog(
+        text = message.thinking,
+        onClose = { showThinking = false },
+        onCopy = {
+            runCatching {copyToClipboard(context, "Thinking", message.thinking)}
+                .onSuccess {onCopyText(context.getString(R.string.copied_to_clipboard))}
+                .onFailure {onError(context.getString(R.string.chat_msg_copy_failed))}
+        }
+    )
     previewAttachment?.let { att ->
         InAppAttachmentViewerDialog(
             attachment = att,
@@ -782,7 +802,8 @@ private fun MessageErrorBlock(
     details: String,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onChangeModel: () -> Unit
+    onChangeModel: () -> Unit,
+    onOpenApiJournal: (() -> Unit)?
 ) {
     val cleaned = remember(details) {
         details.trim().removePrefix("⚠️").removePrefix("⚠").trim()
@@ -835,6 +856,10 @@ private fun MessageErrorBlock(
                 onClick = onChangeModel,
                 fontSize = ForgeType.Body,
                 minHeight = 44.dp
+            )
+            if (onOpenApiJournal != null) ForgeActionPill(
+                text = stringResource(R.string.api_journal_title), onClick = onOpenApiJournal,
+                fontSize = ForgeType.Body, minHeight = 44.dp
             )
         }
     }

@@ -58,7 +58,8 @@ class ChatContentTests {
         assertFalse(Json.decodeFromString<ChatMessageEntity>(old).excludedFromContext)
         val excluded = message("u1", excluded = true)
         assertTrue(Json.decodeFromString<ChatMessageEntity>(Json.encodeToString(excluded)).excludedFromContext)
-        assertEquals(5, com.forgemind.app.data.archive.ChatArchiveBundle().formatVersion)
+        assertEquals(10, com.forgemind.app.data.archive.ChatArchiveBundle().formatVersion)
+        assertEquals("{}", Json.decodeFromString<com.forgemind.app.data.db.ChatSessionEntity>("""{"id":"old","title":"Legacy"}""").agentTaskJson)
     }
 
     @Test fun switchingBranchesInvalidatesOnlyChangedCompactedPrefixes() {

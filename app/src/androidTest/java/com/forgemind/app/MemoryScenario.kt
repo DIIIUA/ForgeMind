@@ -54,7 +54,7 @@ object MemoryScenario {
                         }
                         old.version=6
                     }
-                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
+                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_6_7, ForgeMindDatabase.MIGRATION_7_8, ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {
                         check(db.sessionDao().getById("legacy")!!.title == "MIGRATION_PRESERVED")
                         check(db.messageDao().getForSession("legacy").single().content == "ORIGINAL_MESSAGE")
@@ -66,11 +66,11 @@ object MemoryScenario {
                         for(id in listOf("a","b","c")) db.sessionDao().upsert(ChatSessionEntity(id,id,folderId=if(id=="c") null else folder.id,providerId="p",modelId="m"))
                         val repo=MemoryRepository(db)
                         val a=repo.context("a");val b=repo.context("b");val c=repo.context("c").copy(modelId="other")
-                        for(scope in MemoryScope.entries.filter { it != MemoryScope.ASSISTANT }) repo.save(a,scope,scope.name,"MEMORY_${scope.name}")
-                        check(repo.visible(a).size==4 && repo.visible(b).size==3 && repo.visible(c).size==1)
+                        for(scope in listOf(MemoryScope.CHAT, MemoryScope.GLOBAL)) repo.save(a,scope,scope.name,"MEMORY_${scope.name}")
+                        check(repo.visible(a).size==2 && repo.visible(b).size==1 && repo.visible(c).size==1)
                         val own=repo.visible(a).first { it.scopeType=="CHAT" }
                         check(runCatching { repo.search(b,"",own.id,20,0) }.isFailure)
-                        results += "chat_folder_model_global_scope_isolation=PASS"
+                        results += "chat_notes_and_explicit_user_profile_isolation=PASS"
                         val unicode=MemoryPolicy.note(a,MemoryScope.CHAT,"Название","ПАМЯТЬ кириллица")
                         db.memoryDao().insert(unicode)
                         check(repo.visible(a,"память").single().id==unicode.id)
@@ -105,7 +105,7 @@ object MemoryScenario {
                         check(db.memoryDao().note(own.id)==null)
                         results += "update_and_delete_require_confirmation=PASS"
                         db.folderDao().upsert(folder.copy(name="Renamed"))
-                        check(repo.visible(b).any { it.scopeType=="FOLDER" })
+                        check(repo.visible(b).none { it.scopeType=="FOLDER" || it.scopeType=="CHAT" })
                         results += "folder_rename_does_not_cascade_memory=PASS"
                         val pending=repo.propose(a,"create","CHAT","Persistent","WAITING_ARCHIVE",null)
                         val archive=ChatArchiveManager(db,File(context.cacheDir,"qa-memory-files"))
@@ -178,7 +178,7 @@ object MemoryScenario {
             c.db.assistantDao().insert(profile)
             c.db.assistantDao().assign(sid,profile.id)
             val current=repo.context(sid)
-            repo.save(current,MemoryScope.ASSISTANT,"Assistant memory","ASSISTANT_MEMORY_MARKER")
+            repo.save(current,MemoryScope.CHAT,"Chat memory","CHAT_MEMORY_MARKER")
             repo.save(current,MemoryScope.CHAT,"Approved","APPROVED_REQUEST_MARKER")
             repo.save(repo.context(foreign),MemoryScope.CHAT,"Private","FOREIGN_REQUEST_MARKER")
             repo.propose(current,"create",null,"Draft","PENDING_REQUEST_MARKER",null)
@@ -213,8 +213,8 @@ object MemoryScenario {
             check(c.db.messageDao().getForSession(sid).any { it.toolName=="memory_propose" && !it.isError })
             results += "real_engine_xml_proposal_stays_pending_in_autopilot=PASS"
             results += "real_request_contains_only_approved_scoped_memory=PASS"
-            check(requests.all { it.contains("ASSISTANT_REQUEST_MARKER") && it.contains("ASSISTANT_MEMORY_MARKER") })
-            results += "real_request_contains_profile_and_isolated_assistant_memory=PASS"
+            check(requests.all { it.contains("ASSISTANT_REQUEST_MARKER") && it.contains("CHAT_MEMORY_MARKER") })
+            results += "real_request_contains_profile_instructions_and_isolated_chat_memory=PASS"
             repo.approve(sid,draft.id)
             send()
             val third=Json.parseToJsonElement(requests[2]).jsonObject["messages"]!!.jsonArray
@@ -228,18 +228,18 @@ object MemoryScenario {
             check(c.toolRegistry.execute("memory_search","{}",WorkspaceEnvType.INTERNAL,"default",sid,"",c.settingsRepo.agentSettings.value,c.settingsRepo.searchSettings.value).isError)
             results += "disabled_memory_tool_reports_unavailable=PASS"
             c.settingsRepo.saveAgentSettings(c.settingsRepo.agentSettings.value.copy(memoryEnabled=true))
-            val originNote=MemoryPolicy.note(current,MemoryScope.MODEL,"Original","ORIGINAL_MODEL_MEMORY")
-            val newNote=MemoryPolicy.note(current.copy(modelId="changed"),MemoryScope.MODEL,"New","NEW_MODEL_MEMORY")
+            val originNote=MemoryPolicy.note(current,MemoryScope.CHAT,"Original","ORIGINAL_MODEL_MEMORY").copy(scopeType="MODEL",scopeKey=current.modelKey,chatId=null)
+            val newNote=MemoryPolicy.note(current,MemoryScope.CHAT,"New","NEW_MODEL_MEMORY").copy(scopeType="MODEL",scopeKey=current.copy(modelId="changed").modelKey,chatId=null)
             c.db.memoryDao().insert(originNote);c.db.memoryDao().insert(newNote)
             try {
                 val originId="qa-origin"
                 c.db.messageDao().upsert(ChatMessageEntity(originId,sid,orderIndex=999,role="ASSISTANT",providerId=provider.providerId,modelId=provider.modelId))
                 c.db.sessionDao().updateModel(sid,provider.providerId,"changed")
                 val search=c.toolRegistry.execute("memory_search","""{"query":"MODEL_MEMORY"}""",WorkspaceEnvType.INTERNAL,"default",sid,originId,c.settingsRepo.agentSettings.value,c.settingsRepo.searchSettings.value)
-                check(!search.isError && search.text.contains("ORIGINAL_MODEL_MEMORY") && !search.text.contains("NEW_MODEL_MEMORY"))
+                check(!search.isError && !search.text.contains("ORIGINAL_MODEL_MEMORY") && !search.text.contains("NEW_MODEL_MEMORY"))
                 check(c.toolRegistry.requiresApproval("memory_propose","{}",old.copy(autoApproveAll=true,blockedTools=listOf("memory_propose"))))
                 check("memory_propose" in com.forgemind.app.agent.AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
-                results += "tool_memory_scope_uses_origin_model_during_picker_change=PASS"
+                results += "legacy_model_memory_stays_quarantined_during_picker_change=PASS"
                 results += "blocked_tools_and_readonly_host_guards_preserved=PASS"
             } finally { c.db.memoryDao().delete(originNote.id);c.db.memoryDao().delete(newNote.id) }
             worker.join()

@@ -37,12 +37,12 @@ class SemanticAssistantTests {
     @Test fun matchingTailChunkIsNotLostInAnAverage() {
         assertEquals(1f,SemanticMath.score(listOf(floatArrayOf(1f,0f)),listOf(floatArrayOf(0f,1f),floatArrayOf(1f,0f))),0.0001f)
     }
-    @Test fun assistantMemoryFollowsProfileNotModel() {
+    @Test fun sameAssistantDoesNotShareConversationNotes() {
         val a=MemoryContext("a",null,"p","m","assistant")
-        val note=MemoryPolicy.note(a,MemoryScope.ASSISTANT,"name","text")
-        assertTrue(a.copy(chatId="b",modelId="other").allows(note))
-        assertFalse(a.copy(assistantId="other").allows(note));assertFalse(a.copy(assistantId=null).allows(note))
-        MemoryPolicy.validateStored(note)
+        val note=MemoryPolicy.note(a,MemoryScope.CHAT,"name","text")
+        assertTrue(a.allows(note))
+        assertFalse(a.copy(chatId="b").allows(note))
+        assertTrue(runCatching { MemoryPolicy.note(a,MemoryScope.ASSISTANT,"name","text") }.isFailure)
     }
     @Test fun absentProfileCannotCreateAssistantMemory() {
         assertTrue(runCatching { MemoryPolicy.note(MemoryContext("a",null,"p","m"),MemoryScope.ASSISTANT,"n","t") }.isFailure)

@@ -96,6 +96,8 @@ import com.forgemind.app.data.model.AutoSpeakMode
 class EdgeWorkspaceService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var storageReady = false
+    private val pendingStorageIntents = mutableListOf<Intent>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
 
@@ -200,6 +202,8 @@ class EdgeWorkspaceService : Service() {
             currentConfig = app.container.settingsRepo.edgeWorkspaceConfig.value
             serviceScope.launch {
                 app.container.settingsRepo.loadAll()
+                if (!app.container.databaseRecovery.awaitReady()) { stopSelf(); return@launch }
+                storageReady = true
                 applyThemeToPalette(app.container.settingsRepo.uiThemeSettings.value)
                 activeSessionIdFlow.value = app.container.settingsRepo.getActiveSessionId()
                     ?: withContext(Dispatchers.IO) { app.container.db.sessionDao().getAll().firstOrNull()?.id }
@@ -209,17 +213,28 @@ class EdgeWorkspaceService : Service() {
                 observeTouchZones()
                 observeQuickActionStates(app)
                 observeAgentSignals(app)
+                pendingStorageIntents.toList().forEach(::handleStorageReadyIntent)
+                pendingStorageIntents.clear()
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            rememberActive(this,false); EdgeWorkspaceBridge.closeAll(); stopSelf(); return START_NOT_STICKY
+        }
+        if (storageReady) handleStorageReadyIntent(intent)
+        else if (intent != null) pendingStorageIntents += Intent(intent)
+        return enterStorageForeground()
+    }
+
+    private fun handleStorageReadyIntent(intent: Intent?) {
         when (intent?.action) {
             ACTION_STOP -> {
                 rememberActive(this, false)
                 EdgeWorkspaceBridge.closeAll()
                 stopSelf()
-                return START_NOT_STICKY
+                return
             }
             ACTION_CLOSE_ALL -> {
                 EdgeWorkspaceBridge.closeAll()
@@ -249,6 +264,9 @@ class EdgeWorkspaceService : Service() {
         if (!targetSession.isNullOrBlank()) {
             activeSessionIdFlow.value = targetSession
         }
+    }
+
+    private fun enterStorageForeground(): Int {
         // Android 15/16 enforces a 6-hour limit on dataSync foreground services and crashes them with
         // ForegroundServiceDidNotStopInTimeException. Use SPECIAL_USE on API 34+ for persistent
         // user-enabled overlay buttons, falling back cleanly if microphone is disallowed on restart.

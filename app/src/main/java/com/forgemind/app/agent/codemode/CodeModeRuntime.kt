@@ -196,6 +196,23 @@ object CodeModeSandboxJs {
 
   window.__fmRunCodeMode = async function (runId, codeB64, slugsB64) {
     const logs = [];
+    let invocationSequence = 0;
+    let lastOutput = null;
+    const invoke = async (target, args) => {
+      const index = ++invocationSequence;
+      try {
+        const result = await hostInvoke(target, args);
+        if (!lastOutput || index >= lastOutput.index) {
+          lastOutput = { index, target, result };
+        }
+        return result;
+      } catch (error) {
+        if (!lastOutput || index >= lastOutput.index) {
+          lastOutput = { index, target, result: { ok: false, text: String(error) } };
+        }
+        throw error;
+      }
+    };
     const pushLog = (level, args) => {
       if (logs.length >= 200) return;
       const line = (level ? ("[" + level + "] ") : "") +
@@ -222,7 +239,7 @@ object CodeModeSandboxJs {
       get: function (_target, prop) {
         if (typeof prop !== "string" || prop === "then") return undefined;
         return async function (args) {
-          return await hostInvoke("tool:" + prop, args || {});
+          return await invoke("tool:" + prop, args || {});
         };
       }
     });
@@ -232,7 +249,7 @@ object CodeModeSandboxJs {
         if (prop === "raw") return rawToolsProxy;
         if (typeof prop !== "string" || prop === "then") return undefined;
         return async function (args) {
-          const res = await hostInvoke("tool:" + prop, args || {});
+          const res = await invoke("tool:" + prop, args || {});
           if (!res || !res.ok) {
             throw new Error((res && res.text) ? res.text : ("Tool '" + prop + "' failed"));
           }
@@ -243,7 +260,7 @@ object CodeModeSandboxJs {
 
     const mcpHelpers = {
       servers: async function (opts) {
-        const res = await hostInvoke("tool:mcp_list_servers", opts || {});
+        const res = await invoke("tool:mcp_list_servers", opts || {});
         if (!res || !res.ok) throw new Error((res && res.text) || "mcp.servers failed");
         return smartParseText(res.text);
       },
@@ -251,7 +268,7 @@ object CodeModeSandboxJs {
         const args = (typeof server === "object" && server !== null)
           ? server
           : { server: server || "", query: query || "" };
-        const res = await hostInvoke("codemode:mcp_tools", args);
+        const res = await invoke("codemode:mcp_tools", args);
         if (!res || !res.ok) throw new Error((res && res.text) || "mcp.tools failed");
         return smartParseText(res.text);
       },
@@ -268,7 +285,7 @@ object CodeModeSandboxJs {
           if (transport) payload.transport = String(transport);
           if (headers) payload.headers_json = typeof headers === "string" ? headers : JSON.stringify(headers);
         }
-        const res = await hostInvoke("tool:mcp_connect", payload);
+        const res = await invoke("tool:mcp_connect", payload);
         if (!res || !res.ok) throw new Error((res && res.text) || "mcp.connect failed");
         if (payload.name) {
           serverMap[makeSlug(payload.name)] = payload.name;
@@ -277,13 +294,13 @@ object CodeModeSandboxJs {
       },
       call: async function (server, toolName, args) {
         const resolvedServer = serverMap[server] || server;
-        const res = await hostInvoke("mcp_call:" + resolvedServer + ":" + toolName, args || {});
+        const res = await invoke("mcp_call:" + resolvedServer + ":" + toolName, args || {});
         if (!res || !res.ok) throw new Error((res && res.text) || ("MCP call failed: " + resolvedServer + "." + toolName));
         return smartParseText(res.text);
       },
       readResource: async function (server, uri) {
         const resolvedServer = serverMap[server] || server;
-        const res = await hostInvoke("tool:mcp_read_resource", { server: resolvedServer, uri: uri });
+        const res = await invoke("tool:mcp_read_resource", { server: resolvedServer, uri: uri });
         if (!res || !res.ok) throw new Error((res && res.text) || "mcp.readResource failed");
         return smartParseText(res.text);
       }
@@ -298,7 +315,7 @@ object CodeModeSandboxJs {
           get: function (_t, toolProp) {
             if (typeof toolProp !== "string" || toolProp === "then") return undefined;
             return async function (args) {
-              const res = await hostInvoke("mcp_call:" + resolvedServer + ":" + toolProp, args || {});
+              const res = await invoke("mcp_call:" + resolvedServer + ":" + toolProp, args || {});
               if (!res || !res.ok) {
                 throw new Error((res && res.text) || ("MCP tool '" + resolvedServer + "." + toolProp + "' failed"));
               }
@@ -322,7 +339,7 @@ object CodeModeSandboxJs {
 
     const searchFn = async function (opts) {
       const payload = (typeof opts === "string") ? { query: opts } : (opts || {});
-      const res = await hostInvoke("codemode:search", payload);
+      const res = await invoke("codemode:search", payload);
       if (!res || !res.ok) throw new Error((res && res.text) || "search failed");
       return smartParseText(res.text);
     };
@@ -339,18 +356,18 @@ object CodeModeSandboxJs {
 
       let invokedAsFn = false;
       if (looksLikeFunctionExpr) {
+        let candidate;
         try {
           const factory = new Function(
             "tools", "mcp", "call", "search", "console",
             "return (" + userCode + ");"
           );
-          const candidate = factory(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
-          if (typeof candidate === "function") {
-            invokedAsFn = true;
-            result = await candidate();
-          }
-        } catch (_) {
-          invokedAsFn = false;
+          candidate = factory(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
+        } catch (_) { /* Only expression parsing can fall back to a script body. */ }
+        if (typeof candidate === "function") {
+          invokedAsFn = true;
+          // Runtime failures propagate; never reinterpret/re-run a function after it started tools.
+          result = await candidate();
         }
       }
 
@@ -359,6 +376,15 @@ object CodeModeSandboxJs {
         result = await bodyFn(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
       }
 
+      if (result === undefined && logs.length === 0 && lastOutput) {
+        const returned = lastOutput.result;
+        result = {
+          automatic_output: "The script had no return or console output; showing the last invoked bridge result. This does not mean the tool returned undefined.",
+          target: lastOutput.target,
+          ok: !!(returned && returned.ok),
+          result: returned && returned.ok ? smartParseText(returned.text) : { error: returned && returned.text }
+        };
+      }
       const payload = JSON.stringify({
         ok: true,
         value: result === undefined ? null : result,

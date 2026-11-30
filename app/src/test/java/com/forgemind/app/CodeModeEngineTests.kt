@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -157,6 +158,117 @@ class CodeModeEngineTests {
         return Triple(registry, mcpManager, dao)
     }
 
+    @Test fun `Code Mode container does not replace per-command permission choices`() = runTest {
+        val dir = Files.createTempDirectory("forgemind_cm_permissions").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val strict = AgentSettings(autoApproveSafe = false, autoApproveRead = false, autoApproveShell = false)
+            assertFalse(registry.requiresApproval(CodeModeEngine.TOOL_EXECUTE, "{}", strict))
+            assertFalse(registry.requiresApproval(CodeModeEngine.TOOL_SEARCH, "{}", strict))
+            assertTrue(registry.requiresApproval("run_command", """{"command":"echo synthetic"}""", strict))
+            assertFalse(registry.requiresApproval("run_command", """{"command":"echo synthetic"}""",
+                strict.copy(allowedTools = listOf("run_command"))))
+            assertTrue(registry.requiresApproval(CodeModeEngine.TOOL_EXECUTE, "{}",
+                strict.copy(autoApproveAll = true, blockedTools = listOf(CodeModeEngine.TOOL_EXECUTE))))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `configured permissions cover screen commands and Code Mode containers`() {
+        val dir = Files.createTempDirectory("forgemind_cm_recovery").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val full = AgentSettings(autoApproveAll = true)
+            for (name in listOf(CodeModeEngine.TOOL_EXECUTE, CodeModeEngine.TOOL_SEARCH, "screen_act_tag", "screen_act_batch"))
+                assertFalse(name, registry.requiresApproval(name, "{}", full))
+            assertTrue(registry.requiresApproval("screen_act_tag", "{}", full.copy(blockedTools = listOf("screen_act_tag"))))
+            val names = registry.permissionToolSpecs().map { it.name }
+            assertEquals(registry.builtInToolCount() + 2, names.size)
+            assertEquals(names.size, names.distinct().size)
+            assertTrue(names.containsAll(listOf(CodeModeEngine.TOOL_EXECUTE, "run_command", "chat_manage")))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `group and global controls replace stale screen command denials`() {
+        val dir = Files.createTempDirectory("forgemind_group_permissions").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val old = AgentSettings(blockedTools = listOf("screen_act_tag", CodeModeEngine.TOOL_EXECUTE))
+            val group = com.forgemind.app.agent.ToolPermissionPolicy.setGroup(old,
+                com.forgemind.app.agent.ToolPermissionGroup.BROWSER, true)
+            assertFalse(registry.requiresApproval("screen_act_tag", "{}", group))
+            assertTrue(registry.requiresApproval(CodeModeEngine.TOOL_EXECUTE, "{}", group))
+            val all = com.forgemind.app.agent.ToolPermissionPolicy.preset(group, "ALL")
+            assertFalse(registry.requiresApproval("screen_act_tag", "{}", all))
+            assertFalse(registry.requiresApproval(CodeModeEngine.TOOL_EXECUTE, "{}", all))
+            assertTrue(registry.requiresApproval("schedule_manage", """{"action":"list"}""",
+                all.copy(blockedTools = listOf("schedule_manage"))))
+            val readOnly=com.forgemind.app.agent.ToolPermissionPolicy.preset(AgentSettings(),"ASK")
+                .copy(autoApproveRead=true)
+            assertFalse(registry.requiresApproval("agent_team","""{"action":"profiles"}""",readOnly))
+            assertTrue(registry.requiresApproval("agent_team","""{"action":"run"}""",readOnly))
+            assertFalse(registry.requiresApproval("agent_team","""{"action":"run"}""",all))
+            assertEquals(null,registry.validateArguments("agent_team","{}"))
+            assertNotNull(registry.validateArguments("agent_team","""{"action":"run"}"""))
+            assertNotNull(registry.validateArguments("agent_team","""{"action":"read"}"""))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `screen schemas accept numeric coordinates duration and legacy batch input`() {
+        val dir = Files.createTempDirectory("forgemind_screen_contract").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val steps = """[{"action":"swipe","x1":540.5,"y1":1900,"x2":540.5,"y2":400,"duration_ms":250}]"""
+            assertEquals(null, registry.validateArguments("screen_act_batch", """{"steps":$steps}"""))
+            val legacy = kotlinx.serialization.json.buildJsonObject {
+                put("steps_json", kotlinx.serialization.json.JsonPrimitive(steps))
+            }.toString()
+            assertEquals(null, registry.validateArguments("screen_act_batch", legacy))
+            assertNotNull(registry.validateArguments("screen_act_batch", """{"steps":[]}"""))
+            assertNotNull(registry.validateArguments("screen_act_batch", """{"steps":[{"action":"swipe","x1":"bad"}]}"""))
+            assertEquals(null, registry.validateArguments("web_scrape_site", """{"url":"https://example.org"}"""))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `automatically allowed native calls validate before reaching backend`() = runTest {
+        val dir = Files.createTempDirectory("forgemind_native_validation").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val result = registry.execute("run_command", """{"command":42}""",
+                WorkspaceEnvType.INTERNAL, "synthetic", "owner", "message",
+                AgentSettings(autoApproveAll = true), SearchSettings())
+            assertTrue(result.isError)
+            assertTrue(result.text.contains("No action was executed"))
+            assertFalse(result.text.contains("Internal error"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `current chat reads do not require a separate session discovery call`() {
+        val dir = Files.createTempDirectory("forgemind_chat_contract").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            for (name in listOf("chat_read_session", "session_audit_log", "chat_export_markdown"))
+                assertEquals(name, null, registry.validateArguments(name, "{}"))
+            for (spec in registry.permissionToolSpecs()) {
+                val props = spec.parametersSchema["properties"]!!.jsonObject
+                val required = spec.parametersSchema["required"] as? kotlinx.serialization.json.JsonArray
+                required?.forEach { assertTrue("${spec.name}: ${it.jsonPrimitive.content}", it.jsonPrimitive.content in props) }
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `allow lists cannot silently enable task mode or mutate protected knowledge`() = runTest {
+        val dir = Files.createTempDirectory("forgemind_cm_owner_consent").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            val full = AgentSettings(autoApproveAll = true, allowedTools = listOf("chat_manage", "knowledge_manage"))
+            val plan = """{"action":"plan_enable","goal":"Synthetic goal","expected_revision":0}"""
+            assertTrue(registry.requiresExecutionApproval("chat_manage", plan, full, WorkspaceEnvType.INTERNAL))
+            assertTrue(registry.requiresUnrememberedApproval("chat_manage", plan, full, WorkspaceEnvType.INTERNAL))
+            assertTrue(registry.requiresExecutionApproval("knowledge_manage", "{}", full, WorkspaceEnvType.INTERNAL))
+            assertTrue(registry.requiresExecutionApproval("mcp_connect", """{"transport":"SSH_STDIO"}""", full, WorkspaceEnvType.INTERNAL))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
     fun `selectToolsForProvider exposes only codemode_search and codemode_execute when codeModeTools is true`() = runTest {
         val dir = Files.createTempDirectory("forgemind_cm_select").toFile()
@@ -169,7 +281,7 @@ class CodeModeEngineTests {
             assertEquals(listOf(CodeModeEngine.TOOL_SEARCH, CodeModeEngine.TOOL_EXECUTE), cmTools.map { it.name })
 
             val classicTools = registry.selectToolsForProvider(all, cfg, AgentSettings(codeModeTools = false))
-            assertEquals(76, classicTools.size)
+            assertEquals(81, classicTools.size)
         } finally {
             dir.deleteRecursively()
         }
@@ -202,7 +314,7 @@ class CodeModeEngineTests {
 
             // 1) Overview lists all areas and MCP slug
             val overview = registry.codeModeEngine.search()
-            assertTrue(overview.contains("Built-in tools: 76"))
+            assertTrue(overview.contains("Built-in tools: 81"))
             assertTrue(overview.contains("mcp.cloudflare_docs"))
             assertTrue(overview.contains("files"))
             assertTrue(overview.contains("terminal"))

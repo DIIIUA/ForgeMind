@@ -111,6 +111,10 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                 }
                 if(draft.defaultProviderId.isNotBlank()) OutlinedTextField(draft.defaultModelId,{draft=draft.copy(defaultModelId=it)},label={Text(stringResource(R.string.assistant_default_model_label))},modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(limit,{limit=it},label={Text(stringResource(R.string.assistant_history_limit_label))},supportingText={Text(stringResource(R.string.assistant_history_limit_hint))},modifier=Modifier.fillMaxWidth())
+                Slider(value=(limit.toIntOrNull() ?: 0).coerceIn(0,10000).toFloat(),
+                    onValueChange={limit=it.toInt().toString()},valueRange=0f..10000f,
+                    modifier=Modifier.fillMaxWidth())
+                TextButton(onClick={limit="-1"}) { Text(stringResource(R.string.assistant_history_inherit)) }
                 Text(stringResource(R.string.assistant_preset_hint))
                 OutlinedTextField(temperature, { temperature = it }, label = { Text(stringResource(R.string.assistant_temperature_label)) })
                 OutlinedTextField(outputTokens, { outputTokens = it }, label = { Text(stringResource(R.string.assistant_max_tokens_label)) })

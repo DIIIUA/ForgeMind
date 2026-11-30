@@ -66,5 +66,5 @@ class ScheduleService(private val context: Context, private val store: Conversat
         else current.copy(enabled=false,lastStatus=if(success) "Выполнено" else "Ошибка",lastError=error,lastRunAt=System.currentTimeMillis())
         if (store.replaceSchedule(next,current.revision) && next.enabled) enqueue(next)
     }
-    private fun tag(id: String) = "forgemind-schedule-$id"
+    companion object { fun tag(id: String) = "forgemind-schedule-$id" }
 }

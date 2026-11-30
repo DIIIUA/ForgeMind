@@ -142,7 +142,7 @@ class AndroidWebViewCodeModeRuntime(
         val startedMs = System.currentTimeMillis()
         val runId = UUID.randomUUID().toString().replace("-", "").take(16)
         val traceList = Collections.synchronizedList(mutableListOf<CodeModeCallTrace>())
-        val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val bridgeScope = CodeModeBridgeLifecycle.create(kotlinx.coroutines.currentCoroutineContext())
         val pageReady = CompletableDeferred<Unit>()
         val resultDeferred = CompletableDeferred<Pair<Boolean, String>>()
         var webView: WebView? = null
@@ -290,7 +290,7 @@ class AndroidWebViewCodeModeRuntime(
                 durationMs = System.currentTimeMillis() - startedMs
             )
         } finally {
-            bridgeScope.cancel()
+            CodeModeBridgeLifecycle.close(bridgeScope)
             val toDestroy = webView
             if (toDestroy != null) {
                 withContext(NonCancellable + Dispatchers.Main) {

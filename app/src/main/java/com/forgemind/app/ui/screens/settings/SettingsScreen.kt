@@ -196,6 +196,8 @@ import com.forgemind.app.ui.theme.FmIcons
 
 private enum class SettingsTab(@StringRes val labelRes: Int) {
     PROVIDERS(R.string.settings_tab_providers),
+    CREDENTIALS(R.string.credentials_title),
+    SKILLS(R.string.skills_title),
     LOCAL_AI(R.string.settings_tab_local_ai),
     ENVIRONMENTS(R.string.settings_tab_envs),
     TERMUX_SETUP(R.string.settings_tab_termux_setup),
@@ -368,6 +370,8 @@ fun SettingsScreen(
             ) {
                 when (tab) {
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
+                    SettingsTab.CREDENTIALS -> CredentialsSettingsPane(vm)
+                    SettingsTab.SKILLS -> SkillsSettingsPane(vm)
                     SettingsTab.LOCAL_AI -> LocalAiSettingsPane(vm)
                     SettingsTab.ENVIRONMENTS -> EnvironmentsSettingsPane(
                         vm = vm,
@@ -455,6 +459,8 @@ private fun SettingsHub(
         add(HubRow(models, FmIcons.Assistant, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
 
         val agent = R.string.settings_group_agent
+        add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.skills_title), stringResource(R.string.skills_subtitle)) { onOpen(SettingsTab.SKILLS) })
+        add(HubRow(agent, FmIcons.Key, stringResource(R.string.credentials_title), stringResource(R.string.credentials_subtitle)) { onOpen(SettingsTab.CREDENTIALS) })
         add(HubRow(agent, FmIcons.Shield, stringResource(R.string.settings_tab_agent_permissions), stringResource(R.string.settings_row_agent_permissions_sub)) { onOpen(SettingsTab.AGENT_PERMISSIONS) })
         add(HubRow(agent, FmIcons.Context, stringResource(R.string.settings_tab_agent_context), stringResource(R.string.settings_row_agent_context_sub)) { onOpen(SettingsTab.AGENT_CONTEXT) })
         add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.settings_tab_agent_prompt), stringResource(R.string.settings_row_agent_prompt_sub)) { onOpen(SettingsTab.AGENT_PROMPT) })
@@ -525,6 +531,7 @@ private fun SettingsHub(
             onClick = onLanguage))
 
         val data = R.string.settings_group_data
+        add(HubRow(data, FmIcons.Info, stringResource(R.string.api_journal_title), stringResource(R.string.api_journal_hub_sub)) { vm.openApiJournal() })
         add(HubRow(data, FmIcons.Delete, stringResource(R.string.settings_tab_storage), stringResource(R.string.settings_row_storage_sub)) { onOpen(SettingsTab.STORAGE) })
         add(HubRow(data, FmIcons.FileZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
         if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
@@ -708,6 +715,9 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     var maxTokensText by remember(selectedProvId, saved) { mutableStateOf(saved.maxTokens.toString()) }
     var timeoutSecText by remember(selectedProvId, saved) { mutableStateOf(saved.readTimeoutSec.toString()) }
     var allowInsecureSsl by remember(selectedProvId, saved) { mutableStateOf(saved.allowInsecureSsl) }
+    var proxyDraft by remember(selectedProvId,saved) { mutableStateOf(saved.proxy) }
+    var modelPrices by remember(selectedProvId,saved) { mutableStateOf(saved.modelPrices) }
+    var proxyPortText by remember(selectedProvId,saved) { mutableStateOf(saved.proxy.port.toString()) }
     var temperature by remember(selectedProvId, saved) { mutableFloatStateOf(saved.temperature) }
     var enableThinking by remember(selectedProvId, saved) { mutableStateOf(saved.enableThinking) }
     var autoRotate by remember(selectedProvId, saved) { mutableStateOf(saved.autoRotateKeys) }
@@ -720,7 +730,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 saved.rawEndpointUrl ||
                 saved.modelsEndpointUrl.isNotBlank() ||
                 (saved.extraBodyJson.isNotBlank() && saved.extraBodyJson != "{}") ||
-                saved.allowInsecureSsl
+                saved.allowInsecureSsl || saved.proxy.mode!=com.forgemind.app.data.model.ProviderProxyMode.SYSTEM
         )
     }
     var scanStatus by remember(selectedProvId) { mutableStateOf<String?>(null) }
@@ -747,7 +757,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     if (raw <= 0) 0 else raw.coerceIn(128, 1_000_000)
                 }
             },
-            readTimeoutSec = (timeoutSecText.toIntOrNull() ?: saved.readTimeoutSec).coerceIn(10, 900),
+            readTimeoutSec = com.forgemind.app.llm.RequestTimeoutPolicy.normalize(timeoutSecText.toIntOrNull() ?: saved.readTimeoutSec),
             temperature = temperature,
             enableThinking = enableThinking,
             autoRotateKeys = autoRotate,
@@ -762,6 +772,8 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             modelsEndpointUrl = modelsEndpointUrl.trim(),
             extraBodyJson = extraBodyJson.trim().ifBlank { "{}" },
             allowInsecureSsl = allowInsecureSsl,
+            proxy=proxyDraft.copy(port=proxyPortText.toIntOrNull() ?: 0),
+            modelPrices=modelPrices,
             savedModels = savedModelsList,
             autoContextWindow = autoContextWin,
             modelContextOverrides = modelCtxOverrides,
@@ -1617,6 +1629,13 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         )
                     }
 
+                    ProviderProxyFields(proxyDraft,proxyPortText,{proxyPortText=it},{proxyDraft=it})
+                    ProviderPricingFields(modelId.trim().ifBlank { pType.defaultModel },modelPrices[modelId.trim().ifBlank { pType.defaultModel }]) { price ->
+                        val key=modelId.trim().ifBlank { pType.defaultModel }
+                        modelPrices=if(price==null) modelPrices-key else modelPrices+(key to price)
+                    }
+
+                    HorizontalDivider(color=ForgeColors.BorderSubtle)
                     OutlinedTextField(
                         value = modelsEndpointUrl,
                         onValueChange = { modelsEndpointUrl = it },
@@ -4570,6 +4589,11 @@ private fun BackupsAndTransferPane(
     onExportZip: () -> Unit,
     onImportZip: () -> Unit
 ) {
+    LocalBackupControls(vm)
+    RecoveryArtifactsControls(vm)
+    WebDavBackupControls(vm)
+    HistorySyncControls(vm)
+
     Surface(
         color = ForgeColors.SurfaceCard,
         shape = ForgeRadius.ShapeM,
@@ -4605,6 +4629,8 @@ private fun BackupsAndTransferPane(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             SettingsTransferControls(vm)
+            SecretRecoveryControls((androidx.compose.ui.platform.LocalContext.current.applicationContext as com.forgemind.app.ForgeMindApp).container.settingsRepo,
+                running=vm.isAgentRunning.collectAsState().value)
         }
     }
 }

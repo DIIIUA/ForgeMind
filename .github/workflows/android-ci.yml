@@ -37,11 +37,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest -PforgemindDemo=${{ matrix.demo }} --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest -PforgemindDemo=${{ matrix.demo }} --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.parallel=false -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Assemble Demo QA APK
         if: matrix.edition == 'demo'
-        run: ./gradlew :app:assembleDebug -PforgemindDemo=true --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug -PforgemindDemo=true --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.parallel=false -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Rename APK artifact
         if: matrix.edition == 'demo'

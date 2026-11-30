@@ -60,7 +60,7 @@ object LargeTextCodec {
 object LargeTextSqlite {
     val managedFields: Map<String, Map<String, String?>> = linkedMapOf(
         "chat_messages" to linkedMapOf("content" to "", "thinking" to "", "toolCallsJson" to "[]", "toolCardsJson" to "[]", "attachmentsJson" to "[]"),
-        "chat_sessions" to linkedMapOf("compactedSummary" to "", "customSystemPrompt" to "", "branchSelectionsJson" to "{}"),
+        "chat_sessions" to linkedMapOf("compactedSummary" to "", "customSystemPrompt" to "", "branchSelectionsJson" to "{}", "agentTaskJson" to "{}"),
         "file_snapshots" to linkedMapOf("previousContent" to null, "newContent" to null, "diffPreview" to ""),
         "compaction_checkpoints" to linkedMapOf("previousSummary" to "", "appliedSummary" to ""),
         "mcp_servers" to linkedMapOf("cachedToolsJson" to "[]", "instructions" to "", "headersJson" to "{}"),
@@ -94,6 +94,13 @@ object LargeTextSqlite {
         try {
             var moved = 0
             for ((table, fields) in managedFields) for ((field, placeholder) in fields) {
+                // Earlier migration steps run before later managed columns have been added.
+                val exists = db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                    var found = false
+                    while (cursor.moveToNext()) if (cursor.getString(1) == field) found = true
+                    found
+                }
+                if (!exists) continue
                 while (true) {
                     val next = db.query("SELECT id, length(CAST(`$field` AS BLOB)) FROM `$table` WHERE length(CAST(`$field` AS BLOB)) > ${LargeTextCodec.INLINE_BYTES} LIMIT 1").use { c ->
                         if (c.moveToFirst()) c.getString(0) to c.getLong(1) else null

@@ -457,6 +457,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (com.forgemind.app.ui.recovery.StorageEntryGate.protect(this)) return
         // Zero-flash translucent fast path: when Buttons-only mode is configured, never flash the
         // Classic UI at all — start/keep edge buttons (and tutorial if uncompleted) and exit instantly.
         if (tryZeroFlashEdgeLaunch(intent)) {
@@ -478,6 +479,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             ForgeMindTheme {
                 com.forgemind.app.ui.components.EditionAccessDialog(vm)
+                com.forgemind.app.ui.components.ApiJournalDialog(vm)
+                com.forgemind.app.ui.components.TaskPlanDialog(vm)
                 com.forgemind.app.ui.screens.chat.ArchiveImportDialog(vm)
                 val section by vm.selectedSection.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
@@ -695,6 +698,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (com.forgemind.app.ui.recovery.StorageEntryGate.protect(this)) return
         if (tryZeroFlashEdgeLaunch(intent)) {
             return
         }

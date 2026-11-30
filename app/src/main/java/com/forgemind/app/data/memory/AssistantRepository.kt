@@ -38,8 +38,8 @@ class AssistantRepository(private val db: ForgeMindDatabase) {
     suspend fun delete(profile: AssistantProfileEntity) = db.withTransaction {
         check(db.assistantDao().get(profile.id)?.revision == profile.revision) { "Профиль изменён или уже удалён" }
         db.assistantDao().detachAll(profile.id)
-        db.assistantDao().deleteMemory(profile.id)
-        db.assistantDao().deleteProposals(profile.id)
+        db.assistantDao().detachMemoryForReview(profile.id)
+        db.assistantDao().detachProposalsForReview(profile.id)
         db.assistantDao().delete(profile.id)
     }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.18-alpha / 0.2.18-alpha-demo (22) — 2026-11-30
+
+- Chunked lossless chat/reasoning/tool-result storage, streaming import/export, recovery and scoped chat-history reads.
+- Local document RAG, semantic search, assistant profiles, model comparisons and group conversations.
+- Owner-enabled plans, pause/resume and a paged canonical action journal with full result viewers; no inferred assignment of commands to plan steps.
+- Per-chat/inherited approvals, grouped tool controls and named custom instruction presets.
+- Compaction retries that preserve originals, a persistent pause after failures, and chat-database context mode.
+- Up to 20 concurrent AI page loads in Full, a 20-tab hard cap without silent eviction, all-page search and parallel per-tab batches (100 actions total). Demo capacity limits remain.
+- Floating chat ownership/scroll fixes, compact dialogs, full thought viewing, theme/rounded-corner improvements, continuous ticker motion and usage estimates.
+- Signed, non-debuggable, R8/resource-shrunk Demo APK; Full/Play build stays separate. Existing native alignment checks and additional query tests are included in release verification.
+
+
 ## 0.2.15-alpha-demo — 2026-11-28
 
 - First direct Demo APK, separate Android package and Termux helper namespace; verified SF1 activation unlocks managed workspace capacity in place.
@@ -8,7 +20,7 @@
 - Earlier speech chunks and idle flush; first Edge request is kept small instead of merged back into a large request. Upstream speech latency can still vary.
 - Terminal creation/replacement reserves capacity before remote side effects; CI uploads only Demo QA binaries.
 
-Only Demo APK is distributed in this GitHub release. Full source remains available; Google Play remains on 0.2.14-alpha/16.
+That release distributed only the Demo APK. Full source was available; the Play channel at that time was 0.2.14-alpha/16.
 
 All notable changes to **ForgeMind** are documented in this file.
 

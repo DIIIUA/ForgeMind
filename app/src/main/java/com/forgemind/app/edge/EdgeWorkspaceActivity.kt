@@ -1,5 +1,6 @@
 package com.forgemind.app.edge
 
+import kotlinx.coroutines.ensureActive
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -505,6 +506,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (isFinishing) return
         activeInstance = this
         EdgeWorkspaceBridge.setStageVisible(true)
     }
@@ -526,39 +528,37 @@ class EdgeWorkspaceActivity : ComponentActivity() {
          * preventing the transparent backdrop from swallowing the tap or dismissing the user's windows.
          */
         suspend fun <T> withStagePassthroughForGesture(block: suspend () -> T): T {
-            val inst = activeInstance ?: return block()
-            val addedFlags = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                runCatching {
-                    val win = inst.window ?: return@runCatching false
-                    win.addFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            val caller = kotlinx.coroutines.currentCoroutineContext()
+            caller.ensureActive()
+            val inst = activeInstance
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val addedFlags = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    runCatching {
+                        val win = inst?.window ?: return@runCatching 0
+                        val desired = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                             android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    )
-                    true
-                }.getOrDefault(false)
-            }
-            if (addedFlags) {
-                kotlinx.coroutines.delay(25L)
-            }
-            return try {
-                block()
-            } finally {
-                if (addedFlags) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        runCatching {
-                            inst.window?.clearFlags(
-                                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            )
-                        }
+                        val added = desired and win.attributes.flags.inv()
+                        if (added != 0) win.addFlags(added)
+                        added
+                    }.getOrDefault(0)
+                }
+                try {
+                    if (addedFlags != 0) kotlinx.coroutines.delay(25L)
+                    caller.ensureActive() // A stop before dispatch sends no touch at all.
+                    block() // An already sent gesture reaches its callback before restoring the stage.
+                } finally {
+                    if (addedFlags != 0) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        runCatching { inst?.window?.clearFlags(addedFlags) }
                     }
                 }
             }
         }
+
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (com.forgemind.app.ui.recovery.StorageEntryGate.protect(this)) return
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -614,6 +614,8 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         setContent {
             ForgeMindTheme {
                 com.forgemind.app.ui.components.EditionAccessDialog(vm)
+                com.forgemind.app.ui.components.ApiJournalDialog(vm)
+                com.forgemind.app.ui.components.TaskPlanDialog(vm)
                 val edgeConfig by vm.edgeWorkspaceConfig.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
                 val settingsLoaded by vm.settingsLoaded.collectAsState()
@@ -1122,6 +1124,9 @@ private fun EdgeFloatingWindowCard(
         runCatching { Color(android.graphics.Color.parseColor(trigger.windowBgHex)) }.getOrDefault(ForgeColors.SurfaceDark)
     }
     val cornerDp = if (isFullscreen) 0.dp else trigger.windowCornerRadiusDp.dp
+    // Inset the rectangular content past the rounded corners (r * (1 - 1/sqrt(2))).
+    // The outer window keeps its selected shape; child controls keep their own geometry.
+    val contentInset = if (cornerDp.value > 0f) (cornerDp.value * 0.292894f + 1f).dp else 0.dp
     // Windows switch modules through header tabs only, so a window with several modules keeps its header.
     val showFramelessChrome = trigger.frameless && isLocked && !trigger.showWindowHeader && trigger.modules.size <= 1
 
@@ -1190,7 +1195,7 @@ private fun EdgeFloatingWindowCard(
             ) { onBringToFront() }
     ) {
         Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().padding(contentInset)) {
                 // Ultra-sleek top bar (drag handle in edit mode, minimal controls when locked)
                 if (!showFramelessChrome) {
                     val dragModifier = if (!isLocked && !isFullscreen) {

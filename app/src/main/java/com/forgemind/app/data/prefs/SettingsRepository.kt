@@ -6,8 +6,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.EdgeWorkspaceConfig
@@ -31,9 +29,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val Context.dataStore by preferencesDataStore(name = "forgemind_prefs")
+private val Context.rawDataStore by preferencesDataStore(name = "forgemind_prefs")
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(private val context: Context,
+    private val isolatedPreferences:androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>?=null) {
+    private val configurationGate=com.forgemind.app.data.config.AndroidConfigurationStore.gate(context)
+    private val dataStore=object:androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+        override val data get()=(isolatedPreferences?:context.rawDataStore).data
+        override suspend fun updateData(transform:suspend(androidx.datastore.preferences.core.Preferences)->androidx.datastore.preferences.core.Preferences)=
+            configurationGate.write{(isolatedPreferences?:context.rawDataStore).updateData(transform)}
+    }
+    private val _initialization=MutableStateFlow(false)
+    val initialization:StateFlow<Boolean> = _initialization.asStateFlow()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -41,22 +48,12 @@ class SettingsRepository(private val context: Context) {
         prettyPrint = false
     }
 
-    private val secretPrefs: SharedPreferences by lazy {
-        runCatching {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "forgemind_secrets",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.getOrElse {
-            context.getSharedPreferences("forgemind_secrets_fallback", Context.MODE_PRIVATE)
-        }
-    }
+    val protectedSecrets by lazy {com.forgemind.app.data.credentials.AndroidProviderSecrets.create(context)}
+    private val secretPrefs get()=protectedSecrets
+
+    private val proxySecrets by lazy { ProviderProxySecrets(
+        com.forgemind.app.data.credentials.AndroidCredentialBackend(context,"forgemind_provider_proxy")) }
+    private val providerConfigMutex=Mutex()
 
     private object Keys {
         val ACTIVE_PROVIDER = stringPreferencesKey("active_provider")
@@ -157,8 +154,8 @@ class SettingsRepository(private val context: Context) {
     private val _favoriteModels = MutableStateFlow<List<String>>(emptyList())
     val favoriteModels: StateFlow<List<String>> = _favoriteModels.asStateFlow()
 
-    suspend fun loadAll() {
-        val prefs = context.dataStore.data.first()
+    suspend fun loadAll(persistMigrations:Boolean=true) = configurationGate.write {  providerConfigMutex.withLock {
+        val prefs = dataStore.data.first()
         _editorTheme.value = prefs[Keys.EDITOR_THEME] ?: "ayu-dark"
         _safTreeUri.value = prefs[Keys.SAF_TREE_URI]
         _connectionStripExpanded.value = prefs[Keys.CONNECTION_STRIP_EXPANDED] ?: false
@@ -173,8 +170,8 @@ class SettingsRepository(private val context: Context) {
         val legacyThemeJson = storedThemeJson != null && UiThemeSettings.isLegacyJson(storedThemeJson)
         val loadedTheme = storedTheme?.let { UiThemeSettings.migrateStored(it, legacyThemeJson) } ?: UiThemeSettings()
         // A legacy save is rewritten once so it carries themeVersion and is never migrated again.
-        if (storedTheme != null && (loadedTheme != storedTheme || legacyThemeJson)) {
-            context.dataStore.edit { it[Keys.UI_THEME_SETTINGS] = json.encodeToString(UiThemeSettings.serializer(), loadedTheme) }
+        if (persistMigrations && storedTheme != null && (loadedTheme != storedTheme || legacyThemeJson)) {
+            dataStore.edit { it[Keys.UI_THEME_SETTINGS] = json.encodeToString(UiThemeSettings.serializer(), loadedTheme) }
         }
         _uiThemeSettings.value = loadedTheme
         ForgeColors.applyTheme(loadedTheme)
@@ -187,7 +184,7 @@ class SettingsRepository(private val context: Context) {
                 }
                 val resolved = fromMirror ?: fromDataStore ?: EdgeWorkspaceConfig()
                 _edgeWorkspaceConfig.value = resolved
-                if (fromMirror == null && fromDataStore != null) {
+                if (persistMigrations && fromMirror == null && fromDataStore != null) {
                     writeSynchronouslyPersistedEdgeConfig(
                         json.encodeToString(EdgeWorkspaceConfig.serializer(), fromDataStore)
                     )
@@ -217,6 +214,7 @@ class SettingsRepository(private val context: Context) {
                 merged[id] = merged.getValue(id).copy(apiKeysRaw = sec)
             }
         }
+        merged.putAll(proxySecrets.hydrateAll(merged))
         _providerConfigs.value = merged
 
         val desiredActive = prefs[Keys.ACTIVE_PROVIDER] ?: ProviderType.OPENROUTER.id
@@ -274,10 +272,11 @@ class SettingsRepository(private val context: Context) {
         _localAiSettings.value = prefs[Keys.LOCAL_AI_SETTINGS]?.let { raw ->
             runCatching { json.decodeFromString<LocalAiSettings>(raw) }.getOrNull()
         } ?: LocalAiSettings()
-    }
+        _initialization.value=true
+    } }
 
-    suspend fun exportPortableSettings(): com.forgemind.app.data.archive.PortableSettings {
-        val prefs = context.dataStore.data.first().asMap()
+    suspend fun exportPortableSettings(includeProtectedSecrets:Boolean=true): com.forgemind.app.data.archive.PortableSettings = configurationGate.write {  providerConfigMutex.withLock {
+        val prefs = dataStore.data.first().asMap()
         fun <T> pick(test: (Any) -> Boolean, conv: (Any) -> T): Map<String, T> =
             prefs.filterValues { test(it) }.mapKeys { it.key.name }.mapValues { conv(it.value) }
         val result = com.forgemind.app.data.archive.PortableSettings(
@@ -288,21 +287,88 @@ class SettingsRepository(private val context: Context) {
             floats = pick({ it is Float }) { it as Float },
             doubles = pick({ it is Double }) { it as Double },
             stringSets = pick({ it is Set<*> }) { value -> (value as Set<*>).map { it.toString() }.toSet() },
-            secrets = secretPrefs.all.mapValues { (_, value) -> value as? String ?: error("Unsupported secret type") }
+            secrets = if(includeProtectedSecrets) secretPrefs.all.mapValues { (_, value) -> value as? String ?: error("Unsupported secret type") } else emptyMap(),
+            proxySecrets = if(includeProtectedSecrets) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.snapshot() } else null
         )
         val captured = result.strings.size + result.booleans.size + result.ints.size + result.longs.size +
             result.floats.size + result.doubles.size + result.stringSets.size
         check(captured == prefs.size) { "Unsupported setting type" }
-        return result
+        result
+    } }
+
+    /** Exact eligible keys only. This path never exports license, MCP host auth, vault history or sync job keys. */
+    internal suspend fun exportSynchronizationSecrets(providerIds:Set<String>,sshIds:Set<String>):com.forgemind.app.data.archive.PortableSettings =
+        configurationGate.write { providerConfigMutex.withLock {
+            require((providerIds+sshIds).all{it.isNotBlank() && it.length<=256 && it.none(Char::isISOControl)})
+            val names=listOf("voice_stt_key","xtts_cf_id","xtts_cf_secret","xtts_bearer","xtts_ext_bearer","openai_tts_key",
+                "search_tavily","search_brave","search_gcse")+providerIds.map{"api_key_$it"}+
+                sshIds.flatMap{listOf("ssh_pwd_$it","ssh_key_$it")}
+            val values=names.mapNotNull{key->secretPrefs.getString(key,null)?.let{key to it}}.toMap()
+            val proxies=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){proxySecrets.snapshot().filterKeys{it in providerIds}}
+            com.forgemind.app.data.archive.PortableSettings(secrets=values,proxySecrets=proxies)
+        } }
+
+    internal suspend fun applySynchronizationSecrets(before:Map<String,String>,after:Map<String,String>)=configurationGate.write {
+        providerConfigMutex.withLock {com.forgemind.app.data.sync.ConfigurationSyncSecretPatch.apply(protectedSecrets,before,after)}
     }
+    internal suspend fun applySynchronizationProxy(before:Map<String,ProviderProxyCredential>,after:Map<String,ProviderProxyCredential>)=configurationGate.write {
+        providerConfigMutex.withLock {kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val current=proxySecrets.snapshot()
+            val desired=com.forgemind.app.data.sync.ConfigurationSyncMapPatch.apply(current,before,after)
+            if(current!=desired)proxySecrets.replace(desired)
+            check(proxySecrets.snapshot()==desired){"Proxy synchronization readback differs"}
+        }}
+    }
+    internal suspend fun applySynchronizationPreferences(before:com.forgemind.app.data.archive.PortableSettings,
+        after:com.forgemind.app.data.archive.PortableSettings)=configurationGate.write {providerConfigMutex.withLock {
+        val patch=com.forgemind.app.data.sync.ConfigurationSyncPreferences
+        val old=patch.ordinary(before);val desired=patch.ordinary(after)
+        val changed=com.forgemind.app.data.sync.ConfigurationSyncMapPatch.changed(patch.entries(old),patch.entries(desired))
+        require(changed.all{it in com.forgemind.app.data.sync.ConfigurationSyncPolicy.preferenceNames-"language" || it==Keys.PROVIDER_CONFIGS.name})
+        if(Keys.AGENT_SETTINGS.name in changed) {
+            fun local(value:com.forgemind.app.data.archive.PortableSettings)=value.strings[Keys.AGENT_SETTINGS.name]?.let{
+                kotlinx.serialization.json.JsonObject(json.parseToJsonElement(it).let{e->e as kotlinx.serialization.json.JsonObject}
+                    .filterKeys{field->field !in com.forgemind.app.data.sync.ConfigurationSyncPolicy.agentFields})}?:kotlinx.serialization.json.JsonObject(emptyMap())
+            require(local(old)==local(desired)){"Local tool permissions cannot be changed by synchronization"}
+        }
+        dataStore.edit { prefs->
+            fun snapshot()=patch.fromEntries(prefs.asMap().mapKeys{it.key.name})
+            val current=snapshot();val result=patch.apply(current,old,desired)
+            val actualChanges=com.forgemind.app.data.sync.ConfigurationSyncMapPatch.changed(patch.entries(current),patch.entries(result))
+            for(key in prefs.asMap().keys.filter{it.name in actualChanges}) {
+                @Suppress("UNCHECKED_CAST") prefs.remove(key as androidx.datastore.preferences.core.Preferences.Key<Any>)
+            }
+            for(name in actualChanges)when {
+                name in result.strings->prefs[stringPreferencesKey(name)]=result.strings.getValue(name)
+                name in result.booleans->prefs[booleanPreferencesKey(name)]=result.booleans.getValue(name)
+                name in result.ints->prefs[androidx.datastore.preferences.core.intPreferencesKey(name)]=result.ints.getValue(name)
+                name in result.longs->prefs[androidx.datastore.preferences.core.longPreferencesKey(name)]=result.longs.getValue(name)
+                name in result.floats->prefs[androidx.datastore.preferences.core.floatPreferencesKey(name)]=result.floats.getValue(name)
+                name in result.doubles->prefs[androidx.datastore.preferences.core.doublePreferencesKey(name)]=result.doubles.getValue(name)
+                name in result.stringSets->prefs[androidx.datastore.preferences.core.stringSetPreferencesKey(name)]=result.stringSets.getValue(name)
+            }
+            check(snapshot()==result){"Preference synchronization readback differs"}
+        }
+    }}
 
     fun validatePortableSettings(value: com.forgemind.app.data.archive.PortableSettings) {
+        protectedSecrets.validateExport(value.secrets)
         val typedKeys = listOf(value.strings.keys, value.booleans.keys, value.ints.keys, value.longs.keys,
             value.floats.keys, value.doubles.keys, value.stringSets.keys).flatten()
         require(typedKeys.size + value.secrets.size <= 4096)
         require(typedKeys.size == typedKeys.toSet().size)
         require((typedKeys + value.secrets.keys).all { it.isNotBlank() && it.length <= 512 })
-        value.strings[Keys.PROVIDER_CONFIGS.name]?.let { json.decodeFromString<Map<String, ProviderConfig>>(it) }
+        value.proxySecrets?.let(proxySecrets::validate)
+        value.strings[Keys.PROVIDER_CONFIGS.name]?.let { raw ->
+            val configs=json.decodeFromString<Map<String, ProviderConfig>>(raw)
+            configs.forEach { (id,cfg) ->
+                require(cfg.modelPrices.size<=500 && cfg.modelPrices.keys.all { it.isNotBlank() && it.length<=512 })
+                cfg.modelPrices.values.forEach { it.validate() }
+                cfg.proxy.validate(requireCredentials=false)
+                require(cfg.proxy.username.isEmpty() && cfg.proxy.password.isEmpty()) { "Proxy secrets must not be in ordinary settings" }
+                if(cfg.proxy.authEnabled) require(value.proxySecrets?.containsKey(id)==true) { "Proxy credentials missing from backup" }
+            }
+        }
         value.strings[Keys.VOICE_SETTINGS.name]?.let { json.decodeFromString<VoiceSettings>(it) }
         value.strings[Keys.SEARCH_SETTINGS.name]?.let { json.decodeFromString<SearchSettings>(it) }
         value.strings[Keys.AGENT_SETTINGS.name]?.let { decodeAgentSettings(it, json) }
@@ -314,12 +380,29 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun importPortableSettings(value: com.forgemind.app.data.archive.PortableSettings,
-                                       dropUnavailableGrants: Boolean) {
+                                       dropUnavailableGrants: Boolean) = configurationGate.write {  providerConfigMutex.withLock {
         validatePortableSettings(value)
+        value.proxySecrets?.let { imported -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.replace(imported) } }
         val secrets = secretPrefs.edit().clear()
         value.secrets.forEach { (key, text) -> secrets.putString(key, text) }
         check(secrets.commit()) { "Could not store restored secrets" }
-        context.dataStore.edit { prefs ->
+        restoreConfigurationPreferences(value,dropUnavailableGrants)
+    } }
+
+    internal fun configurationEdgeMirror():String?=context.getSharedPreferences("edge_workspace_persist",Context.MODE_PRIVATE).getString("edge_workspace_config_json",null)
+    internal fun restoreConfigurationEdgeMirror(value:String?)=configurationGate.writeNow {
+        val prefs=context.getSharedPreferences("edge_workspace_persist",Context.MODE_PRIVATE)
+        val editor=prefs.edit();if(value==null)editor.remove("edge_workspace_config_json") else editor.putString("edge_workspace_config_json",value)
+        check(editor.commit());check(configurationEdgeMirror()==value)
+    }
+    internal suspend fun restoreConfigurationProxy(value:Map<String,ProviderProxyCredential>)=configurationGate.write {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){proxySecrets.replace(value)}
+    }
+    internal suspend fun restoreConfigurationSecrets(value:Map<String,String>)=configurationGate.write {
+        val editor=secretPrefs.edit().clear();value.forEach{(key,text)->editor.putString(key,text)};check(editor.commit())
+    }
+    internal suspend fun restoreConfigurationPreferences(value:com.forgemind.app.data.archive.PortableSettings,dropUnavailableGrants:Boolean=false)=configurationGate.write {
+        dataStore.edit { prefs ->
             prefs.clear()
             value.strings.forEach { (key, text) ->
                 if (!dropUnavailableGrants || key !in setOf(Keys.SAF_TREE_URI.name, Keys.ACTIVE_SESSION_ID.name)) {
@@ -343,48 +426,67 @@ class SettingsRepository(private val context: Context) {
     fun getProviderConfig(providerId: String): ProviderConfig =
         _providerConfigs.value[providerId] ?: ProviderConfig(providerId = providerId)
 
-    suspend fun setActiveProvider(providerId: String) {
+    suspend fun setActiveProvider(providerId: String) = configurationGate.write {
         _activeProviderId.value = providerId
         // If user explicitly activates a built-in provider that was hidden, unhide it
         val lower = providerId.trim().lowercase()
         if (lower in _hiddenBuiltInProviders.value) {
             val nextHidden = _hiddenBuiltInProviders.value - lower
             _hiddenBuiltInProviders.value = nextHidden
-            context.dataStore.edit {
+            dataStore.edit {
                 it[Keys.HIDDEN_BUILTIN_PROVIDERS] = json.encodeToString(nextHidden.toList())
             }
         }
-        context.dataStore.edit { it[Keys.ACTIVE_PROVIDER] = providerId }
+        dataStore.edit { it[Keys.ACTIVE_PROVIDER] = providerId }
     }
 
-    suspend fun saveProviderConfig(config: ProviderConfig) {
-        secretPrefs.edit().putString("api_key_${config.providerId}", config.apiKeysRaw).apply()
-        val lower = config.providerId.trim().lowercase()
-        if (lower in _hiddenBuiltInProviders.value) {
-            val nextHidden = _hiddenBuiltInProviders.value - lower
-            _hiddenBuiltInProviders.value = nextHidden
-            context.dataStore.edit {
-                it[Keys.HIDDEN_BUILTIN_PROVIDERS] = json.encodeToString(nextHidden.toList())
+    suspend fun saveProviderConfig(config: ProviderConfig) = configurationGate.write {  providerConfigMutex.withLock {
+        // Once cross-store persistence starts, finish it before observing caller cancellation.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO+kotlinx.coroutines.NonCancellable) {
+            require(config.modelPrices.size<=500 && config.modelPrices.keys.all { it.isNotBlank() && it.length<=512 })
+            config.modelPrices.values.forEach { it.validate() }
+            val proxy=config.proxy.normalized().also { it.validate() }
+            val clean=config.copy(proxy=if(proxy.authEnabled) proxy else proxy.withoutSecrets())
+            val prior=_providerConfigs.value[config.providerId]
+            val snapshot=if(proxy.authEnabled) proxySecrets.snapshot()
+                else if(prior?.proxy?.authEnabled==true) runCatching { proxySecrets.snapshot() }.getOrNull() else null
+            val touchSecrets=snapshot!=null && (proxy.authEnabled || prior?.proxy?.authEnabled==true)
+            val oldProxy=snapshot?.get(config.providerId)
+            val oldKey=secretPrefs.getString("api_key_${config.providerId}",null)
+            try {
+                if(touchSecrets) proxySecrets.put(config.providerId,if(proxy.authEnabled) ProviderProxyCredential(proxy.username,proxy.password) else null)
+                check(secretPrefs.edit().putString("api_key_${config.providerId}",config.apiKeysRaw).commit()) { "Could not save provider key" }
+                val hidden=_hiddenBuiltInProviders.value-config.providerId.trim().lowercase()
+                val updated=_providerConfigs.value.toMutableMap().apply { put(config.providerId,clean) }
+                val sanitized=updated.mapValues { (_,c) -> c.copy(apiKeysRaw="",proxy=c.proxy.withoutSecrets()) }
+                dataStore.edit {
+                    it[Keys.PROVIDER_CONFIGS]=json.encodeToString(sanitized)
+                    it[Keys.HIDDEN_BUILTIN_PROVIDERS]=json.encodeToString(hidden.toList())
+                }
+                _hiddenBuiltInProviders.value=hidden
+                _providerConfigs.value=updated
+            } catch(cancelled: kotlinx.coroutines.CancellationException) {
+                if(touchSecrets) runCatching { proxySecrets.put(config.providerId,oldProxy) }
+                secretPrefs.edit().apply { if(oldKey==null) remove("api_key_${config.providerId}") else putString("api_key_${config.providerId}",oldKey) }.commit()
+                throw cancelled
+            } catch(_: Exception) {
+                if(touchSecrets) runCatching { proxySecrets.put(config.providerId,oldProxy) }
+                secretPrefs.edit().apply { if(oldKey==null) remove("api_key_${config.providerId}") else putString("api_key_${config.providerId}",oldKey) }.commit()
+                error("Could not save provider settings; check proxy configuration and encrypted storage")
             }
         }
-        val updated = _providerConfigs.value.toMutableMap()
-        updated[config.providerId] = config
-        _providerConfigs.value = updated
+    } }
 
-        val sanitized = updated.mapValues { (_, c) -> c.copy(apiKeysRaw = "") }
-        context.dataStore.edit {
-            it[Keys.PROVIDER_CONFIGS] = json.encodeToString(sanitized)
-        }
-    }
-
-    suspend fun removeProvider(providerId: String): Boolean {
+    suspend fun removeProvider(providerId: String): Boolean = configurationGate.write {  providerConfigMutex.withLock {
         val cleanId = providerId.trim()
-        if (cleanId.isEmpty()) return false
+        if (cleanId.isEmpty()) return@withLock false
         val currentlyVisible = orderedProviderConfigs(_providerConfigs.value, _hiddenBuiltInProviders.value)
         if (currentlyVisible.size <= 1 && currentlyVisible.firstOrNull()?.providerId.equals(cleanId, ignoreCase = true)) {
-            return false
+            return@withLock false
         }
 
+        if(_providerConfigs.value[cleanId]?.proxy?.authEnabled==true)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.put(cleanId,null) }
         secretPrefs.edit().remove("api_key_$cleanId").apply()
         val updated = _providerConfigs.value.toMutableMap()
         val builtIn = ProviderType.findById(cleanId)
@@ -404,8 +506,8 @@ class SettingsRepository(private val context: Context) {
         }
 
         _providerConfigs.value = updated
-        val sanitized = updated.mapValues { (_, c) -> c.copy(apiKeysRaw = "") }
-        context.dataStore.edit {
+        val sanitized = updated.mapValues { (_, c) -> c.copy(apiKeysRaw = "",proxy=c.proxy.withoutSecrets()) }
+        dataStore.edit {
             it[Keys.PROVIDER_CONFIGS] = json.encodeToString(sanitized)
             it[Keys.HIDDEN_BUILTIN_PROVIDERS] = json.encodeToString(nextHidden.toList())
         }
@@ -415,15 +517,17 @@ class SettingsRepository(private val context: Context) {
                 ?: ProviderType.OPENROUTER.id
             setActiveProvider(fallback)
         }
-        return true
-    }
+        return@withLock true
+    } }
 
     suspend fun deleteCustomProvider(providerId: String) {
         removeProvider(providerId)
     }
 
-    suspend fun resetBuiltInProviders(clearApiKeys: Boolean = false) {
+    suspend fun resetBuiltInProviders(clearApiKeys:Boolean=false) = configurationGate.write { providerConfigMutex.withLock {
         val updated = _providerConfigs.value.toMutableMap()
+        val proxyIds=ProviderType.entries.map { it.id }.filter { updated[it]?.proxy?.authEnabled==true }.toSet()
+        if(proxyIds.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.remove(proxyIds) }
         val secEditor = secretPrefs.edit()
         ProviderType.entries.forEach { type ->
             val keptKey = if (clearApiKeys) {
@@ -445,20 +549,20 @@ class SettingsRepository(private val context: Context) {
 
         _hiddenBuiltInProviders.value = emptySet()
         _providerConfigs.value = updated
-        val sanitized = updated.mapValues { (_, c) -> c.copy(apiKeysRaw = "") }
-        context.dataStore.edit {
+        val sanitized = updated.mapValues { (_, c) -> c.copy(apiKeysRaw = "",proxy=c.proxy.withoutSecrets()) }
+        dataStore.edit {
             it[Keys.HIDDEN_BUILTIN_PROVIDERS] = json.encodeToString(emptyList<String>())
             it[Keys.PROVIDER_CONFIGS] = json.encodeToString(sanitized)
         }
         if (_activeProviderId.value !in updated.keys) {
             setActiveProvider(ProviderType.OPENROUTER.id)
         }
-    }
+    } }
 
-    suspend fun saveUiThemeSettings(settings: UiThemeSettings) {
+    suspend fun saveUiThemeSettings(settings: UiThemeSettings) = configurationGate.write {
         _uiThemeSettings.value = settings
         ForgeColors.applyTheme(settings)
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.UI_THEME_SETTINGS] = json.encodeToString(settings)
         }
     }
@@ -467,14 +571,14 @@ class SettingsRepository(private val context: Context) {
         saveUiThemeSettings(UiThemeSettings())
     }
 
-    suspend fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) {
+    suspend fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) = configurationGate.write {
         edgeConfigMutex.withLock {
             val clean = config.normalized()
             val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
             edgeConfigDirtyInProcess = true
             _edgeWorkspaceConfig.value = clean
             writeSynchronouslyPersistedEdgeConfig(encoded)
-            context.dataStore.edit {
+            dataStore.edit {
                 it[Keys.EDGE_WORKSPACE_CONFIG] = encoded
             }
         }
@@ -482,27 +586,27 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateEdgeWorkspaceConfig(
         transform: (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig
-    ): EdgeWorkspaceConfig = edgeConfigMutex.withLock {
+    ): EdgeWorkspaceConfig = configurationGate.write {  edgeConfigMutex.withLock {
         val current = _edgeWorkspaceConfig.value
         val clean = transform(current).normalized()
         val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
         edgeConfigDirtyInProcess = true
         _edgeWorkspaceConfig.value = clean
         writeSynchronouslyPersistedEdgeConfig(encoded)
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.EDGE_WORKSPACE_CONFIG] = encoded
         }
         clean
-    }
+    } }
 
-    suspend fun setConnectionStripExpanded(expanded: Boolean) {
+    suspend fun setConnectionStripExpanded(expanded: Boolean) = configurationGate.write {
         _connectionStripExpanded.value = expanded
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.CONNECTION_STRIP_EXPANDED] = expanded
         }
     }
 
-    suspend fun saveVoiceSettings(settings: VoiceSettings) {
+    suspend fun saveVoiceSettings(settings: VoiceSettings) = configurationGate.write {
         secretPrefs.edit()
             .putString("voice_stt_key", settings.sttApiKey)
             .putString("xtts_cf_id", settings.xttsCfClientId)
@@ -520,12 +624,12 @@ class SettingsRepository(private val context: Context) {
             xttsExternalBearerToken = "",
             openAiTtsKey = ""
         )
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.VOICE_SETTINGS] = json.encodeToString(sanitized)
         }
     }
 
-    suspend fun saveSearchSettings(settings: SearchSettings) {
+    suspend fun saveSearchSettings(settings: SearchSettings) = configurationGate.write {
         secretPrefs.edit()
             .putString("search_tavily", settings.tavilyApiKey)
             .putString("search_brave", settings.braveApiKey)
@@ -537,19 +641,19 @@ class SettingsRepository(private val context: Context) {
             braveApiKey = "",
             googleCseKey = ""
         )
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.SEARCH_SETTINGS] = json.encodeToString(sanitized)
         }
     }
 
-    suspend fun saveAgentSettings(settings: AgentSettings) {
+    suspend fun saveAgentSettings(settings: AgentSettings) = configurationGate.write {
         _agentSettings.value = settings
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.AGENT_SETTINGS] = json.encodeToString(settings)
         }
     }
 
-    suspend fun saveMcpHostSettings(settings: McpHostSettings) {
+    suspend fun saveMcpHostSettings(settings: McpHostSettings) = configurationGate.write {
         val cleanPort = settings.port.coerceIn(1024, 65535)
         val token = settings.authToken.trim().ifBlank {
             secretPrefs.getString("mcp_host_token", null)?.takeIf { it.isNotBlank() } ?: generateRandomToken()
@@ -559,57 +663,57 @@ class SettingsRepository(private val context: Context) {
         _mcpHostSettings.value = normalized
         ForgeAccessibilityService.visualTouchFeedback = normalized.visualTouchFeedback
         val sanitized = normalized.copy(authToken = "")
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.MCP_HOST_SETTINGS] = json.encodeToString(sanitized)
         }
     }
 
-    suspend fun regenerateMcpHostToken(): String {
+    suspend fun regenerateMcpHostToken(): String = configurationGate.write {
         val fresh = generateRandomToken()
         saveMcpHostSettings(_mcpHostSettings.value.copy(authToken = fresh))
-        return fresh
+        return@write fresh
     }
 
-    suspend fun saveLocalAiSettings(settings: LocalAiSettings) {
+    suspend fun saveLocalAiSettings(settings: LocalAiSettings) = configurationGate.write {
         _localAiSettings.value = settings
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.LOCAL_AI_SETTINGS] = json.encodeToString(settings)
         }
     }
 
-    suspend fun setEditorTheme(theme: String) {
+    suspend fun setEditorTheme(theme: String) = configurationGate.write {
         _editorTheme.value = theme
-        context.dataStore.edit { it[Keys.EDITOR_THEME] = theme }
+        dataStore.edit { it[Keys.EDITOR_THEME] = theme }
     }
 
-    suspend fun setSafTreeUri(uri: String?) {
+    suspend fun setSafTreeUri(uri: String?) = configurationGate.write {
         _safTreeUri.value = uri
-        context.dataStore.edit {
+        dataStore.edit {
             if (uri == null) it.remove(Keys.SAF_TREE_URI)
             else it[Keys.SAF_TREE_URI] = uri
         }
     }
 
     fun activeSessionIdFlow(): Flow<String?> =
-        context.dataStore.data.map { it[Keys.ACTIVE_SESSION_ID] }
+        dataStore.data.map { it[Keys.ACTIVE_SESSION_ID] }
 
     suspend fun getActiveSessionId(): String? = activeSessionIdFlow().first()
 
-    suspend fun setActiveSessionId(sessionId: String?) {
-        context.dataStore.edit {
+    suspend fun setActiveSessionId(sessionId: String?) = configurationGate.write {
+        dataStore.edit {
             if (sessionId == null) it.remove(Keys.ACTIVE_SESSION_ID)
             else it[Keys.ACTIVE_SESSION_ID] = sessionId
         }
     }
 
-    suspend fun toggleFavoriteModel(providerId: String, modelId: String) {
+    suspend fun toggleFavoriteModel(providerId: String, modelId: String) = configurationGate.write {
         val cleanModel = modelId.trim()
-        if (cleanModel.isEmpty()) return
+        if (cleanModel.isEmpty()) return@write
         val token = "${providerId.trim()}::$cleanModel"
         val cur = _favoriteModels.value
         val next = if (token in cur) cur.filterNot { it == token } else listOf(token) + cur
         _favoriteModels.value = next
-        context.dataStore.edit {
+        dataStore.edit {
             it[Keys.FAVORITE_MODELS_JSON] = json.encodeToString(next)
         }
     }
@@ -630,7 +734,14 @@ class SettingsRepository(private val context: Context) {
             raw: String,
             parser: Json = Json { ignoreUnknownKeys = true }
         ): AgentSettings {
-            val decoded = parser.decodeFromString<AgentSettings>(raw)
+            val stored = parser.decodeFromString<AgentSettings>(raw)
+            val objectValue = parser.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+            val version = (objectValue["permissionPolicyVersion"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 1
+            // Preserve effective old denials while removing the former hidden autoApproveSafe veto.
+            val decoded = if (version < 2 && !stored.autoApproveAll && !stored.autoApproveSafe)
+                stored.copy(autoApproveRead=false,autoApproveFileWrite=false,autoApproveBrowser=false,
+                    autoApproveChatManage=false,permissionPolicyVersion=2)
+                else stored.copy(permissionPolicyVersion=2)
             // Migrate legacy v1 default (maxTurns=25 before thinkEveryToolCalls existed) to 100
             val hasThinkInterval = raw.contains("\"thinkEveryToolCalls\"")
             return if (!hasThinkInterval && decoded.maxTurns == 25) {

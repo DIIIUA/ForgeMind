@@ -54,19 +54,25 @@ data class LlmToolSpec(
 sealed interface LlmStreamEvent {
     data class TextDelta(val text: String) : LlmStreamEvent
     data class ThinkingDelta(val text: String) : LlmStreamEvent
-    data class ToolCallReady(val toolCall: ToolCallInfo) : LlmStreamEvent
+    data class ToolCallReady(val toolCall: ToolCallInfo,val draftKey:String?=null) : LlmStreamEvent
+    data class ToolCallDraft(val key:String,val callId:String="",val name:String="",
+        val argumentsDelta:String="",val replaceArguments:Boolean=false):LlmStreamEvent
     data class ImageGenerated(
         val dataOrUrl: String,
         val mimeType: String = "image/png",
         val suggestedName: String? = null
     ) : LlmStreamEvent
-    data class Usage(val promptTokens: Int, val completionTokens: Int) : LlmStreamEvent
+    data class Usage(val promptTokens: Int, val completionTokens: Int,
+        val details: com.forgemind.app.data.usage.TokenUsage? = null,
+        val finalSnapshot: Boolean = true) : LlmStreamEvent
     data class StatusNote(val text: String) : LlmStreamEvent
     data class Done(val finishReason: String = "stop") : LlmStreamEvent
     data class Error(
         val message: String,
         val httpCode: Int? = null,
-        val retryable: Boolean = false
+        val retryable: Boolean = false,
+        val retryAfterMillis:Long?=null,
+        val incomplete:Boolean=false
     ) : LlmStreamEvent
 }
 
@@ -176,6 +182,8 @@ object LlmHttpFactory {
     fun baseClientBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
         .dns(smartDns)
         .retryOnConnectionFailure(true)
+        .eventListenerFactory(RequestDiagnostics.listenerFactory)
+        .addInterceptor(RequestDiagnostics.bodyInterceptor)
 
     val streamingClient: OkHttpClient by lazy {
         baseClientBuilder()
@@ -201,22 +209,25 @@ object LlmHttpFactory {
         config: ProviderConfig,
         baseClient: OkHttpClient = streamingClient
     ): OkHttpClient {
-        val timeoutSec = config.readTimeoutSec.coerceIn(15, 600)
-        if (timeoutSec == 180 && !config.allowInsecureSsl) {
-            return baseClient
-        }
-        if (baseClient !== streamingClient) {
-            val b = baseClient.newBuilder()
-                .readTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
-            if (config.allowInsecureSsl) applyInsecureSsl(b)
+        val timeoutSec = RequestTimeoutPolicy.normalize(config.readTimeoutSec)
+        val proxy=config.proxy.normalized().also { it.validate() }
+        if (baseClient === streamingClient && timeoutSec == RequestTimeoutPolicy.DEFAULT_SECONDS && !config.allowInsecureSsl &&
+            proxy.mode==com.forgemind.app.data.model.ProviderProxyMode.SYSTEM) return baseClient
+        fun build(): OkHttpClient {
+            val b=baseClient.newBuilder().eventListenerFactory(RequestDiagnostics.listenerFactory)
+                .readTimeout(timeoutSec.toLong(),TimeUnit.SECONDS)
+            if(RequestDiagnostics.bodyInterceptor !in b.interceptors()) b.addInterceptor(RequestDiagnostics.bodyInterceptor)
+            if(config.allowInsecureSsl) applyInsecureSsl(b)
+            ProviderProxyPolicy.apply(b,proxy)
             return b.build()
         }
-        val key = "${timeoutSec}_${config.allowInsecureSsl}"
-        return customClientCache.getOrPut(key) {
-            val b = streamingClient.newBuilder()
-                .readTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
-            if (config.allowInsecureSsl) applyInsecureSsl(b)
-            b.build()
+        if(baseClient!==streamingClient) return build()
+        val key="${timeoutSec}_${config.allowInsecureSsl}_${ProviderProxyPolicy.cacheIdentity(config.copy(proxy=proxy))}"
+        return synchronized(customClientCache) {
+            customClientCache[key] ?: build().also { fresh ->
+                if(customClientCache.size>=32) customClientCache.keys.firstOrNull()?.let(customClientCache::remove)
+                customClientCache[key]=fresh
+            }
         }
     }
 
@@ -524,7 +535,9 @@ object LlmHttpFactory {
         context: Context,
         dataOrUrl: String,
         mimeTypeHint: String = "image/png",
-        suggestedName: String? = null
+        suggestedName: String? = null,
+        httpClient: OkHttpClient = streamingClient,
+        requestJob: kotlinx.coroutines.Job? = null
     ): ChatAttachment? {
         val raw = dataOrUrl.trim()
         if (raw.isEmpty()) return null
@@ -542,14 +555,16 @@ object LlmHttpFactory {
             raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
                 runCatching {
                     val req = Request.Builder().url(raw).get().build()
-                    streamingClient.newCall(req).execute().use { resp ->
+                    val call=httpClient.newCall(req)
+                    val cancellation=cancelCallWithJob(call,requestJob)
+                    try { call.execute().use { resp ->
                         if (!resp.isSuccessful) return@runCatching null
                         resp.header("Content-Type")?.substringBefore(';')?.trim()
                             ?.takeIf { it.startsWith("image/", ignoreCase = true) }
                             ?.let { mime = it }
                         val bodyBytes = resp.body?.bytes() ?: return@runCatching null
                         if (bodyBytes.isEmpty() || bodyBytes.size > 30 * 1024 * 1024) null else bodyBytes
-                    }
+                    } } finally { cancellation.dispose() }
                 }.getOrNull() ?: return null
             }
             else -> {
@@ -625,7 +640,7 @@ object LlmHttpFactory {
         code == 429 || code == 401 || code == 402 || code == 403
 
     fun isTransientHttpCode(code: Int): Boolean =
-        code == 408 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529
+        TransportRecoveryPolicy.transientHttp(code)
 
     fun extractHostFromRawUrl(raw: String): String {
         val noScheme = raw.trim().removeSuffix("#").trim()
@@ -763,7 +778,7 @@ object LlmHttpFactory {
 
         fun flushToolOutputsAsUser() {
             if (pendingToolOutputs.isEmpty()) return
-            val text = pendingToolOutputs.toString().trim()
+            val text = pendingToolOutputs.toString()
             pendingToolOutputs.clear()
             val prev = result.lastOrNull()
             if (prev != null && prev.role == LlmRole.USER) {

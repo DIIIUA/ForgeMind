@@ -83,7 +83,7 @@ object ConversationFeaturesScenario {
                             }
                         };old.version=8
                     }
-                    val migrated=Room.databaseBuilder(ctx,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
+                    val migrated=Room.databaseBuilder(ctx,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {check(migrated.assistantDao().get("legacy")!!.generationConfigJson=="{}")} finally {migrated.close();ctx.deleteDatabase(name)}
                     pass("room8_to9_preserves_existing_profile_and_inherits_provider_parameters")
                 }

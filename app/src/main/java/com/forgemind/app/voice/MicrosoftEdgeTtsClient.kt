@@ -434,9 +434,9 @@ object MicrosoftEdgeTtsClient {
                     delay(350L)
                     continue
                 }
-                // Microsoft returned turn.end with 0 audio bytes even after stripping symbols:
-                // skip this unpronounceable chunk gracefully instead of aborting the whole stream.
-                return@withContext ByteArray(0)
+                // A paragraph with words must not silently disappear from successful playback.
+                if (attempt < backoffsMs.size) { delay(backoffsMs[attempt]); continue }
+                break
             } catch (t: Throwable) {
                 lastError = t
                 if (!isStillActive()) return@withContext ByteArray(0)
@@ -517,7 +517,6 @@ object MicrosoftEdgeTtsClient {
                 val headerBlock = if (headerEnd >= 0) text.substring(0, headerEnd) else text
                 if (headerBlock.lines().any { it.trim().equals("Path:turn.end", ignoreCase = true) }) {
                     val bytes = synchronized(out) { out.toByteArray() }
-                    runCatching { webSocket.close(1000, "done") }
                     if (bytes.isEmpty()) {
                         resultDeferred.completeExceptionally(
                             EdgeEmptyAudioException("Microsoft TTS returned empty audio for $voice")
@@ -525,6 +524,7 @@ object MicrosoftEdgeTtsClient {
                     } else {
                         resultDeferred.complete(bytes)
                     }
+                    runCatching { webSocket.close(1000, "done") }
                 }
             }
 
@@ -576,17 +576,17 @@ object MicrosoftEdgeTtsClient {
                 )
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 if (!resultDeferred.isCompleted) {
-                    val bytes = synchronized(out) { out.toByteArray() }
-                    if (bytes.isNotEmpty()) {
-                        resultDeferred.complete(bytes)
-                    } else {
-                        resultDeferred.completeExceptionally(
-                            IllegalStateException("Microsoft Edge TTS closed without audio ($code $reason)")
-                        )
-                    }
+                    resultDeferred.completeExceptionally(IllegalStateException(
+                        "Microsoft Edge TTS closed before turn.end (code=$code, bytes=${synchronized(out) { out.size() }})"))
                 }
+                runCatching { webSocket.close(1000, null) }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!resultDeferred.isCompleted) resultDeferred.completeExceptionally(
+                    IllegalStateException("Microsoft Edge TTS closed before turn.end (code=$code)"))
             }
         })
 

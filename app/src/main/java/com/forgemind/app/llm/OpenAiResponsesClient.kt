@@ -6,6 +6,7 @@ import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.ToolCallInfo
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -43,7 +44,7 @@ class OpenAiResponsesClient(
         val providerTitle = config.customDisplayName.ifBlank { provider.displayName }
         val rawKeys = config.parsedKeys()
         if (config.requiresApiKey() && rawKeys.isEmpty()) {
-            emit(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle.", retryable = false))
+            emitTracked(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle.", retryable = false))
             return@flow
         }
 
@@ -67,6 +68,7 @@ class OpenAiResponsesClient(
             while (attempts < 3) {
                 attempts++
                 var emittedAny = false
+                var retryAfterMillis:Long?=null
                 var retrySameKey = false
                 var rotateKey = false
 
@@ -116,9 +118,11 @@ class OpenAiResponsesClient(
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
 
                 val call = httpClient.newCall(reqBuilder.build())
+                val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
                     call.execute().use { resp ->
+                        retryAfterMillis=TransportRecoveryPolicy.retryAfterMillis(resp.header("Retry-After"))
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
@@ -129,7 +133,7 @@ class OpenAiResponsesClient(
                                 if (limit != null) {
                                     contextRecoveryAttempts++
                                     recoveredOutput = limit
-                                    emit(LlmStreamEvent.StatusNote("Сервер сообщил предел контекста; лимит ответа уменьшен до $limit токенов."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Сервер сообщил предел контекста; лимит ответа уменьшен до $limit токенов."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     retrySameKey = true
                                     return@use
@@ -138,7 +142,7 @@ class OpenAiResponsesClient(
                             if (hasImagesInRequest && ContextBudgetRecovery.isImageInputUnsupportedError(code, errText)) {
                                 if (!relaxProviderRouting && ContextBudgetRecovery.relaxRestrictiveProviderRouting(bodyJson) != null) {
                                     relaxProviderRouting = true
-                                    emit(LlmStreamEvent.StatusNote("Снимаю ограничения маршрутизации для официальных vision-эндпоинтов..."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Снимаю ограничения маршрутизации для официальных vision-эндпоинтов..."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     retrySameKey = true
                                     return@use
@@ -150,7 +154,7 @@ class OpenAiResponsesClient(
                                     includeTools = false
                                     includeReasoning = false
                                     relaxProviderRouting = true
-                                    emit(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Пробую официальный vision-эндпоинт модели без фильтра нативных инструментов..."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     retrySameKey = true
                                     return@use
@@ -161,7 +165,7 @@ class OpenAiResponsesClient(
                                         includeTools = savedToolsBeforeImageFallback
                                         includeReasoning = savedReasoningBeforeImageFallback
                                     }
-                                    emit(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
+                                    emitTracked(LlmStreamEvent.StatusNote("Эндпоинты модели ${config.modelId} не поддерживают ввод изображений; отправляю описание файла."))
                                     attempts = (attempts - 1).coerceAtLeast(0)
                                     retrySameKey = true
                                     return@use
@@ -184,12 +188,12 @@ class OpenAiResponsesClient(
                                 return@use
                             }
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true)
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 rotateKey = true
                                 return@use
                             }
-                            if (LlmHttpFactory.isTransientHttpCode(code) && attempts < 3) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true)
+                            if (LlmHttpFactory.isTransientHttpCode(code) && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 retrySameKey = true
                                 return@use
                             }
@@ -200,14 +204,14 @@ class OpenAiResponsesClient(
                             } else {
                                 "$providerTitle HTTP $code: $errText"
                             }
-                            emit(LlmStreamEvent.Error(finalErrMessage, code, retryable = false))
+                            emitTracked(LlmStreamEvent.Error(finalErrMessage, code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
                         }
 
                         val source = resp.body?.source()
                         if (source == null) {
                             lastError = LlmStreamEvent.Error("Пустой поток ответа от $providerTitle", retryable = true)
-                            retrySameKey = attempts < 3
+                            retrySameKey = TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)
                             return@use
                         }
 
@@ -215,13 +219,15 @@ class OpenAiResponsesClient(
                         val fnByItemId = linkedMapOf<String, FnBuf>()
                         val emittedCallIds = HashSet<String>()
                         var finishReason = "stop"
+                        var terminal=false
                         val dataLines = mutableListOf<String>()
 
                         suspend fun processSse() {
                             if (dataLines.isEmpty()) return
                             val raw = dataLines.joinToString("\n").trim()
                             dataLines.clear()
-                            if (raw.isEmpty() || raw == "[DONE]") return
+                            if(raw.isEmpty()) return
+                            if(raw=="[DONE]") {terminal=true;return}
 
                             val root = runCatching { LlmHttpFactory.json.parseToJsonElement(raw).jsonObject }
                                 .getOrNull() ?: return
@@ -232,7 +238,7 @@ class OpenAiResponsesClient(
                                     val delta = (root["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                     if (delta.isNotEmpty()) {
                                         emittedAny = true
-                                        emit(LlmStreamEvent.TextDelta(delta))
+                                        emitTracked(LlmStreamEvent.TextDelta(delta))
                                     }
                                 }
                                 "response.reasoning_summary_text.delta",
@@ -240,7 +246,7 @@ class OpenAiResponsesClient(
                                     val delta = (root["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                     if (delta.isNotEmpty()) {
                                         emittedAny = true
-                                        emit(LlmStreamEvent.ThinkingDelta(delta))
+                                        emitTracked(LlmStreamEvent.ThinkingDelta(delta))
                                     }
                                 }
                                 "response.output_item.added" -> {
@@ -254,6 +260,10 @@ class OpenAiResponsesClient(
                                         val buf = fnByItemId.getOrPut(itemId) { FnBuf() }
                                         buf.callId = callId
                                         if (fnName.isNotBlank()) buf.name = fnName
+                                        emittedAny=true
+                                        val initial=(item["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                        if(initial.isNotEmpty() && buf.args.isEmpty()) buf.args.append(initial)
+                                        emitTracked(LlmStreamEvent.ToolCallDraft(itemId,callId,buf.name,initial))
                                     }
                                 }
                                 "response.function_call_arguments.delta" -> {
@@ -261,6 +271,8 @@ class OpenAiResponsesClient(
                                     val delta = (root["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                     val buf = fnByItemId.getOrPut(itemId) { FnBuf(callId = itemId) }
                                     buf.args.append(delta)
+                                    emittedAny=true
+                                    emitTracked(LlmStreamEvent.ToolCallDraft(itemId,buf.callId,buf.name,delta))
                                 }
                                 "response.output_item.done" -> {
                                     val item = root["item"] as? JsonObject ?: return
@@ -270,7 +282,7 @@ class OpenAiResponsesClient(
                                         if (!b64.isNullOrBlank()) {
                                             emittedAny = true
                                             val dataUrl = if (b64.startsWith("data:") || b64.startsWith("http")) b64 else "data:image/png;base64,$b64"
-                                            emit(LlmStreamEvent.ImageGenerated(dataUrl, "image/png"))
+                                            emitTracked(LlmStreamEvent.ImageGenerated(dataUrl, "image/png"))
                                         }
                                     } else if (itemType == "function_call") {
                                         val itemId = (item["id"] as? JsonPrimitive)?.contentOrNull
@@ -288,37 +300,39 @@ class OpenAiResponsesClient(
                                         if (fnName.isNotBlank() && emittedCallIds.add(callId)) {
                                             emittedAny = true
                                             finishReason = "tool_calls"
-                                            emit(
+                                            emitTracked(
                                                 LlmStreamEvent.ToolCallReady(
                                                     ToolCallInfo(
                                                         id = callId,
                                                         name = fnName,
                                                         argumentsJson = argsStr.ifBlank { "{}" }
-                                                    )
+                                                    ),draftKey=itemId
                                                 )
                                             )
                                         }
                                     }
                                 }
-                                "response.completed" -> {
+                                "response.completed", "response.incomplete" -> {
+                                    terminal=true
+                                    if((root["type"] as? JsonPrimitive)?.contentOrNull=="response.incomplete") finishReason="length"
                                     val respObj = root["response"] as? JsonObject
                                     val usage = respObj?.get("usage") as? JsonObject
-                                    val inTok = (usage?.get("input_tokens") as? JsonPrimitive)?.intOrNull ?: 0
-                                    val outTok = (usage?.get("output_tokens") as? JsonPrimitive)?.intOrNull ?: 0
-                                    if (inTok > 0 || outTok > 0) {
-                                        emit(LlmStreamEvent.Usage(inTok, outTok))
-                                    }
+                                    usage?.let { ProviderUsageParser.openAi(it,config,responses=true) }?.let { emitTracked(it) }
                                 }
                                 "error", "response.failed" -> {
                                     val errObj = (root["error"] as? JsonObject)
                                         ?: (root["response"] as? JsonObject)?.get("error") as? JsonObject
                                     val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull
                                         ?: root.toString()
-                                    throw IllegalStateException(msg)
+                                    throw ProviderStreamException(msg,TransportRecoveryPolicy.providerCode(
+                                        (errObj?.get("code") as? JsonPrimitive)?.intOrNull,
+                                        (errObj?.get("type") as? JsonPrimitive)?.contentOrNull ?: (errObj?.get("code") as? JsonPrimitive)?.contentOrNull))
                                 }
                                 else -> {
                                     // Non-streaming JSON fallback if proxy returned a single `response` object
                                     if (!emittedAny && root.containsKey("output")) {
+                                        terminal=true
+                                        (root["usage"] as? JsonObject)?.let { ProviderUsageParser.openAi(it,config,true) }?.let { emitTracked(it) }
                                         val outArr = root["output"] as? JsonArray ?: return
                                         for (itemEl in outArr) {
                                             val item = itemEl as? JsonObject ?: continue
@@ -330,7 +344,7 @@ class OpenAiResponsesClient(
                                                         val txt = (p["text"] as? JsonPrimitive)?.contentOrNull
                                                         if (!txt.isNullOrEmpty()) {
                                                             emittedAny = true
-                                                            emit(LlmStreamEvent.TextDelta(txt))
+                                                            emitTracked(LlmStreamEvent.TextDelta(txt))
                                                         }
                                                     }
                                                 }
@@ -339,7 +353,7 @@ class OpenAiResponsesClient(
                                                     if (!b64.isNullOrBlank()) {
                                                         emittedAny = true
                                                         val dataUrl = if (b64.startsWith("data:") || b64.startsWith("http")) b64 else "data:image/png;base64,$b64"
-                                                        emit(LlmStreamEvent.ImageGenerated(dataUrl, "image/png"))
+                                                        emitTracked(LlmStreamEvent.ImageGenerated(dataUrl, "image/png"))
                                                     }
                                                 }
                                                 "function_call" -> {
@@ -350,7 +364,7 @@ class OpenAiResponsesClient(
                                                     if (fnName.isNotBlank() && emittedCallIds.add(callId)) {
                                                         emittedAny = true
                                                         finishReason = "tool_calls"
-                                                        emit(LlmStreamEvent.ToolCallReady(ToolCallInfo(callId, fnName, args)))
+                                                        emitTracked(LlmStreamEvent.ToolCallReady(ToolCallInfo(callId, fnName, args)))
                                                     }
                                                 }
                                             }
@@ -362,7 +376,7 @@ class OpenAiResponsesClient(
 
                         var sawSse = false
                         val rawLines = mutableListOf<String>()
-                        while (!source.exhausted()) {
+                        while (!terminal && !source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
                                 processSse()
@@ -379,47 +393,56 @@ class OpenAiResponsesClient(
                             processSse()
                         }
 
-                        for ((_, buf) in fnByItemId) {
+                        if(!terminal) throw IncompleteStreamException()
+                        for ((itemId, buf) in fnByItemId) {
                             if (buf.name.isNotBlank() && emittedCallIds.add(buf.callId.ifBlank { "call_${System.nanoTime()}" })) {
                                 finishReason = "tool_calls"
-                                emit(
+                                emitTracked(
                                     LlmStreamEvent.ToolCallReady(
                                         ToolCallInfo(
                                             id = buf.callId.ifBlank { "call_${System.nanoTime()}" },
                                             name = buf.name,
                                             argumentsJson = buf.args.toString().ifBlank { "{}" }
-                                        )
+                                        ),draftKey=itemId
                                     )
                                 )
                             }
                         }
 
-                        emit(LlmStreamEvent.Done(finishReason))
+                        emitTracked(LlmStreamEvent.Done(finishReason))
                         return@flow
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    lastError = LlmStreamEvent.Error("Ошибка $providerTitle: ${e.message ?: e::class.simpleName}", retryable = true)
-                    if (!emittedAny && attempts < 3) retrySameKey = true
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    lastError = TransportRecoveryPolicy.failure("Ошибка $providerTitle: ${e.message ?: e::class.simpleName}",e).copy(retryAfterMillis=retryAfterMillis)
+                    if (!emittedAny && lastError?.retryable==true && e !is IncompleteStreamException && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) retrySameKey = true
                     else {
-                        emit(lastError!!)
+                        emitTracked(lastError!!)
                         return@flow
                     }
                 } finally {
                     cancelHook.dispose()
+                    usageMeter?.finish(call.isCanceled())
                 }
 
-                if (rotateKey) continue@keyLoop
+                if (rotateKey) {
+                    if(lastError?.retryAfterMillis!=null) {
+                        if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
+                        TransportRecoveryPolicy.clientWait(attempts,lastError)
+                    }
+                    continue@keyLoop
+                }
                 if (retrySameKey) {
-                    delay(700L * attempts.coerceAtLeast(1))
+                    TransportRecoveryPolicy.clientWait(attempts,lastError)
                     continue
                 }
                 break
             }
         }
 
-        emit(lastError ?: LlmStreamEvent.Error("Все ключи или попытки $providerTitle исчерпаны.", retryable = false))
+        emitTracked(lastError ?: LlmStreamEvent.Error("Все ключи или попытки $providerTitle исчерпаны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
     companion object {

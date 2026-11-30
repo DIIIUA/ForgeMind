@@ -16,7 +16,10 @@ import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.ForgeType
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.roundToInt
+import com.forgemind.app.ui.components.CompactFeatureDialog
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContextControlsDialog(
     session: ChatSessionEntity,
@@ -30,21 +33,17 @@ fun ContextControlsDialog(
     omitted: Int,
     folded: Int,
     compactionHistory: List<CompactionEvent> = emptyList(),
+    autoCompactionPaused: Boolean = false,
+    databaseMode: Boolean = false,
     onLimit: (Int) -> Unit,
     onCompact: () -> Unit,
+    onArchive: () -> Unit,
     onUndo: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var limit by remember(session.id, session.historyMessageLimit) { mutableStateOf(session.historyMessageLimit.toString()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ForgeColors.SurfaceCard,
-        titleContentColor = ForgeColors.TextPrimary,
-        textContentColor = ForgeColors.TextPrimary,
-        title = { Text(stringResource(R.string.chat_menu_context), fontSize = ForgeType.Title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    CompactFeatureDialog(stringResource(R.string.chat_menu_context),onDismiss) {
                 Text(
                     stringResource(R.string.context_dlg_estimate_fmt, session.estimatedContextTokens, contextWindow, reserve),
                     fontSize = ForgeType.Body
@@ -63,7 +62,8 @@ fun ContextControlsDialog(
                         fontSize = ForgeType.Meta,
                         color = ForgeColors.AccentEmerald
                     )
-                } else {
+                }
+                run {
                     OutlinedTextField(
                         value = limit,
                         onValueChange = { limit = it },
@@ -71,26 +71,39 @@ fun ContextControlsDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Slider(value=(limit.toIntOrNull() ?: -1).coerceIn(-1,200).toFloat(),
+                        onValueChange={ limit=it.roundToInt().toString() },valueRange=-1f..200f,steps=200,
+                        modifier=Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.context_dlg_slider_range),style=MaterialTheme.typography.labelSmall,color=ForgeColors.TextSecondary)
                     Text(
                         stringResource(R.string.context_dlg_limit_hint_fmt, inheritedLimit),
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = limit.toIntOrNull() in -1..10000, onClick = { limit.toIntOrNull()?.let(onLimit) }) {
                             Text(stringResource(R.string.context_dlg_save_limit))
                         }
                         TextButton(onClick = { limit = "0"; onLimit(0) }) {
                             Text(stringResource(R.string.context_dlg_unlimited_btn))
                         }
+                        TextButton(onClick = {limit="-1";onLimit(-1)}) {Text(stringResource(R.string.context_dlg_inherit_btn))}
                     }
                 }
+                if (autoCompactionPaused) Text(stringResource(R.string.context_dlg_auto_paused),
+                    color=ForgeColors.AccentAmber,style=MaterialTheme.typography.bodySmall)
+                Text(stringResource(if(databaseMode) R.string.context_dlg_database_active else R.string.context_dlg_database_hint),
+                    color=if(databaseMode) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
+                    style=MaterialTheme.typography.bodySmall)
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     TextButton(onClick = onCancel) { Text(stringResource(R.string.context_dlg_cancel_compact)) }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !agentBusy, onClick = onCompact) { Text(stringResource(R.string.context_dlg_compact_now)) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                        Button(enabled = !agentBusy, onClick = onCompact) {
+                            Text(stringResource(if(autoCompactionPaused) R.string.context_dlg_retry else R.string.context_dlg_compact_now))
+                        }
+                        OutlinedButton(enabled=!agentBusy,onClick=onArchive) {Text(stringResource(R.string.context_dlg_archive))}
                         if (checkpoints > 0) {
                             OutlinedButton(enabled = !agentBusy, onClick = onUndo) {
                                 Text(stringResource(R.string.context_dlg_undo_fmt, checkpoints))
@@ -115,13 +128,5 @@ fun ContextControlsDialog(
                         )
                     }
                 }
-                Text(
-                    stringResource(R.string.context_dlg_settings_hint),
-                    fontSize = ForgeType.Caption,
-                    color = ForgeColors.TextTertiary
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } }
-    )
+    }
 }

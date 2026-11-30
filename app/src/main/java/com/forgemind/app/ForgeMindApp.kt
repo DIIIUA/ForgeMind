@@ -1,5 +1,7 @@
 package com.forgemind.app
 
+import kotlinx.coroutines.flow.first
+
 import android.app.Application
 import com.forgemind.app.agent.AgentEngine
 import com.forgemind.app.agent.AgentToolRegistry
@@ -47,13 +49,70 @@ class AppContainer(app: Application) {
     val chatDrafts by lazy { com.forgemind.app.data.prefs.ChatDraftStore(app, appScope) }
     val schedules by lazy { com.forgemind.app.scheduling.ScheduleService(app, conversationFeatures, db) }
     val semanticSearch by lazy { com.forgemind.app.data.memory.LocalSemanticSearch(app) }
+    val knowledgeRepository by lazy { com.forgemind.app.data.knowledge.KnowledgeRepository(db,
+        com.forgemind.app.data.knowledge.KnowledgeSourceStore(java.io.File(app.filesDir, "knowledge_sources")), semanticSearch) }
     val localAiManager by lazy { com.forgemind.app.localai.LocalAiModelManager(app, settingsRepo, editionAccess) }
-    val db: ForgeMindDatabase by lazy { ForgeMindDatabase.build(app) }
+    val databaseRecovery: com.forgemind.app.data.recovery.DatabaseRecoveryManager by lazy { com.forgemind.app.data.recovery.DatabaseRecoveryManager(app,
+        db = { db }, features = { conversationFeatures },
+        quiesce = { if (engineDelegate.isInitialized()) engineDelegate.value.quiesceForStorageRecovery() else "[]" },
+        closeDatabase = { if (databaseDelegate.isInitialized()) databaseDelegate.value.close() },
+        protectedStoreStartup={protectedStoreRecovery.startup()},
+        configurationStartup={configurationRecovery.startup()},
+        configurationRecovery={configurationRecovery},
+        historySyncStartup={historySync.startup()},
+        ownerMaintenance={action->if(engineDelegate.isInitialized())engineDelegate.value.withMaintenance{action()}else action()},
+        onBlocked = {
+            if(historySyncDelegate.isInitialized())historySyncDelegate.value.invalidate()
+            if (engineDelegate.isInitialized()) {
+                engineDelegate.value.freezeForStorageRecovery()
+                databaseRecovery.preserveVolatile(engineDelegate.value.capturedStorageRecoveryData())
+            }
+            runCatching {
+                val work = androidx.work.WorkManager.getInstance(app)
+                listOf("forgemind-local-periodic", "forgemind-local-changed", "forgemind-local-manual",
+                    "forgemind-webdav-periodic", "forgemind-webdav-manual",
+                    com.forgemind.app.data.sync.HistorySyncWork.PERIODIC,
+                    com.forgemind.app.data.sync.HistorySyncWork.MANUAL).forEach { work.cancelUniqueWork(it) }
+                conversationFeatures.schedules.value.forEach { work.cancelAllWorkByTag(com.forgemind.app.scheduling.ScheduleService.tag(it.id)) }
+            }
+            app.stopService(android.content.Intent(app,com.forgemind.app.edge.EdgeWorkspaceService::class.java))
+            app.stopService(android.content.Intent(app,com.forgemind.app.floating.FloatingChatService::class.java))
+            appScope.launch(Dispatchers.Main) { sharedMainViewModelStore.clear() }
+        }) }
+    private val databaseDelegate: Lazy<ForgeMindDatabase> = lazy {
+        val name = databaseRecovery.choiceForOpen().active
+        ForgeMindDatabase.build(app, name, databaseRecovery.factory(name))
+    }
+    val db: ForgeMindDatabase get() = databaseDelegate.value
+    val protectedStoreRecovery by lazy{com.forgemind.app.data.credentials.ProtectedStoreRecoveryManager(app,{databaseRecovery})}
+    val configurationRecovery by lazy{com.forgemind.app.data.config.ConfigurationRecoveryManager(app,
+        {db},{databaseRecovery},{settingsRepo},{credentialVault},{skillRepository},synchronizationPending={historySync.blocksDatabaseReplacement()})}
+    private val historySyncDelegate:Lazy<com.forgemind.app.data.sync.HistorySyncManager> =lazy{com.forgemind.app.data.sync.HistorySyncManager(app,{db},{databaseRecovery},
+        {conversationFeatures},{knowledgeRepository},
+        maintenance={action->agentEngine.withMaintenance{action()}},reconcileSchedules={schedules.restore()},
+        configurationRecovery={configurationRecovery},settings={settingsRepo},
+        cancelRequests={historySyncWork.cancelAndAwait()},restoreWork={historySyncWork.restoreSchedule()},
+        enqueueManual={historySyncWork.enqueueNow()},enqueueResolved={profile,decision->historySyncWork.enqueueDecision(profile,decision)})}
+    val historySync:com.forgemind.app.data.sync.HistorySyncManager get()=historySyncDelegate.value
+    val historySyncWork:com.forgemind.app.data.sync.HistorySyncWork by lazy{com.forgemind.app.data.sync.HistorySyncWork(app,{historySync})}
+    val historyOwner:com.forgemind.app.data.sync.HistorySyncOwnerManager by lazy{
+        com.forgemind.app.data.sync.HistorySyncOwnerManager(app,{databaseRecovery},{historySync.ownerWorkspaces()},
+            {action->historySync.ownerBoundary{action()}},{slot,workspace,action->historySync.ownerKey(slot,workspace,action)})
+    }
+    val historyIntentOwner:com.forgemind.app.data.sync.HistorySyncIntentOwnerManager by lazy {
+        com.forgemind.app.data.sync.HistorySyncIntentOwnerManager(app,{historySync.ownerWorkspaces()},
+            {source,workspace,action->historySync.ownerKey(source,workspace,action)},{historySync.ownerIntentCurrent()})
+    }
     val settingsRepo: SettingsRepository by lazy { SettingsRepository(app) }
+    val skillRepository by lazy { com.forgemind.app.data.skills.SkillRepository(
+        com.forgemind.app.data.skills.FileSkillBackend(java.io.File(app.filesDir,"skills/library.json"),com.forgemind.app.data.config.AndroidConfigurationStore.gate(app))) }
+    val credentialVault by lazy { com.forgemind.app.data.credentials.CredentialVault(
+        com.forgemind.app.data.credentials.AndroidCredentialBackend(app)) }
     val licenseManager: com.forgemind.app.license.LicenseManager by lazy {
         com.forgemind.app.license.LicenseManager(
             storage = object : com.forgemind.app.license.LicenseTokenStorage {
-                override fun getToken(): String? = settingsRepo.getLicenseToken()
+                override fun getToken(): String? = try{settingsRepo.getLicenseToken()}
+                    catch(_:com.forgemind.app.data.credentials.SecretStorageUnavailable){null}
                 override fun setToken(token: String?) = settingsRepo.setLicenseToken(token)
             }
         )
@@ -98,6 +157,15 @@ class AppContainer(app: Application) {
     val webScraper: WebScraperEngine by lazy { WebScraperEngine(app) }
     val localPreviewServer: LocalPreviewServer by lazy { LocalPreviewServer() }
     val browserController: AgentBrowserController by lazy { AgentBrowserController(app, editionAccess) }
+    private val webDavBackupStore by lazy { com.forgemind.app.data.backup.WebDavBackupStore(app) }
+    val localBackups by lazy {
+        com.forgemind.app.data.backup.LocalBackupCoordinator(app, db, archiveManager,
+            webDavBackupStore.installationId, conversationFeatures, appScope)
+    }
+    val webDavBackups by lazy {
+        com.forgemind.app.data.backup.WebDavBackupCoordinator(app,
+            webDavBackupStore, localBackups)
+    }
     val archiveManager: ChatArchiveManager by lazy {
         ChatArchiveManager(db, workspaceManager.chatFilesDir, conversationFeatures)
     }
@@ -114,7 +182,9 @@ class AppContainer(app: Application) {
     /** Shared ViewModelStore so MainActivity (classic) and EdgeWorkspaceActivity (frameless) share the exact same live state. */
     val sharedMainViewModelStore = androidx.lifecycle.ViewModelStore()
 
-    val llmRouter: LlmRouter by lazy { LlmRouter() }
+    val apiJournal by lazy { com.forgemind.app.data.diagnostics.ApiJournal(app, db.apiRequestLogDao(), appScope) }
+    val usageLedger by lazy { com.forgemind.app.data.usage.UsageLedgerRepository(db.usageLedgerDao(),appScope) }
+    val llmRouter: LlmRouter by lazy { LlmRouter(diagnostics = apiJournal.hub,usageRecorder=usageLedger) }
     val modelScanner: ModelScanner by lazy { ModelScanner() }
     val lanAiScanner: LanAiScanner by lazy { LanAiScanner() }
     val compactor: ContextCompactor by lazy { ContextCompactor(llmRouter) }
@@ -122,17 +192,26 @@ class AppContainer(app: Application) {
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
 
+    val agentTeam by lazy { com.forgemind.app.agent.team.AgentTeamController(db,settingsRepo,llmRouter,
+        folderTitle = { title -> app.getString(R.string.agent_team_folder, title) },
+        toolRuntime = { agentEngine.teamToolRuntime() },groupPartialText = app.getString(R.string.group_partial_record)) }
+
     val toolRegistry: AgentToolRegistry by lazy {
         AgentToolRegistry(
+            storageAvailable = { databaseRecovery.state.value.phase == com.forgemind.app.data.recovery.StoragePhase.READY },
             workspaceManager = workspaceManager,
             termuxBridge = termuxBridge,
             mcpManager = mcpManager,
             webScraper = webScraper,
             browserController = browserController,
+            credentialVault = credentialVault,
+            skillRepository = skillRepository,
             localPreviewServer = localPreviewServer,
             terminalManager = terminalManager,
             archiveManager = archiveManager,
             semanticSearch = semanticSearch,
+            knowledgeRepository = knowledgeRepository,
+            teamController = agentTeam,
             localAiManager = localAiManager,
             termuxPackageInventory = termuxPackageInventory,
             editionAccess = editionAccess,
@@ -198,11 +277,12 @@ class AppContainer(app: Application) {
                 }
             },
             onPreviewPortChanged = { port -> previewPort.value = port },
-            onCompactContext = { sid -> agentEngine.compactSessionNow(sid) },
+            onCompactContext = { sid -> agentEngine.compactSessionForTool(sid) },
             onManageSchedule = { sid, args -> schedules.manage(sid, args) }
         )
     }
-    val agentEngine: AgentEngine by lazy {
+    val taskPlans by lazy { com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(db)) }
+    private val engineDelegate: Lazy<AgentEngine> = lazy {
         AgentEngine(
             context = app,
             sessionDao = db.sessionDao(),
@@ -213,8 +293,22 @@ class AppContainer(app: Application) {
             toolRegistry = toolRegistry,
             streamingSpeech = ttsManager,
             conversationFeatures = conversationFeatures,
-            assistantDao = db.assistantDao()
+            assistantDao = db.assistantDao(),
+            taskPlans = taskPlans,
+            historySource = com.forgemind.app.data.history.ChatHistorySource(db),
+            teamController = agentTeam
         )
+    }
+    val agentEngine: AgentEngine get() {
+        databaseRecovery.gate.requireReady()
+        val engine=engineDelegate.value
+        try{databaseRecovery.gate.requireReady()}catch(error:Throwable) {
+            // onBlocked may have observed an uninitialized Lazy while its constructor was running.
+            engine.freezeForStorageRecovery()
+            databaseRecovery.preserveVolatile(engine.capturedStorageRecoveryData())
+            throw error
+        }
+        return engine
     }
 }
 
@@ -235,6 +329,7 @@ class ForgeMindApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (Application.getProcessName() == "$packageName:storage_restart") return
         com.forgemind.app.accessibility.ForgeAccessibilityService.registerAppContext(applicationContext)
         container = AppContainer(this)
 
@@ -248,14 +343,23 @@ class ForgeMindApp : Application() {
         }
 
         appScope.launch {
-            container.settingsRepo.loadAll()
+            if (!container.databaseRecovery.awaitReady()) return@launch
+            val settingsAvailable=runCatching{container.settingsRepo.loadAll()}.isSuccess
+            if(!settingsAvailable)container.settingsRepo.initialization.first{it}
+            runCatching { container.credentialVault.refresh() }
+            runCatching { container.skillRepository.refresh() }
             container.localAiManager.refreshState()
             container.licenseManager.refreshFromStorage()
+            runCatching { container.localBackups.let { backups ->
+                runCatching { backups.restoreSchedule() }.onFailure { backups.reportFailure() }
+            } }
             container.schedules.restore()
+            runCatching{container.historySyncWork.restoreSchedule(runOnStartup=true)}
+            runCatching { container.webDavBackups.restoreSchedule() }
             appScope.launch {
-                container.settingsRepo.mcpHostSettings.collect { cfg ->
-                    container.mcpHostServer.applySettings(cfg)
-                }
+                kotlinx.coroutines.flow.combine(container.settingsRepo.mcpHostSettings,container.databaseRecovery.state){cfg,storage->
+                    if(storage.phase==com.forgemind.app.data.recovery.StoragePhase.READY)cfg else cfg.copy(enabled=false)
+                }.collect {cfg->container.mcpHostServer.applySettings(cfg)}
             }
             runCatching { container.terminalManager.ensureAiShellStarted() }
             container.settingsRepo.safTreeUri.value?.let { uriStr ->

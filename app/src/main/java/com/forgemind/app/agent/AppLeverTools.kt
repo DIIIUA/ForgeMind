@@ -1,9 +1,12 @@
 package com.forgemind.app.agent
 
+import androidx.room.withTransaction
+
 import com.forgemind.app.bridge.TerminalMode
 import com.forgemind.app.bridge.TerminalSessionManager
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.archive.ChatArchiveManager
+import com.forgemind.app.data.db.ChatMessageEntity
 import com.forgemind.app.data.db.ChatFolderEntity
 import com.forgemind.app.data.db.ChatSessionEntity
 import com.forgemind.app.data.db.ForgeMindDatabase
@@ -12,11 +15,14 @@ import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.data.prefs.SettingsRepository
 import com.forgemind.app.llm.LlmToolSpec
+import com.forgemind.app.data.model.ConversationBranching
+import kotlinx.serialization.json.put
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.web.AgentBrowserController
 import com.forgemind.app.web.BrowserBatchStep
 import com.forgemind.app.web.LocalPreviewServer
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -164,12 +170,17 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_tabs",
-            "AGENT BROWSER (MULTI-TAB PARALLEL BACKGROUND MODE): open multiple websites concurrently in background WebViews (up to 20 live windows), list all open AI windows, dump unified inspect/Markdown across all windows at once, switch the active window, export/import/clear tab cookies (JSON/Netscape), or close unused windows. Open windows persist across app restarts and updates (use action='close_all' to clear all windows).",
+            "AGENT BROWSER (MULTI-TAB PARALLEL BACKGROUND MODE): open up to 20 pages concurrently, with a hard maximum of 20 total AI tabs (never silently evicts pages), list all open AI windows, dump unified inspect/Markdown across all windows at once, switch the active window, export/import/clear tab cookies (JSON/Netscape), or close unused windows. Open windows persist across app restarts and updates (use action='close_all' to clear all windows).",
             objSchema(
                 mapOf(
-                    "action" to strProp("open_parallel | list | new | switch | inspect_all | markdown_all | close | close_others | close_all | cookies_export | cookies_import | cookies_clear"),
+                    "action" to strProp("open_parallel | list | new | switch | inspect_all | markdown_all | search_all | close | close_others | close_all | cookies_export | cookies_import | cookies_clear"),
                     "urls" to strArrayProp("Array of URLs to open simultaneously in the background when action='open_parallel' (up to 20 sites at once)"),
-                    "tab_ids" to strArrayProp("Optional readable window IDs for open_parallel (e.g. ['docs', 'pricing', 'github'])"),
+                    "tab_ids" to strArrayProp("For open_parallel: exactly one distinct ID per URL; existing IDs are reused. For search_all/inspect_all/markdown_all: optional subset, omitted means all AI tabs."),
+                    "query" to strProp("For search_all: literal text to find across loaded pages (not a web search)"),
+                    "queries" to strArrayProp("For search_all: 1..10 literal queries, up to 500 chars each; alternative to query"),
+                    "case_sensitive" to boolProp("For search_all: default false"),
+                    "max_matches" to intProp("For search_all: matches per query per tab, 1..20, default 5; snippets share max_chars_per_tab"),
+                    "start_offset" to intProp("For search_all: UTF-16 offset, default 0. Continue one query using its returned next_start_offset"),
                     "tab_id" to strProp("Window ID (e.g. 'tab_1' or 'docs') for new / switch / close / close_others / cookies_*"),
                     "url" to strProp("Optional URL to open when action='new' or domain URL override for cookies_*"),
                     "turbo" to boolProp("Optionally toggle shared ⚡ Turbo mode (true = ON with visible badge for user, false = OFF; omit to keep current choice)"),
@@ -179,6 +190,7 @@ internal class AppLeverTools(
                     "wait_seconds" to intProp("Load wait timeout in seconds (1..30, default 15)"),
                     "format" to strProp("For cookies_export/cookies_import: 'json' | 'netscape' | 'auto'"),
                     "cookies_data" to strProp("For cookies_import: cookie payload in JSON (Cookie-Editor/Playwright) or Netscape cookies.txt format"),
+                    "all_domains" to boolProp("For cookies_clear: clear all domains instead of only the target URL (default false)"),
                     "reload" to boolProp("For cookies_import: reload the target tab after applying cookies (default false)")
                 ),
                 listOf("action")
@@ -265,20 +277,21 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_batch",
-            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to 60 sequential actions in one burst with zero LLM round-trip delay. If >60 steps are passed, executes the first 60 and prompts to continue from step 61; no hard overall batch timeout (per-step timeouts apply, eval_js=10s); screenshot steps save to 'internal/_temp/browser/'.",
+            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to ${AgentBrowserController.BATCH_STEP_LIMIT} actions per packet with no LLM round trips between steps. parallel=true runs independent named tabs concurrently (up to 20); order is retained within each tab. Default false preserves cross-tab sequential dependencies. If >${AgentBrowserController.BATCH_STEP_LIMIT} steps are passed, executes the first ${AgentBrowserController.BATCH_STEP_LIMIT} and prompts to continue from step ${AgentBrowserController.BATCH_STEP_LIMIT + 1}; no hard overall batch timeout (per-step timeouts apply, eval_js=10s); screenshot steps save to 'internal/_temp/browser/'.",
             objSchema(
                 mapOf(
                     "steps" to buildJsonObject {
                         put("type", JsonPrimitive("array"))
                         put(
                             "description",
-                            JsonPrimitive("Array of up to 60 steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
+                            JsonPrimitive("Array of up to ${AgentBrowserController.BATCH_STEP_LIMIT} steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
                         )
                         put("items", buildJsonObject { put("type", JsonPrimitive("object")) })
                     },
                     "tab_id" to strProp("Initial background AI window ID (defaults to active window; each step can also pass its own tab_id or new_tab=true)"),
                     "turbo" to boolProp("Optionally toggle shared ⚡ Turbo mode (true = enable, false = disable; omit to keep current AI/user choice)"),
-                    "stop_on_error" to boolProp("Stop batch on first step error (default true)"),
+                    "parallel" to boolProp("Run independent tab lanes concurrently (default false). Give each step tab_id or set the packet tab_id. No switch_tab or anonymous new_tab; cross-tab dependencies require parallel=false."),
+                    "stop_on_error" to boolProp("Stop on first step error (default true); in parallel mode stops only that tab, other lanes finish"),
                     "return_inspect" to boolProp("Return fresh interactive elements [0..N] at the end (default true)"),
                     "return_markdown" to boolProp("Return full GFM Markdown of the final page at the end (default false)"),
                     "max_chars" to intProp("Character limit for the final snapshot/Markdown (default 8000)")
@@ -356,48 +369,86 @@ internal class AppLeverTools(
         ),
         spec(
             "chat_list_sessions",
-            "List saved chat sessions and folders in the app.",
+            "Return a JSON object with current_session_id, sessions[] and folders[]. Pages use offset/limit; each session has id/session_id. Reading the current chat requires no list call: chat_read_session({}).",
             objSchema(
                 mapOf(
                     "include_archived" to boolProp("Include archived sessions (default false)"),
-                    "folder_id" to strProp("Optional folder ID filter")
+                    "folder_id" to strProp("Optional folder ID filter"),
+                    "offset" to intProp("Session offset, default 0"),
+                    "limit" to intProp("Session page size 1..100, default 40")
                 )
             )
         ),
         spec(
             "chat_search_history",
-            "Search across titles and message contents in all past chat sessions.",
+            "Return JSON hits[] and matching_titles[] using a literal case-insensitive phrase. Defaults to the calling chat, even after UI switches. session_id targets another chat; scope=all explicitly searches the archive. Hits contain exact message_id and preview offsets; no match is not proof the chat is empty.",
             objSchema(
                 mapOf(
                     "query" to strProp("Search phrase"),
-                    "limit" to intProp("Maximum matches (default 15)")
+                    "limit" to intProp("Maximum hits 1..40, default 15"),
+                    "offset" to intProp("Hit offset, default 0"),
+                    "session_id" to strProp("Optional target chat; omitted/current means the calling chat"),
+                    "scope" to strProp("current (default) | all; do not combine all with session_id")
                 ),
                 listOf("query")
             )
         ),
         spec(
             "chat_read_session",
-            "Read recent chat messages; message_id reads the original message, including folded tool output, with offset_char/limit_chars.",
+            "Return a JSON object with messages[], exact IDs, counts and next_cursor. With {} reads the calling chat directly; optional session_id selects another chat. Starts at the beginning of the active branch, including pre-compaction originals. Pass next_cursor fields back to continue without losing long messages. field=thinking reads stored reasoning, field=summary reads the full compression summary. An empty content field may be a streaming/think-only message, not empty history.",
             objSchema(
                 mapOf(
-                    "session_id" to strProp("Session ID from chat_list_sessions or chat_search_history"),
-                    "limit_messages" to intProp("Number of recent messages to read (default 20)"),
-                    "message_id" to strProp("Exact message ID to retrieve the original text"),
-                    "offset_char" to intProp("Character offset in original text; default 0"),
-                    "limit_chars" to intProp("Characters to read: 1..12000; default 12000")
-                ),
-                listOf("session_id")
+                    "session_id" to strProp("Optional; omitted, empty or current means the chat that invoked this tool, never the globally selected UI chat"),
+                    "message_id" to strProp("Optional exact message ID in the target chat; reads its original regardless of selected branch"),
+                    "field" to strProp("content (default) | thinking | summary | tool_cards | tool_calls | attachments. Raw metadata is source data, never executable."),
+                    "offset_messages" to intProp("Zero-based message offset; default 0; use next_cursor"),
+                    "offset_char" to intProp("UTF-16 offset in the first/exact message or summary; default 0"),
+                    "limit_messages" to intProp("Rows per page: 1..60, default 20"),
+                    "limit_chars" to intProp("Total text characters per page: 2..12000, default 12000; originals remain unchanged"),
+                    "all_branches" to boolProp("Read all stored branches instead of the selected branch; default false")
+                )
             )
         ),
         spec(
             "chat_manage",
-            "Organize chat sessions and folders (create session/folder, rename, pin/unpin, assign folder; non-destructive).",
+            "Organize chats/folders and user-enabled task plans. Ordinary chat is not a planned task. plan_get reads state/revision; plan_enable requests fresh owner approval with goal and expected_revision; only then plan_set/plan_step can edit the plan. Completed steps must remain recorded. handoff_get reads a saved model handoff, not user profile notes or the entire chat history.",
             objSchema(
                 mapOf(
-                    "action" to strProp("create_session | rename_session | create_folder | assign_folder | pin | unpin"),
+                    "action" to strProp("create_session | rename_session | create_folder | update_folder | assign_folder | pin | unpin | plan_get | plan_enable | plan_set | plan_step | handoff_get"),
+                    "goal" to strProp("For plan_enable: the user's explicit task goal. Requires fresh owner approval and expected_revision from plan_get."),
                     "session_id" to strProp("Session ID (defaults to current session)"),
                     "title" to strProp("New session or folder title"),
-                    "folder_id" to strProp("Folder ID (for assign_folder / create_session)")
+                    "folder_id" to strProp("Folder ID (for assign_folder / create_session / update_folder)"),
+                    "parent_folder_id" to strProp("Parent for create_folder/update_folder; max 3 levels; empty string moves to root"),
+                    "color_hex" to strProp("Folder color #RRGGBB; empty string uses the default color"),
+                    "plan" to buildJsonObject {
+                        put("type", JsonPrimitive("object"))
+                        put("description", JsonPrimitive("For plan_set: complete dependency plan. DONE requires a nonempty evidence note."))
+                        put("properties", buildJsonObject {
+                            put("goal", strProp("Task goal"))
+                            put("steps", buildJsonObject {
+                                put("type", JsonPrimitive("array"))
+                                put("items", buildJsonObject {
+                                    put("type", JsonPrimitive("object"))
+                                    put("properties", buildJsonObject {
+                                        put("id", strProp("Stable ASCII step ID: 1..128 letters, digits, underscore or hyphen")); put("title", strProp("Step objective"))
+                                        put("dependsOn", buildJsonObject { put("type", JsonPrimitive("array")); put("items", buildJsonObject { put("type", JsonPrimitive("string")) }) })
+                                        put("status", strProp("PENDING | RUNNING | DONE | BLOCKED | SKIPPED"))
+                                        put("note", strProp("Evidence or blocker explanation; required for DONE"))
+                                    })
+                                    put("required", JsonArray(listOf("id", "title").map(::JsonPrimitive)))
+                                })
+                            })
+                        })
+                        put("required", JsonArray(listOf("goal", "steps").map(::JsonPrimitive)))
+                    },
+                    "plan_json" to strProp("For plan_set: JSON string {goal, steps:[{id,title,dependsOn:[],status:'PENDING'|'RUNNING'|'DONE'|'BLOCKED'|'SKIPPED',note?}]}. Preserve completed steps; dependencies must exist and be acyclic. Start a dependent step only after its prerequisites are DONE."),
+                    "expected_revision" to intProp("Required for plan_set/plan_step: revision returned by plan_get"),
+                    "step_id" to strProp("For plan_step: existing step ID"),
+                    "step_status" to strProp("For plan_step: PENDING | RUNNING | DONE | BLOCKED | SKIPPED"),
+                    "note" to strProp("Evidence or explanation of step progress; full text is saved"),
+                    "offset" to intProp("For plan_get: step offset. For handoff_get: character offset in packet JSON (default 0)"),
+                    "limit" to intProp("For plan_get: steps 1..100 (default 30). For handoff_get: characters 1..12000 (default 4000); follow next_offset")
                 ),
                 listOf("action")
             )
@@ -415,7 +466,7 @@ internal class AppLeverTools(
         ),
         spec(
             "context_compact",
-            "Compact earlier conversation turns into compactedSummary to save tokens without deleting DB originals. Original messages and full tool results remain persisted in Room DB (readable via chat_read_session(message_id=...) or restorable via Undo compaction), the last 3 user turns stay pinned verbatim, and the post-compaction prefix stays KV-cache stable.",
+            "Reduce context using this chat's selected mode: model summary or chat database. Original messages, reasoning and tool results are never deleted; read them with chat_read_session/chat_search_history in the current chat. Summary mode pins the last 3 user turns; database mode retains originals for retrieval. A failed compaction pauses automatic/tool retries until the user retries from the Context menu or changes compaction settings. This tool does not override that pause or switch database mode to a model summary.",
             emptyObjSchema()
         ),
         spec(
@@ -448,11 +499,14 @@ internal class AppLeverTools(
         ),
         spec(
             "session_audit_log",
-            "Chronological audit log of agent actions in the current session, persisted across app restarts. Built from persisted Room DB (TOOL calls, file rollback snapshots) and persisted background command_tasks.",
+            "Chronological audit log of persisted TOOL results and file rollback snapshots in the calling chat. Optional session_id reads another chat. Global background tasks are reported separately by agent_workspace_status, not mixed into a chat log.",
             objSchema(
                 mapOf(
+                    "session_id" to strProp("Optional; omitted or current means the calling chat"),
                     "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
-                    "category" to strProp("all | files | commands | browser | codemode | local_ai | snapshots (default all)")
+                    "category" to strProp("all | files | commands | browser | codemode | local_ai | other | snapshots (default all)"),
+                    "before_message_id" to strProp("Continue older tool results using next_cursor. Must name a TOOL result in this chat; never restarts on an unknown/foreign cursor"),
+                    "include_snapshots" to boolProp("Include latest rollback snapshots on the first page (default true). Continuation cursors read tool results only; use category=snapshots for snapshots")
                 )
             )
         )
@@ -649,13 +703,14 @@ internal class AppLeverTools(
                         onPreviewPortChanged(0)
                         ToolRunOutput("Local HTTP preview server stopped.")
                     }
-                    else -> {
+                    "status" -> {
                         val port = srv.port
                         ToolRunOutput(
                             (if (port > 0) "Local HTTP server is active: http://127.0.0.1:$port/"
                             else "Local HTTP server is stopped.") + "\n${formatProxies()}"
                         )
                     }
+                    else -> ToolRunOutput("Unknown preview action '$act'. Use start, stop, status, add_proxy, remove_proxy or clear_proxies.", isError = true)
                 }
             }
 
@@ -671,12 +726,11 @@ internal class AppLeverTools(
                     "list", "status" -> ToolRunOutput(ctrl.listTabsSummary())
 
                     "open_parallel" -> {
-                        val urlsList = parseStringListArg(args["urls"])
-                            .ifEmpty { str("url")?.let { listOf(it) }.orEmpty() }
+                        val urlsList = if (args["urls"] == null) listOfNotNull(str("url")) else parseBrowserStringArray(args["urls"], "urls")
                         if (urlsList.isEmpty()) {
                             return ToolRunOutput("Pass a non-empty 'urls' array for action='open_parallel'", isError = true)
                         }
-                        val tabIdsList = parseStringListArg(args["tab_ids"]).takeIf { it.isNotEmpty() }
+                        val tabIdsList = args["tab_ids"]?.let { parseBrowserStringArray(it, "tab_ids") }
                         val waitSec = int("wait_seconds", 15).coerceIn(1, 30)
                         val retInspect = bool("return_inspect", true)
                         val retMd = bool("return_markdown", false)
@@ -731,7 +785,7 @@ internal class AppLeverTools(
 
                     "inspect_all" -> {
                         val maxPerTab = int("max_chars_per_tab", 3500)
-                        ctrl.inspectAllTabs(format = "default", maxCharsPerTab = maxPerTab).fold(
+                        ctrl.inspectAllTabs(format = "default", maxCharsPerTab = maxPerTab, tabIds = args["tab_ids"]?.let { parseBrowserStringArray(it, "tab_ids") }).fold(
                             onSuccess = { ToolRunOutput(it) },
                             onFailure = { ToolRunOutput("inspect_all error: ${it.message}", isError = true) }
                         )
@@ -739,10 +793,19 @@ internal class AppLeverTools(
 
                     "markdown_all" -> {
                         val maxPerTab = int("max_chars_per_tab", 4500)
-                        ctrl.inspectAllTabs(format = "markdown", maxCharsPerTab = maxPerTab).fold(
+                        ctrl.inspectAllTabs(format = "markdown", maxCharsPerTab = maxPerTab, tabIds = args["tab_ids"]?.let { parseBrowserStringArray(it, "tab_ids") }).fold(
                             onSuccess = { ToolRunOutput(it) },
                             onFailure = { ToolRunOutput("markdown_all error: ${it.message}", isError = true) }
                         )
+                    }
+
+                    "search_all" -> {
+                        val queries = args["queries"]?.let { parseBrowserStringArray(it, "queries") } ?: listOfNotNull(str("query"))
+                        ctrl.searchAllTabs(
+                            queries = queries, tabIds = args["tab_ids"]?.let { parseBrowserStringArray(it, "tab_ids") },
+                            caseSensitive = bool("case_sensitive", false), maxMatches = int("max_matches", 5),
+                            startOffset = int("start_offset", 0), maxCharsPerTab = int("max_chars_per_tab", 3500)
+                        ).fold(onSuccess = { ToolRunOutput(it) }, onFailure = { ToolRunOutput("search_all error: ${it.message}", isError = true) })
                     }
 
                     "close" -> {
@@ -1040,6 +1103,7 @@ internal class AppLeverTools(
                     returnMarkdown = retMd,
                     maxChars = maxChars,
                     tabId = tabId,
+                    parallel = bool("parallel", false),
                     screenshotFileResolver = { rawName ->
                         val clean = (rawName?.trim()?.ifBlank { null } ?: "browser_${System.currentTimeMillis()}.png")
                             .substringAfterLast('/').substringAfterLast('\\').replace("..", "_")
@@ -1136,7 +1200,7 @@ internal class AppLeverTools(
                             )
                         )
                     }
-                    else -> {
+                    "status" -> {
                         ToolRunOutput(
                             "User view mode: ${if (ctrl.agentModeEnabled.value) "Watching Agent (Live)" else "In Regular Browser"}\n" +
                                 "Shared high-speed mode (⚡ Turbo): ${if (ctrl.turboModeEnabled.value) "ON (⚡ Turbo badge visible to user)" else "off"}\n" +
@@ -1145,6 +1209,7 @@ internal class AppLeverTools(
                                 "Last agent action: ${ctrl.lastActionBanner.value ?: "none"}"
                         )
                     }
+                    else -> ToolRunOutput("Unknown browser mode action. Use status, logs, network, home, turbo_on or turbo_off.", isError = true)
                 }
             }
 
@@ -1288,89 +1353,134 @@ internal class AppLeverTools(
             "chat_list_sessions" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val includeArchived = bool("include_archived", false)
-                val folderFilter = str("folder_id")
-                val folders = database.folderDao().getAll().associateBy { it.id }
-                val allSessions = database.sessionDao().getAll()
+                val folderFilter = str("folder_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val folders = database.folderDao().getAll()
+                val sessions = database.sessionDao().getAll()
                     .filter { includeArchived || !it.isArchived }
                     .filter { folderFilter == null || it.folderId == folderFilter }
-                val out = buildString {
-                    if (folders.isNotEmpty()) {
-                        appendLine("Folders:")
-                        folders.values.forEach { appendLine("  - ${it.name} (id=${it.id})") }
-                    }
-                    appendLine("Sessions (${allSessions.size}):")
-                    val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
-                    allSessions.take(40).forEach { s ->
-                        val curTag = if (s.id == sessionId) " [CURRENT]" else ""
-                        val pinTag = if (s.isPinned) " [PINNED]" else ""
-                        val fName = s.folderId?.let { folders[it]?.name }?.let { " | folder=$it" }.orEmpty()
-                        appendLine("- id=${s.id} | \"${s.title}\" | env=${s.workspaceEnv}$fName | upd=${fmt.format(Date(s.updatedAt))}$curTag$pinTag")
-                    }
-                }
-                ToolRunOutput(out.trimEnd())
+                    .sortedWith(compareByDescending<ChatSessionEntity> { it.id == sessionId }
+                        .thenByDescending { it.updatedAt }.thenBy { it.id })
+                val offset = int("offset", 0).coerceAtLeast(0)
+                val page = sessions.drop(offset).take(int("limit", 40).coerceIn(1,100))
+                ToolRunOutput(buildJsonObject {
+                    put("current_session_id",sessionId.takeIf { it.isNotBlank() }?.let(::JsonPrimitive) ?: JsonNull)
+                    put("total_sessions",sessions.size);put("offset",offset)
+                    put("next_offset",(offset + page.size).takeIf { it < sessions.size && page.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull)
+                    put("sessions",buildJsonArray { page.forEach { chat -> add(buildJsonObject {
+                        put("id",chat.id);put("session_id",chat.id);put("title",chat.title)
+                        put("is_current",chat.id == sessionId);put("is_archived",chat.isArchived)
+                        put("is_pinned",chat.isPinned);put("workspace_env",chat.workspaceEnv)
+                        put("folder_id",chat.folderId?.let(::JsonPrimitive) ?: JsonNull)
+                        put("updated_at_epoch_ms",chat.updatedAt)
+                    }) } })
+                    put("folders",buildJsonArray { folders.forEach { folder -> add(buildJsonObject {
+                        put("id",folder.id);put("name",folder.name)
+                        put("parent_id",folder.parentId?.let(::JsonPrimitive) ?: JsonNull)
+                    }) } })
+                    put("usage","chat_read_session({}) reads the calling chat directly. Supply session_id only for another chat. This result is an object with sessions[] and folders[].")
+                }.toString())
             }
 
             "chat_search_history" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val query = str("query")?.trim()?.takeIf { it.isNotEmpty() }
                     ?: return ToolRunOutput("Missing required parameter: query", isError = true)
-                val limit = int("limit", 15).coerceIn(1, 40)
-                val sessionsById = database.sessionDao().getAll().associateBy { it.id }
-                val msgs = database.messageDao().searchMessages(query, limit)
-                if (msgs.isEmpty()) {
-                    ToolRunOutput("No matches found in chat history for \"$query\".")
-                } else {
-                    val out = msgs.joinToString("\n\n") { m ->
-                        val sTitle = sessionsById[m.sessionId]?.title ?: m.sessionId
-                        val snippet = m.content.replace('\n', ' ').trim().take(240)
-                        "[session: \"$sTitle\", session_id=${m.sessionId}] (${m.role}): $snippet"
-                    }
-                    ToolRunOutput(out)
-                }
+                val scope = str("scope")?.trim()?.lowercase() ?: "current"
+                require(scope in setOf("current","all")) { "scope: current | all" }
+                require(scope != "all" || str("session_id").isNullOrBlank()) { "Choose scope=all OR a session_id" }
+                val sid = if (scope == "all") null else ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (sid != null && database.sessionDao().getById(sid) == null)
+                    return ToolRunOutput("Chat session '$sid' not found", isError = true)
+                val limit = int("limit",15).coerceIn(1,40)
+                val offset = int("offset",0)
+                require(offset in 0..100000) { "offset: 0..100000" }
+                val sessions = database.sessionDao().getAll().associateBy { it.id }
+                val candidates = if (sid == null) database.messageDao().searchMessages(query,offset+limit+1)
+                    else database.messageDao().getForSession(sid).filter { it.role != LlmRole.SYSTEM.name && it.content.contains(query,true) }
+                        .sortedWith(compareByDescending<ChatMessageEntity> { it.createdAt }.thenByDescending { it.id })
+                val matchingTitles = sessions.values.filter { (sid == null || it.id == sid) && it.title.contains(query,true) }
+                    .sortedWith(compareByDescending<ChatSessionEntity> { it.updatedAt }.thenBy { it.id })
+                val page = candidates.drop(offset).take(limit)
+                ToolRunOutput(buildJsonObject {
+                    put("scope",scope);put("session_id",sid?.let(::JsonPrimitive) ?: JsonNull)
+                    put("query",query);put("offset",offset);put("returned_hits",page.size)
+                    put("next_offset",(offset+page.size).takeIf { it < candidates.size }?.let(::JsonPrimitive) ?: JsonNull)
+                    put("hits",buildJsonArray { page.forEach { message -> add(buildJsonObject {
+                        val at=message.content.indexOf(query,ignoreCase=true).coerceAtLeast(0)
+                        val part=ChatHistoryReadPolicy.slice(message.content,(at-100).coerceAtLeast(0),600)
+                        put("session_id",message.sessionId);put("session_title",sessions[message.sessionId]?.title ?: message.sessionId)
+                        put("message_id",message.id);put("role",message.role);put("content_chars",message.content.length)
+                        put("match_offset_char",at);put("preview_offset_char",part.offset);put("preview",part.text)
+                    }) } })
+                    put("matching_titles_total",matchingTitles.size)
+                    put("matching_titles_omitted",(matchingTitles.size-40).coerceAtLeast(0))
+                    put("matching_titles",buildJsonArray { matchingTitles.take(40).forEach {
+                        add(buildJsonObject { put("session_id",it.id);put("title",it.title) }) } })
+                    put("usage","Default scope is the calling chat. Use scope=all explicitly for the archive, or session_id for one other chat. Read originals with chat_read_session(message_id=...).")
+                }.toString())
             }
 
             "chat_read_session" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
-                val sid = str("session_id") ?: return ToolRunOutput("Missing required parameter: session_id", isError = true)
-                val limit = int("limit_messages", 20).coerceIn(1, 60)
-                val s = database.sessionDao().getById(sid)
+                val sid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                val chat = database.sessionDao().getById(sid)
                     ?: return ToolRunOutput("Chat session '$sid' not found", isError = true)
-                val messageId = str("message_id")?.takeIf { it.isNotBlank() }
-                if (messageId != null) {
-                    val message = database.messageDao().getMessage(sid, messageId)
-                        ?: return ToolRunOutput("Сообщение не найдено в указанном чате", isError = true)
-                    val offset = int("offset_char", 0).coerceIn(0, message.content.length)
-                    val count = int("limit_chars", 12000).coerceIn(1, 12000)
-                    val end = (offset.toLong() + count).coerceAtMost(message.content.length.toLong()).toInt()
-                    return ToolRunOutput("message_id=$messageId; role=${message.role}; chars=${message.content.length}; offset=$offset; next_offset=${if (end < message.content.length) end.toString() else "none"}\n" + message.content.substring(offset, end))
-                }
-                val msgs = database.messageDao().getForSession(sid)
-                    .filter { it.role != LlmRole.SYSTEM.name }
-                    .takeLast(limit)
-                val out = buildString {
-                    appendLine("Session \"${s.title}\" (env=${s.workspaceEnv}, messages=${msgs.size}):")
-                    if (s.compactedSummary.isNotBlank()) {
-                        appendLine("[Summary]: ${s.compactedSummary.take(800)}\n")
-                    }
-                    msgs.forEach { m ->
-                        val body = if (m.role == LlmRole.TOOL.name) m.content.take(400) else m.content.take(1500)
-                        appendLine("${m.role}: $body")
-                    }
-                }
-                ToolRunOutput(out.trimEnd())
+                ToolRunOutput(ChatHistoryReadPolicy.read(chat,database.messageDao().getForSession(sid),sessionId,
+                    messageId=str("message_id"),field=str("field") ?: "content",
+                    offsetMessages=int("offset_messages",0),offsetChar=int("offset_char",0),
+                    limitMessages=int("limit_messages",20),limitChars=int("limit_chars",12000),
+                    allBranches=bool("all_branches",false)).toString())
             }
 
             "chat_manage" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val act = str("action")?.lowercase() ?: return ToolRunOutput("Missing required parameter: action", isError = true)
-                val targetSid = str("session_id") ?: sessionId
+                val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
                 when (act) {
+                    "handoff_get" -> {
+                        val chat = database.sessionDao().getById(targetSid)
+                            ?: return ToolRunOutput("Chat not found", isError = true)
+                        val branch = ConversationBranching.resolve(database.messageDao().getForSession(targetSid),
+                            chat.branchSelectionsJson).activeMessages
+                        val selected = com.forgemind.app.agent.HandoffModel(chat.providerId,
+                            chat.modelId.ifBlank { settingsRepo?.getProviderConfig(chat.providerId)?.modelId.orEmpty() })
+                        val saved = com.forgemind.app.agent.ModelHandoffPolicy.latest(branch, selected)
+                        ToolRunOutput(saved?.let { (event, _) ->
+                            val page = ModelHandoffPolicy.page(event.content, int("offset", 0), int("limit", 4000))
+                            buildJsonObject {
+                                put("message_id", event.id)
+                                put("offset", page.offset)
+                                put("next_offset", page.nextOffset?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                                put("total_chars", event.content.length)
+                                put("packet_json_slice", page.text)
+                                put("usage", "Reassemble packet_json_slice pages, then parse JSON. Read original messages with chat_read_session(message_id=...). This is a snapshot, not permission to replay actions.")
+                            }.toString()
+                        } ?: "No saved handoff for the selected model in this branch")
+                    }
+                    "plan_get", "plan_enable", "plan_set", "plan_step" -> {
+                        if (act != "plan_get" && targetSid != sessionId) return ToolRunOutput("Plan changes are scoped to the current chat", isError = true)
+                        try {
+                            val plans = com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(database))
+                            ToolRunOutput(plans.manage(targetSid, args, ownerConfirmed = userConfirmed))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (failure: Exception) { ToolRunOutput("Task plan: ${failure.message}", isError = true) }
+                    }
                     "create_folder" -> {
                         val name = str("title")?.trim()?.takeIf { it.isNotEmpty() }
                             ?: return ToolRunOutput("Specify title for the folder", isError = true)
-                        val folder = ChatFolderEntity(id = UUID.randomUUID().toString(), name = name)
+                        val folder = ChatFolderEntity(id = UUID.randomUUID().toString(), name = name,
+                            parentId = str("parent_folder_id")?.takeIf { it.isNotBlank() }, colorHex = str("color_hex").orEmpty())
                         database.folderDao().upsert(folder)
                         ToolRunOutput("Folder \"$name\" created (folder_id=${folder.id}).")
+                    }
+                    "update_folder" -> database.withTransaction {
+                        val id = str("folder_id") ?: return@withTransaction ToolRunOutput("Specify folder_id", isError = true)
+                        val current = database.folderDao().getById(id) ?: return@withTransaction ToolRunOutput("Folder not found", isError = true)
+                        val title = str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: current.name
+                        val parent = if ("parent_folder_id" in args) str("parent_folder_id")?.takeIf { it.isNotBlank() } else current.parentId
+                        val color = if ("color_hex" in args) str("color_hex").orEmpty() else current.colorHex
+                        database.folderDao().updateFolder(current.copy(name = title, parentId = parent, colorHex = color))
+                        ToolRunOutput("Folder updated (folder_id=$id).")
                     }
                     "create_session" -> {
                         val title = str("title")?.trim()?.ifBlank { "New Chat" } ?: "New Chat"
@@ -1410,7 +1520,7 @@ internal class AppLeverTools(
             "chat_export_markdown" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val am = archiveManager ?: return ToolRunOutput("ArchiveManager is unavailable", isError = true)
-                val sid = str("session_id") ?: sessionId
+                val sid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
                 val s = database.sessionDao().getById(sid)
                     ?: return ToolRunOutput("Session '$sid' not found", isError = true)
                 val msgs = database.messageDao().getForSession(sid)
@@ -1474,13 +1584,14 @@ internal class AppLeverTools(
                         tts.stop()
                         ToolRunOutput("Stopped TTS playback.")
                     }
-                    else -> {
+                    "status" -> {
                         ToolRunOutput(
                             "TTS status: speaking=${tts.isSpeaking.value}, engine=${v.ttsProvider.label}, " +
                                 "speed=${v.ttsSpeed}x, autoSpeak=${v.autoSpeakReplies}, " +
                                 "STT=${v.sttProvider.label} (autoFallback=${v.sttAutoFallback})"
                         )
                     }
+                    else -> ToolRunOutput("Unknown voice action. Use speak, stop or status.", isError = true)
                 }
             }
 
@@ -1588,46 +1699,44 @@ internal class AppLeverTools(
             }
 
             "session_audit_log" -> {
+                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
+                val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (!database.openHelper.readableDatabase.query("SELECT 1 FROM chat_sessions WHERE id=?",arrayOf(targetSid)).use {it.moveToFirst()})
+                    return ToolRunOutput("Chat session '$targetSid' not found", isError = true)
                 val limit = int("limit", 40).coerceIn(1, 100)
                 val category = (str("category") ?: "all").trim().lowercase()
+                val before = str("before_message_id")
+                val includeSnapshots = before == null && bool("include_snapshots",true)
+                require(category in com.forgemind.app.data.history.ActionJournalSql.categories || category=="snapshots") { "Unknown audit category '$category'" }
+                require(category!="snapshots" || before==null) { "before_message_id continues tool results, not snapshots" }
+                val store=com.forgemind.app.data.history.RoomActionJournalStore(database)
+                val journal=com.forgemind.app.data.history.SessionActionJournal(store)
+                val page=if(category=="snapshots") null else journal.page(targetSid,before,limit,category=category)
                 val fmt = SimpleDateFormat("HH:mm:ss dd.MM", Locale.getDefault())
-                val events = mutableListOf<Pair<Long, String>>()
-
-                val database = db
-                if (database != null && category in setOf("all", "files", "commands", "browser", "codemode", "local_ai")) {
-                    val msgs = database.messageDao().getForSession(sessionId)
-                    for (m in msgs) {
-                        if (m.role != LlmRole.TOOL.name) continue
-                        val tool = m.toolName.orEmpty().ifBlank { "tool" }
-                        val cat = classifyAuditTool(tool)
-                        if (category != "all" && cat != category) continue
-                        val status = if (m.isError) "ERR" else "OK"
-                        val snippet = formatAuditSnippet(tool, m.content)
-                        events += m.createdAt to "[${fmt.format(Date(m.createdAt))}] [$cat/$status] $tool -> $snippet"
+                val events=mutableListOf<com.forgemind.app.data.history.ActionAuditEntry>()
+                for (row in page?.rows.orEmpty().asReversed()) {
+                    val snippet=formatAuditSnippet(row.tool,journal.preview(targetSid,row.messageId))
+                    events+=com.forgemind.app.data.history.ActionAuditEntry(row.createdAt,row.orderIndex,row.messageId,"[${fmt.format(Date(row.createdAt))}] [${classifyAuditTool(row.tool)}/${if(row.isError) "ERR" else "OK"}] ${row.tool} message_id=${row.messageId} -> $snippet",row.messageId)
+                }
+                if (includeSnapshots && category in setOf("all","snapshots","files")) {
+                    for (snap in store.snapshotHeaders(targetSid,limit)) {
+                        events+=com.forgemind.app.data.history.ActionAuditEntry(snap.createdAt,Int.MAX_VALUE,snap.id,"[${fmt.format(Date(snap.createdAt))}] [snapshot/${if(snap.restored) "restored" else "ready"}] id=${snap.id} ${snap.envType}:${snap.filePath} (existedBefore=${snap.fileExistedBefore})",null)
                     }
                 }
-                if (category in setOf("all", "snapshots", "files")) {
-                    val snaps = workspaceManager.listSessionSnapshots(sessionId, limit)
-                    for (s in snaps) {
-                        val st = if (s.restored) "restored" else "ready"
-                        events += s.createdAt to "[${fmt.format(Date(s.createdAt))}] [snapshot/$st] id=${s.id} ${s.envType}:${s.filePath} (existedBefore=${s.fileExistedBefore})"
-                    }
+                val view=com.forgemind.app.data.history.ActionAuditPaging.merge(page,events,limit)
+                val sorted=view.rows
+                val next=if(!view.hasMoreTools) null else buildJsonObject {
+                    put("session_id",targetSid);put("category",category);put("limit",limit);put("include_snapshots",false)
+                    view.nextBeforeId?.let {put("before_message_id",it)}
                 }
-                if (category in setOf("all", "commands")) {
-                    val tasks = runCatching { summarizeCommandTasks(15) }.getOrDefault(emptyList())
-                    if (tasks.isNotEmpty()) {
-                        events += Long.MAX_VALUE to "Saved async command tasks:\n" + tasks.joinToString("\n") { "  - $it" }
-                    }
-                }
-                val sorted = events.sortedBy { it.first }.takeLast(limit)
-                if (sorted.isEmpty()) {
-                    ToolRunOutput("Session audit log is empty for category='$category'.")
-                } else {
-                    ToolRunOutput(
-                        "=== SESSION AUDIT LOG (category=$category, entries=${sorted.size}) ===\n" +
-                            sorted.joinToString("\n") { it.second }
-                    )
-                }
+                ToolRunOutput(buildString {
+                    appendLine("=== SESSION AUDIT LOG (session_id=$targetSid, category=$category, entries=${sorted.size}) ===")
+                    if(sorted.isEmpty()) appendLine("No stored entries on this page.")
+                    sorted.forEach {appendLine(it.text)}
+                    appendLine("Results are previews. Read a full result with chat_read_session(session_id='$targetSid', message_id=..., field='content').")
+                    if(next!=null) appendLine("next_cursor=$next")
+                    if(includeSnapshots) appendLine("Rollback snapshots are limited to the latest saved entries; continuation reads older tool results only.")
+                }.trimEnd())
             }
 
             else -> null
@@ -1718,6 +1827,16 @@ internal class AppLeverTools(
             return firstLine.take(140)
         }
 
+        /** Keep positional URL/ID pairs intact; never discard malformed or empty array entries. */
+        internal fun parseBrowserStringArray(raw: kotlinx.serialization.json.JsonElement?, name: String): List<String> {
+            val array = raw as? JsonArray ?: error("$name must be an array of strings")
+            return array.mapIndexed { index, element ->
+                val value = element as? JsonPrimitive
+                require(value != null && value.isString && value.content.isNotBlank()) { "$name[${index+1}] must be a non-blank string" }
+                value.content.trim()
+            }
+        }
+
         internal fun parseStringListArg(raw: kotlinx.serialization.json.JsonElement?): List<String> = when (raw) {
             is JsonArray -> raw.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
             is JsonPrimitive -> {
@@ -1736,10 +1855,13 @@ internal class AppLeverTools(
 
         internal fun parseBrowserBatchSteps(stepsArr: JsonArray): List<BrowserBatchStep> {
             val out = mutableListOf<BrowserBatchStep>()
-            for (item in stepsArr) {
-                val o = item as? JsonObject ?: continue
-                val act = (o["action"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                if (act.isEmpty()) continue
+            for ((index, item) in stepsArr.withIndex()) {
+                val o = item as? JsonObject ?: error("Browser step ${index + 1} must be an object; no steps were executed")
+                val actionValue = o["action"] as? JsonPrimitive
+                require(actionValue != null && actionValue.isString && actionValue.content.isNotBlank()) {
+                    "Browser step ${index + 1} requires a non-empty action; no steps were executed"
+                }
+                val act = actionValue.content.trim()
                 val idx = (o["index"] as? JsonPrimitive)?.intOrNull
                     ?: (o["element_index"] as? JsonPrimitive)?.intOrNull
                 val fieldsObj = o["fields"] as? JsonObject

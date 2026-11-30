@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.15-alpha-demo/ForgeMind-0.2.15-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.15-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.18-alpha-demo/ForgeMind-0.2.18-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.18-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,8 +11,8 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.15-alpha-demo, code 17.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.15-alpha-demo/ForgeMind-0.2.15-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.15-alpha-demo).
-- **Google Play Closed Alpha: 0.2.14-alpha, code 16.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
+- **Direct Demo: 0.2.18-alpha-demo, code 22.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.18-alpha-demo/ForgeMind-0.2.18-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.18-alpha-demo).
+- **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
 ## What you can do
@@ -21,19 +21,27 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 |---|---|
 | Chat and context | Streaming responses/reasoning, attachments, branches, folders, search, follow-up queue, immediate intervention, Stop, context controls, compaction and checkpoint restoration |
 | Models and assistants | OpenAI Chat/Responses, Anthropic, Gemini, Ollama and custom gateways; discovery, manual context settings, assistant profiles and additive global/chat instructions |
-| Memory and retrieval | Scoped memory with approval of agent proposals; optional on-device ONNX embeddings and semantic/text search |
-| Agent tools | **76 built-in tools across 12 areas**; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
+| Memory and retrieval | Approved global user facts, isolated chat memory/context, local document knowledge base (RAG), semantic/text search and optional on-device ONNX reranking |
+| Agent tools | **81 built-in tools across 12 areas**; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
 | Terminal and Termux | Android shell, SSH and live Termux PTYs, separate managed sessions, Ctrl+C/four arrows, confirmed `/term` chat commands and durable command tasks |
 | Files and editor | App/shared/SAF/SFTP workspaces, dual panes, Sora editor, search, patches, pre-edit snapshots, archives and document text extraction |
-| Browser and screen | Separate user/agent browsers, DOM actions, screenshots, JavaScript, local previews and optional Android Accessibility actions |
+| Browser and screen | Separate user/agent browsers; up to 20 AI tabs and 20 parallel page loads in Full; all-page literal search, parallel per-tab action lanes, DOM, screenshots, JavaScript and optional Android Accessibility actions |
 | MCP | HTTP/SSE and SSH stdio clients; authenticated on-device MCP host with controlled tools and shell/file permissions |
 | Voice and windows | Android/Edge/OpenAI/XTTS output, speech input, pause/Stop/barge-in; Classic, floating chat and Edge windows; ticker voice can send directly |
 | On-device models | LiteRT-LM catalogue/downloads, supported local text/image analysis, CPU/OpenCL options, memory checks and diagnostics |
-| Automation and portability | Scheduled prompts, import/export, encrypted settings backup, setup guide, permission checks and 13 resource-language sets |
+| Tasks and portability | Owner-enabled task plans, dependencies, pause/resume and saved action-result journal; model comparisons and group conversations; scheduled prompts, lossless export, encrypted backups and experimental opt-in history/settings sync |
 
-Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Database size controls can trim oversized fields; keep backups.
+Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.18
+
+- Long chat/reasoning storage and recovery, stable chat ownership in floating windows, full-text thought/result viewers and persistent usage estimates.
+- Per-chat/inherited approval rules and reusable custom instruction presets.
+- Context compaction failure pause, explicit retry, and a chat-database mode that keeps originals available to read/search tools.
+- `browser_agent_tabs(action="search_all")` and `browser_agent_batch(parallel=true)`. A packet has up to 100 actions total; actions within a tab keep their order. Full allows at most 20 AI tabs; capacity errors preserve existing pages. Demo retains its 2-tab cap.
+- Compact task, action-journal and API dialogs. A normal chat does not enter planned-task mode without owner opt-in.
 
 ## Demo capacity
 
@@ -53,7 +61,7 @@ The separate agent-monitor terminal does not consume a manual tab. Saved configu
 
 ## Source, tags and building
 
-One GPL-3.0 codebase builds both editions. The tags `v0.2.15-alpha` (full-source reference) and `v0.2.15-alpha-demo` (Demo release reference) share the same production code. The full-source tag defaults to Full; the Demo tag and public main branch default to Demo. Either can explicitly select the edition with the build flag. GitHub generates source ZIP/tar archives for tags; the only uploaded release binary is the Demo APK. Source users can modify/build the application under GPL-3.0; paid activation is not claimed to prevent that.
+One GPL-3.0 codebase builds both editions. The tags `v0.2.18-alpha` (full-source reference) and `v0.2.18-alpha-demo` (Demo release reference) share the same production code. The full-source tag defaults to Full; the Demo tag and public main branch default to Demo. Either can explicitly select the edition with the build flag. GitHub generates source ZIP/tar archives for tags; the only uploaded release binary is the Demo APK. Source users can modify/build the application under GPL-3.0; paid activation is not claimed to prevent that.
 
 Android application IDs differ: **`com.forgemind.app`** for Full/Play and **`com.forgemind.app.demo`** for Demo. The Kotlin namespace is shared. Activated Demo keeps its own app ID/data. Helper directories and default MCP-host ports are separate, allowing coexistence.
 

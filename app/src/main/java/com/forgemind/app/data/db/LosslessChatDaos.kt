@@ -8,7 +8,14 @@ internal class LosslessChatMessageDao(
     private val raw: ChatMessageDao,
     private val text: LargeTextStorage
 ) : ChatMessageDao by raw {
-    override suspend fun upsertRaw(message: ChatMessageEntity) = text.write("chat_messages",message.id,message.texts()) { raw.upsertRaw(message.withTexts(it)) }
+    override suspend fun upsertRaw(message: ChatMessageEntity) = text.read {
+        text.write("chat_messages",message.id,message.texts()) { raw.upsertRaw(message.withTexts(it)) }
+        val sqlite=db.openHelper.writableDatabase
+        val digest=sqlite.query("SELECT sha256 FROM large_text_fields WHERE ownerTable='chat_messages' AND ownerId=? AND fieldName='content'",arrayOf(message.id)).use { c ->
+            if(c.moveToFirst()) c.getString(0) else LargeTextCodec.hash(message.content.toByteArray(Charsets.UTF_8))
+        }
+        MessageReadMetadataSql.put(sqlite,MessageReadMetadataSql.from(message,digest))
+    }
     override suspend fun upsert(message: ChatMessageEntity) = upsertRaw(message)
     override suspend fun upsertAllRaw(messages: List<ChatMessageEntity>) = text.read { messages.forEach { upsertRaw(it) } }
     override suspend fun upsertAll(messages: List<ChatMessageEntity>) = upsertAllRaw(messages)
@@ -34,12 +41,12 @@ internal class LosslessChatMessageDao(
         val matches=mutableListOf<ChatMessageEntity>();var offset=0
         while(matches.size < limit) {
             val ids=db.openHelper.writableDatabase.query(
-                "SELECT id,sessionId FROM chat_messages WHERE content LIKE '%' || ? || '%' OR EXISTS (SELECT 1 FROM large_text_fields f WHERE f.ownerTable = 'chat_messages' AND f.ownerId = chat_messages.id AND f.fieldName = 'content') ORDER BY createdAt DESC, id DESC LIMIT 64 OFFSET ?",
-                arrayOf(query,offset)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+                "SELECT id,sessionId FROM chat_messages WHERE role != 'SYSTEM' AND (instr(lower(content), lower(?)) > 0 OR ? = 1 OR EXISTS (SELECT 1 FROM large_text_fields f WHERE f.ownerTable = 'chat_messages' AND f.ownerId = chat_messages.id AND f.fieldName = 'content')) ORDER BY createdAt DESC, id DESC LIMIT 64 OFFSET ?",
+                arrayOf(query,if (query.any { it.isLetter() && it.code > 127 }) 1 else 0,offset)).use { c -> buildList { while(c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
             for((id,session) in ids) {
                 val row=raw.getMessage(session,id) ?: continue
                 val content=requireNotNull(text.text("chat_messages",id,"content",row.content))
-                if(text.matchesLike(content,query)) matches += text.restore(row.copy(content=content))
+                if(content.contains(query,ignoreCase=true)) matches += text.restore(row.copy(content=content))
                 if(matches.size == limit) break
             }
             if(ids.size < 64) break
@@ -55,8 +62,22 @@ internal class LosslessChatSessionDao(
     private val text: LargeTextStorage
 ) : ChatSessionDao by raw {
     override suspend fun insertIgnore(session: ChatSessionEntity) = text.write("chat_sessions",session.id,session.texts(),accepted={ it: Long -> it != -1L }) { raw.insertIgnore(session.withTexts(it)) }
-    override suspend fun update(session: ChatSessionEntity) = text.write("chat_sessions",session.id,session.texts()) { raw.update(session.withTexts(it)) }
-    override suspend fun upsert(session: ChatSessionEntity) = text.write("chat_sessions",session.id,session.texts()) { raw.upsert(session.withTexts(it)) }
+    private suspend fun preservingTaskState(session: ChatSessionEntity): ChatSessionEntity =
+        getById(session.id)?.let { session.copy(agentTaskJson = it.agentTaskJson) } ?: session
+    override suspend fun update(session: ChatSessionEntity) = text.read {
+        val current = preservingTaskState(session)
+        text.write("chat_sessions",current.id,current.texts()) { raw.update(current.withTexts(it)) }
+    }
+    override suspend fun upsert(session: ChatSessionEntity) = text.read {
+        val current = preservingTaskState(session)
+        text.write("chat_sessions",current.id,current.texts()) { raw.upsert(current.withTexts(it)) }
+    }
+    override suspend fun upsertFromArchive(session: ChatSessionEntity) = text.write("chat_sessions",session.id,session.texts()) {
+        raw.upsert(session.withTexts(it))
+    }
+    override suspend fun updateAgentTaskJson(id: String, value: String) = text.write("chat_sessions",id,mapOf("agentTaskJson" to value)) {
+        db.openHelper.writableDatabase.execSQL("UPDATE chat_sessions SET agentTaskJson = ? WHERE id = ?", arrayOf(it.required("agentTaskJson"),id))
+    }
     override suspend fun getAll() = text.read { raw.getAll().map { text.restore(it) } }
     override suspend fun getById(id: String) = text.read { raw.getById(id)?.let { text.restore(it) } }
     override fun observeById(id: String) = raw.observeById(id).map { getById(id) }
@@ -65,7 +86,7 @@ internal class LosslessChatSessionDao(
     }
     override suspend fun search(query: String) = text.read {
         val matched=db.messageDao().searchMessages(query,Int.MAX_VALUE).mapTo(mutableSetOf()) { it.sessionId }
-        getAll().filter { text.matchesLike(it.title,query) || it.id in matched }
+        getAll().filter { it.title.contains(query,ignoreCase=true) || it.id in matched }
     }
     override suspend fun updateCompaction(id: String,summary: String,upToOrder: Int,tokens: Int,ts: Long) =
         text.write("chat_sessions",id,mapOf("compactedSummary" to summary)) { raw.updateCompaction(id,it.required("compactedSummary"),upToOrder,tokens,ts) }
@@ -88,6 +109,10 @@ internal class LosslessChatSessionDao(
         check(current.compactedSummary == checkpoint.previousSummary && current.compactedUpToOrder == checkpoint.previousUpToOrder) { "Context changed during compaction; the original history was kept" }
         insertCompactionCheckpoint(checkpoint)
         updateCompaction(checkpoint.sessionId,checkpoint.appliedSummary,checkpoint.appliedUpToOrder,tokensAfter)
+    }
+    override suspend fun applyBranchCompactionCheckpoint(checkpoint: CompactionCheckpointEntity,tokensAfter: Int,expectedBranch: String,expectedRunId: String?) = text.read {
+        CompactionOwnership.requireCurrent(getById(checkpoint.sessionId) ?: error("Chat no longer exists"),checkpoint,expectedBranch,expectedRunId)
+        applyCompactionCheckpoint(checkpoint,tokensAfter)
     }
     override suspend fun undoLatestCompaction(sessionId: String): Boolean = text.read {
         val checkpoint=latestCompactionCheckpoint(sessionId) ?: return@read false

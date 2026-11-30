@@ -40,7 +40,10 @@ object LosslessChatStorageScenario {
                     val profile = AssistantProfileEntity("assistant", "Synthetic assistant", instructions = "中".repeat(30_000))
                     db.assistantDao().insert(profile)
                     val session = ChatSessionEntity("s", "Synthetic lossless chat", compactedSummary = summary,
-                        customSystemPrompt = "Правила".repeat(30_000), assistantId = profile.id)
+                        customSystemPrompt = "Правила".repeat(30_000), assistantId = profile.id,
+                        agentTaskJson = com.forgemind.app.agent.tasks.TaskPlanCodec.encode(
+                            com.forgemind.app.agent.tasks.TaskPlanState(plan = com.forgemind.app.agent.tasks.PlanDefinition(
+                                goal = "Долгая задача🚀".repeat(80_000) + "TASK_END"))))
                     db.sessionDao().upsert(session)
                     val message = ChatMessageEntity("m", session.id, 0, "ASSISTANT", answer, thinking,
                         toolCallsJson = """[{"id":"call","name":"file_write","argumentsJson":"${"A".repeat(300_000)}"}]""",
@@ -48,6 +51,14 @@ object LosslessChatStorageScenario {
                     db.messageDao().upsert(message)
                     check(db.messageDao().getMessage("s", "m") == message)
                     check(db.sessionDao().getById("s") == session)
+                    val freshTask = com.forgemind.app.agent.tasks.TaskPlanCodec.encode(
+                        com.forgemind.app.agent.tasks.TaskPlanCodec.decode(session.agentTaskJson).copy(revision = 42))
+                    db.sessionDao().updateAgentTaskJson("s", freshTask)
+                    db.sessionDao().upsert(session.copy(title = "Renamed from stale UI"))
+                    check(db.sessionDao().getById("s")!!.agentTaskJson == freshTask)
+                    db.sessionDao().upsertFromArchive(session)
+                    check(db.sessionDao().getById("s") == session)
+                    checks += "task_progress_survives_stale_session_upsert_and_explicit_restore=PASS"
                     check(db.assistantDao().get(profile.id) == profile)
                     val sql = db.openHelper.writableDatabase
                     sql.query("SELECT MAX(length(data)) FROM large_text_chunks").use { c ->
@@ -139,10 +150,12 @@ object LosslessChatStorageScenario {
                     archive.outputStream().use { manager.exportFullZip(it) }
                     val markdown = manager.exportSessionToMarkdown(db.sessionDao().getById("s")!!, listOf(stopped))
                     check(markdown.contains(stopped.content) && markdown.contains(stopped.thinking))
-                    archive.inputStream().use { ChatArchiveManager(imports, File(root, "imported")).importFullZip(it) }
+                    val importStats = archive.inputStream().use { ChatArchiveManager(imports, File(root, "imported")).importFullZip(it) }
+                    check(importStats.integrityVerified && importStats.verifiedEntities >= 5)
                     check(imports.messageDao().getMessage("s", "m") == stopped)
                     check(imports.sessionDao().getById("s")!!.compactedSummary == summary)
                     check(imports.assistantDao().get(profile.id) == profile)
+                    check(imports.snapshotDao().getById(snapshot.id) == snapshot)
                     checks += "actual_zip_and_markdown_export_import_lossless=PASS"
 
                     val legacySchema = Json.parseToJsonElement(test.context.assets.open("forgemind-schema-v10.json").bufferedReader().use { it.readText() })
@@ -168,13 +181,38 @@ object LosslessChatStorageScenario {
                         old.version = 10
                     }
                     val migrated = Room.databaseBuilder(context, ForgeMindDatabase::class.java, legacyName)
-                        .addMigrations(ForgeMindDatabase.MIGRATION_10_11)
+                        .addMigrations(ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17)
                         .addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {
                         val restored = migrated.messageDao().getMessage("s", "m")!!
                         check(restored.content == answer && restored.thinking == thinking)
                     } finally { migrated.close() }
                     checks += "v10_multimegabyte_inline_migration_without_full_row_cursor=PASS"
+
+                    val rootFolder = ChatFolderEntity("folder-root", "Root", parentId = null, colorHex = "#60A5FA")
+                    val childFolder = ChatFolderEntity("folder-child", "Child", parentId = rootFolder.id)
+                    val leafFolder = ChatFolderEntity("folder-leaf", "Leaf", parentId = childFolder.id, colorHex = "#34D399")
+                    db.folderDao().upsert(rootFolder); db.folderDao().upsert(childFolder); db.folderDao().upsert(leafFolder)
+                    check(runCatching { db.folderDao().upsert(ChatFolderEntity("folder-fourth", "Too deep", parentId = leafFolder.id)) }.isFailure)
+                    check(runCatching { db.folderDao().updateFolder(rootFolder.copy(parentId = leafFolder.id)) }.isFailure)
+                    check(db.folderDao().getById(rootFolder.id) == rootFolder && db.folderDao().getById("folder-fourth") == null)
+                    db.sessionDao().upsert(ChatSessionEntity("leaf-chat", "Leaf chat", folderId = leafFolder.id))
+                    db.sessionDao().upsert(ChatSessionEntity("root-chat", "Root chat", folderId = rootFolder.id))
+                    val leafNote = MemoryNoteEntity("leaf-note", "FOLDER", leafFolder.id, folderId = leafFolder.id,
+                        title = "Leaf memory", content = "Keep me", searchText = "leaf memory\nkeep me")
+                    db.memoryDao().insert(leafNote)
+                    archive.outputStream().use { manager.exportFullZip(it) }
+                    archive.inputStream().use { ChatArchiveManager(imports, File(root, "imported-tree")).importFullZip(it) }
+                    check(imports.folderDao().getById(leafFolder.id) == leafFolder)
+                    check(imports.folderDao().getById(rootFolder.id) == rootFolder)
+                    check(imports.sessionDao().getById("leaf-chat")!!.folderId == leafFolder.id)
+                    db.folderDao().deleteById(childFolder.id)
+                    check(db.folderDao().getById(leafFolder.id) == leafFolder.copy(parentId = rootFolder.id))
+                    db.folderDao().deleteById(rootFolder.id)
+                    check(db.folderDao().getById(leafFolder.id) == leafFolder.copy(parentId = null))
+                    check(db.sessionDao().getById("root-chat")!!.folderId == null)
+                    check(db.sessionDao().getById("leaf-chat")!!.folderId == leafFolder.id && db.memoryDao().note(leafNote.id) == leafNote)
+                    checks += "folder_tree_depth_cycle_color_archive_delete_and_memory_scope=PASS"
 
                     db.openHelper.writableDatabase.execSQL("DELETE FROM large_text_chunks WHERE ownerTable='chat_messages' AND ownerId='m' AND fieldName='thinking' AND partIndex=1")
                     check(runCatching { db.messageDao().getMessage("s", "m") }.isFailure)

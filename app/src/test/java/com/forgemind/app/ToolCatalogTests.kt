@@ -73,15 +73,21 @@ class ToolCatalogTests {
         assertTrue(ToolCatalog.TOOL_NAME in AgentToolRegistry.COMPACT_CORE_TOOL_NAMES)
     }
 
-    @Test fun catalogResultsFollowTheNormalLimits() {
-        val long = "x".repeat(ToolResultFormatter.MAX_TOOL_RESULT_CHARS + 500)
+    @Test fun catalogKeepsCompleteStoredAndWireResultWhileExplicitPreviewIsBounded() {
+        val long = "  BEGIN\n" + "x".repeat(ToolResultFormatter.MAX_TOOL_RESULT_CHARS + 500) + "\nEND🚀  \n"
         assertTrue(ToolResultFormatter.forModel(ToolCatalog.TOOL_NAME, ToolRunOutput(long)).contains("ОБРЕЗАНО"))
-        val call = ToolCallInfo("catalog", ToolCatalog.TOOL_NAME, "{}", viaTextFallback = true)
-        val history = listOf(
-            ChatMessageEntity("user", "s", 0, "USER", "List tools"),
-            ChatMessageEntity("assistant", "s", 1, "ASSISTANT", toolCallsJson = LlmHttpFactory.json.encodeToString(listOf(call))),
-            ChatMessageEntity("tool", "s", 2, "TOOL", long, toolCallId = call.id, toolName = call.name)
-        )
-        assertTrue(AgentEngine.buildWireHistory("sys", "", history).none { it.content.contains(long) })
+        assertEquals(long, ToolResultFormatter.forHistory(ToolCatalog.TOOL_NAME, ToolRunOutput(long)))
+        for (textFallback in listOf(false, true)) {
+            val call = ToolCallInfo("catalog", ToolCatalog.TOOL_NAME, "{}", viaTextFallback = textFallback)
+            val history = listOf(
+                ChatMessageEntity("user", "s", 0, "USER", "List tools"),
+                ChatMessageEntity("assistant", "s", 1, "ASSISTANT", toolCallsJson = LlmHttpFactory.json.encodeToString(listOf(call))),
+                ChatMessageEntity("tool", "s", 2, "TOOL", long, toolCallId = call.id, toolName = call.name)
+            )
+            val result = AgentEngine.buildWireHistory("sys", "", history).single { it.content.contains(long) }
+            if (!textFallback) assertEquals(long, result.content)
+            else assertTrue(result.content.endsWith(long))
+            assertEquals(long, history.last().content)
+        }
     }
 }

@@ -256,7 +256,9 @@ data class ProviderConfig(
     val autoContextWindow: Boolean = true,
     val modelContextOverrides: Map<String, Int> = emptyMap(),
     val historyMessageLimit: Int = 0,
-    val toolCallingMode: ToolCallingMode = ToolCallingMode.AUTO
+    val toolCallingMode: ToolCallingMode = ToolCallingMode.AUTO,
+    val proxy: ProviderProxyConfig = ProviderProxyConfig(),
+    val modelPrices: Map<String,com.forgemind.app.data.usage.ModelTokenPricing> = emptyMap()
 ) {
     fun parsedKeys(): List<String> =
         apiKeysRaw.split('\n', ',', ';')
@@ -648,10 +650,14 @@ data class AgentSettings(
     val compactKeepMessages: Int = 6,
     val memoryEnabled: Boolean = true,
     val memoryBudgetTokens: Int = 2048,
+    val historyRecallEnabled: Boolean = true,
+    val historyRecallBudgetTokens: Int = 1536,
+    val knowledgeEnabled: Boolean = true,
+    val knowledgeBudgetTokens: Int = 1200,
     /**
-     * When true (default), ForgeMind never drops history messages or mutates earlier tool outputs
-     * mid-conversation, keeping the prompt prefix byte-stable for KV-cache reuse; older messages
-     * are replaced only by explicit/auto compaction summaries.
+     * Preserve selected message/tool bodies for prefix reuse within a user turn.
+     * Explicit chat/assistant/provider history limits and compaction still apply;
+     * this switch disables optional shortening, not finite model context budgets.
      */
     val preserveFullHistoryPrefix: Boolean = true,
     val collapseOldToolResults: Boolean = false,
@@ -669,7 +675,13 @@ data class AgentSettings(
     val chatAutoFollow: Boolean = true,
     val chatPinAnswerStart: Boolean = true,
     val blockedTools: List<String> = emptyList(),
-    val allowedTools: List<String> = emptyList()
+    val allowedTools: List<String> = emptyList(),
+    val permissionPolicyVersion: Int = 2,
+    val teamMaxJobsPerRun: Int = 8,
+    val teamParallelism: Int = 2,
+    val teamTimeoutSeconds: Int = 180,
+    val teamMaxModelTurnsPerRun: Int = 40,
+    val teamMaxToolCallsPerRun: Int = 60
 )
 
 @Serializable

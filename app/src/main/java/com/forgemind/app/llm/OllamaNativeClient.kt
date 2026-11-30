@@ -6,6 +6,7 @@ import com.forgemind.app.data.model.ProviderAuthMode
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.ToolCallInfo
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -47,7 +49,7 @@ class OllamaNativeClient(
         val providerTitle = config.customDisplayName.ifBlank { provider.displayName }
         val rawKeys = config.parsedKeys()
         if (config.requiresApiKey() && rawKeys.isEmpty()) {
-            emit(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle.", retryable = false))
+            emitTracked(LlmStreamEvent.Error("Не указан API-ключ для $providerTitle.", retryable = false))
             return@flow
         }
 
@@ -63,6 +65,7 @@ class OllamaNativeClient(
             while (attempts < 3) {
                 attempts++
                 var emittedAny = false
+                var retryAfterMillis:Long?=null
                 var retrySameKey = false
                 var rotateKey = false
                 var fallbackToOpenAi = false
@@ -100,9 +103,11 @@ class OllamaNativeClient(
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
 
                 val call = httpClient.newCall(reqBuilder.build())
+                val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
                     call.execute().use { resp ->
+                        retryAfterMillis=TransportRecoveryPolicy.retryAfterMillis(resp.header("Retry-After"))
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
@@ -125,32 +130,33 @@ class OllamaNativeClient(
                                 return@use
                             }
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true)
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 rotateKey = true
                                 return@use
                             }
-                            if (LlmHttpFactory.isTransientHttpCode(code) && attempts < 3) {
-                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true)
+                            if (LlmHttpFactory.isTransientHttpCode(code) && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
+                                lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, retryable = true,retryAfterMillis=retryAfterMillis)
                                 retrySameKey = true
                                 return@use
                             }
-                            emit(LlmStreamEvent.Error("$providerTitle HTTP $code: $errText", code, retryable = false))
+                            emitTracked(LlmStreamEvent.Error("$providerTitle HTTP $code: $errText", code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
                         }
 
                         val source = resp.body?.source()
                         if (source == null) {
                             lastError = LlmStreamEvent.Error("Пустой поток ответа от $providerTitle", retryable = true)
-                            retrySameKey = attempts < 3
+                            retrySameKey = TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)
                             return@use
                         }
 
                         var finishReason = "stop"
+                        var terminal=false
                         var promptTok = 0
                         var completionTok = 0
                         var toolCounter = 0
 
-                        while (!source.exhausted()) {
+                        while (!terminal && !source.exhausted()) {
                             val rawLine = source.readUtf8Line()?.trim() ?: break
                             if (rawLine.isEmpty()) continue
                             val cleanJson = if (rawLine.startsWith("data:")) {
@@ -167,7 +173,7 @@ class OllamaNativeClient(
                                 val msg = (errEl as? JsonPrimitive)?.contentOrNull
                                     ?: runCatching { errEl.jsonObject["message"]?.jsonPrimitive?.contentOrNull }.getOrNull()
                                     ?: errEl.toString()
-                                emit(LlmStreamEvent.Error("$providerTitle: $msg", retryable = false))
+                                emitTracked(LlmStreamEvent.Error("$providerTitle: $msg", retryable = false))
                                 return@flow
                             }
 
@@ -177,13 +183,13 @@ class OllamaNativeClient(
                                     ?: (msgObj["reasoning_content"] as? JsonPrimitive)?.contentOrNull
                                 if (!thinking.isNullOrEmpty()) {
                                     emittedAny = true
-                                    emit(LlmStreamEvent.ThinkingDelta(thinking))
+                                    emitTracked(LlmStreamEvent.ThinkingDelta(thinking))
                                 }
 
                                 val content = (msgObj["content"] as? JsonPrimitive)?.contentOrNull
                                 if (!content.isNullOrEmpty()) {
                                     emittedAny = true
-                                    emit(LlmStreamEvent.TextDelta(content))
+                                    emitTracked(LlmStreamEvent.TextDelta(content))
                                 }
 
                                 val tcArr = msgObj["tool_calls"] as? JsonArray
@@ -203,7 +209,7 @@ class OllamaNativeClient(
                                             ?: "ollama_call_${System.nanoTime()}_${toolCounter++}"
                                         emittedAny = true
                                         finishReason = "tool_calls"
-                                        emit(
+                                        emitTracked(
                                             LlmStreamEvent.ToolCallReady(
                                                 ToolCallInfo(
                                                     id = callId,
@@ -216,49 +222,57 @@ class OllamaNativeClient(
                                 }
                             }
 
+                            terminal=(obj["done"] as? JsonPrimitive)?.booleanOrNull==true
                             obj["done_reason"]?.let { dr ->
                                 (dr as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
                                     if (finishReason != "tool_calls") finishReason = it
                                 }
                             }
+                            ProviderUsageParser.ollama(obj)?.let { emitTracked(it.copy(finalSnapshot=(obj["done"] as? JsonPrimitive)?.booleanOrNull==true)) }
                             promptTok = (obj["prompt_eval_count"] as? JsonPrimitive)?.intOrNull ?: promptTok
                             completionTok = (obj["eval_count"] as? JsonPrimitive)?.intOrNull ?: completionTok
                         }
 
-                        if (promptTok > 0 || completionTok > 0) {
-                            emit(LlmStreamEvent.Usage(promptTok, completionTok))
-                        }
-                        emit(LlmStreamEvent.Done(finishReason))
+                        if(!terminal) throw IncompleteStreamException()
+                        emitTracked(LlmStreamEvent.Done(finishReason))
                         return@flow
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    lastError = LlmStreamEvent.Error("Сетевая ошибка $providerTitle: ${e.message ?: e::class.simpleName}", retryable = true)
-                    if (!emittedAny && attempts < 3) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    lastError = TransportRecoveryPolicy.failure("Сетевая ошибка $providerTitle: ${e.message ?: e::class.simpleName}",e).copy(retryAfterMillis=retryAfterMillis)
+                    if (!emittedAny && lastError?.retryable==true && e !is IncompleteStreamException && TransportRecoveryPolicy.clientMayRetry(attempts,retryAfterMillis)) {
                         retrySameKey = true
                     } else {
-                        emit(lastError!!)
+                        emitTracked(lastError!!)
                         return@flow
                     }
                 } finally {
                     cancelHook.dispose()
+                    usageMeter?.finish(call.isCanceled())
                 }
 
                 if (fallbackToOpenAi) {
                     emitAll(openAiFallback.streamChat(config, messages, tools))
                     return@flow
                 }
-                if (rotateKey) continue@keyLoop
+                if (rotateKey) {
+                    if(lastError?.retryAfterMillis!=null) {
+                        if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
+                        TransportRecoveryPolicy.clientWait(attempts,lastError)
+                    }
+                    continue@keyLoop
+                }
                 if (retrySameKey) {
-                    delay(650L * attempts)
+                    TransportRecoveryPolicy.clientWait(attempts,lastError)
                     continue
                 }
                 break
             }
         }
 
-        emit(lastError ?: LlmStreamEvent.Error("Сервер $providerTitle недоступен.", retryable = false))
+        emitTracked(lastError ?: LlmStreamEvent.Error("Сервер $providerTitle недоступен.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
     companion object {

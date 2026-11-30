@@ -2,6 +2,11 @@ package com.forgemind.app
 
 import com.forgemind.app.bridge.cancellableBlockingIo
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
@@ -16,18 +21,28 @@ class CancellableBlockingIoTests {
         assertFalse(cleaned)
     }
 
-    @Test fun deadlineClosesAndInterruptsBlockingIo() = runBlocking {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun deadlineClosesAndInterruptsBlockingIo() = runTest {
         val cleaned = AtomicBoolean()
+        val entered = CountDownLatch(1)
         val exited = CountDownLatch(1)
-        val result = withTimeoutOrNull(100) {
-            cancellableBlockingIo({ cleaned.set(true) }) {
-                try { Thread.sleep(10_000); "unexpected" }
-                finally { exited.countDown() }
+        val result = async {
+            withTimeoutOrNull(100) {
+                cancellableBlockingIo({ cleaned.set(true) }) {
+                    try { entered.countDown();Thread.sleep(10_000); "unexpected" }
+                    finally { exited.countDown() }
+                }
             }
         }
-        assertNull(result)
+        // Keep the virtual deadline paused until the actual blocking worker is running.
+        // A real 100ms startup race could cancel before operation() ever entered its finally.
+        runCurrent()
+        assertTrue("Blocking worker did not start",entered.await(5,TimeUnit.SECONDS))
+        advanceTimeBy(101)
+        runCurrent()
+        assertNull(result.await())
         assertTrue(cleaned.get())
-        assertTrue("Blocking worker did not exit", exited.await(1, TimeUnit.SECONDS))
+        assertTrue("Blocking worker did not exit",exited.await(5,TimeUnit.SECONDS))
     }
 
     @Test fun ioFailureIsReturnedWithoutRetryingTheOperation() = runBlocking {

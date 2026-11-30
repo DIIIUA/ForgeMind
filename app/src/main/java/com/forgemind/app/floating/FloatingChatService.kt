@@ -66,6 +66,8 @@ class FloatingChatService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var messagesJob: Job? = null
+    private var storageReady = false
+    private var pendingStorageSession: String? = null
     private var windowManager: WindowManager? = null
 
     private enum class OverlayMode { BUBBLE, CARD, TICKER }
@@ -127,8 +129,15 @@ class FloatingChatService : Service() {
         _isRunning.value = true
         ensureChannel()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        createViews()
-        observeAgentState()
+        serviceScope.launch {
+            val app = application as ForgeMindApp
+            if (!app.container.databaseRecovery.awaitReady()) { stopSelf(); return@launch }
+            createViews()
+            storageReady = true
+            observeAgentState()
+            pendingStorageSession?.let { activeSessionId = it; startObservingMessages(it) }
+            pendingStorageSession = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -138,8 +147,8 @@ class FloatingChatService : Service() {
         }
         val targetSession = intent?.getStringExtra(EXTRA_SESSION_ID)
         if (!targetSession.isNullOrBlank()) {
-            activeSessionId = targetSession
-            startObservingMessages(targetSession)
+            if (storageReady) { activeSessionId = targetSession; startObservingMessages(targetSession) }
+            else pendingStorageSession = targetSession
         }
         val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {

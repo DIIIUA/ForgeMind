@@ -1,5 +1,8 @@
 package com.forgemind.app.ui
 
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+
 import android.app.Application
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -56,12 +59,16 @@ import com.forgemind.app.voice.SttFallbackPolicy
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.voice.XttsHealthStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.debounce
+import com.forgemind.app.data.history.*
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -125,6 +132,69 @@ data class FileClipboardEntry(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val c = (application as ForgeMindApp).container
+    private val agentSettingsWriteMutex = kotlinx.coroutines.sync.Mutex()
+
+    val taskPauseState = c.agentEngine.taskPauseState
+    val taskPlanDialogSession = MutableStateFlow<String?>(null)
+    val taskPlanDialogState = taskPlanDialogSession.flatMapLatest { sid ->
+        if (sid == null) flowOf(null) else c.taskPlans.observe(sid).map { com.forgemind.app.agent.tasks.OwnedTaskPlan(sid,it) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val runningTaskPlan = c.agentEngine.runningSessionId.flatMapLatest { sid ->
+        if (sid == null) flowOf(null) else c.taskPlans.observe(sid).map { com.forgemind.app.agent.tasks.OwnedTaskPlan(sid,it) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    fun openTaskPlan(sessionId: String? = null) { taskPlanDialogSession.value = sessionId ?: currentSessionId.value }
+    fun closeTaskPlan() { taskPlanDialogSession.value = null }
+    private val actionJournal by lazy { com.forgemind.app.data.history.SessionActionJournal(com.forgemind.app.data.history.RoomActionJournalStore(c.db)) }
+    suspend fun taskJournalPage(sessionId:String,beforeId:String?,onlyErrors:Boolean) = withContext(Dispatchers.IO) {
+        actionJournal.page(sessionId,beforeId,30,onlyErrors)
+    }
+    suspend fun taskJournalResult(sessionId:String,messageId:String) = withContext(Dispatchers.IO) {
+        actionJournal.result(sessionId,messageId)
+    }
+
+    fun requestTaskPause() = c.agentEngine.requestTaskPause()
+    fun resumeLiveTask() = c.agentEngine.resumeLiveTask()
+    fun confirmExternalTaskActions(sessionId: String) { viewModelScope.launch {
+        try { c.taskPlans.confirmExternalActions(sessionId) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { showToast(failure.message.orEmpty()) }
+    } }
+    fun resumeSavedTask(sessionId: String) { viewModelScope.launch {
+        try { c.agentEngine.resumeSavedTask(sessionId) { reply ->
+            c.ttsManager.speakAutoReply(null, reply, c.settingsRepo.voiceSettings.value)
+        } }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { showToast(failure.message.orEmpty()) }
+    } }
+    fun startPlannedTask(sessionId: String, goal: String) {
+        if (c.agentEngine.isRunning.value || goal.isBlank()) return
+        viewModelScope.launch {
+            try {
+                c.taskPlans.enablePlanning(sessionId, goal)
+                c.agentEngine.sendUserTurn(sessionId, str(R.string.task_start_prompt, goal), emptyList()) { reply ->
+                    c.ttsManager.speakAutoReply(null, reply, c.settingsRepo.voiceSettings.value)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { showToast(failure.message.orEmpty()) }
+        }
+    }
+
+    fun leaveTaskMode(sessionId: String) { viewModelScope.launch {
+        try { c.taskPlans.disablePlanning(sessionId) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { showToast(failure.message.orEmpty()) }
+    } }
+
+    val apiRequestRecords = c.apiJournal.records
+    val activeApiRequests = c.apiJournal.hub.active
+    val apiJournalEnabled = c.apiJournal.enabled
+    val apiJournalStorageError = c.apiJournal.storageError
+    val apiJournalVisible = MutableStateFlow(false)
+    val apiJournalSession = MutableStateFlow<String?>(null)
+    fun openApiJournal(sessionId: String? = null) { apiJournalSession.value = sessionId; apiJournalVisible.value = true }
+    fun closeApiJournal() { apiJournalVisible.value = false }
+    fun setApiJournalEnabled(value: Boolean) = c.apiJournal.setEnabled(value)
+    fun clearApiJournal() = c.apiJournal.clear()
 
     val setupWizard = com.forgemind.app.setup.SetupWizardStore(application)
     private val _settingsLoaded = MutableStateFlow(false)
@@ -239,6 +309,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.selectedSection.value = AppSection.SETTINGS
         _navigationRequests.tryEmit(AppSection.SETTINGS to tabName)
     }
+    val historySyncProfile get()=c.historySync.profile
+    val historySyncProfiles get()=c.historySync.savedProfiles
+    val historySyncState get()=c.historySync.state
+    val historySyncSettingsBusy get()=c.historySync.settingsBusy
+    val historySyncComparison get()=c.historySync.comparison
+    val historyOwner get()=c.historyOwner
+    val historySyncController get()=c.historySync
+    val historyIntentOwner get()=c.historyIntentOwner
+    fun copyHistoryOwnerSnapshot(id:String,onReady:()->Unit) {
+        if(archiveBusy.value)return
+        c.historyOwner.copyArchive(id){file->
+            if(archiveBusy.value)file.delete()
+            else {openBackupPreview(com.forgemind.app.data.archive.ArchiveImportMode.COPY){file}
+                viewModelScope.launch(Dispatchers.Main){onReady()}}
+        }
+    }
+    suspend fun openHistorySyncReview(review:com.forgemind.app.data.sync.HistorySyncReview)=c.historySync.openReview(review)
+    fun historySyncReviewChoices(review:com.forgemind.app.data.sync.HistorySyncReview)=c.historySync.reviewChoices(review)
+    fun keepHistorySyncReviewChoices(review:com.forgemind.app.data.sync.HistorySyncReview,
+        choices:com.forgemind.app.data.sync.HistorySyncReviewChoices){c.historySync.retainReviewChoices(review,choices)}
+    fun resolveHistorySyncReview(review:com.forgemind.app.data.sync.HistorySyncReview,
+        choices:Map<com.forgemind.app.data.sync.HistorySyncRecordKey,com.forgemind.app.data.sync.HistorySyncSide>,
+        configurationChoices:Map<com.forgemind.app.data.sync.ConfigurationSyncKey,com.forgemind.app.data.sync.HistorySyncSide> = emptyMap()) {
+        c.historySync.requestResolve(review,choices,configurationChoices)
+    }
+    fun refreshHistorySync(){c.historySync.refreshProfile()}
+    fun selectHistorySyncProfile(profile:com.forgemind.app.data.sync.HistorySyncJobProfile){c.historySync.requestSelect(profile)}
+    fun saveHistorySync(remote:com.forgemind.app.data.sync.HistorySyncRemoteConfig,password:CharArray,httpPassword:String,
+        revision:Long?,enabled:Boolean,background:Boolean,unmetered:Boolean,interval:Long,keepHttpIfBlank:Boolean,
+        configurationScopes:Set<com.forgemind.app.data.sync.ConfigurationSyncScope> = emptySet()) {
+        c.historySync.requestConfigure(remote,password,httpPassword,revision,enabled,background,unmetered,interval,keepHttpIfBlank,configurationScopes)
+    }
+    fun scheduleHistorySync(profile:com.forgemind.app.data.sync.HistorySyncJobProfile,enabled:Boolean,background:Boolean,unmetered:Boolean,interval:Long,
+        configurationScopes:Set<com.forgemind.app.data.sync.ConfigurationSyncScope> = profile.configurationScopes) {
+        c.historySync.requestScheduling(profile,enabled,background,unmetered,interval,configurationScopes)
+    }
+    fun disableHistorySync(){c.historySync.requestDisable()}
+    fun stopHistorySync(){c.historySync.requestStop()}
+    fun synchronizeHistory() {
+        if(c.historySync.profile.value?.enabled==true)c.historySync.requestManual()
+    }
 
     /** Sets the target settings tab without re-emitting a window-navigation event (used by EdgeWorkspaceActivity). */
     fun setPendingSettingsTabOnly(tabName: String) {
@@ -345,20 +456,197 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sshProfiles = c.db.sshProfileDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val skillRecords = c.skillRepository.records
+    val skillLibraryError = c.skillRepository.error
+    private val _skillBusy = MutableStateFlow(false)
+    val skillBusy = _skillBusy.asStateFlow()
+    val skillKnownTools: Set<String> get()=c.toolRegistry.permissionToolSpecs().map { it.name }.toSet()
+    fun refreshSkills() { viewModelScope.launch { runCatching { c.skillRepository.refresh() } } }
+    private fun skillChange(action: suspend ()->Unit) {
+        if(_skillBusy.value) return
+        _skillBusy.value=true
+        viewModelScope.launch(Dispatchers.IO) {
+            try { action() }
+            catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_: Exception) { showToast(str(R.string.skills_failed)) }
+            finally { _skillBusy.value=false }
+        }
+    }
+    fun approveSkill(record: com.forgemind.app.data.skills.SkillRecord,granted: List<com.forgemind.app.data.skills.SkillCapability>) = skillChange {
+        c.skillRepository.approve(record.id,record.revision,record.digest,granted,skillKnownTools)
+    }
+    fun disableSkill(record: com.forgemind.app.data.skills.SkillRecord) = skillChange { c.skillRepository.disable(record.id,record.revision) }
+    fun deleteSkill(record: com.forgemind.app.data.skills.SkillRecord) = skillChange { c.skillRepository.delete(record.id,record.revision) }
+    fun importSkill(uri: Uri,update: com.forgemind.app.data.skills.SkillRecord?=null) = skillChange {
+        val context=getApplication<ForgeMindApp>()
+        val bytes=context.contentResolver.openInputStream(uri)?.use { com.forgemind.app.data.skills.SkillPackageReader.readBounded(it) } ?: error("Cannot read skill")
+        val bundle=com.forgemind.app.data.skills.SkillPackageReader.parse(bytes,"Imported skill")
+        c.skillRepository.stage(bundle,"owner-file",update?.id,update?.revision)
+        showToast(str(R.string.skills_pending_hint))
+    }
+    fun importSkillUrl(url: String,update: com.forgemind.app.data.skills.SkillRecord?=null) = skillChange {
+        val (bundle,source)=com.forgemind.app.data.skills.SkillPackageReader.download(url)
+        c.skillRepository.stage(bundle,source,update?.id,update?.revision)
+        showToast(str(R.string.skills_pending_hint))
+    }
+    fun saveSkillDraft(name: String,instructions: String,update: com.forgemind.app.data.skills.SkillRecord?=null) = skillChange {
+        val bundle=update?.bundle?.copy(name=name,instructions=instructions) ?: com.forgemind.app.data.skills.SkillBundle(name=name,instructions=instructions)
+        c.skillRepository.stage(bundle,"owner-editor",update?.id,update?.revision)
+    }
+
+    val credentialMetadata = c.credentialVault.metadata
+    val credentialError = c.credentialVault.error
+    private val _credentialBusy = MutableStateFlow(false)
+    val credentialBusy = _credentialBusy.asStateFlow()
+    fun refreshCredentials() { viewModelScope.launch { runCatching { c.credentialVault.refresh() } } }
+    fun saveCredential(id: String?, label: String, updates: Map<String,String>, removed: Set<String>,
+        apps: Set<String>, origins: Set<String>, revision: Long?, done: (Boolean)->Unit) {
+        if(_credentialBusy.value) return
+        _credentialBusy.value=true
+        viewModelScope.launch {
+            try { c.credentialVault.save(id,label,updates,removed,apps,origins,revision);done(true) }
+            catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_: Exception) { showToast(str(R.string.credentials_save_failed));done(false) }
+            finally { _credentialBusy.value=false }
+        }
+    }
+    fun deleteCredential(record: com.forgemind.app.data.credentials.CredentialMetadata) {
+        if(_credentialBusy.value) return
+        _credentialBusy.value=true
+        viewModelScope.launch {
+            try { c.credentialVault.delete(record.id,record.revision) }
+            catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_: Exception) { showToast(str(R.string.credentials_save_failed)) }
+            finally { _credentialBusy.value=false }
+        }
+    }
+    fun importCredentials(uri: Uri) {
+        if(_credentialBusy.value) return
+        _credentialBusy.value=true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes=getApplication<ForgeMindApp>().contentResolver.openInputStream(uri)?.use {
+                    val limit=4*1024*1024
+                    val data=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+                    while(true) { val n=it.read(buffer);if(n<0) break;check(data.size()+n<=limit);data.write(buffer,0,n) }
+                    data.toByteArray()
+                } ?: error("Cannot read credential file")
+                try {
+                    val records=kotlinx.serialization.json.Json.decodeFromString<List<com.forgemind.app.data.credentials.CredentialRecord>>(bytes.toString(Charsets.UTF_8))
+                    c.credentialVault.ownerImport(records)
+                } finally { bytes.fill(0) }
+                showToast(str(R.string.credentials_import_ok))
+            } catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_: Exception) { showToast(str(R.string.credentials_import_failed)) }
+            finally { _credentialBusy.value=false }
+        }
+    }
+
     val connectedSshProfileIds: StateFlow<Set<String>> = c.termuxBridge.connectedProfileIds
     val sshReachability: StateFlow<Map<String, Boolean>> = c.termuxBridge.sshReachability
 
     val selectedSection: StateFlow<AppSection> = c.selectedSection.asStateFlow()
 
+    private val fragmentBranches=com.forgemind.app.data.history.FragmentBranchOwnership()
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
+    val usageStorageError=c.usageLedger.storageError
+    val usageChatRecords=currentSessionId.flatMapLatest { id ->
+        if(id==null) kotlinx.coroutines.flow.flowOf(emptyList()) else c.usageLedger.chat(id)
+    }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+    val usageMonth=MutableStateFlow(java.time.YearMonth.now())
+    val usageMonthRecords=usageMonth.flatMapLatest { month ->
+        val zone=java.time.ZoneId.systemDefault()
+        c.usageLedger.range(month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+            month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli())
+    }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
 
-    val currentSession: StateFlow<ChatSessionEntity?> = _currentSessionId.flatMapLatest { sid ->
+
+    private val selectedSessionRow = _currentSessionId.flatMapLatest { sid ->
         if (sid == null) flowOf(null) else c.db.sessionDao().observeById(sid)
+    }
+    val currentSession: StateFlow<ChatSessionEntity?> = combine(_currentSessionId, selectedSessionRow) { id, row ->
+        row?.takeIf { it.id == id }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val currentTaskPlan = combine(currentSession, com.forgemind.app.agent.tasks.TaskProcessIdentity.liveRuns) { session, _ -> session?.let {
+        com.forgemind.app.agent.tasks.OwnedTaskPlan(it.id,com.forgemind.app.agent.tasks.TaskPlanCodec.view(it.agentTaskJson, c.taskPlans.processId))
+    } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
 
     val assistantRepository = com.forgemind.app.data.memory.AssistantRepository(c.db)
     val assistantProfiles = c.db.assistantDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val teamWorkspaceSession=MutableStateFlow<String?>(null)
+    val teamWorkspaceOffset=MutableStateFlow(0)
+    val teamWorkspaceError=MutableStateFlow<String?>(null)
+    val groupWorkspaceBusy=MutableStateFlow(false)
+    val groupConversation=currentSessionId.flatMapLatest { id ->
+        if(id==null) flowOf(com.forgemind.app.agent.team.GroupConversationView())
+        else c.agentTeam.conversations.observe(id).catch { failure ->
+            if(failure is CancellationException) throw failure
+            emit(com.forgemind.app.agent.team.GroupConversationView(id,error=str(R.string.group_unavailable)))
+        }
+    }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),com.forgemind.app.agent.team.GroupConversationView())
+    val teamWorkspace=combine(teamWorkspaceSession,teamWorkspaceOffset) { id,offset -> id to offset }
+        .flatMapLatest { (id,offset) ->
+            if(id==null) flowOf(com.forgemind.app.agent.team.TeamWorkspacePage())
+            else c.agentTeam.observeWorkspace(id,offset).catch { failure ->
+                if(failure is CancellationException) throw failure
+                teamWorkspaceError.value=str(R.string.team_load_failed)
+                emit(com.forgemind.app.agent.team.TeamWorkspacePage(offset=offset,parentSessionId=id))
+            }
+        }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),com.forgemind.app.agent.team.TeamWorkspacePage())
+    fun openTeamWorkspace() {
+        teamWorkspaceOffset.value=0;teamWorkspaceError.value=null;teamWorkspaceSession.value=currentSessionId.value
+    }
+    fun closeTeamWorkspace() { teamWorkspaceSession.value=null }
+    fun createGroupConversation(parentId: String,question: String,targets: List<com.forgemind.app.agent.team.TeamComparisonTarget>,useTools: Boolean) {
+        if(teamWorkspaceSession.value!=parentId || currentSessionId.value!=parentId || groupWorkspaceBusy.value || c.agentEngine.isRunning.value) return
+        val tasks=try { com.forgemind.app.agent.team.GroupConversationPolicy.tasks(question,targets,useTools) }
+            catch(failure: Exception) { teamWorkspaceError.value=failure.message;return }
+        groupWorkspaceBusy.value=true;teamWorkspaceError.value=null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val title=str(R.string.group_new_title)+" · "+com.forgemind.app.agent.team.AgentTeamPolicy.page(
+                    question.replace(Regex("\\s+")," ").trim(),0,64).second
+                val id=c.agentTeam.createGroup(parentId,tasks,title)
+                if(currentSessionId.value==parentId) selectSession(id)
+                c.agentEngine.sendUserTurn(id,question,emptyList()) { reply ->
+                    c.ttsManager.speakAutoReply(null,reply,c.settingsRepo.voiceSettings.value)
+                }
+            } catch(cancelled: CancellationException) { throw cancelled }
+            catch(failure: Exception) { teamWorkspaceError.value=failure.message ?: str(R.string.group_unavailable) }
+            finally { groupWorkspaceBusy.value=false }
+        }
+    }
+    fun sendGroupConversation(parentId: String,question: String): Boolean {
+        val group=groupConversation.value.takeIf { it.sessionId==parentId }?.state
+        if(currentSessionId.value!=parentId || group?.enabled!=true || question.isBlank() || groupWorkspaceBusy.value || c.agentEngine.isRunning.value) return false
+        c.agentEngine.sendUserTurn(parentId,question,emptyList()) { reply ->
+            c.ttsManager.speakAutoReply(null,reply,c.settingsRepo.voiceSettings.value)
+        }
+        return true
+    }
+    fun leaveGroupConversation(parentId: String,revision: Long) {
+        if(currentSessionId.value!=parentId || c.agentEngine.isRunning.value || groupWorkspaceBusy.value) return
+        groupWorkspaceBusy.value=true
+        viewModelScope.launch(Dispatchers.IO) {
+            try { c.agentTeam.conversations.leave(parentId,revision) }
+            catch(cancelled: CancellationException) { throw cancelled }
+            catch(failure: Exception) { teamWorkspaceError.value=failure.message ?: str(R.string.group_unavailable) }
+            finally { groupWorkspaceBusy.value=false }
+        }
+    }
+    fun teamWorkspacePage(offset: Int) { teamWorkspaceOffset.value=offset.coerceAtLeast(0) }
+    fun startTeamComparison(parentId: String,question: String,targets: List<com.forgemind.app.agent.team.TeamComparisonTarget>,useTools: Boolean) {
+        if(teamWorkspaceSession.value!=parentId || currentSessionId.value!=parentId) return
+        teamWorkspaceError.value=null
+        try {
+            val tasks=com.forgemind.app.agent.team.TeamWorkspacePolicy.tasks(question,targets,useTools)
+            check(!useTools || agentSettings.value.enableTools) { str(R.string.team_tools_disabled) }
+            if(!c.agentEngine.startTeamComparison(parentId,tasks)) teamWorkspaceError.value=str(R.string.team_busy)
+            else teamWorkspaceOffset.value=0
+        } catch(failure: Exception) { teamWorkspaceError.value=failure.message ?: str(R.string.team_start_failed) }
+    }
     suspend fun applyAssistant(profileId: String?, useModel: Boolean, newChat: Boolean) {
         val profile = profileId?.let { c.db.assistantDao().get(it) ?: error(str(R.string.vm_err_profile_deleted)) }
         if (useModel && profile != null && profile.defaultProviderId.isNotBlank()) {
@@ -383,6 +671,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         check(!isAgentRunning.value || running?.assistantId != profile.id) { str(R.string.vm_err_stop_before_delete_assistant) }
         assistantRepository.delete(profile)
     }
+    val knowledgeDialogSession = MutableStateFlow<String?>(null)
+    val knowledgeDocuments = MutableStateFlow<List<com.forgemind.app.data.knowledge.KnowledgeDocumentEntity>>(emptyList())
+    val knowledgeResults = MutableStateFlow<com.forgemind.app.data.knowledge.KnowledgeSearchResult?>(null)
+    val knowledgeReading = MutableStateFlow<com.forgemind.app.data.knowledge.KnowledgeHit?>(null)
+    val knowledgeBusy = MutableStateFlow(false)
+    val knowledgeError = MutableStateFlow<String?>(null)
+    private var knowledgeJob: kotlinx.coroutines.Job? = null
+    fun openKnowledge() {
+        knowledgeDocuments.value = emptyList(); knowledgeResults.value = null; knowledgeReading.value = null
+        knowledgeError.value = null; knowledgeDialogSession.value = currentSessionId.value
+    }
+    fun closeKnowledge() { if (!knowledgeBusy.value) knowledgeDialogSession.value = null }
+    fun cancelKnowledge() { knowledgeJob?.cancel() }
+    private fun knowledgeAction(block: suspend (com.forgemind.app.data.memory.MemoryContext) -> Unit) {
+        if (knowledgeJob?.isActive == true) return
+        val sid = knowledgeDialogSession.value ?: return
+        knowledgeBusy.value = true; knowledgeError.value = null
+        knowledgeJob = viewModelScope.launch(Dispatchers.IO) {
+            try { block(c.knowledgeRepository.context(sid)) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { knowledgeError.value = failure.message ?: "Knowledge operation failed" }
+            finally { knowledgeBusy.value = false }
+        }
+    }
+    fun refreshKnowledge(more: Boolean = false) = knowledgeAction { context ->
+        val rows = c.knowledgeRepository.list(context, offset = if (more) knowledgeDocuments.value.size else 0, includeDisabled = true)
+        knowledgeDocuments.value = if (more) (knowledgeDocuments.value + rows).distinctBy { it.id } else rows
+    }
+    fun searchKnowledge(query: String, mode: String, offset: Int = 0) = knowledgeAction { context ->
+        knowledgeResults.value = c.knowledgeRepository.search(context, query, mode, candidateOffset = offset)
+    }
+    fun readKnowledge(citation: String) = knowledgeAction { context ->
+        knowledgeReading.value = c.knowledgeRepository.read(context, citation, includeDisabled = true)
+    }
+    fun toggleKnowledge(document: com.forgemind.app.data.knowledge.KnowledgeDocumentEntity) = knowledgeAction { context ->
+        c.knowledgeRepository.setEnabled(context, document.id, document.revision, !document.enabled)
+        knowledgeResults.value = null
+        knowledgeDocuments.value = c.knowledgeRepository.list(context, includeDisabled = true)
+    }
+    fun removeKnowledge(document: com.forgemind.app.data.knowledge.KnowledgeDocumentEntity) = knowledgeAction { context ->
+        c.knowledgeRepository.remove(context, document.id, document.revision)
+        knowledgeResults.value = null
+        knowledgeDocuments.value = c.knowledgeRepository.list(context, includeDisabled = true)
+    }
+    fun importKnowledge(uris: List<android.net.Uri>, scope: com.forgemind.app.data.memory.MemoryScope,
+                        replacing: com.forgemind.app.data.knowledge.KnowledgeDocumentEntity? = null) = knowledgeAction { context ->
+        require(replacing == null || uris.size == 1) { "Select one replacement file" }
+        val resolver = getApplication<Application>().contentResolver
+        val failures = mutableListOf<String>()
+        for (uri in uris) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            try {
+                val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').ifBlank { "document.txt" }
+                val bytes = resolver.openInputStream(uri)?.use { input ->
+                    com.forgemind.app.data.knowledge.KnowledgeSourceStore.readBounded(input)
+                } ?: error("Cannot open source")
+                val reference = "uri:$uri"
+                val previous = replacing ?: c.db.knowledgeDao().bySource(scope.name, context.key(scope), reference)
+                val id = previous?.id ?: com.forgemind.app.data.knowledge.KnowledgePolicy.documentId(context, scope, reference)
+                c.knowledgeRepository.index(context, scope, replacing?.title ?: name.take(160), name, reference,
+                    bytes, id, previous?.revision)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { failures += (uri.lastPathSegment ?: "Document") + ": " + failure.message.orEmpty() }
+        }
+        knowledgeDocuments.value = c.knowledgeRepository.list(context, includeDisabled = true)
+        knowledgeResults.value = null
+        if (failures.isNotEmpty()) knowledgeError.value = failures.joinToString("\n")
+    }
+
     val semanticModelReady = c.semanticSearch.ready
     val semanticStatus = c.semanticSearch.status
     val semanticUiBusy = MutableStateFlow(false)
@@ -529,6 +888,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val memoryBusy = MutableStateFlow(false)
     val memoryError = MutableStateFlow<String?>(null)
+    val legacyMemoryNotes = MutableStateFlow<List<com.forgemind.app.data.db.MemoryNoteEntity>>(emptyList())
+    fun refreshLegacyMemory() { viewModelScope.launch {
+        try { legacyMemoryNotes.value = memoryRepository.legacyNotes() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (failure: Exception) { memoryError.value = failure.message.orEmpty() }
+    } }
+    fun assignLegacyMemory(note: com.forgemind.app.data.db.MemoryNoteEntity, targetChatId: String, profile: Boolean) {
+        memoryAction({
+            val context = memoryRepository.context(targetChatId)
+            memoryRepository.assignLegacy(context, note, profile)
+            legacyMemoryNotes.value = memoryRepository.legacyNotes()
+        })
+    }
     fun memoryAction(action: suspend () -> Unit, onDone: () -> Unit = {}) {
         if (memoryBusy.value) return
         memoryBusy.value = true
@@ -546,6 +918,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
     private val _compactionBusy = MutableStateFlow(false)
     val compactionBusy = _compactionBusy.asStateFlow()
+    val compactionFailures = c.agentEngine.compactionFailures.failures
     private var compactionJob: kotlinx.coroutines.Job? = null
     fun cancelCompaction() { compactionJob?.cancel() }
     fun updateChatHistoryLimit(limit: Int) {
@@ -558,43 +931,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { c.agentEngine.undoCompaction(sid).fold(::showToast) { showToast(it.message.orEmpty()) } }
     }
 
-    val currentMessages: StateFlow<List<ChatMessageEntity>> = combine(
-        _currentSessionId.flatMapLatest { sid ->
-            if (sid == null) flowOf(emptyList())
-            else c.db.messageDao().observeForSession(sid)
-                .retryWhen { cause, attempt ->
-                    if (attempt == 0L && SqliteRowBounds.isCursorWindowOverflow(cause)) {
-                        withContext(Dispatchers.IO) { c.db.repairOversizedRows() }
-                        true
-                    } else false
-                }
-                .catch { cause ->
-                    android.util.Log.e("MainViewModel", "Failed to observe messages for $sid", cause)
-                    emit(emptyList())
-                }
-        },
-        _currentSessionId,
-        c.agentEngine.liveStreamingMessage
-    ) { dbMsgs, sid, live ->
-        if (sid == null || live == null || live.sessionId != sid) {
-            dbMsgs
-        } else {
-            val idx = dbMsgs.indexOfLast { it.id == live.id }
-            if (idx >= 0) dbMsgs.toMutableList().apply { set(idx, live) }
-            else dbMsgs + live
+    private val chatHistorySource=ChatHistorySource(c.db)
+    private val lazyChatHistory=LazyChatHistory(chatHistorySource)
+    private val historyWindow=MutableStateFlow<HistoryWindow?>(null)
+    val historyPage=combine(currentSessionId,historyWindow) { id,window ->
+        id?.let {window?.takeIf {it.sessionId==id} ?: HistoryWindow(id)}
+    }.flatMapLatest { window -> if(window==null) flowOf(HistoryPage()) else lazyChatHistory.observe(window) }
+        .scan(HistoryPage()) { previous,next ->
+            if(previous.sessionId==next.sessionId && next.loading) previous.copy(loading=true,error=false)
+            else if(previous.sessionId==next.sessionId && next.error) previous.copy(loading=false,error=true)
+            else next
+        }.stateIn(viewModelScope,SharingStarted.Eagerly,HistoryPage())
+    fun loadOlderHistory() {val page=historyPage.value;if(page.sessionId==currentSessionId.value && page.hasOlder) historyWindow.value=ChatHistoryPaging.older(page)}
+    fun loadNewerHistory() {val page=historyPage.value;if(page.sessionId==currentSessionId.value && page.hasNewer) historyWindow.value=ChatHistoryPaging.newer(page)}
+    fun showFirstHistory() {
+        val page=historyPage.value
+        val first=page.viewRows.firstOrNull() ?: return
+        if(page.sessionId==currentSessionId.value) historyWindow.value=HistoryWindow(page.sessionId,first.id,60,false,refresh=System.nanoTime())
+    }
+    fun showLatestHistory() {currentSessionId.value?.let {historyWindow.value=HistoryWindow(it,refresh=System.nanoTime())}}
+    fun refreshHistoryPage() {historyWindow.value=(historyWindow.value ?: currentSessionId.value?.let {HistoryWindow(it)})?.copy(refresh=System.nanoTime())}
+    fun focusHistoryTarget(messageId:String) {
+        val id=currentSessionId.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val snapshot=chatHistorySource.snapshot(id) ?: return@launch
+                val window=ChatHistoryPaging.focus(snapshot,messageId) ?: return@launch
+                if(currentSessionId.value==id && currentSession.value?.branchSelectionsJson==snapshot.session.branchSelectionsJson &&
+                    chatSearchTarget.value?.messageId==messageId) historyWindow.value=window
+            } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+            catch(_:Exception) {if(currentSessionId.value==id) showToast(str(R.string.history_load_error))}
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val resolvedBranchView: StateFlow<ResolvedBranchView> = combine(
-        currentMessages,
-        currentSession
-    ) { msgs, session ->
-        ConversationBranching.resolve(msgs, session?.branchSelectionsJson.orEmpty())
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        ResolvedBranchView(emptyList(), emptyMap(), emptyMap())
-    )
+    }
+    val historyPresentation = combine(historyPage,currentSessionId,currentSession,c.agentEngine.liveStreamingMessage) {page,id,session,live ->
+        com.forgemind.app.data.history.ChatHistoryPresentation.resolve(page,id,session,live)
+    }.stateIn(viewModelScope,SharingStarted.Eagerly,com.forgemind.app.data.history.ChatHistoryPresentation())
+    val currentMessages:StateFlow<List<ChatMessageEntity>> = historyPresentation.map {it.branch.activeMessages}
+        .stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
+    val resolvedBranchView:StateFlow<ResolvedBranchView> = historyPresentation.map {it.branch}
+        .stateIn(viewModelScope,SharingStarted.Eagerly,ResolvedBranchView(emptyList(),emptyMap(),emptyMap()))
+    val chatArchiveContext = combine(currentSession,historyPage) {session,page ->
+        try {
+        if(session==null || page.sessionId!=session.id || page.branchSelections!=session.branchSelectionsJson)
+            com.forgemind.app.agent.ChatArchiveContext("",0,false)
+        else withContext(Dispatchers.IO) {
+            val ref=com.forgemind.app.agent.ChatContextArchivePolicy.reference(session.compactedSummary)
+            val proof=ref?.let {chatHistorySource.archiveCheckpoint(it.checkpointId)}
+            com.forgemind.app.agent.ChatContextArchivePolicy.context(session,proof,page.branch.activeMessages)
+        }
+        } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+        catch(_:Exception) {com.forgemind.app.agent.ChatArchiveContext("",0,false)}
+    }.stateIn(viewModelScope,SharingStarted.Eagerly,com.forgemind.app.agent.ChatArchiveContext("",0,false))
 
     val currentSnapshots: StateFlow<List<FileSnapshotEntity>> = _currentSessionId.flatMapLatest { sid ->
         if (sid == null) flowOf(emptyList())
@@ -765,12 +1152,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatSearchQuery = MutableStateFlow("")
     val chatSearchTarget = MutableStateFlow<ChatSearchHit?>(null)
     val chatSearchTargetId = chatSearchTarget.map { it?.messageId }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val currentChatSearchSnapshot = combine(resolvedBranchView, chatSearchQuery) { view, query -> view to query }
-        .mapLatest { (view, query) -> withContext(Dispatchers.Default) {
-            query to ChatContentSearch.matchingMessages(view.activeMessages.filter { it.role in setOf("USER", "ASSISTANT") }, query)
-        } }.stateIn(viewModelScope, SharingStarted.Eagerly, "" to emptyList())
-    val currentChatSearchHits = currentChatSearchSnapshot.map { it.second }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private val searchSnapshotResults=combine(currentSessionId,historyPage,showChatSearch,chatSearchQuery) { id,page,visible,query ->
+        Triple(id,visible,query) to page
+    }.debounce(200).mapLatest { (request,_) ->
+        val (id,visible,query)=request
+        val hits=if(id==null || !visible || query.isBlank()) emptyList() else withContext(Dispatchers.IO) {
+            try {chatHistorySource.snapshot(id)?.let {lazyChatHistory.search(it,query)}.orEmpty()}
+            catch(cancelled:CancellationException) {throw cancelled}
+            catch(_:Exception) {showToast(str(R.string.history_load_error));emptyList()}
+        }
+        Triple(id,query,hits)
+    }
+    val currentChatSearchSnapshot=combine(searchSnapshotResults,currentSessionId,chatSearchQuery) { result,id,query ->
+        query to if(result.first==id && result.second==query) result.third else emptyList()
+    }.stateIn(viewModelScope,SharingStarted.Eagerly,"" to emptyList())
+    val currentChatSearchHits=currentChatSearchSnapshot.map {it.second}.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
 
     init {
         viewModelScope.launch { drafts.error.collect { it?.let(::showToast) } }
@@ -783,8 +1180,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             c.db.messageDao().resetStaleStreaming()
-            c.settingsRepo.loadAll()
-            c.licenseManager.refreshFromStorage()
+            val settingsAvailable=runCatching{c.settingsRepo.loadAll()}.isSuccess
+            if(settingsAvailable)runCatching{c.licenseManager.refreshFromStorage()}
             _settingsLoaded.value = true
             val savedId = c.settingsRepo.activeSessionIdFlow().first()
             val existing = savedId?.let { c.db.sessionDao().getById(it) }
@@ -835,7 +1232,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.ttsManager.lastError.collect { err ->
                 if (!err.isNullOrBlank()) {
                     _toastMessage.value = err
-                    c.ttsManager.clearError()
                 }
             }
         }
@@ -896,7 +1292,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectSession(sessionId: String) {
+        fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
+            closeTeamWorkspace()
+            historyWindow.value=HistoryWindow(sessionId)
             persistComposer()
             val draft = drafts.get(sessionId)
             _composerText.value = draft.text
@@ -904,6 +1303,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _commandMode.value = draft.commandMode
             _pendingChatCommand.value = null
             _currentSessionId.value = sessionId
+            memoryFolderOverride.value = null
+            memoryQuery.value = ""
+            semanticMemoryResults.value = null
+            knowledgeJob?.cancel()
+            closeKnowledge()
             showChatSearch.value = false
             chatSearchQuery.value = ""
             chatSearchTarget.value = null
@@ -940,11 +1344,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createFolder(name: String) {
+    fun createFolder(name: String, parentId: String? = null, colorHex: String = "") {
         val clean = name.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
-            c.db.folderDao().upsert(ChatFolderEntity(UUID.randomUUID().toString(), clean))
+        viewModelScope.launch(Dispatchers.IO) {
+            try { c.db.folderDao().upsert(ChatFolderEntity(UUID.randomUUID().toString(), clean, parentId = parentId, colorHex = colorHex)) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { _toastMessage.value = failure.message.orEmpty() }
+        }
+    }
+
+    fun updateFolder(id: String, name: String, parentId: String?, colorHex: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                c.db.withTransaction {
+                    val current = c.db.folderDao().getById(id) ?: error("Папка не найдена")
+                    c.db.folderDao().updateFolder(current.copy(name = name.trim(), parentId = parentId, colorHex = colorHex))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { _toastMessage.value = failure.message.orEmpty() }
         }
     }
 
@@ -960,13 +1379,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.db.memoryDao().countFolderNotes(folderId)
     }
 
-    fun deleteFolder(folderId: String, moveMemoryToGlobal: Boolean) {
+    fun deleteFolder(folderId: String, keepMemoryForReview: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             c.db.withTransaction {
                 c.db.sessionDao().clearFolder(folderId)
-                if (moveMemoryToGlobal) {
-                    c.db.memoryDao().promoteFolderNotesToGlobal(folderId)
-                    c.db.memoryDao().promoteFolderProposalsToGlobal(folderId)
+                if (keepMemoryForReview) {
+                    c.db.memoryDao().detachFolderNotesForReview(folderId)
+                    c.db.memoryDao().detachFolderProposalsForReview(folderId)
                 } else {
                     c.db.memoryDao().deleteFolderProposals(folderId)
                 }
@@ -989,7 +1408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         choose: (ChatSessionEntity, List<ChatMessageEntity>) -> String) = withContext(Dispatchers.IO) {
         c.agentEngine.withMaintenance { c.db.withTransaction {
             val session = c.db.sessionDao().getById(sessionId) ?: error(str(R.string.vm_err_chat_deleted))
-            val messages = c.db.messageDao().getForSession(sessionId)
+            val messages = chatHistorySource.snapshot(sessionId)?.headers?.map {it.graph} ?: error(str(R.string.vm_err_chat_deleted))
             val next = choose(session, messages)
             val before = ConversationBranching.resolve(messages, session.branchSelectionsJson)
             val after = ConversationBranching.resolve(messages, next)
@@ -1095,7 +1514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val session = c.db.sessionDao().getById(sessionId) ?: return@launch
-                val view = ConversationBranching.resolve(c.db.messageDao().getForSession(sessionId), session.branchSelectionsJson)
+                val view = ConversationBranching.resolve(chatHistorySource.snapshot(sessionId)?.headers?.map {it.graph}.orEmpty(), session.branchSelectionsJson)
                 if (view.activeMessages.none { it.id == hit.messageId }) {
                     check(c.agentEngine.runningSessionId.value != sessionId) { str(R.string.vm_err_stop_before_branch) }
                     changeConversationBranch(sessionId) { fresh, messages ->
@@ -1165,7 +1584,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val sid = _currentSessionId.value
             val s = sid?.let { c.db.sessionDao().getById(it) }
             if (s != null) {
-                c.db.sessionDao().upsert(s.copy(providerId = providerId, modelId = modelId))
+                c.db.sessionDao().updateModel(s.id, providerId, modelId)
+                c.agentEngine.onModelSelectionChanged(s.id, providerId, modelId)
+                if (c.agentEngine.isRunning.value && c.agentEngine.runningSessionId.value == s.id)
+                    showToast(str(R.string.handoff_switch_boundary))
             }
             if (updatedCfg.autoContextWindow &&
                 !updatedCfg.isManualContextForModel(modelId) &&
@@ -1422,6 +1844,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val atts = _draftAttachments.value
         if (text.isEmpty() && atts.isEmpty()) return
         if (_compactionBusy.value) { showToast(str(R.string.vm_toast_wait_or_cancel_compaction)); return }
+        showLatestHistory()
         val command = ChatTerminalCommand.extract(rawText, _commandMode.value)
         if (command != null) { previewChatCommand(command, text); return }
 
@@ -1449,19 +1872,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistComposer()
     }
 
-    data class FragmentBranch(val message: ChatMessageEntity, val text: String)
-    val fragmentBranch = MutableStateFlow<FragmentBranch?>(null)
+    val fragmentBranch get()=fragmentBranches.pending
     val regenerationRequest = MutableStateFlow<ChatMessageEntity?>(null)
     data class BranchUndo(val sessionId: String, val selections: String)
     val branchUndo = MutableStateFlow<BranchUndo?>(null)
 
-    fun copyCurrentConversation() = com.forgemind.app.data.model.ConversationActions.copyConversation(resolvedBranchView.value.activeMessages)
+    fun copyCurrentConversation(onResult:(String)->Unit) {
+        val id=currentSessionId.value ?: return
+        viewModelScope.launch {
+            try {
+                val text=withContext(Dispatchers.IO) {lazyChatHistory.copy(chatHistorySource.snapshot(id) ?: error("Chat removed"))}
+                onResult(text)
+            } catch(cancelled:CancellationException) {throw cancelled}
+            catch(_:Exception) {showToast(str(R.string.history_load_error))}
+        }
+    }
     fun prepareRegeneration(message: ChatMessageEntity) { regenerationRequest.value = message }
     fun confirmRegeneration() {
         val message = regenerationRequest.value ?: return
         regenerationRequest.value = null
         val session = currentSession.value ?: return
-        val view = resolvedBranchView.value
+        val view = historyPage.value.branch
         val previous = ConversationBranching.decodeSelections(session.branchSelectionsJson).toMutableMap()
         view.activeMessages.forEach { msg -> view.effectiveParentById[msg.id]?.let { previous[it] = msg.id } }
         branchUndo.value = BranchUndo(session.id, ConversationBranching.encodeSelections(previous))
@@ -1476,22 +1907,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun prepareFragmentBranch(message: ChatMessageEntity, text: String) {
-        fragmentBranch.value = FragmentBranch(message, text)
+        fragmentBranches.prepare(message.sessionId,message.id,text)
     }
-    fun createFragmentBranch(text: String) {
-        val request = fragmentBranch.value ?: return
-        if (text.isBlank()) return
+    fun dismissFragmentBranch(request:com.forgemind.app.data.history.FragmentBranchRequest) {
+        fragmentBranches.dismiss(request)
+    }
+    fun createFragmentBranch(request:com.forgemind.app.data.history.FragmentBranchRequest,text: String) {
+        val claim=fragmentBranches.claim(request,text) ?: return
         viewModelScope.launch {
-            val original = currentSession.value ?: return@launch
-            val title = com.forgemind.app.data.model.ConversationActions.nextBranchTitle(original.title, c.db.sessionDao().getAll().map { it.title })
-            val id = UUID.randomUUID().toString()
-            // A fresh user turn carries a quoted excerpt and its origin. The original history is untouched.
-            c.db.sessionDao().upsert(original.copy(id = id, title = title, compactedSummary = "", compactedUpToOrder = 0,
-                estimatedContextTokens = 0, branchSelectionsJson = "{}", createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis()))
-            c.db.messageDao().upsert(ChatMessageEntity(UUID.randomUUID().toString(), id, 0, "USER",
-                str(R.string.vm_frag_branch_prompt_fmt, original.title, request.message.id, text)))
-            fragmentBranch.value = null
-            selectSession(id)
+            try {
+                val id=com.forgemind.app.data.history.FragmentBranchRepository(c.db).create(claim) { title,messageId,excerpt ->
+                    str(R.string.vm_frag_branch_prompt_fmt,title,messageId,excerpt)
+                }
+                if(fragmentBranches.maySelect(claim)) selectSession(id)
+            } catch(cancelled:CancellationException) {throw cancelled}
+            catch(_:com.forgemind.app.data.history.FragmentBranchSourceMissingException) {
+                if(fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_source_missing))
+            } catch(_:Exception) {
+                if(fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_failed))
+            }
         }
     }
     fun editConversationMessage(message: ChatMessageEntity, text: String, resend: Boolean) {
@@ -1539,7 +1973,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resolveApproval(id: String, allow: Boolean) = c.agentEngine.resolveApproval(id, allow)
     fun updateApprovalArguments(id: String, value: String) = c.agentEngine.updateApprovalArguments(id, value)
     fun rememberApproval(id: String) = c.agentEngine.resolveApproval(id, true, true)
-    val showToolPermissions = MutableStateFlow(false)
     val showSchedules = MutableStateFlow(false)
     val scheduleError = MutableStateFlow<String?>(null)
     val scheduledPrompts = c.conversationFeatures.schedules
@@ -1575,6 +2008,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onFailure = { _toastMessage.value = str(R.string.toast_compact_err_fmt, it.message.orEmpty()) }
                 )
             } finally { _compactionBusy.value = false }
+        }
+    }
+
+    fun archiveContextNow() {
+        val sid=_currentSessionId.value ?: return
+        if(_compactionBusy.value || isAgentRunning.value) return
+        _compactionBusy.value=true
+        compactionJob=viewModelScope.launch {
+            try {
+                _toastMessage.value=str(R.string.toast_preparing_chat_database)
+                c.agentEngine.archiveSessionNow(sid).fold(
+                    onSuccess={_toastMessage.value=it},
+                    onFailure={_toastMessage.value=str(R.string.toast_chat_database_error,it.message.orEmpty())})
+            } finally {_compactionBusy.value=false}
         }
     }
 
@@ -2440,6 +2887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createNewAgentBrowserTab() {
         try { c.browserController.createOrSelectTab(requestedTabId = null, initialUrl = "", makeActive = true) }
         catch (_: com.forgemind.app.license.EditionLimitException) { }
+        catch (limit: IllegalStateException) { android.widget.Toast.makeText(getApplication(), limit.message, android.widget.Toast.LENGTH_SHORT).show() }
     }
 
     fun closeAgentBrowserTab(tabId: String) {
@@ -2568,7 +3016,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveProviderConfig(config: ProviderConfig, makeActive: Boolean = false) {
         viewModelScope.launch {
-            c.settingsRepo.saveProviderConfig(config)
+            try { c.settingsRepo.saveProviderConfig(config) }
+            catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(_: Exception) { _toastMessage.value=str(R.string.proxy_save_failed);return@launch }
             val shouldSyncCurrentSession = makeActive ||
                 c.settingsRepo.activeProviderId.value == config.providerId ||
                 currentSession.value?.providerId == config.providerId
@@ -2727,6 +3177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.modelScanner.scanModels(config).fold(
                 onSuccess = { rawList ->
                     val list = ModelScanner.deduplicateModels(rawList)
+                    c.agentEngine.rememberModelCapabilities(config, list)
                     _scannedModels.value = _scannedModels.value + (config.providerId to list)
                     val latest = c.settingsRepo.getProviderConfig(config.providerId)
                     val activeModelInfo = list.firstOrNull { it.id == latest.modelId }
@@ -2759,11 +3210,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveAgentSettings(settings: AgentSettings) {
+    fun permissionTools() = c.toolRegistry.permissionToolSpecs()
+    val chatPermissionOverrides = c.conversationFeatures.permissionPolicies.policies
+    val chatPermissionsLoadFailed get() = c.conversationFeatures.permissionPolicies.loadFailed
+    val instructionPresets = c.conversationFeatures.instructionPresets.presets
+    val instructionPresetsLoadFailed get() = c.conversationFeatures.instructionPresets.loadFailed
+
+    private fun changeChatPermissions(sessionId: String, change: (AgentSettings) -> AgentSettings?) {
         viewModelScope.launch {
-            c.settingsRepo.saveAgentSettings(settings)
-            _toastMessage.value = str(R.string.toast_agent_saved)
+            try {
+                agentSettingsWriteMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        check(c.db.sessionDao().getById(sessionId) != null) { "Чат уже удалён" }
+                        val store = c.conversationFeatures.permissionPolicies
+                        val next = change(store.effective(sessionId,c.settingsRepo.agentSettings.value))
+                        // Old remembered approvals must not bypass a newly chosen ASK rule.
+                        c.conversationFeatures.clearGrants(sessionId)
+                        store.set(sessionId,next?.let {com.forgemind.app.data.model.ToolApprovalOverride.from(it)})
+                    }
+                }
+            } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+            catch(failure:Exception) {showToast(failure.message.orEmpty())}
         }
+    }
+    fun useChatPermissionOverride(sessionId: String, enabled: Boolean) =
+        changeChatPermissions(sessionId) {if(enabled) it else null}
+    fun applyChatPermissionPreset(sessionId: String, mode: String) = changeChatPermissions(sessionId) {
+        com.forgemind.app.agent.ToolPermissionPolicy.preset(it,mode)
+    }
+    fun applyChatPermissionGroup(sessionId: String, group: com.forgemind.app.agent.ToolPermissionGroup, allowed: Boolean) =
+        changeChatPermissions(sessionId) {com.forgemind.app.agent.ToolPermissionPolicy.setGroup(it,group,allowed)}
+    fun setChatToolApproval(sessionId: String, name: String, choice: String) = changeChatPermissions(sessionId) { current ->
+        val allow=current.allowedTools.filterNot {it.equals(name,true)}
+        val ask=current.blockedTools.filterNot {it.equals(name,true)}
+        current.copy(allowedTools=if(choice=="ALLOW") allow+name else allow,
+            blockedTools=if(choice=="ASK") ask+name else ask)
+    }
+    suspend fun saveInstructionPreset(id:String?,name:String,text:String) = withContext(Dispatchers.IO) {
+        c.conversationFeatures.instructionPresets.save(id,name,text)
+    }
+    suspend fun deleteInstructionPreset(id:String) = withContext(Dispatchers.IO) {
+        c.conversationFeatures.instructionPresets.delete(id)
+    }
+
+    /** Per-tool choices replace conflicting entries; category switches apply in DEFAULT mode. */
+    private suspend fun persistAgentSettings(next: AgentSettings) {
+        val current = c.settingsRepo.agentSettings.value
+        val granted = c.conversationFeatures.grants.value.map { it.toolName }.toSet()
+        val changed = com.forgemind.app.agent.ToolPermissionPolicy.changedCommands(current,next,granted)
+        if (changed.isNotEmpty()) withContext(Dispatchers.IO) { c.conversationFeatures.clearToolGrants(changed) }
+        c.settingsRepo.saveAgentSettings(next)
+        _toastMessage.value = str(R.string.toast_agent_saved)
+    }
+
+    fun setToolApproval(name: String, choice: String) { viewModelScope.launch {
+        agentSettingsWriteMutex.withLock {
+            withContext(Dispatchers.IO) { c.conversationFeatures.clearToolGrants(setOf(name)) }
+            val current = c.settingsRepo.agentSettings.value
+            val allow = current.allowedTools.filterNot { it.equals(name,true) }
+            val ask = current.blockedTools.filterNot { it.equals(name,true) }
+            persistAgentSettings(current.copy(
+                allowedTools = if (choice == "ALLOW") allow + name else allow,
+                blockedTools = if (choice == "ASK") ask + name else ask))
+        }
+    } }
+
+    fun applyPermissionPreset(mode: String) { viewModelScope.launch {
+        agentSettingsWriteMutex.withLock {
+            withContext(Dispatchers.IO) { c.conversationFeatures.clearToolGrants() }
+            persistAgentSettings(com.forgemind.app.agent.ToolPermissionPolicy.preset(c.settingsRepo.agentSettings.value,mode))
+        }
+    } }
+
+    fun applyPermissionGroup(group: com.forgemind.app.agent.ToolPermissionGroup, allowed: Boolean) { viewModelScope.launch {
+        agentSettingsWriteMutex.withLock {
+            val affected = c.conversationFeatures.grants.value.map { it.toolName }.filterTo(mutableSetOf()) {
+                group in com.forgemind.app.agent.ToolPermissionPolicy.groups(it) }
+            withContext(Dispatchers.IO) { c.conversationFeatures.clearToolGrants(affected) }
+            persistAgentSettings(com.forgemind.app.agent.ToolPermissionPolicy.setGroup(c.settingsRepo.agentSettings.value,group,allowed))
+        }
+    } }
+
+    fun saveAgentSettings(settings: AgentSettings) {
+        val before = c.settingsRepo.agentSettings.value
+        viewModelScope.launch { agentSettingsWriteMutex.withLock {
+            persistAgentSettings(com.forgemind.app.agent.ToolPermissionPolicy.mergeEdit(before,settings,c.settingsRepo.agentSettings.value))
+        } }
     }
 
     fun setSafFolderUri(uri: Uri, setAsChatEnv: Boolean = false) {
@@ -2899,6 +3431,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSshProfile(profile: SshProfileEntity, makeDefault: Boolean = false) {
         viewModelScope.launch {
+            com.forgemind.app.data.config.AndroidConfigurationStore.gate(getApplication<ForgeMindApp>()).write {
             if (makeDefault) {
                 c.db.sshProfileDao().clearDefault()
             }
@@ -2911,14 +3444,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 str(R.string.toast_ssh_saved_fmt, saved.name, hostLabel, saved.port)
             }
+            }
         }
     }
 
     fun toggleSshProfileEnabled(profile: SshProfileEntity, enabled: Boolean) {
         viewModelScope.launch {
+            com.forgemind.app.data.config.AndroidConfigurationStore.gate(getApplication<ForgeMindApp>()).write {
             val updated = profile.copy(enabled = enabled)
             c.db.sshProfileDao().upsert(updated)
             c.termuxBridge.updateProfiles(c.db.sshProfileDao().getAll())
+            }
         }
     }
 
@@ -2928,17 +3464,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun activateSshProfile(id: String) {
         viewModelScope.launch {
-            val profile = c.db.sshProfileDao().getAll().firstOrNull { it.id == id } ?: return@launch
+            com.forgemind.app.data.config.AndroidConfigurationStore.gate(getApplication<ForgeMindApp>()).write {
+            val profile = c.db.sshProfileDao().getAll().firstOrNull { it.id == id } ?: return@write
             c.db.sshProfileDao().clearDefault()
             val updated = profile.copy(isDefault = true, enabled = true)
             c.db.sshProfileDao().upsert(updated)
             c.termuxBridge.updateProfiles(c.db.sshProfileDao().getAll())
             _toastMessage.value = str(R.string.toast_ssh_primary_fmt, updated.name, updated.host, updated.port)
+            }
         }
     }
 
     fun deleteSshProfile(id: String) {
         viewModelScope.launch {
+            com.forgemind.app.data.config.AndroidConfigurationStore.gate(getApplication<ForgeMindApp>()).write {
             val before = c.db.sshProfileDao().getAll()
             val removing = before.firstOrNull { it.id == id }
             c.db.sshProfileDao().deleteById(id)
@@ -2952,6 +3491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             c.termuxBridge.updateProfiles(c.db.sshProfileDao().getAll())
             _toastMessage.value = str(R.string.toast_ssh_deleted)
+            }
         }
     }
 
@@ -3037,6 +3577,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _settingsTransferBusy = MutableStateFlow(false)
     val settingsTransferBusy: StateFlow<Boolean> = _settingsTransferBusy.asStateFlow()
 
+    private val _configurationPreview=MutableStateFlow<com.forgemind.app.data.config.ConfigurationPreview?>(null)
+    val configurationPreview=_configurationPreview.asStateFlow()
+    fun dismissConfigurationPreview(){_configurationPreview.value?.close();_configurationPreview.value=null}
+    fun confirmConfigurationImport() {
+        if(_settingsTransferBusy.value || isAgentRunning.value)return
+        val preview=_configurationPreview.value?:return
+        _configurationPreview.value=null;_settingsTransferBusy.value=true
+        viewModelScope.launch(Dispatchers.IO) {
+            try{c.configurationRecovery.apply(preview)}
+            catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:Exception){_toastMessage.value=str(R.string.settings_transfer_failed)}
+            finally{preview.close();_settingsTransferBusy.value=false}
+        }
+    }
     fun transferSettings(uri: Uri, password: CharArray, restore: Boolean) {
         if (_settingsTransferBusy.value || isAgentRunning.value) {
             password.fill('\u0000')
@@ -3047,16 +3601,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val context = getApplication<ForgeMindApp>()
-                val transfer = com.forgemind.app.data.archive.SettingsTransfer(context, c.settingsRepo, c.db)
+                val transfer = com.forgemind.app.data.archive.SettingsTransfer(context, c.settingsRepo, c.db, c.credentialVault, c.skillRepository)
                 val resolver = context.contentResolver
                 if (restore) {
                     val bytes = resolver.openInputStream(uri)?.use {
                         com.forgemind.app.data.archive.SettingsBackupCipher.readBounded(it)
                     } ?: error("Cannot read backup")
-                    transfer.restore(bytes, password)
-                    c.licenseManager.refreshFromStorage()
-                    _appLanguage.value = LocaleHelper.getSavedLanguageCode(context)
-                    _toastMessage.value = str(R.string.settings_transfer_import_ok)
+                    val preview=transfer.preview(bytes,password)
+                    _configurationPreview.value?.close();_configurationPreview.value=preview
                 } else {
                     val bytes = transfer.export(password)
                     WorkspaceManager.writeBytesToSafUri(context, uri, bytes, "application/octet-stream")
@@ -3109,6 +3661,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val localBackupConfig = c.localBackups.store.config
+    val localBackupStatus = c.localBackups.store.status
+    val localBackupCopies = c.localBackups.copies
+    val localBackupRunning = c.localBackups.busy
+    val localBackupSettingsBusy = MutableStateFlow(false)
+    fun configureLocalBackup(config: com.forgemind.app.data.backup.LocalBackupConfig) {
+        if (localBackupSettingsBusy.value) return
+        localBackupSettingsBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try { c.localBackups.configure(config); _toastMessage.value = str(R.string.local_backup_saved) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { _toastMessage.value = str(R.string.local_backup_failure) }
+            finally { localBackupSettingsBusy.value = false }
+        }
+    }
+    fun createLocalBackup() {
+        if (localBackupSettingsBusy.value) return
+        localBackupSettingsBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try { c.localBackups.enqueueNow(); _toastMessage.value = str(R.string.webdav_queued) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { _toastMessage.value = str(R.string.local_backup_failure) }
+            finally { localBackupSettingsBusy.value = false }
+        }
+    }
+    fun restoreLocalBackup(name: String) = openBackupPreview { c.localBackups.stage(name) }
+    fun previewRecoveryArtifact(token:com.forgemind.app.data.recovery.RecoveryArtifactToken) =
+        openBackupPreview { c.databaseRecovery.stageArtifact(token) }
+
+    val webDavBackupConfig = c.webDavBackups.store.config
+    val webDavBackupStatus = c.webDavBackups.store.status
+    val webDavBackupRunning = c.webDavBackups.running.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val webDavSettingsBusy = MutableStateFlow(false)
+
+    fun configureWebDavBackup(config: com.forgemind.app.data.backup.WebDavBackupConfig, password: String?, runNow: Boolean = false) {
+        if (webDavSettingsBusy.value) return
+        webDavSettingsBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                c.webDavBackups.configure(config, password)
+                if (runNow) c.webDavBackups.enqueueNow()
+                _toastMessage.value = str(if(runNow) R.string.webdav_queued else R.string.webdav_saved)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { _toastMessage.value = failure.message ?: str(R.string.webdav_backup_failure) }
+            finally { webDavSettingsBusy.value = false }
+        }
+    }
+
+    fun forgetWebDavPassword() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { c.webDavBackups.store.forgetPassword(); _toastMessage.value = str(R.string.webdav_password_removed) }
+            catch (failure: Exception) { _toastMessage.value = failure.message ?: str(R.string.webdav_backup_failure) }
+        }
+    }
+
+    fun restoreLastWebDavBackup() = openBackupPreview { c.webDavBackups.downloadLast() }
+    fun restoreLocalWebDavBackup(name: String) = openBackupPreview { c.webDavBackups.stageLocal(name) }
+
+    private fun openBackupPreview(mode:com.forgemind.app.data.archive.ArchiveImportMode=com.forgemind.app.data.archive.ArchiveImportMode.RESTORE,
+        loadFile: suspend () -> java.io.File) {
+        if (archiveBusy.value) return
+        dismissArchivePreview()
+        archiveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var temporary: java.io.File? = null
+            try {
+                temporary = loadFile()
+                archivePreview.value = c.archiveManager.previewImport(temporary,mode)
+                temporary = null // The preview now owns the file.
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { archiveReport.value = str(R.string.vm_archive_open_failed_fmt, failure.message.orEmpty()) }
+            finally { temporary?.delete(); archiveBusy.value = false }
+        }
+    }
+
     val archivePreview = MutableStateFlow<com.forgemind.app.data.archive.ArchivePreview?>(null)
     val archiveBusy = MutableStateFlow(false)
     val archiveReport = MutableStateFlow<String?>(null)
@@ -3119,9 +3746,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         archivePreview.value = null
     }
 
+    fun setArchiveImportMode(mode: com.forgemind.app.data.archive.ArchiveImportMode) {
+        val preview = archivePreview.value ?: return
+        if (archiveBusy.value || preview.mode == mode) return
+        archiveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                check(com.forgemind.app.data.archive.ArchivePreviewReader.hash(preview.file) == preview.digest) {
+                    "Архив изменился после просмотра"
+                }
+                archivePreview.value = c.archiveManager.previewImport(preview.file, mode, preview.copyNamespace)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { archiveReport.value = str(R.string.vm_archive_open_failed_fmt, failure.message.orEmpty()) }
+            finally { archiveBusy.value = false }
+        }
+    }
+
     fun applyArchivePreview() {
         val preview=archivePreview.value ?: return
-        if (archiveBusy.value) return
+        if (archiveBusy.value || preview.conflicts.isNotEmpty()) return
         archiveBusy.value=true
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -3130,6 +3773,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     appendLine(str(R.string.vm_archive_done_fmt, stats.sessionsImported, stats.messagesImported, stats.foldersImported, stats.filesRestored))
                     preview.changes.groupingBy { it.action }.eachCount().forEach { (action,count) -> appendLine("$action: $count") }
                     appendLine(str(R.string.vm_archive_preserved_fmt, preview.preservedSessions))
+                    appendLine(str(R.string.archive_verified_entities_fmt, stats.verifiedEntities))
                     stats.warnings.forEach { appendLine(it) }
                 }
                 preview.file.delete();archivePreview.value=null
@@ -3349,4 +3993,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.licenseManager.verifyOnline()
         }
     }
+    override fun onCleared(){dismissConfigurationPreview();super.onCleared()}
+
 }

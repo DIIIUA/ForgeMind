@@ -16,14 +16,21 @@ object ToolResultFormatter {
         out: ToolRunOutput,
         paramsHint: String? = null,
         loopNote: String = ""
-    ): String {
-        val raw = out.text.trimEnd()
+    ): String = format(toolName,out,paramsHint,loopNote,true)
+
+    /** Canonical history must retain the full received tool result; request views may shorten it explicitly. */
+    fun forHistory(toolName: String,out: ToolRunOutput,paramsHint: String? = null,loopNote: String = ""): String =
+        format(toolName,out,paramsHint,loopNote,false)
+
+    private fun format(toolName: String,out: ToolRunOutput,paramsHint: String?,loopNote: String,shorten: Boolean): String {
+        val raw = if(shorten) out.text.trimEnd() else out.text
+        val empty = if(shorten) raw.isBlank() else raw.isEmpty()
         val body = when {
-            raw.isBlank() && !out.isError ->
+            empty && !out.isError ->
                 "Выполнено: $toolName завершился успешно, вывода нет."
-            raw.isBlank() ->
+            empty ->
                 "Ошибка: $toolName завершился с ошибкой без описания."
-            raw.length > MAX_TOOL_RESULT_CHARS ->
+            shorten && raw.length > MAX_TOOL_RESULT_CHARS ->
                 raw.take(MAX_TOOL_RESULT_CHARS) +
                     "\n\n[ОБРЕЗАНО: показано $MAX_TOOL_RESULT_CHARS из ${raw.length} символов. " +
                     "Сузь запрос (offset/limit, selector, grep, max_chars) или сохрани вывод в файл и читай его частями.]"

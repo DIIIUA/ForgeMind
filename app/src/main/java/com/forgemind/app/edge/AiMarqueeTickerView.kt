@@ -109,14 +109,14 @@ class AiMarqueeTickerView(context: Context) : View(context) {
 
     private var streamKey: String = ""
     private var displayText: String = ""
+    private var queuedText: String? = null
     private var textWidthPx: Float = 0f
     private var isStreamingLive: Boolean = false
 
     // Single-line horizontal marquee offset
     private var scrollOffsetPx: Float = 0f
-    // Multi-line vertical teleprompter offset + calm end-of-loop dwell
+    // Multi-line vertical teleprompter offset; no visible reset at the last line.
     private var verticalScrollPx: Float = 0f
-    private var verticalPauseSec: Float = 0.8f
     private var cachedMultiLayout: StaticLayout? = null
     private var cachedLayoutKey: String = ""
 
@@ -173,12 +173,10 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         cachedLayoutKey = ""
         val newLines = linesForFontSizeSp(clamped)
         if (oldLines == 1 && newLines == 1 && oldWidth > 1f && textWidthPx > 1f) {
-            val viewW = width.toFloat().coerceAtLeast(1f)
-            val progress = (scrollOffsetPx / (oldWidth + viewW)).coerceIn(0f, 1f)
-            scrollOffsetPx = progress * (textWidthPx + viewW)
+            if(scrollOffsetPx>=0f) scrollOffsetPx=scrollOffsetPx/oldWidth*textWidthPx
         } else if (oldLines != newLines) {
             verticalScrollPx = 0f
-            verticalPauseSec = 0.7f
+            if(newLines==1) scrollOffsetPx=-width.toFloat()
         }
         invalidate()
     }
@@ -211,12 +209,24 @@ class AiMarqueeTickerView(context: Context) : View(context) {
             displayText = cleaned
             applyEffectiveTextSize(currentFontSizeSp)
             textWidthPx = if (cleaned.isEmpty()) 0f else textPaint.measureText(cleaned)
-            scrollOffsetPx = 0f
+            scrollOffsetPx = -width.toFloat()
             verticalScrollPx = 0f
-            verticalPauseSec = 0.8f
+            queuedText = null
             cachedMultiLayout = null
             cachedLayoutKey = ""
         } else if (cleaned != displayText) {
+            val multi=linesForFontSizeSp(currentFontSizeSp)>1
+            val content=if(multi) cachedMultiLayout?.height?.toFloat() ?: 0f else textWidthPx
+            val viewport=if(multi) (height-6f*density).coerceAtLeast(1f) else width.toFloat()
+            val offset=if(multi) verticalScrollPx else scrollOffsetPx
+            // Appending to the end must not push an already visible repeated beginning away.
+            if(cleaned.startsWith(displayText) && displayText.isNotEmpty() &&
+                MarqueeMotion.appendWouldMoveVisibleRepeat(offset,content,viewport)) {
+                queuedText=cleaned
+                invalidate()
+                return
+            }
+            queuedText=null
             val prevEmpty = displayText.isEmpty()
             displayText = cleaned
             applyEffectiveTextSize(currentFontSizeSp)
@@ -224,11 +234,22 @@ class AiMarqueeTickerView(context: Context) : View(context) {
             cachedMultiLayout = null
             cachedLayoutKey = ""
             if (prevEmpty) {
-                scrollOffsetPx = 0f
+                scrollOffsetPx = -width.toFloat()
                 verticalScrollPx = 0f
             }
+        } else {
+            queuedText=null
         }
         invalidate()
+    }
+
+    private fun applyQueuedTextAtSeam() {
+        val next=queuedText ?: return
+        queuedText=null
+        displayText=next
+        textWidthPx=if(next.isEmpty()) 0f else textPaint.measureText(next)
+        cachedMultiLayout=null
+        cachedLayoutKey=""
     }
 
     private fun ensureMultiLineLayout(availWidthPx: Int): StaticLayout? {
@@ -262,14 +283,10 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                     val lineCount = linesForFontSizeSp(currentFontSizeSp)
                     if (lineCount == 1) {
                         val stepPx = speedDpPerSec * density * dt
-                        val totalTravel = width.toFloat() + textWidthPx + (64f * density)
-                        val nextOffset = scrollOffsetPx + stepPx
-                        scrollOffsetPx = if (isStreamingLive) {
-                            val holdMax = (textWidthPx + width * 0.65f).coerceAtLeast(width * 0.45f)
-                            if (nextOffset > holdMax) holdMax else nextOffset
-                        } else {
-                            if (totalTravel > 1f && nextOffset >= totalTravel) nextOffset - totalTravel else nextOffset
-                        }
+                        val totalTravel = MarqueeMotion.period(textWidthPx,width.toFloat(),64f*density)
+                        val previous=scrollOffsetPx
+                        scrollOffsetPx=MarqueeMotion.advance(previous,stepPx,totalTravel)
+                        if(scrollOffsetPx<previous) applyQueuedTextAtSeam()
                         invalidate()
                     } else {
                         val padStart = (18f * density).roundToInt()
@@ -283,28 +300,12 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                         if (maxScroll <= 1f) {
                             verticalScrollPx = 0f
                             if (isStreamingLive) invalidate()
-                        } else if (isStreamingLive) {
-                            // Smoothly chase the bottom-most live lines while tokens arrive
-                            val diff = maxScroll - verticalScrollPx
-                            val chaseSpeed = (speedDpPerSec * 0.52f * density).coerceAtLeast(22f * density)
-                            verticalScrollPx = if (diff > 0.5f) {
-                                (verticalScrollPx + minOf(diff, chaseSpeed * dt + diff * 4.5f * dt)).coerceAtMost(maxScroll)
-                            } else {
-                                maxScroll
-                            }
-                            invalidate()
                         } else {
-                            // Calm teleprompter vertical scroll with gentle dwell at top & bottom
-                            if (verticalPauseSec > 0f) {
-                                verticalPauseSec -= dt
-                            } else {
-                                val vSpeed = (speedDpPerSec * 0.34f * density).coerceIn(10f * density, 38f * density)
-                                verticalScrollPx += vSpeed * dt
-                                if (verticalScrollPx >= maxScroll) {
-                                    verticalScrollPx = 0f
-                                    verticalPauseSec = 1.15f
-                                }
-                            }
+                            val vSpeed=(speedDpPerSec*0.34f*density).coerceIn(10f*density,38f*density)
+                            val period=MarqueeMotion.period(totalH,usableH,layout?.getLineBottom(0)?.toFloat() ?: 8f*density)
+                            val previous=verticalScrollPx
+                            verticalScrollPx=MarqueeMotion.advance(previous,vSpeed*dt,period)
+                            if(verticalScrollPx<previous) applyQueuedTextAtSeam()
                             invalidate()
                         }
                     }
@@ -336,6 +337,7 @@ class AiMarqueeTickerView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         applyEffectiveTextSize(currentFontSizeSp)
+        if(oldw==0 && linesForFontSizeSp(currentFontSizeSp)==1) scrollOffsetPx=-w.toFloat()
         cachedMultiLayout = null
         cachedLayoutKey = ""
         fadeWidthPx = (24f * density).coerceAtMost(w * 0.14f)
@@ -381,11 +383,11 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                 val saveCount = canvas.saveLayer(0f, 0f, w, h, null)
                 val fm = textPaint.fontMetrics
                 val baseline = (h - fm.ascent - fm.descent) * 0.5f
-                val drawX = w - scrollOffsetPx
+                val drawX = -scrollOffsetPx
                 canvas.drawText(displayText, drawX, baseline, textPaint)
-                if (!isStreamingLive) {
-                    val secondX = drawX + textWidthPx + 64f * density + w
-                    if (secondX < w + 64f * density) {
+                if (scrollOffsetPx>=0f) {
+                    val secondX = drawX+MarqueeMotion.period(textWidthPx,w,64f*density)
+                    if (secondX < w) {
                         canvas.drawText(displayText, secondX, baseline, textPaint)
                     }
                 }
@@ -411,12 +413,24 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                     val topOffset = if (contentH < usableH) {
                         padVert + (usableH - contentH) * 0.5f
                     } else {
-                        padVert - verticalScrollPx.coerceIn(0f, (contentH - usableH).coerceAtLeast(0f))
+                        padVert - verticalScrollPx
                     }
                     canvas.save()
                     canvas.clipRect(0f, padVert * 0.5f, w, h - padVert * 0.5f)
-                    canvas.translate(padStart.toFloat(), topOffset)
+                    canvas.save()
+                    canvas.translate(padStart.toFloat(),topOffset)
                     layout.draw(canvas)
+                    canvas.restore()
+                    if(contentH>usableH) {
+                        val period=MarqueeMotion.period(contentH,usableH,layout.getLineBottom(0).toFloat())
+                        val nextTop=topOffset+period
+                        if(nextTop<h) {
+                            canvas.save()
+                            canvas.translate(padStart.toFloat(),nextTop)
+                            layout.draw(canvas)
+                            canvas.restore()
+                        }
+                    }
                     canvas.restore()
 
                     if (contentH > usableH) {
@@ -426,11 +440,9 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                                 canvas.drawRect(0f, 0f, w, verticalFadePx, fadePaint)
                             }
                         }
-                        if (verticalScrollPx < contentH - usableH - 1f) {
-                            bottomFadeShader?.let {
-                                fadePaint.shader = it
-                                canvas.drawRect(0f, h - verticalFadePx, w, h, fadePaint)
-                            }
+                        bottomFadeShader?.let {
+                            fadePaint.shader = it
+                            canvas.drawRect(0f, h - verticalFadePx, w, h, fadePaint)
                         }
                     }
                     canvas.restoreToCount(saveCount)

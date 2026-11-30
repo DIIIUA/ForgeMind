@@ -19,50 +19,9 @@ import com.forgemind.app.ui.theme.ForgeType
 fun ConversationFeatureDialogs(vm: MainViewModel) {
     val schedules by vm.showSchedules.collectAsState()
     if (schedules) SchedulesDialog(vm)
-    val permissions by vm.showToolPermissions.collectAsState()
     val history by vm.showCompactionHistory.collectAsState()
-    val grants by vm.toolGrants.collectAsState()
     val events by vm.compactionEvents.collectAsState()
     val session by vm.currentSession.collectAsState()
-
-    if (permissions) {
-        AlertDialog(
-            onDismissRequest = { vm.showToolPermissions.value = false },
-            containerColor = ForgeColors.SurfaceCard,
-            titleContentColor = ForgeColors.TextPrimary,
-            textContentColor = ForgeColors.TextPrimary,
-            title = { Text(stringResource(R.string.chat_perms_title), fontSize = ForgeType.Title, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(
-                    Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        stringResource(R.string.chat_perms_desc),
-                        fontSize = ForgeType.Meta,
-                        color = ForgeColors.TextSecondary
-                    )
-                    val own = grants.filter { it.sessionId == session?.id }
-                    if (own.isEmpty()) {
-                        Text(stringResource(R.string.chat_perms_empty), fontSize = ForgeType.Body, color = ForgeColors.TextSecondary)
-                    } else {
-                        own.forEach { grant ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Text(grant.toolName, Modifier.weight(1f), fontSize = ForgeType.Body)
-                                TextButton(onClick = { vm.revokeToolGrant(grant.sessionId, grant.toolName) }) {
-                                    Text(stringResource(R.string.chat_perms_revoke), color = ForgeColors.DangerRed)
-                                }
-                            }
-                        }
-                        TextButton(onClick = { session?.let { vm.clearToolGrants(it.id) } }) {
-                            Text(stringResource(R.string.chat_perms_revoke_all), color = ForgeColors.DangerRed)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { vm.showToolPermissions.value = false }) { Text(stringResource(R.string.action_close)) } }
-        )
-    }
 
     if (history) {
         AlertDialog(
@@ -102,6 +61,7 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
 
     val regeneration by vm.regenerationRequest.collectAsState()
     val fragment by vm.fragmentBranch.collectAsState()
+    val fragmentOwner by vm.currentSessionId.collectAsState()
     val undo by vm.branchUndo.collectAsState()
     val running by vm.isAgentRunning.collectAsState()
 
@@ -124,10 +84,10 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
         )
     }
 
-    fragment?.let { request ->
+    fragment?.takeIf {it.sessionId==fragmentOwner}?.let { request ->
         var text by remember(request) { mutableStateOf(request.text) }
         AlertDialog(
-            onDismissRequest = { vm.fragmentBranch.value = null },
+            onDismissRequest = { vm.dismissFragmentBranch(request) },
             containerColor = ForgeColors.SurfaceCard,
             titleContentColor = ForgeColors.TextPrimary,
             textContentColor = ForgeColors.TextPrimary,
@@ -142,8 +102,8 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
                     OutlinedTextField(text, { text = it }, minLines = 3, maxLines = 10, modifier = Modifier.fillMaxWidth())
                 }
             },
-            confirmButton = { TextButton(enabled = text.isNotBlank(), onClick = { vm.createFragmentBranch(text) }) { Text(stringResource(R.string.action_create)) } },
-            dismissButton = { TextButton(onClick = { vm.fragmentBranch.value = null }) { Text(stringResource(R.string.action_cancel)) } }
+            confirmButton = { TextButton(enabled = text.isNotBlank(), onClick = { vm.createFragmentBranch(request,text) }) { Text(stringResource(R.string.action_create)) } },
+            dismissButton = { TextButton(onClick = { vm.dismissFragmentBranch(request) }) { Text(stringResource(R.string.action_cancel)) } }
         )
     }
 

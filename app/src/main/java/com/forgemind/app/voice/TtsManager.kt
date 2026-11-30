@@ -890,9 +890,8 @@ class TtsManager(private val context: Context) {
     ) = coroutineScope {
         val audioChannel = Channel<PreparedEdgeChunk>(EDGE_PREFETCH_CAPACITY)
 
-        // Keep at most 1 pre-synthesized MP3 ahead and coalesce any queued text chunks into larger
-        // requests (up to EDGE_CHUNK_MAX_LEN) with gentle pacing so Microsoft Edge Read Aloud never
-        // rate-limits or drops connections after 3-5 streaming sentences.
+        // Keep one MP3 ahead with bounded requests and pacing; later synthesis failures must
+        // not cancel the paragraph already playing. The consumer drains prepared audio first.
         val producerJob = launch(Dispatchers.IO) {
             try {
                 val fallbackLang = settings.sttLanguage.ifBlank { settings.xttsLanguage }
@@ -985,6 +984,12 @@ class TtsManager(private val context: Context) {
                         audioChannel.send(PreparedEdgeChunk(msgId, mp3Bytes, reqSpeed))
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                audioChannel.cancel(cancelled)
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("ForgeMindTts", "event=edge_synthesis_failed type=${failure.javaClass.simpleName}")
+                audioChannel.close(failure)
             } finally {
                 audioChannel.close()
             }
@@ -1718,7 +1723,7 @@ class TtsManager(private val context: Context) {
 
         const val XTTS_CHUNK_MAX_LEN = 220
         const val EDGE_FIRST_CHUNK_MAX_LEN = 160
-        const val EDGE_CHUNK_MAX_LEN = 1500
+        const val EDGE_CHUNK_MAX_LEN = 480
         fun edgeRequestLimit(first: Boolean): Int = if (first) EDGE_FIRST_CHUNK_MAX_LEN else EDGE_CHUNK_MAX_LEN
         const val OPENAI_FIRST_CHUNK_MAX_LEN = 240
         const val OPENAI_CHUNK_MAX_LEN = 3800
@@ -1729,7 +1734,7 @@ class TtsManager(private val context: Context) {
         private const val STREAM_RAW_QUEUE_CAPACITY = 1024
         private const val STREAM_FIRST_MIN_CHARS = 32
         private const val STREAM_NEXT_MIN_CHARS = 420
-        private const val EDGE_STREAM_NEXT_MIN_CHARS = 620
+        private const val EDGE_STREAM_NEXT_MIN_CHARS = 240
         private const val STREAM_FIRST_WAIT_MS = 100L
         private const val STREAM_TEXT_IDLE_FLUSH_MS = 700L
         private const val STREAM_NEXT_WAIT_MS = 650L

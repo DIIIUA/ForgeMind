@@ -6,12 +6,16 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
-@Entity(tableName = "chat_folders")
+@Entity(tableName = "chat_folders", foreignKeys = [ForeignKey(
+    entity = ChatFolderEntity::class, parentColumns = ["id"], childColumns = ["parentId"], onDelete = ForeignKey.SET_NULL
+)], indices = [Index("parentId")])
 @Serializable
 data class ChatFolderEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    @androidx.room.ColumnInfo(defaultValue = "NULL") val parentId: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "''") val colorHex: String = ""
 )
 
 @Entity(tableName = "chat_sessions")
@@ -34,7 +38,8 @@ data class ChatSessionEntity(
     val branchSelectionsJson: String = "{}",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    @androidx.room.ColumnInfo(defaultValue = "NULL") val assistantId: String? = null
+    @androidx.room.ColumnInfo(defaultValue = "NULL") val assistantId: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "'{}'") val agentTaskJson: String = "{}"
 )
 
 @Entity(
@@ -47,7 +52,9 @@ data class ChatSessionEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("sessionId"), Index("orderIndex")]
+    indices = [Index("sessionId"), Index("orderIndex"), Index(name="index_chat_messages_graph_read",
+        value=["sessionId","orderIndex","createdAt","id","role","parentMessageId","toolCallId","toolName",
+            "isStreaming","isError","excludedFromContext","providerId","modelId","assistantId","promptTokens","completionTokens"])]
 )
 @Serializable
 data class ChatMessageEntity(

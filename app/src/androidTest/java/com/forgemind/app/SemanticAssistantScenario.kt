@@ -52,7 +52,7 @@ object SemanticAssistantScenario {
                         }
                         old.version=7
                     }
-                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_7_8,ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
+                    val db=Room.databaseBuilder(context,ForgeMindDatabase::class.java,name).addMigrations(ForgeMindDatabase.MIGRATION_7_8,ForgeMindDatabase.MIGRATION_8_9, ForgeMindDatabase.MIGRATION_9_10, ForgeMindDatabase.MIGRATION_10_11, ForgeMindDatabase.MIGRATION_11_12, ForgeMindDatabase.MIGRATION_12_13, ForgeMindDatabase.MIGRATION_13_14, ForgeMindDatabase.MIGRATION_14_15, ForgeMindDatabase.MIGRATION_15_16, ForgeMindDatabase.MIGRATION_16_17).addCallback(ForgeMindDatabase.LOSSLESS_STORAGE_CALLBACK).build()
                     try {
                         check(db.sessionDao().getById("legacy")!!.assistantId==null)
                         check(db.messageDao().getForSession("legacy").single().content=="LEGACY_MESSAGE")
@@ -68,16 +68,17 @@ object SemanticAssistantScenario {
                         check(db.sessionDao().getById("b")!!.modelId=="original")
                         check(db.sessionDao().getById("a")!!.customSystemPrompt=="KEEP_CHAT_INSTRUCTIONS")
                         pass("profile_selection_optional_default_model_preserves_chat_instruction")
-                        memory.save(memory.context("a"),MemoryScope.ASSISTANT,"Shared","ASSISTANT_ONLY")
-                        check(memory.visible(memory.context("b")).single().content=="ASSISTANT_ONLY")
+                        memory.save(memory.context("a"),MemoryScope.CHAT,"Private","CHAT_ONLY")
+                        check(memory.visible(memory.context("b")).isEmpty())
                         check(memory.visible(memory.context("c")).isEmpty())
                         db.sessionDao().updateModel("b","another","other")
-                        check(memory.visible(memory.context("b")).single().content=="ASSISTANT_ONLY")
-                        pass("assistant_memory_shared_only_with_same_profile_across_models")
-                        val pending=memory.propose(memory.context("a"),"create","ASSISTANT","Draft","PROFILE_PENDING",null)
+                        check(memory.visible(memory.context("b")).isEmpty())
+                        pass("same_assistant_does_not_share_chat_memory")
+                        val pending=memory.propose(memory.context("a"),"create","CHAT","Draft","PROFILE_PENDING",null)
                         check(!memory.requestBlock(memory.context("b"),2048).contains("PROFILE_PENDING"))
                         memory.approve("a",pending.id)
-                        check(memory.requestBlock(memory.context("b"),2048).contains("PROFILE_PENDING"))
+                        check(memory.requestBlock(memory.context("a"),2048).contains("PROFILE_PENDING"))
+                        check(!memory.requestBlock(memory.context("b"),2048).contains("PROFILE_PENDING"))
                         pass("assistant_memory_proposals_still_require_confirmation")
                         profiles.save(profile.copy(name="Renamed"),profile.revision)
                         check(runCatching { profiles.save(profile.copy(name="Stale"),profile.revision) }.isFailure)
@@ -91,7 +92,7 @@ object SemanticAssistantScenario {
                             archive.importFullZip(bytes.toByteArray().inputStream())
                             check(imported.assistantDao().get(profile.id)!!.name=="Renamed")
                             check(imported.sessionDao().getById("a")!!.assistantId==profile.id)
-                            check(imported.memoryDao().allNotes().count { it.scopeType=="ASSISTANT" }==2)
+                            check(imported.memoryDao().allNotes().count { it.scopeType=="CHAT" }==2)
                             val old=imported.assistantDao().get(profile.id)!!
                             AssistantRepository(imported).save(old.copy(name="Local edit"),old.revision)
                             archive.importFullZip(bytes.toByteArray().inputStream())
@@ -100,9 +101,9 @@ object SemanticAssistantScenario {
                         } finally { imported.close() }
                         profiles.delete(db.assistantDao().get(profile.id)!!)
                         check(db.sessionDao().getById("a")!!.assistantId==null && db.sessionDao().getById("a")!!.modelId=="m")
-                        check(db.memoryDao().allNotes().single().content=="LEGACY_MEMORY")
+                        check(db.memoryDao().allNotes().size==3 && memory.visible(memory.context("a")).size==2)
                         check(db.messageDao().getForSession("legacy").single().content=="LEGACY_MESSAGE")
-                        pass("profile_delete_detaches_chats_and_only_removes_profile_memory")
+                        pass("profile_delete_detaches_chats_and_preserves_chat_notes")
                     } finally { db.close();context.deleteDatabase(name) }
                 }
                 val c=(context.applicationContext as ForgeMindApp).container

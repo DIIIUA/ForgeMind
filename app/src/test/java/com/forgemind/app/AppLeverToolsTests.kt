@@ -67,7 +67,7 @@ class AppLeverToolsTests {
     }
 
     @Test
-    fun `tool registry exposes 76 unique built-in tools including local AI batch, clipboard, schedules, browser cookies, and workspace tools`() = runTest {
+    fun `tool registry exposes 81 unique built-in tools including local AI batch, clipboard, schedules, browser cookies, and workspace tools`() = runTest {
         val tempDir = Files.createTempDirectory("forgemind_tools_spec_test").toFile()
         try {
             val bridge = TermuxBridge(ContextWrapper(null))
@@ -83,8 +83,15 @@ class AppLeverToolsTests {
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
             val names = specs.map { it.name }
 
-            assertEquals(76, names.size)
-            assertEquals(76, names.toSet().size)
+            assertTrue("knowledge_search" in names && "knowledge_manage" in names)
+            val autopilot = AgentSettings(autoApproveAll = true, allowedTools = listOf("knowledge_manage"))
+            assertTrue(registry.requiresApproval("knowledge_manage", "{}", autopilot))
+            assertTrue(registry.requiresUnrememberedApproval("knowledge_manage", "{}", autopilot, com.forgemind.app.data.model.WorkspaceEnvType.INTERNAL))
+            val safeHost = registry.buildHostServerToolSpecs(exposeShellAndWrite = false).map { it.name }
+            assertTrue("knowledge_search" in safeHost)
+            assertFalse("knowledge_manage" in safeHost)
+            assertEquals(81, names.size)
+            assertEquals(81, names.toSet().size)
             assertTrue("file_inspect_image" in names)
             assertTrue("local_ai_status" in names)
             assertTrue("local_analyze_image" in names)
@@ -144,7 +151,7 @@ class AppLeverToolsTests {
                 assertFalse("Profile setup tool should not exist: $forbidden", forbidden in names)
             }
 
-            val strictSettings = AgentSettings(autoApproveSafe = false, autoApproveAll = false)
+            val strictSettings = com.forgemind.app.agent.ToolPermissionPolicy.preset(AgentSettings(), "ASK")
             val safeApprovedSettings = AgentSettings(autoApproveSafe = true, autoApproveAll = false)
 
             assertTrue(registry.requiresApproval("file_move", "{}", strictSettings))

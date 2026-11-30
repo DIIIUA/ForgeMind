@@ -38,14 +38,14 @@ object LocaleHelper {
         return prefs?.getString(KEY_APP_LANGUAGE, "").orEmpty()
     }
 
+    internal fun recoveryLanguage(context:Context):String = context.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE).getString(KEY_APP_LANGUAGE,"")?:""
+    internal fun restoreRecoveryLanguage(context:Context,code:String)=com.forgemind.app.data.config.AndroidConfigurationStore.gate(context).writeNow {
+        val prefs=context.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE)
+        check(prefs.edit().putString(KEY_APP_LANGUAGE,code).commit()){ "Language write failed" }
+        check(recoveryLanguage(context)==code)
+    }
     fun setSavedLanguageCode(context: Context, code: String) {
-        val normalized = AppLanguage.fromCode(code).code
-        runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_APP_LANGUAGE, normalized)
-                .commit()
-        }
+        runCatching{restoreRecoveryLanguage(context,AppLanguage.fromCode(code).code)}
     }
 
     fun wrapContext(base: Context): Context {

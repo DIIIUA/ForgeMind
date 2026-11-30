@@ -74,7 +74,8 @@ class MemoryRepository(private val db: ForgeMindDatabase) {
         val old = if (action == "create") null else (dao.note(noteId.orEmpty())?.takeIf { context.allows(it) && it.enabled }
             ?: error("Запись не найдена в доступной памяти"))
         val type = old?.scopeType ?: (scope?.uppercase()?.let(MemoryScope::valueOf) ?: MemoryScope.CHAT).name
-        val key = old?.scopeKey ?: context.key(MemoryScope.valueOf(type))
+        MemoryPolicy.requireWritableScope(MemoryScope.valueOf(type))
+        val key = old?.scopeKey ?: MemoryPolicy.storageKey(context, MemoryScope.valueOf(type))
         if (type == "ASSISTANT") check(db.assistantDao().get(key) != null) { "Ассистент уже удалён" }
         val newTitle = if (action == "delete") old!!.title else title ?: error("Нужно название title")
         val newContent = if (action == "delete") old!!.content else content ?: error("Нужен текст content")
@@ -94,6 +95,9 @@ class MemoryRepository(private val db: ForgeMindDatabase) {
         check(proposal.sourceSessionId == chatId) { "Предложение относится к другому чату" }
         if (proposal.action == "create") {
             val scope = MemoryScope.valueOf(proposal.scopeType)
+            MemoryPolicy.requireWritableScope(scope)
+            check(if (scope == MemoryScope.GLOBAL) proposal.scopeKey == MemoryPolicy.USER_PROFILE_KEY
+                else proposal.scopeKey == chatId) { "Legacy shared proposal needs owner review; create a new chat note or user profile note" }
             val note = MemoryNoteEntity(java.util.UUID.randomUUID().toString(), proposal.scopeType, proposal.scopeKey,
                 if (scope == MemoryScope.CHAT) proposal.scopeKey else null,
                 if (scope == MemoryScope.FOLDER) proposal.scopeKey else null,
@@ -120,5 +124,19 @@ class MemoryRepository(private val db: ForgeMindDatabase) {
     suspend fun reject(chatId: String, id: String) = db.withTransaction {
         check(dao.proposal(id)?.sourceSessionId == chatId) { "Предложение уже обработано или относится к другому чату" }
         dao.reject(id)
+    }
+
+    /** Owner-only review; ambiguous legacy shared notes are never injected or exposed to the model. */
+    suspend fun legacyNotes() = dao.allNotes().filter(MemoryPolicy::needsOwnerReview)
+    suspend fun assignLegacy(context: MemoryContext, note: MemoryNoteEntity, toUserProfile: Boolean) = db.withTransaction {
+        val current = dao.note(note.id) ?: error("Note was removed")
+        check(current.revision == note.revision && MemoryPolicy.needsOwnerReview(current)) { "Note changed; reopen the review" }
+        check(db.sessionDao().getById(context.chatId) != null) { "Chat was removed" }
+        val next = current.copy(scopeType = if (toUserProfile) "GLOBAL" else "CHAT",
+            scopeKey = if (toUserProfile) MemoryPolicy.USER_PROFILE_KEY else context.chatId,
+            chatId = if (toUserProfile) null else context.chatId, folderId = null,
+            revision = current.revision + 1, updatedAt = System.currentTimeMillis())
+        MemoryPolicy.validateStored(next)
+        dao.update(next)
     }
 }

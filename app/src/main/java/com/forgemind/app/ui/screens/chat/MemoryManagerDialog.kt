@@ -42,6 +42,12 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     val allNotes by vm.memoryNotes.collectAsState()
     val allProposals by vm.memoryProposals.collectAsState()
     val settings by vm.agentSettings.collectAsState()
+    val legacyNotes by vm.legacyMemoryNotes.collectAsState()
+    val reviewNotes = legacyNotes.filter { folderOverride == null ||
+        it.scopeKey == folderOverride && it.scopeType in setOf("FOLDER", "LEGACY_FOLDER") }
+    var reviewLegacy by remember(folderOverride) { mutableStateOf(folderOverride != null) }
+    var legacyAssignment by remember(context?.chatId) { mutableStateOf<Pair<MemoryNoteEntity, Boolean>?>(null) }
+    LaunchedEffect(Unit) { vm.refreshLegacyMemory() }
     val folders by vm.folders.collectAsState()
     val profiles by vm.assistantProfiles.collectAsState()
     val semanticMode by vm.memorySemanticMode.collectAsState()
@@ -58,7 +64,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(current, query, semanticMode) {
         if (semanticMode) { vm.resetSemanticQuery() }
     }
-    val notes = if (semanticMode) semanticResults.map { it.first } else allNotes.filter(current::allows)
+    val notes = if (semanticMode) semanticResults.map { it.first }.filter(current::allows) else allNotes.filter(current::allows)
     val proposals = allProposals.filter { it.sourceSessionId == current.chatId }
     var editing by remember(current) { mutableStateOf<MemoryNoteEntity?>(null) }
     var creating by remember(current) { mutableStateOf(false) }
@@ -67,6 +73,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     val labelThisChat = stringResource(R.string.memory_scope_chat)
     val labelDeleted = stringResource(R.string.memory_scope_deleted)
     val labelAllChats = stringResource(R.string.memory_scope_global)
+    val labelLegacy = stringResource(R.string.memory_legacy_title)
     val labelAssistantFmt = stringResource(R.string.memory_scope_assistant_fmt)
     val labelFolderFmt = stringResource(R.string.memory_scope_folder_fmt)
     val labelModelFmt = stringResource(R.string.memory_scope_model_fmt)
@@ -75,7 +82,8 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
         "ASSISTANT" -> String.format(labelAssistantFmt, profiles.firstOrNull { it.id == key }?.name ?: labelDeleted)
         "FOLDER" -> String.format(labelFolderFmt, folders.firstOrNull { it.id == key }?.name ?: key)
         "MODEL" -> String.format(labelModelFmt, runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(key).joinToString(" / ") }.getOrDefault(key))
-        else -> labelAllChats
+        "GLOBAL" -> if (key == MemoryPolicy.USER_PROFILE_KEY) labelAllChats else labelLegacy
+        else -> "$type · $key"
     }
     Dialog(onDismissRequest = { if (!busy) closeDialog() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -90,7 +98,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                         Text(stringResource(R.string.chat_menu_memory), style = MaterialTheme.typography.titleLarge)
                         folderOverride?.let { fid ->
                             Text(
-                                text = label("FOLDER", fid),
+                                text = stringResource(R.string.memory_folder_review_fmt, folders.firstOrNull { it.id == fid }?.name ?: fid),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ForgeColors.AccentBlue
                             )
@@ -98,12 +106,14 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     }
                     Row {
                         TextButton(onClick = { searchSettings = true }) { Text(stringResource(R.string.memory_search_btn)) }
+                        TextButton(onClick = vm::openKnowledge) { Text(stringResource(R.string.knowledge_title)) }
                         TextButton(onClick = closeDialog, enabled = !busy) { Text(stringResource(R.string.action_close)) }
                     }
                 }
                 error?.let { Text(it, color = ForgeColors.DangerRed) }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
+                        Text(stringResource(R.string.memory_types_explanation), style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.memory_enable_toggle), modifier = Modifier.weight(1f))
                             Switch(settings.memoryEnabled, { vm.saveAgentSettings(settings.copy(memoryEnabled = it)) })
@@ -114,12 +124,29 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                             { vm.saveAgentSettings(settings.copy(memoryBudgetTokens = (it.toInt() / 256 * 256).coerceIn(256, 8192))) },
                             valueRange = 256f..8192f, steps = 30)
                         Text(stringResource(R.string.memory_priority_desc))
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.memory_recall_enabled), modifier = Modifier.weight(1f))
+                            Switch(settings.historyRecallEnabled,
+                                { vm.saveAgentSettings(settings.copy(historyRecallEnabled = it)) }, enabled = settings.memoryEnabled)
+                        }
+                        Text(stringResource(R.string.memory_recall_desc), style = MaterialTheme.typography.bodySmall)
+                        if (settings.historyRecallEnabled) {
+                            Text(stringResource(R.string.memory_recall_budget, settings.historyRecallBudgetTokens))
+                            Slider(settings.historyRecallBudgetTokens.coerceIn(256, 4096).toFloat(),
+                                { vm.saveAgentSettings(settings.copy(historyRecallBudgetTokens = (it.toInt() / 256 * 256).coerceIn(256, 4096))) },
+                                valueRange = 256f..4096f, steps = 14, enabled = settings.memoryEnabled)
+                        }
+                        if (reviewNotes.isNotEmpty()) OutlinedButton(onClick = { reviewLegacy = true }) {
+                            Text(stringResource(R.string.memory_legacy_review, reviewNotes.size))
+                        }
                     }
                     if (proposals.isNotEmpty()) item { Text(stringResource(R.string.memory_pending_fmt, proposals.size), style = MaterialTheme.typography.titleMedium) }
                     items(proposals, key = { "proposal-" + it.id }) { proposal ->
                         OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(label(proposal.scopeType, proposal.scopeKey))
+                if (!(proposal.scopeType == "CHAT" && proposal.scopeKey == current.chatId || proposal.scopeType == "GLOBAL" && proposal.scopeKey == MemoryPolicy.USER_PROFILE_KEY)) Text(stringResource(R.string.memory_legacy_proposal_explanation))
                                 val actionLabel = stringResource(
                                     when (proposal.action) {
                                         "create" -> R.string.memory_action_create
@@ -174,13 +201,36 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             }
         }
     }
+    if (reviewLegacy) AlertDialog(onDismissRequest = { reviewLegacy = false },
+        title = { Text(stringResource(R.string.memory_legacy_title)) },
+        text = { LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { Text(stringResource(R.string.memory_legacy_explanation)) }
+            items(reviewNotes, key = { it.id }) { note ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(note.title, style = MaterialTheme.typography.titleSmall)
+                    Text(note.content, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { legacyAssignment = note to false }) { Text(stringResource(R.string.memory_assign_chat)) }
+                    OutlinedButton(onClick = { legacyAssignment = note to true }) { Text(stringResource(R.string.memory_assign_profile)) }
+                    HorizontalDivider()
+                }
+            }
+        } },
+        confirmButton = { OutlinedButton(onClick = { reviewLegacy = false }) { Text(stringResource(R.string.action_close)) } })
+    legacyAssignment?.let { (note, profile) -> AlertDialog(onDismissRequest = { legacyAssignment = null },
+        title = { Text(stringResource(if (profile) R.string.memory_assign_profile else R.string.memory_assign_chat)) },
+        text = { Text(stringResource(if (profile) R.string.memory_profile_confirm else R.string.memory_chat_confirm) + "\n\n" + note.title) },
+        confirmButton = { Button(onClick = {
+            vm.assignLegacyMemory(note, current.chatId, profile)
+            legacyAssignment = null
+        }, enabled = !busy) { Text(stringResource(R.string.action_confirm)) } },
+        dismissButton = { OutlinedButton(onClick = { legacyAssignment = null }) { Text(stringResource(R.string.action_cancel)) } }) }
     if (searchSettings) SemanticModelDialog(vm) { searchSettings = false }
     if (creating || editing != null) {
         val original = editing
         var scope by remember(original, current, folderOverride) {
             mutableStateOf(
                 original?.scopeType?.let(MemoryScope::valueOf)
-                    ?: if (folderOverride != null) MemoryScope.FOLDER else MemoryScope.CHAT
+                    ?: MemoryScope.CHAT
             )
         }
         var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
@@ -199,7 +249,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     if (original == null) Box {
                         OutlinedButton(onClick = { scopeMenu = true }) { Text(localizedMemoryScope(scope)) }
                         DropdownMenu(scopeMenu, { scopeMenu = false }) {
-                            MemoryScope.entries.filter { (it != MemoryScope.FOLDER || current.folderId != null) && (it != MemoryScope.ASSISTANT || current.assistantId != null) }.forEach { value ->
+                            listOf(MemoryScope.CHAT, MemoryScope.GLOBAL).forEach { value ->
                                 DropdownMenuItem(text = { Text(localizedMemoryScope(value)) }, onClick = { scope = value; scopeMenu = false })
                             }
                         }
@@ -227,6 +277,8 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.action_cancel)) } })
     }
     reviewing?.let { proposal ->
+        val applicable = proposal.scopeType == "CHAT" && proposal.scopeKey == current.chatId ||
+            proposal.scopeType == "GLOBAL" && proposal.scopeKey == MemoryPolicy.USER_PROFILE_KEY
         AlertDialog(
             onDismissRequest = { if (!busy) reviewing = null },
             containerColor = ForgeColors.SurfaceCard,
@@ -236,6 +288,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Text(label(proposal.scopeType, proposal.scopeKey))
+                if (!applicable) Text(stringResource(R.string.memory_legacy_proposal_explanation))
                 Text(
                     stringResource(
                         when (proposal.action) {
@@ -250,7 +303,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                 if (proposal.action != "delete") { Text(stringResource(R.string.memory_proposal_proposed_fmt, proposal.title)); Text(proposal.content) }
                 TextButton(onClick = { reviewing = null }, enabled = !busy) { Text(stringResource(R.string.memory_decide_later)) }
             } },
-            confirmButton = { TextButton(onClick = { vm.memoryAction({ vm.memoryRepository.approve(current.chatId, proposal.id) }, { reviewing = null }) }, enabled = !busy) { Text(stringResource(R.string.memory_approve)) } },
+            confirmButton = { TextButton(onClick = { vm.memoryAction({ vm.memoryRepository.approve(current.chatId, proposal.id) }, { reviewing = null }) }, enabled = !busy && applicable) { Text(stringResource(R.string.memory_approve)) } },
             dismissButton = { TextButton(onClick = { vm.memoryAction({ vm.memoryRepository.reject(current.chatId, proposal.id) }, { reviewing = null }) }, enabled = !busy) { Text(stringResource(R.string.memory_reject)) } })
     }
 }

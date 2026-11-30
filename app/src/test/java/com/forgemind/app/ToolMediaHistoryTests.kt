@@ -51,7 +51,10 @@ class ToolMediaHistoryTests {
         )
         val wire = AgentEngine.buildWireHistory("sys", "", source)
         assertEquals("browser", wire[4].toolCallId)
-        assertTrue(wire[4].content.contains("Прервано"))
+        assertTrue(wire[4].content.contains("не сохранён"))
+        assertTrue(wire[4].content.contains("могло выполниться"))
+        assertTrue(wire[4].content.contains("разрешения сохраняются"))
+        assertEquals("result 0", wire[3].content)
         assertEquals(listOf(shot), wire.last().attachments)
         assertTrue(wire.last().content.endsWith("Continue here"))
     }

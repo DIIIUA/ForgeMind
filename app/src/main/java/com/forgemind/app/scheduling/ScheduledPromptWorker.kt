@@ -13,6 +13,7 @@ import kotlinx.coroutines.*
 class ScheduledPromptWorker(context: Context, params: WorkerParameters): CoroutineWorker(context,params) {
     override suspend fun doWork(): Result {
         val c=(applicationContext as ForgeMindApp).container
+        if (!c.databaseRecovery.awaitReady()) return Result.failure()
         val task=c.conversationFeatures.schedules.value.firstOrNull { it.id==inputData.getString("task_id") } ?: return Result.success()
         if (!task.enabled || task.revision!=inputData.getLong("revision",-1) || task.nextRunAt!=inputData.getLong("due",-1)) return Result.success()
         if (!c.conversationFeatures.canRunSchedule(task.id)) return Result.success()

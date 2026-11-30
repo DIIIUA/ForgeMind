@@ -510,30 +510,42 @@ class WorkspaceManager(
         env: WorkspaceEnvType,
         path: String,
         internalProject: String = "default",
-        sshServer: String? = null
+        sshServer: String? = null,
+        maxBytes: Int? = null
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        fun read(input: java.io.InputStream): ByteArray = if (maxBytes == null) input.readBytes()
+            else com.forgemind.app.data.knowledge.KnowledgeSourceStore.readBounded(input, maxBytes)
         runCatching {
             if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesRemoteBridge(sshServer) && termuxBridge.remote.available()) {
                 return@runCatching android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                    termuxBridge.remote.file(termuxBridge.remotePath(path, sshServer), "r")).use { it.readBytes() }
+                    termuxBridge.remote.file(termuxBridge.remotePath(path, sshServer), "r")).use { read(it) }
             }
-            if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesSharedTerminal(sshServer)) return@runCatching directTermuxFile(path).readBytes()
+            if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesSharedTerminal(sshServer)) return@runCatching directTermuxFile(path).inputStream().use { read(it) }
             when (env) {
                 WorkspaceEnvType.INTERNAL -> {
                     val root = getInternalProjectDir(internalProject)
                     val target = resolveSafeInternal(root, path)
                     if (!target.exists() || !target.isFile) error("File not found: $path")
-                    target.readBytes()
+                    target.inputStream().use { read(it) }
                 }
                 WorkspaceEnvType.DEVICE_STORAGE -> {
                     val target = resolveSafeDeviceStorage(path)
                     if (!target.exists() || !target.isFile) error("File not found in Phone Storage: $path")
-                    target.readBytes()
+                    target.inputStream().use { read(it) }
                 }
                 WorkspaceEnvType.TERMUX_SSH -> {
                     termuxBridge.withSftp(sshServer) { sftp, baseDir ->
                         val remote = resolveRemotePath(baseDir, path)
-                        val out = ByteArrayOutputStream()
+                        val out = object : ByteArrayOutputStream() {
+                            override fun write(bytes: ByteArray, offset: Int, count: Int) {
+                                require(maxBytes == null || size().toLong() + count <= maxBytes) { "Source is too large" }
+                                super.write(bytes, offset, count)
+                            }
+                            override fun write(value: Int) {
+                                require(maxBytes == null || size() < maxBytes) { "Source is too large" }
+                                super.write(value)
+                            }
+                        }
                         sftp.get(remote, out)
                         out.toByteArray()
                     }
@@ -542,7 +554,7 @@ class WorkspaceManager(
                     val normPath = normalizeSafPath(path)
                     val doc = resolveSafDocument(normPath, createDirs = false)
                         ?: error("SAF file not found: $path")
-                    context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+                    context.contentResolver.openInputStream(doc.uri)?.use { read(it) }
                         ?: error("Failed to open SAF stream for $path")
                 }
             }

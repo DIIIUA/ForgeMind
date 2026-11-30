@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -34,6 +36,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
+import com.forgemind.app.agent.ToolPermissionGroup
+import com.forgemind.app.agent.ToolPermissionPolicy
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.SearchEngineType
 import com.forgemind.app.ui.MainViewModel
@@ -129,27 +133,12 @@ internal fun ScreenControlSettingsPane(vm: MainViewModel) {
     }
 }
 
-private enum class ApprovalMode { ASK, STANDARD, AUTOPILOT }
-
+private enum class ApprovalMode { ASK, STANDARD, AUTOPILOT, CUSTOM }
 private fun AgentSettings.approvalMode(): ApprovalMode = when {
-    autoApproveAll -> ApprovalMode.AUTOPILOT
-    autoApproveSafe -> ApprovalMode.STANDARD
-    else -> ApprovalMode.ASK
-}
-
-/** Same field sets as the former page, so the three modes keep their meaning. */
-private fun AgentSettings.withApprovalMode(mode: ApprovalMode): AgentSettings = when (mode) {
-    ApprovalMode.ASK -> copy(
-        autoApproveAll = false, autoApproveSafe = false, autoApproveRead = false, autoApproveFileWrite = false,
-        autoApproveFileDelete = false, autoApproveShell = false, autoApproveBrowser = false,
-        autoApproveBrowserJs = false, autoApproveMcp = false, autoApproveChatManage = false
-    )
-    ApprovalMode.STANDARD -> copy(
-        autoApproveAll = false, autoApproveSafe = true, autoApproveRead = true, autoApproveFileWrite = true,
-        autoApproveFileDelete = false, autoApproveShell = false, autoApproveBrowser = true,
-        autoApproveBrowserJs = false, autoApproveMcp = false, autoApproveChatManage = true
-    )
-    ApprovalMode.AUTOPILOT -> copy(autoApproveAll = true, autoApproveSafe = true)
+    this == ToolPermissionPolicy.preset(this,"ALL") -> ApprovalMode.AUTOPILOT
+    this == ToolPermissionPolicy.preset(this,"ASK") -> ApprovalMode.ASK
+    this == ToolPermissionPolicy.preset(this,"STANDARD") -> ApprovalMode.STANDARD
+    else -> ApprovalMode.CUSTOM
 }
 
 private fun parseToolList(text: String): List<String> = text.split(",").map { it.trim() }.filter { it.isNotBlank() }
@@ -168,8 +157,13 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
                 ApprovalMode.AUTOPILOT to stringResource(R.string.settings_perm_preset_autopilot)
             ),
             selected = a.approvalMode(),
-            onSelect = { put(a.withApprovalMode(it)) }
+            onSelect = { vm.applyPermissionPreset(when(it) { ApprovalMode.ASK -> "ASK"; ApprovalMode.STANDARD -> "STANDARD"; else -> "ALL" }) }
         )
+        ForgeFilledButton(text = stringResource(R.string.permissions_allow_all),
+            onClick = { vm.applyPermissionPreset("ALL") }, modifier = Modifier.fillMaxWidth())
+        Text(stringResource(R.string.permissions_groups_explanation), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
+        if (a.approvalMode() == ApprovalMode.CUSTOM) Text(stringResource(R.string.permissions_custom_rules),
+            fontSize = ForgeType.Meta, color = ForgeColors.AccentAmber)
         var expanded by remember { mutableStateOf(false) }
         val arrow by androidx.compose.animation.core.animateFloatAsState(if (expanded) 180f else 0f, ForgeMotion.standard(), label = "arrow")
         Row(
@@ -181,7 +175,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                stringResource(R.string.settings_perm_more, 10),
+                stringResource(R.string.settings_perm_more, 8),
                 fontSize = ForgeType.Body,
                 color = ForgeColors.AccentText,
                 modifier = Modifier.weight(1f)
@@ -194,16 +188,14 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
             exit = shrinkVertically(ForgeMotion.exit()) + fadeOut(ForgeMotion.exit())
         ) {
             Column {
-                ForgeSwitchRow(stringResource(R.string.settings_auto_safe), a.autoApproveSafe, stringResource(R.string.settings_auto_safe_sub)) { put(a.copy(autoApproveSafe = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_auto_all), a.autoApproveAll, stringResource(R.string.settings_auto_all_sub)) { put(a.copy(autoApproveAll = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_read), a.autoApproveRead, "file_read, search_files, web_search, git_status, env_info") { put(a.copy(autoApproveRead = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_write), a.autoApproveFileWrite, "file_write, file_edit, file_move, archive_*") { put(a.copy(autoApproveFileWrite = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_delete), a.autoApproveFileDelete, stringResource(R.string.settings_perm_delete_sub)) { put(a.copy(autoApproveFileDelete = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_shell), a.autoApproveShell, stringResource(R.string.settings_perm_shell_sub)) { put(a.copy(autoApproveShell = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_browser), a.autoApproveBrowser, "browser_agent_navigate, click, type, screenshot") { put(a.copy(autoApproveBrowser = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_browser_js), a.autoApproveBrowserJs, stringResource(R.string.settings_perm_browser_js_sub)) { put(a.copy(autoApproveBrowserJs = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_mcp), a.autoApproveMcp, stringResource(R.string.settings_perm_mcp_sub)) { put(a.copy(autoApproveMcp = it)) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_chat), a.autoApproveChatManage, "chat_manage, export, voice_speak, preview_server") { put(a.copy(autoApproveChatManage = it)) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_read), a.autoApproveRead && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.READ), "file_read, search_files, web_search, chat_read_session") { vm.applyPermissionGroup(ToolPermissionGroup.READ, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_write), a.autoApproveFileWrite && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.WRITE), "file_write, file_edit, file_move, archive_*") { vm.applyPermissionGroup(ToolPermissionGroup.WRITE, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_delete), a.autoApproveFileDelete && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.DELETE), stringResource(R.string.settings_perm_delete_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.DELETE, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_shell), a.autoApproveShell && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.TERMINAL), stringResource(R.string.settings_perm_shell_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.TERMINAL, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_browser), a.autoApproveBrowser && a.autoApproveBrowserJs && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER), "browser_agent_*, web_*, screen_act_tag, screen_act_batch, screen_capture") { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_browser_js), a.autoApproveBrowserJs && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER_JS), stringResource(R.string.settings_perm_browser_js_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER_JS, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_mcp), a.autoApproveMcp && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.MCP), stringResource(R.string.settings_perm_mcp_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.MCP, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_chat), a.autoApproveChatManage && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.CHAT), "chat_*, context_compact, voice_speak, preview_server, editor_*") { vm.applyPermissionGroup(ToolPermissionGroup.CHAT, it) }
             }
         }
     }
@@ -224,6 +216,35 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
         ForgeSwitchRow(stringResource(R.string.settings_auto_snapshot), a.autoSnapshotBeforeEdit) { put(a.copy(autoSnapshotBeforeEdit = it)) }
     }
 
+    ForgeCard(title = stringResource(R.string.permissions_tools_title)) {
+        Text(stringResource(R.string.permissions_tools_explanation), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
+        var showTools by remember { mutableStateOf(false) }
+        val tools = remember(vm) { vm.permissionTools() }
+        TextButton(onClick = { showTools = !showTools }) {
+            Text(stringResource(if (showTools) R.string.permissions_hide_tools else R.string.permissions_show_tools, tools.size))
+        }
+        if (showTools) {
+            var query by remember { mutableStateOf("") }
+            OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.permissions_filter_tools)) },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            for (tool in tools.filter { query.isBlank() || it.name.contains(query, true) || it.description.contains(query, true) }) {
+                HorizontalDivider(color = ForgeColors.Divider)
+                Text(tool.name, fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(tool.description, fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
+                val selected = when {
+                    a.blockedTools.any { it.equals(tool.name, true) } -> "ASK"
+                    a.allowedTools.any { it.equals(tool.name, true) } -> "ALLOW"
+                    else -> "DEFAULT"
+                }
+                ForgeChoiceChips(options = listOf(
+                    "DEFAULT" to stringResource(R.string.permissions_choice_default),
+                    "ALLOW" to stringResource(R.string.permissions_choice_allow),
+                    "ASK" to stringResource(R.string.permissions_choice_ask)), selected = selected,
+                    onSelect = { vm.setToolApproval(tool.name, it) })
+            }
+        }
+    }
+
     ForgeCard(title = stringResource(R.string.settings_agent_lists_title)) {
         ForgeTextSetting(
             label = stringResource(R.string.settings_blocklist_label),
@@ -237,8 +258,22 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
             saved = a.allowedTools.joinToString(", "),
             onCommit = { put(a.copy(allowedTools = parseToolList(it))) },
             saveDescription = save,
-            placeholder = "git_status, file_info, env_info"
+            placeholder = "file_read, chat_read_session, codemode_execute"
         )
+    }
+
+    ForgeCard(title = stringResource(R.string.agent_team_settings_title)) {
+        Text(stringResource(R.string.agent_team_settings_description), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
+        ForgeTextSetting(label = stringResource(R.string.agent_team_max_jobs), saved = a.teamMaxJobsPerRun.toString(),
+            onCommit = { put(a.copy(teamMaxJobsPerRun = (it.toIntOrNull() ?: 8).coerceIn(1,16))) }, saveDescription = save, numeric = true)
+        ForgeTextSetting(label = stringResource(R.string.agent_team_parallelism), saved = a.teamParallelism.toString(),
+            onCommit = { put(a.copy(teamParallelism = (it.toIntOrNull() ?: 2).coerceIn(1,4))) }, saveDescription = save, numeric = true)
+        ForgeTextSetting(label = stringResource(R.string.agent_team_timeout), saved = a.teamTimeoutSeconds.toString(),
+            onCommit = { put(a.copy(teamTimeoutSeconds = (it.toIntOrNull() ?: 180).coerceIn(5,600))) }, saveDescription = save, numeric = true)
+        ForgeTextSetting(label=stringResource(R.string.agent_team_model_budget),saved=a.teamMaxModelTurnsPerRun.toString(),
+            onCommit={put(a.copy(teamMaxModelTurnsPerRun=(it.toIntOrNull() ?: 40).coerceIn(1,400)))},saveDescription=save,numeric=true)
+        ForgeTextSetting(label=stringResource(R.string.agent_team_tool_budget),saved=a.teamMaxToolCallsPerRun.toString(),
+            onCommit={put(a.copy(teamMaxToolCallsPerRun=(it.toIntOrNull() ?: 60).coerceIn(1,1000)))},saveDescription=save,numeric=true)
     }
 
     ForgeCard(title = stringResource(R.string.settings_agent_limits_title)) {

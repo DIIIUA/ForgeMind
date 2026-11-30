@@ -36,8 +36,12 @@ object ToolArgumentValidator {
                 require(value.keys.all { it in properties }) { "$path: неизвестный параметр" }
             value.forEach { (key, item) -> (properties[key] as? JsonObject)?.let { check(item, it, "$path.$key", depth + 1) } }
         }
-        if (value is JsonArray) (schema["items"] as? JsonObject)?.let { child ->
-            value.forEachIndexed { index, item -> check(item, child, "$path[$index]", depth + 1) }
+        if (value is JsonArray) {
+            (schema["minItems"] as? JsonPrimitive)?.intOrNull?.let { require(value.size >= it) { "$path: at least $it items required" } }
+            (schema["maxItems"] as? JsonPrimitive)?.intOrNull?.let { require(value.size <= it) { "$path: at most $it items allowed" } }
+            (schema["items"] as? JsonObject)?.let { child ->
+                value.forEachIndexed { index, item -> check(item, child, "$path[$index]", depth + 1) }
+            }
         }
         if (primitive?.isString == false) primitive.doubleOrNull?.let { n ->
             (schema["minimum"] as? JsonPrimitive)?.doubleOrNull?.let { require(n >= it) { "$path: меньше $it" } }

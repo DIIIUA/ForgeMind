@@ -167,6 +167,8 @@ fun AdaptiveFitViewport(
 
         if (scale < 0.99f) {
             CompositionLocalProvider(
+                com.forgemind.app.ui.components.LocalDialogDensity provides
+                    (com.forgemind.app.ui.components.LocalDialogDensity.current ?: baseDensity),
                 LocalDensity provides Density(
                     density = baseDensity.density * scale,
                     fontScale = baseDensity.fontScale
@@ -251,7 +253,10 @@ fun EdgeModuleSurface(
                     onImportZip = callbacks.onImportZip,
                     onPickSafFolder = callbacks.onPickSafFolder,
                     onToggleFloatingChat = { callbacks.onHideToDesktop() },
-                    isFloatingChatActive = true
+                    isFloatingChatActive = true,
+                    // Keep navigation in this window, without relying on a second window or
+                    // changing the shared classic section. The existing Back action restores Chat.
+                    onOpenSettingsTab = { inlineSettingsTab = it }
                 )
             }
         }

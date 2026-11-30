@@ -26,6 +26,9 @@ interface ChatFolderDao {
         if (insertFolder(folder) == -1L) updateFolder(folder)
     }
 
+    @Transaction
+    suspend fun importFolders(folders: List<ChatFolderEntity>) { folders.forEach { upsert(it) } }
+
     @Query("SELECT * FROM chat_folders WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ChatFolderEntity?
 
@@ -38,6 +41,16 @@ interface ChatFolderDao {
 
 @Dao
 interface ChatSessionDao {
+    /** Explicit restore replaces task state; ordinary session edits preserve it. */
+    @Transaction
+    suspend fun upsertFromArchive(session: ChatSessionEntity) { upsert(session) }
+
+    @Transaction
+    suspend fun updateAgentTaskJson(id: String, value: String) {
+        val session = getById(id) ?: error("Chat no longer exists")
+        update(session.copy(agentTaskJson = value))
+    }
+
     @Query("UPDATE chat_sessions SET historyMessageLimit = :limit WHERE id = :id")
     suspend fun updateHistoryLimit(id: String, limit: Int)
 
@@ -71,6 +84,12 @@ interface ChatSessionDao {
         }
         insertCompactionCheckpoint(checkpoint)
         updateCompaction(checkpoint.sessionId, checkpoint.appliedSummary, checkpoint.appliedUpToOrder, tokensAfter)
+    }
+
+    @Transaction
+    suspend fun applyBranchCompactionCheckpoint(checkpoint: CompactionCheckpointEntity,tokensAfter: Int,expectedBranch: String,expectedRunId: String?) {
+        CompactionOwnership.requireCurrent(getById(checkpoint.sessionId) ?: error("Chat no longer exists"),checkpoint,expectedBranch,expectedRunId)
+        applyCompactionCheckpoint(checkpoint,tokensAfter)
     }
 
     @Transaction
@@ -130,6 +149,10 @@ interface ChatSessionDao {
 
     @Query("UPDATE chat_sessions SET providerId = :providerId, modelId = :modelId, updatedAt = :ts WHERE id = :id")
     suspend fun updateModel(id: String, providerId: String, modelId: String, ts: Long = System.currentTimeMillis())
+
+    @Query("UPDATE chat_sessions SET providerId = :providerId, modelId = :modelId, updatedAt = :ts WHERE id = :id AND providerId = :expectedProviderId AND modelId = :expectedModelId")
+    suspend fun updateModelIfMatches(id: String, expectedProviderId: String, expectedModelId: String,
+        providerId: String, modelId: String, ts: Long = System.currentTimeMillis()): Int
 
     @Query("UPDATE chat_sessions SET estimatedContextTokens = :tokens WHERE id = :id")
     suspend fun updateContextTokens(id: String, tokens: Int)
