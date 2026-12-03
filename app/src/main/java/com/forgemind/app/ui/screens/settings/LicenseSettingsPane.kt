@@ -66,6 +66,8 @@ import com.forgemind.app.ui.theme.FmIcons
 
 @Composable
 fun LicenseSettingsPane(vm: MainViewModel) {
+    // Google Play builds are licensed solely via Play Store; never render third-party SF1 license UI.
+    if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) return
     val state by vm.licenseState.collectAsState()
     val context = LocalContext.current
     var tokenInput by rememberSaveable { mutableStateOf("") }

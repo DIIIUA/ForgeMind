@@ -19,6 +19,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
+import com.forgemind.app.bridge.RemoteTermuxClient
+import com.forgemind.app.bridge.TermuxBridge
 import com.forgemind.app.setup.SetupMode
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.theme.FmIcons
@@ -38,10 +40,23 @@ internal fun TermuxSetupCard(
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
     val installed = remember(resume) { runCatching { context.packageManager.getPackageInfo("com.termux", 0) }.isSuccess }
     val granted = remember(resume, revision) { vm.isTermuxIntentReady() }
-    val bridgeReady = remember(resume, revision) { vm.isTermuxBridgeReady() }
     val progress by vm.setupWizard.progress.collectAsState()
     val preparing by vm.setupPreparingTermux.collectAsState()
     val preparationResult by vm.setupTermuxResult.collectAsState()
+    val sshProfiles by vm.sshProfiles.collectAsState()
+    val remoteClient = remember(context) { RemoteTermuxClient.get(context) }
+    val remoteStatus by remoteClient.status.collectAsState()
+    val bridgeReady = remember(resume, revision, preparationResult, remoteStatus) {
+        vm.isTermuxBridgeReady() || remoteStatus.startsWith("Termux ") || remoteStatus.startsWith("Мост Termux ")
+    }
+    var reconnectingBridge by remember { mutableStateOf(false) }
+    var sshTestBusy by remember { mutableStateOf(false) }
+    var sshTestResult by remember { mutableStateOf<String?>(null) }
+    val activeSshProfile = remember(sshProfiles) {
+        sshProfiles.firstOrNull { it.enabled && it.isDefault }
+            ?: sshProfiles.firstOrNull { it.enabled }
+            ?: TermuxBridge.defaultTermuxProfile()
+    }
 
     LaunchedEffect(autoTriggerOnWizard, progress.mode, installed, granted) {
         if (autoTriggerOnWizard && progress.mode == SetupMode.AUTOMATIC && installed && granted && !vm.setupWizard.preparationAttempted) {
@@ -93,14 +108,6 @@ internal fun TermuxSetupCard(
                         ?: Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
                     openSettings(context, vm, intent)
                 }) { Text(stringResource(if (installed) R.string.setup_open_termux else R.string.setup_get_termux)) }
-                if (installed) {
-                    OutlinedButton(onClick = {
-                        vm.refreshConnectionIndicators()
-                        revision++
-                    }) {
-                        Text(stringResource(R.string.setup_check_connection))
-                    }
-                }
             }
             if (installed) {
                 Text(
@@ -147,9 +154,14 @@ internal fun TermuxSetupCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = ForgeColors.TextSecondary
                 )
-                if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                preparationResult?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = ForgeColors.TextPrimary)
+                if (preparing || reconnectingBridge || sshTestBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    text = preparationResult ?: remoteStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ForgeColors.TextPrimary
+                )
+                sshTestResult?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = ForgeColors.AccentText)
                 }
                 if (!preparing && preparationResult == null && vm.setupWizard.preparationAttempted) {
                     Text(
@@ -158,11 +170,43 @@ internal fun TermuxSetupCard(
                         color = ForgeColors.TextSecondary
                     )
                 }
-                Button(
-                    onClick = vm::prepareTermuxForSetup,
-                    enabled = granted && !preparing
+                // Strict connect order: 1. Install / connect helper -> 2. Reconnect -> 3. Test SSH
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(stringResource(if (preparing) R.string.setup_preparing else R.string.daemon_prepare))
+                    Button(
+                        onClick = vm::prepareTermuxForSetup,
+                        enabled = granted && !preparing && !reconnectingBridge
+                    ) {
+                        Text(stringResource(if (preparing) R.string.setup_preparing else R.string.daemon_prepare))
+                    }
+                    OutlinedButton(
+                        enabled = granted && !preparing && !reconnectingBridge,
+                        onClick = {
+                            reconnectingBridge = true
+                            vm.reconnectTermuxBridge {
+                                revision++
+                                reconnectingBridge = false
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.adb_connect))
+                    }
+                    OutlinedButton(
+                        enabled = !preparing && !sshTestBusy,
+                        onClick = {
+                            sshTestBusy = true
+                            sshTestResult = context.getString(R.string.ssh_connecting)
+                            vm.testSshConnection(activeSshProfile) { res ->
+                                sshTestResult = res
+                                sshTestBusy = false
+                                revision++
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.conn_test_ssh))
+                    }
                 }
             }
         }
@@ -174,6 +218,21 @@ internal fun TermuxAndAdbSettingsPane(
     vm: MainViewModel,
     onOpenEnvironments: () -> Unit
 ) {
+    val context = LocalContext.current
+    val authState by vm.permissionAuthState.collectAsState()
+    var showA11yDisclosure by remember { mutableStateOf(false) }
+
+    if (showA11yDisclosure) {
+        com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
+            onAccept = {
+                showA11yDisclosure = false
+                vm.recordAccessibilityDisclosureAccepted()
+                com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
+            },
+            onDecline = { showA11yDisclosure = false }
+        )
+    }
+
     Surface(
         color = ForgeColors.SurfaceCard,
         shape = ForgeRadius.ShapeS,
@@ -191,7 +250,11 @@ internal fun TermuxAndAdbSettingsPane(
     TermuxSetupCard(vm = vm, autoTriggerOnWizard = false)
 
     if (Build.VERSION.SDK_INT >= 30) {
-        LocalAdbSetupCard()
+        LocalAdbSetupCard(
+            permissionAuthState = authState,
+            onRequestA11yDisclosure = { showA11yDisclosure = true },
+            onGrantsUpdated = { vm.observeSystemPermissions() }
+        )
     } else {
         Card(
             colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),

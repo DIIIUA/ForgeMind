@@ -46,7 +46,10 @@ import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.AppInterfaceMode
 import com.forgemind.app.i18n.AppLanguage
 import com.forgemind.app.setup.SetupMode
+import com.forgemind.app.setup.SetupProfile
 import com.forgemind.app.setup.SetupStep
+import androidx.compose.ui.tooling.preview.Preview
+import com.forgemind.app.ui.theme.ForgeMindTheme
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.screens.chat.SemanticModelDialog
 import com.forgemind.app.ui.theme.FmIcons
@@ -90,11 +93,13 @@ fun SetupWizardScreen(
     onFinished: () -> Unit = {}
 ) {
     val progress by vm.setupWizard.progress.collectAsState()
+    val profile by vm.setupWizard.profile.collectAsState()
     val transferBusy by vm.settingsTransferBusy.collectAsState()
     val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
     val step = progress.step
-    val steps = SetupStep.entries
-    val index = steps.indexOf(step)
+    val steps = remember(profile) { profile.wizardSteps() }
+    val rawIndex = steps.indexOf(step)
+    val index = rawIndex.coerceAtLeast(0)
     var returnToReview by remember { mutableStateOf(false) }
     var runButtonsTutorialAfterFinish by remember {
         mutableStateOf(edgeCfg.interfaceMode != AppInterfaceMode.CLASSIC)
@@ -164,13 +169,17 @@ fun SetupWizardScreen(
                 )
             }
             Text(
-                stringResource(R.string.setup_step_count, index + 1, steps.size),
+                text = if (rawIndex >= 0) {
+                    stringResource(R.string.setup_step_count, index + 1, steps.size)
+                } else {
+                    stringResource(R.string.setup_addon_step_badge)
+                },
                 fontSize = ForgeType.Caption,
-                color = ForgeColors.TextSecondary
+                color = if (rawIndex >= 0) ForgeColors.TextSecondary else ForgeColors.AccentText
             )
         }
         LinearProgressIndicator(
-            progress = { (index + 1f) / steps.size },
+            progress = { if (rawIndex >= 0) (index + 1f) / steps.size else 1f },
             modifier = Modifier.fillMaxWidth(),
             color = ForgeColors.AccentText
         )
@@ -258,14 +267,16 @@ fun SetupWizardScreen(
                     SetupStep.WELCOME -> SetupWelcomeStep(
                         vm = vm,
                         progressMode = progress.mode,
+                        selectedProfile = profile,
+                        onSelectProfile = { vm.setupWizard.setProfile(it) },
                         onLanguageChanged = onLanguageChanged
                     )
-                    SetupStep.MODELS -> ProvidersSettingsPane(vm)
+                    SetupStep.MODELS -> SetupModelsStep(vm)
                     SetupStep.ENVIRONMENT -> {
                         TermuxSetupCard(vm, autoTriggerOnWizard = true)
                         EnvironmentsSettingsPane(vm, onPickSafFolder, showLegacyBridge = false)
                     }
-                    SetupStep.PERMISSIONS -> SetupPermissions(vm)
+                    SetupStep.PERMISSIONS -> SetupPermissions(vm, profile)
                     SetupStep.MCP -> {
                         SetupPhoneAsMcpBanner(vm)
                         BuiltInMcpHostCard(vm)
@@ -291,6 +302,50 @@ fun SetupWizardScreen(
                         SetupReview(vm) { targetStep ->
                             returnToReview = true
                             vm.setupWizard.visit(targetStep)
+                        }
+                        val addOns = remember(profile) { profile.optionalAddOnSteps() }
+                        if (addOns.isNotEmpty()) {
+                            Surface(
+                                color = ForgeColors.SurfaceCard,
+                                shape = ForgeRadius.ShapeM,
+                                border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.setup_addons_heading),
+                                        fontSize = ForgeType.Meta,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ForgeColors.TextPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.setup_addons_desc),
+                                        fontSize = ForgeType.Caption,
+                                        color = ForgeColors.TextSecondary
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        addOns.forEach { target ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    returnToReview = true
+                                                    vm.setupWizard.visit(target)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("+ ${stringResource(target.title())}", fontSize = ForgeType.Caption)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         val buttonsModeActive = edgeCfg.interfaceMode != AppInterfaceMode.CLASSIC
                         Surface(
@@ -373,7 +428,8 @@ fun SetupWizardScreen(
                             if (step == SetupStep.REVIEW) {
                                 finishWizard(completed = true)
                             } else {
-                                vm.setupWizard.visit(steps[index + 1])
+                                val nextStep = steps.getOrNull(index + 1) ?: SetupStep.REVIEW
+                                vm.setupWizard.visit(nextStep)
                             }
                         },
                         enabled = !transferBusy,
@@ -391,6 +447,8 @@ fun SetupWizardScreen(
 private fun SetupWelcomeStep(
     vm: MainViewModel,
     progressMode: SetupMode,
+    selectedProfile: SetupProfile,
+    onSelectProfile: (SetupProfile) -> Unit,
     onLanguageChanged: () -> Unit
 ) {
     val context = LocalContext.current
@@ -505,6 +563,13 @@ private fun SetupWelcomeStep(
 
     HorizontalDivider(color = ForgeColors.Divider)
 
+    SetupProfileSelectorBlock(
+        selectedProfile = selectedProfile,
+        onSelectProfile = onSelectProfile
+    )
+
+    HorizontalDivider(color = ForgeColors.Divider)
+
     Text(
         text = stringResource(R.string.setup_automation_heading),
         style = MaterialTheme.typography.titleSmall,
@@ -515,7 +580,10 @@ private fun SetupWelcomeStep(
         SetupMode.entries.forEach { mode ->
             FilterChip(
                 selected = progressMode == mode,
-                onClick = { vm.setupWizard.mode(mode) },
+                onClick = {
+                    vm.setupWizard.mode(mode)
+                    vm.setAutoRecoverViaAdbEnabled(mode == SetupMode.AUTOMATIC)
+                },
                 label = {
                     Text(
                         stringResource(
@@ -536,6 +604,101 @@ private fun SetupWelcomeStep(
 
     SetupLanguage(vm, onLanguageChanged)
     SettingsTransferControls(vm)
+}
+
+@Composable
+private fun SetupProfileSelectorBlock(
+    selectedProfile: SetupProfile,
+    onSelectProfile: (SetupProfile) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.setup_profile_heading),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = ForgeColors.TextPrimary
+        )
+        SetupModeOptionCard(
+            title = stringResource(R.string.setup_profile_chat_title),
+            description = stringResource(R.string.setup_profile_chat_desc),
+            icon = FmIcons.AiSpark,
+            accent = ForgeColors.AccentBlue,
+            selected = selectedProfile == SetupProfile.CHAT_ONLY,
+            onClick = { onSelectProfile(SetupProfile.CHAT_ONLY) }
+        )
+        SetupModeOptionCard(
+            title = stringResource(R.string.setup_profile_phone_title),
+            description = stringResource(R.string.setup_profile_phone_desc),
+            icon = FmIcons.ScreenControl,
+            accent = ForgeColors.AccentEmerald,
+            selected = selectedProfile == SetupProfile.PHONE_CONTROL,
+            onClick = { onSelectProfile(SetupProfile.PHONE_CONTROL) }
+        )
+        SetupModeOptionCard(
+            title = stringResource(R.string.setup_profile_dev_title),
+            description = stringResource(R.string.setup_profile_dev_desc),
+            icon = FmIcons.Terminal,
+            accent = ForgeColors.AccentCyan,
+            selected = selectedProfile == SetupProfile.DEVELOPER,
+            onClick = { onSelectProfile(SetupProfile.DEVELOPER) }
+        )
+        SetupModeOptionCard(
+            title = stringResource(R.string.setup_profile_full_title),
+            description = stringResource(R.string.setup_profile_full_desc),
+            icon = FmIcons.Layers,
+            accent = ForgeColors.AccentText,
+            selected = selectedProfile == SetupProfile.FULL,
+            onClick = { onSelectProfile(SetupProfile.FULL) }
+        )
+    }
+}
+
+@Composable
+private fun SetupModelsStep(vm: MainViewModel) {
+    val providers by vm.providerConfigs.collectAsState()
+    val activeProvider by vm.activeProviderId.collectAsState()
+    val localAiState by vm.localAiState.collectAsState()
+    val activeModel = providers[activeProvider]?.modelId.orEmpty()
+    val hasReadyModel = activeModel.isNotBlank() || localAiState.textReady || localAiState.visionReady
+    var showFullProviders by remember(hasReadyModel) { mutableStateOf(!hasReadyModel) }
+
+    Surface(
+        color = ForgeColors.SurfaceCard,
+        shape = ForgeRadius.ShapeM,
+        border = BorderStroke(
+            1.dp,
+            if (hasReadyModel) ForgeColors.AccentEmerald.copy(alpha = 0.4f) else ForgeColors.BorderSubtle
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val localReadyLabel = when {
+                localAiState.textReady && localAiState.visionReady -> "LiteRT-LM (Text · Vision)"
+                localAiState.textReady -> "LiteRT-LM (Text)"
+                localAiState.visionReady -> "LiteRT-LM (Vision)"
+                else -> ""
+            }
+            Text(
+                text = when {
+                    activeModel.isNotBlank() -> stringResource(R.string.setup_models_quick_ready_fmt, activeModel)
+                    localReadyLabel.isNotBlank() -> stringResource(R.string.setup_models_local_ready_fmt, localReadyLabel)
+                    else -> stringResource(R.string.setup_models_quick_empty)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasReadyModel) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
+            )
+            OutlinedButton(onClick = { showFullProviders = !showFullProviders }) {
+                Text(
+                    stringResource(
+                        if (showFullProviders) R.string.setup_hide_full_panel else R.string.setup_show_full_panel
+                    )
+                )
+            }
+        }
+    }
+    if (showFullProviders) {
+        ProvidersSettingsPane(vm)
+    }
 }
 
 @Composable
@@ -782,14 +945,27 @@ private fun SetupPermissionCard(
 }
 
 @Composable
-private fun SetupPermissions(vm: MainViewModel) {
+private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
     val context = LocalContext.current
     val resume = resumeRevision()
     var permissionRevision by remember { mutableIntStateOf(0) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permissionRevision++ }
     val requestBatch = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionRevision++ }
-    val progress by vm.setupWizard.progress.collectAsState()
     val connected by ForgeAccessibilityService.isConnected.collectAsState()
+    val authState by vm.permissionAuthState.collectAsState()
+    val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    var showOtherPermissions by remember(profile) { mutableStateOf(profile == SetupProfile.FULL) }
+    var showReturningAdb by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resume, permissionRevision, connected) {
+        vm.observeSystemPermissions()
+    }
+    val plan = remember(resume, permissionRevision, connected, authState) {
+        com.forgemind.app.setup.PermissionAuthPolicy.buildRecoveryPlan(
+            state = authState,
+            currentlyGranted = vm.snapshotSystemPermissions()
+        )
+    }
     val grants = remember(resume, permissionRevision) {
         listOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
@@ -800,56 +976,64 @@ private fun SetupPermissions(vm: MainViewModel) {
         )
     }
     val details = { openSettings(context, vm, appSettings(context)) }
-    if (progress.mode == SetupMode.AUTOMATIC) {
-        LocalAdbSetupCard()
-        Text(stringResource(R.string.setup_auto_permissions), color = ForgeColors.TextSecondary)
-        Button(
-            onClick = {
-                val missing = buildList {
-                    if (!grants[0]) add(Manifest.permission.RECORD_AUDIO)
-                    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED
-                    ) add(Manifest.permission.POST_NOTIFICATIONS)
-                }
-                if (missing.isNotEmpty()) requestBatch.launch(missing.toTypedArray())
-            },
-            enabled = !grants[0] || (Build.VERSION.SDK_INT >= 33 && !grants[1])
-        ) {
-            Text(stringResource(R.string.setup_request_basic_permissions))
-        }
-    }
     var showA11yDisclosure by remember { mutableStateOf(false) }
     if (showA11yDisclosure) {
         com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
             onAccept = {
                 showA11yDisclosure = false
+                vm.recordAccessibilityDisclosureAccepted()
                 ForgeAccessibilityService.openAccessibilitySettings(context)
             },
             onDecline = { showA11yDisclosure = false }
         )
     }
-    SetupPermissionCard(
-        R.string.setup_overlay,
-        R.string.setup_overlay_body,
-        grants[2],
-        {
-            openSettings(context, vm, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
-        },
-        details
-    )
-    SetupPermissionCard(
-        R.string.setup_battery,
-        R.string.setup_battery_body,
-        grants[3],
-        { openSettings(context, vm, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
-        details
-    )
-    SetupPermissionCard(
-        R.string.setup_screen_control,
-        R.string.setup_screen_control_body,
-        connected,
-        { if (connected) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true }
-    )
+
+    // Policy-first guidance: first-time grants are always manual; OEM drops are highlighted clearly
+    Surface(
+        color = ForgeColors.SurfaceCard,
+        shape = ForgeRadius.ShapeM,
+        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = stringResource(R.string.perm_rec_manual_first_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = ForgeColors.TextSecondary,
+            modifier = Modifier.padding(12.dp)
+        )
+    }
+
+    if (plan.droppedBySystem.isNotEmpty()) {
+        OemDroppedPermissionsBanner(
+            droppedCount = plan.droppedBySystem.size,
+            onClick = { showReturningAdb = true }
+        )
+    }
+
+    val needsMicRequest = !grants[0] && profile != SetupProfile.CHAT_ONLY
+    val needsNotifRequest = Build.VERSION.SDK_INT >= 33 && !grants[1]
+    if (needsMicRequest || needsNotifRequest) {
+        Button(
+            onClick = {
+                val missing = buildList {
+                    if (needsMicRequest) add(Manifest.permission.RECORD_AUDIO)
+                    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED
+                    ) add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (missing.isNotEmpty()) requestBatch.launch(missing.toTypedArray())
+            }
+        ) {
+            Text(stringResource(R.string.setup_request_basic_permissions))
+        }
+    }
+
+    val needsOverlay = edgeCfg.interfaceMode != AppInterfaceMode.CLASSIC || profile != SetupProfile.CHAT_ONLY
+    val needsA11y = profile != SetupProfile.CHAT_ONLY
+    val needsMic = profile != SetupProfile.CHAT_ONLY
+    val needsStorage = profile == SetupProfile.DEVELOPER || profile == SetupProfile.FULL
+
+    // Always-relevant primary grants for the chosen profile
     SetupPermissionCard(
         R.string.setup_notifications,
         R.string.setup_notifications_body,
@@ -866,13 +1050,41 @@ private fun SetupPermissions(vm: MainViewModel) {
         }
     )
     SetupPermissionCard(
-        R.string.setup_microphone,
-        R.string.setup_microphone_body,
-        grants[0],
-        { launcher.launch(Manifest.permission.RECORD_AUDIO) },
+        R.string.setup_battery,
+        R.string.setup_battery_body,
+        grants[3],
+        { openSettings(context, vm, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
         details
     )
-    if (Build.VERSION.SDK_INT >= 30) {
+    if (needsOverlay) {
+        SetupPermissionCard(
+            R.string.setup_overlay,
+            R.string.setup_overlay_body,
+            grants[2],
+            {
+                openSettings(context, vm, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+            },
+            details
+        )
+    }
+    if (needsA11y) {
+        SetupPermissionCard(
+            R.string.setup_screen_control,
+            R.string.setup_screen_control_body,
+            connected,
+            { if (connected) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true }
+        )
+    }
+    if (needsMic) {
+        SetupPermissionCard(
+            R.string.setup_microphone,
+            R.string.setup_microphone_body,
+            grants[0],
+            { launcher.launch(Manifest.permission.RECORD_AUDIO) },
+            details
+        )
+    }
+    if (needsStorage && Build.VERSION.SDK_INT >= 30) {
         SetupPermissionCard(
             R.string.setup_storage,
             R.string.setup_storage_body,
@@ -886,6 +1098,64 @@ private fun SetupPermissions(vm: MainViewModel) {
             },
             details
         )
+    }
+
+    val hasHiddenOptional = !needsOverlay || !needsA11y || !needsMic || (!needsStorage && Build.VERSION.SDK_INT >= 30)
+    if (hasHiddenOptional) {
+        TextButton(onClick = { showOtherPermissions = !showOtherPermissions }) {
+            Text(stringResource(R.string.setup_perms_other_toggle))
+        }
+        if (showOtherPermissions) {
+            if (!needsOverlay) {
+                SetupPermissionCard(
+                    R.string.setup_overlay,
+                    R.string.setup_overlay_body,
+                    grants[2],
+                    { openSettings(context, vm, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))) },
+                    details
+                )
+            }
+            if (!needsA11y) {
+                SetupPermissionCard(
+                    R.string.setup_screen_control,
+                    R.string.setup_screen_control_body,
+                    connected,
+                    { if (connected) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true }
+                )
+            }
+            if (!needsMic) {
+                SetupPermissionCard(
+                    R.string.setup_microphone,
+                    R.string.setup_microphone_body,
+                    grants[0],
+                    { launcher.launch(Manifest.permission.RECORD_AUDIO) },
+                    details
+                )
+            }
+            if (!needsStorage && Build.VERSION.SDK_INT >= 30) {
+                SetupPermissionCard(
+                    R.string.setup_storage,
+                    R.string.setup_storage_body,
+                    grants[4],
+                    { openSettings(context, vm, Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))) },
+                    details
+                )
+            }
+        }
+    }
+
+    if (Build.VERSION.SDK_INT >= 30) {
+        HorizontalDivider(color = ForgeColors.Divider)
+        TextButton(onClick = { showReturningAdb = !showReturningAdb }) {
+            Text(stringResource(R.string.setup_adb_returning_toggle))
+        }
+        if (showReturningAdb) {
+            LocalAdbSetupCard(
+                permissionAuthState = authState,
+                onRequestA11yDisclosure = { showA11yDisclosure = true },
+                onGrantsUpdated = { permissionRevision++ }
+            )
+        }
     }
 }
 
@@ -1032,4 +1302,17 @@ private fun SetupReview(
         }
     }
     Text(stringResource(R.string.setup_review_checks), color = ForgeColors.TextSecondary)
+}
+
+@Preview(name = "Setup Profile Selector", locale = "ru", showBackground = true, backgroundColor = 0xFF0E0F11, widthDp = 390)
+@Composable
+private fun PreviewSetupProfileSelector() {
+    ForgeMindTheme {
+        Box(Modifier.background(ForgeColors.BgDeep).padding(16.dp)) {
+            SetupProfileSelectorBlock(
+                selectedProfile = SetupProfile.DEVELOPER,
+                onSelectProfile = {}
+            )
+        }
+    }
 }

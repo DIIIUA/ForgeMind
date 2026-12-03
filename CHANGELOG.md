@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.19-alpha / 0.2.19-alpha-demo (23) — 2026-12-03
+
+- **Quick Reconnect & Connection Center:** one-tap reconnect hero card in Settings, dedicated Connection Center screen and Edge module, 5 built-in combo shortcuts (All Stack, Coding Termux+MCP, Remote SSH+MCP, Screen+Edge, After Reboot) and user-created custom combo shortcuts preserved under R8.
+- **Strict safe Termux connect sequence:** follows 1. Install / connect Termux helper → 2. Reconnect bridge → 3. Test SSH across Connection Center, Termux setup card and Environments bridge card, never restarting user Termux sessions/servers and preserving active MCP sessions while the agent is running. Fixed Termux helper version formatting (`%1$s`) across all 13 locales.
+- **Manual Permission Tracking & OEM Recovery:** new Permissions & Recovery pane tracks owner-granted permissions, detects OEM/Android revocations (with cold-start Accessibility protection and per-grant Dismiss), and offers guided step-by-step recovery or optional Android 11+ Local ADB restore strictly for previously owner-granted permissions.
+- **Settings Hub, Deep Search & Pin Any Setting to Edge:** deep synonym search across settings, one-tap pin-to-Edge for any settings section with isolated pinned Edge windows (27 portal sections), and adaptive Setup Wizard profiles (`Chat Only`, `Files & Browser`, `Coding & Termux`, `Full Stack`).
+- **13-language parity for all new UX & strict channel isolation:** all 129 new strings localized across all 13 bundled languages; reinforced Play Store isolation (`PLAY_STORE_BUILD` blocks every route to third-party SF1 activation including restored Edge shortcuts) and enforced Demo capacity limits (`WorkspaceCapacity`, including MCP and Edge windows) inside Connection Center.
+
 ## 0.2.18-alpha / 0.2.18-alpha-demo (22) — 2026-11-30
 
 - Chunked lossless chat/reasoning/tool-result storage, streaming import/export, recovery and scoped chat-history reads.

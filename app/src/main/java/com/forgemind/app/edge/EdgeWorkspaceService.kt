@@ -2015,6 +2015,30 @@ class EdgeWorkspaceService : Service() {
                     runCatching { app.container.agentEngine.compactSessionNow(sid) }
                 }
             }
+            EdgeQuickAction.RECONNECT_ALL_STACK -> {
+                serviceScope.launch(Dispatchers.IO) {
+                    val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_ALL_STACK)
+                        ?: return@launch
+                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                }
+            }
+            EdgeQuickAction.RECONNECT_CODING_STACK -> {
+                serviceScope.launch(Dispatchers.IO) {
+                    val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_CODING_TERMUX)
+                        ?: return@launch
+                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                }
+            }
+            EdgeQuickAction.RECONNECT_SERVER_STACK -> {
+                serviceScope.launch(Dispatchers.IO) {
+                    val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_REMOTE_SERVER)
+                        ?: return@launch
+                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                }
+            }
+            EdgeQuickAction.OPEN_RECONNECT_CENTER,
+            EdgeQuickAction.OPEN_PERMISSIONS_RECOVERY,
+            EdgeQuickAction.OPEN_TERMUX_SETUP -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_CHAT -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_FILES -> EdgeWorkspaceBridge.requestQuickAction(this, action)
             EdgeQuickAction.OPEN_TERMINAL -> EdgeWorkspaceBridge.requestQuickAction(this, action)

@@ -86,6 +86,7 @@ enum class EdgeModuleType {
     AGENT_CONTROL,
     TERMINAL,
     QUICK_SETTINGS,
+    CONNECTION_CENTER,
     FILES,
     BROWSER,
     CUSTOM_BUTTONS,
@@ -106,6 +107,12 @@ enum class EdgeQuickAction {
     COMPACT_CONTEXT,
     TOGGLE_TICKER,
     TOGGLE_LAYOUT_EDIT,
+    RECONNECT_ALL_STACK,
+    RECONNECT_CODING_STACK,
+    RECONNECT_SERVER_STACK,
+    OPEN_RECONNECT_CENTER,
+    OPEN_PERMISSIONS_RECOVERY,
+    OPEN_TERMUX_SETUP,
     OPEN_CHAT,
     OPEN_FILES,
     OPEN_TERMINAL,
@@ -249,6 +256,7 @@ data class EdgeTriggerConfig(
             EdgeModuleType.MEMORY -> 160 to 170
             EdgeModuleType.AGENT_CONTROL -> 165 to 175
             EdgeModuleType.QUICK_SETTINGS -> 165 to 175
+            EdgeModuleType.CONNECTION_CENTER -> 205 to 195
             EdgeModuleType.CUSTOM_BUTTONS -> (customColumns.coerceIn(1, 4) * 68).coerceIn(136, 260) to 135
         }
 

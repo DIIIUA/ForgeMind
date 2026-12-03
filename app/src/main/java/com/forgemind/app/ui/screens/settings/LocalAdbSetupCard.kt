@@ -24,7 +24,11 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LocalAdbSetupCard() {
+fun LocalAdbSetupCard(
+    permissionAuthState: PermissionAuthState? = null,
+    onRequestA11yDisclosure: (() -> Unit)? = null,
+    onGrantsUpdated: (() -> Unit)? = null
+) {
     if (Build.VERSION.SDK_INT < 30) return
     val context = LocalContext.current
     val client = remember { LocalAdb.get(context) }
@@ -35,9 +39,27 @@ fun LocalAdbSetupCard() {
     var connectPort by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(setOf(SetupGrant.OVERLAY, SetupGrant.ACCESSIBILITY, SetupGrant.SECURE_SETTINGS, SetupGrant.TERMUX_COMMAND)) }
+    var allowNeverGranted by remember { mutableStateOf(false) }
+
+    val eligibleFromRegistry = remember(permissionAuthState) {
+        permissionAuthState?.let {
+            PermissionAuthPolicy.eligibleForAdbRecovery(SetupGrant.entries.toSet(), it)
+        }
+    }
+
+    var selected by remember(eligibleFromRegistry) {
+        mutableStateOf(
+            if (eligibleFromRegistry != null) {
+                eligibleFromRegistry.ifEmpty { emptySet() }
+            } else {
+                setOf(SetupGrant.OVERLAY, SetupGrant.ACCESSIBILITY, SetupGrant.SECURE_SETTINGS, SetupGrant.TERMUX_COMMAND)
+            }
+        )
+    }
+
     fun begin() { context.startForegroundService(Intent(context, AdbPairingService::class.java)) }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) begin() else manual = true }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
         border = BorderStroke(
@@ -53,7 +75,7 @@ fun LocalAdbSetupCard() {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    stringResource(R.string.adb_title),
+                    stringResource(if (permissionAuthState != null) R.string.perm_rec_adb_section_title else R.string.adb_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = ForgeColors.TextPrimary,
@@ -75,6 +97,13 @@ fun LocalAdbSetupCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = ForgeColors.TextSecondary
             )
+            if (permissionAuthState != null) {
+                Text(
+                    stringResource(R.string.perm_rec_adb_manual_only_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ForgeColors.AccentText
+                )
+            }
             Text(
                 stringResource(if (state.connected) R.string.adb_connected else if (state.paired) R.string.adb_paired else R.string.adb_not_paired),
                 style = MaterialTheme.typography.bodySmall,
@@ -129,19 +158,63 @@ fun LocalAdbSetupCard() {
                 if (error) Text(stringResource(R.string.adb_invalid_input), color = ForgeColors.DangerRed, style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider(color = ForgeColors.Divider)
+
+            if (permissionAuthState != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = allowNeverGranted,
+                        enabled = !state.busy,
+                        onCheckedChange = { allowNeverGranted = it }
+                    )
+                    Text(
+                        stringResource(R.string.perm_rec_adb_show_all_toggle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ForgeColors.TextSecondary
+                    )
+                }
+            }
+
             val labels = listOf(R.string.setup_overlay, R.string.setup_screen_control, R.string.adb_secure_settings,
                 R.string.adb_termux_commands, R.string.setup_microphone, R.string.setup_notifications, R.string.setup_storage, R.string.setup_battery)
             SetupGrant.entries.forEachIndexed { i, grant ->
+                val isEligible = eligibleFromRegistry == null || grant in eligibleFromRegistry || allowNeverGranted
+                val a11yBlockedByDisclosure = grant == SetupGrant.ACCESSIBILITY &&
+                    permissionAuthState != null && !permissionAuthState.hasAccessibilityDisclosure
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(grant in selected, enabled = !state.busy, onCheckedChange = { selected = if (it) selected + grant else selected - grant })
+                    Checkbox(
+                        checked = grant in selected && !a11yBlockedByDisclosure,
+                        enabled = !state.busy && isEligible && !a11yBlockedByDisclosure,
+                        onCheckedChange = { checked ->
+                            selected = if (checked) selected + grant else selected - grant
+                        }
+                    )
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(labels[i]), color = ForgeColors.TextPrimary)
-                        state.results[grant]?.let {
+                        Text(
+                            stringResource(labels[i]),
+                            color = if (isEligible && !a11yBlockedByDisclosure) ForgeColors.TextPrimary else ForgeColors.TextTertiary
+                        )
+                        if (a11yBlockedByDisclosure) {
                             Text(
-                                stringResource(if (it) R.string.setup_enabled else R.string.setup_not_enabled),
+                                stringResource(R.string.perm_rec_adb_needs_disclosure),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (it) ForgeColors.AccentEmerald else ForgeColors.AccentAmber
+                                color = ForgeColors.AccentAmber
                             )
+                            onRequestA11yDisclosure?.let { openDisclosure ->
+                                TextButton(
+                                    onClick = openDisclosure,
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                                ) {
+                                    Text(stringResource(R.string.setup_configure), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        } else {
+                            state.results[grant]?.let {
+                                Text(
+                                    stringResource(if (it) R.string.setup_enabled else R.string.setup_not_enabled),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (it) ForgeColors.AccentEmerald else ForgeColors.AccentAmber
+                                )
+                            }
                         }
                     }
                 }
@@ -150,7 +223,20 @@ fun LocalAdbSetupCard() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(enabled = state.connected && !state.busy && selected.isNotEmpty(), onClick = { scope.launch { client.grant(selected) } }) {
+                val effectiveSelected = if (permissionAuthState != null && !permissionAuthState.hasAccessibilityDisclosure) {
+                    selected - SetupGrant.ACCESSIBILITY
+                } else {
+                    selected
+                }
+                Button(
+                    enabled = state.connected && !state.busy && effectiveSelected.isNotEmpty(),
+                    onClick = {
+                        scope.launch {
+                            client.grant(effectiveSelected)
+                            onGrantsUpdated?.invoke()
+                        }
+                    }
+                ) {
                     Text(stringResource(R.string.adb_apply))
                 }
                 if (state.connected) {

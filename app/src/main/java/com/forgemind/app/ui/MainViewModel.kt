@@ -211,13 +211,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { setupWizard.recordPreparationAttempt() }
                 com.forgemind.app.setup.TermuxHelperSetup.prepare(getApplication())
                 check(c.termuxBridge.remote.available())
+                c.termuxBridge.refreshConnectionStates()
                 c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "termux_setup", force = true)
                 setupTermuxResult.value = str(R.string.daemon_ready)
+                inspectConnectionCenter()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 setupTermuxResult.value = str(R.string.setup_install_failed) + "\n" + failure.message.orEmpty()
             } finally { setupPreparingTermux.value = false }
+        }
+    }
+
+    fun reconnectTermuxBridge(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                setupTermuxResult.value = null
+                val ok = c.termuxBridge.remote.available()
+                c.termuxBridge.refreshConnectionStates()
+                if (ok) {
+                    c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "termux_reconnect", force = true)
+                }
+                refreshConnectionIndicators()
+                inspectConnectionCenter()
+            } finally {
+                onDone()
+            }
         }
     }
 
@@ -305,6 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettingsTab(tabName: String) {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD && tabName.equals("LICENSE", ignoreCase = true)) return
         _pendingSettingsTab.value = tabName
         c.selectedSection.value = AppSection.SETTINGS
         _navigationRequests.tryEmit(AppSection.SETTINGS to tabName)
@@ -353,6 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Sets the target settings tab without re-emitting a window-navigation event (used by EdgeWorkspaceActivity). */
     fun setPendingSettingsTabOnly(tabName: String) {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD && tabName.equals("LICENSE", ignoreCase = true)) return
         _pendingSettingsTab.value = tabName
     }
 
@@ -3976,6 +3997,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val editionAccess get() = c.editionAccess
 
     fun activateLicense(rawToken: String): com.forgemind.app.license.LicenseVerificationResult {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
+            return com.forgemind.app.license.LicenseVerificationResult.Invalid(
+                com.forgemind.app.license.LicenseRejectReason.WRONG_PRODUCT,
+                "Google Play build is licensed via Play Store"
+            )
+        }
         val result = c.licenseManager.activate(rawToken)
         if (result is com.forgemind.app.license.LicenseVerificationResult.Valid) {
             showToast(str(R.string.license_toast_activated))
@@ -3989,10 +4016,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun verifyLicenseOnline() {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) return
         viewModelScope.launch {
             c.licenseManager.verifyOnline()
         }
     }
+
+    val permissionAuthState: StateFlow<com.forgemind.app.setup.PermissionAuthState> = c.permissionAuthStore.state
+    val shortcutRunState: StateFlow<com.forgemind.app.setup.ShortcutRunState> = c.connectionShortcutRunner.state
+    val customConnectionShortcuts: StateFlow<List<com.forgemind.app.setup.ConnectionShortcut>> = c.connectionShortcutStore.customShortcuts
+
+    fun observeSystemPermissions(): com.forgemind.app.setup.PermissionRecoveryPlan =
+        c.permissionAuthStore.observeSystemGrants()
+
+    fun snapshotSystemPermissions(): Set<com.forgemind.app.setup.SetupGrant> =
+        c.permissionAuthStore.snapshotCurrentGrants()
+
+    fun recordAccessibilityDisclosureAccepted() {
+        c.permissionAuthStore.recordAccessibilityDisclosureAccepted()
+    }
+
+    fun recordManualPermissionAuthorization(grant: com.forgemind.app.setup.SetupGrant) {
+        c.permissionAuthStore.recordManualAuthorization(grant)
+    }
+
+    fun forgetManualPermissionAuthorization(grant: com.forgemind.app.setup.SetupGrant) {
+        c.permissionAuthStore.forgetManualAuthorization(grant)
+    }
+
+    fun setAutoRecoverViaAdbEnabled(enabled: Boolean) {
+        c.permissionAuthStore.setAutoRecoverViaAdbEnabled(enabled)
+    }
+
+    fun inspectConnectionCenter() {
+        viewModelScope.launch {
+            c.connectionShortcutRunner.inspectTargets()
+        }
+    }
+
+    fun runConnectionShortcut(shortcutId: String) {
+        val shortcut = c.connectionShortcutStore.findById(shortcutId) ?: return
+        viewModelScope.launch {
+            val result = c.connectionShortcutRunner.runShortcut(shortcut)
+            if (result.lastSummary.isNotBlank()) {
+                _toastMessage.value = result.lastSummary
+            }
+        }
+    }
+
+    fun reconnectConnectionTarget(target: com.forgemind.app.setup.ConnectionTarget) {
+        viewModelScope.launch {
+            val diag = c.connectionShortcutRunner.reconnectSingle(target)
+            _toastMessage.value = diag.detail
+        }
+    }
+
+    fun saveCustomConnectionShortcut(
+        title: String,
+        targets: List<com.forgemind.app.setup.ConnectionTarget>,
+        pinned: Boolean = true,
+        existingId: String? = null
+    ) {
+        runCatching {
+            c.connectionShortcutStore.upsertCustom(title, targets, pinned, existingId)
+        }.onFailure {
+            _toastMessage.value = it.message.orEmpty()
+        }
+    }
+
+    fun deleteCustomConnectionShortcut(id: String) {
+        c.connectionShortcutStore.deleteCustom(id)
+    }
+
+    fun pinSettingsTabToEdge(tabName: String, title: String) {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD && tabName.equals("LICENSE", ignoreCase = true)) return
+        updateEdgeWorkspaceConfig { cur ->
+            val existing = cur.triggers.firstOrNull {
+                it.quickAction == null &&
+                    com.forgemind.app.data.model.EdgeModuleType.APP_SCREEN_PORTAL in it.modules &&
+                    it.portalSection.equals(tabName, ignoreCase = true)
+            }
+            if (existing != null) {
+                cur.copy(
+                    triggers = cur.triggers.map {
+                        if (it.id == existing.id) it.copy(enabled = true, showEdgeButton = true) else it
+                    }
+                )
+            } else {
+                val offset = (0.18f + (cur.triggers.size % 6) * 0.11f).coerceIn(0.12f, 0.86f)
+                val trigger = com.forgemind.app.data.model.EdgeTriggerConfig(
+                    id = "pinned_tab_${tabName.lowercase()}",
+                    title = title.take(32),
+                    iconId = "settings",
+                    enabled = true,
+                    showEdgeButton = true,
+                    edgeOffsetFraction = offset,
+                    modules = listOf(com.forgemind.app.data.model.EdgeModuleType.APP_SCREEN_PORTAL),
+                    portalSection = tabName
+                )
+                cur.copy(triggers = cur.triggers + trigger)
+            }
+        }
+        val isClassic = edgeWorkspaceConfig.value.interfaceMode == com.forgemind.app.data.model.AppInterfaceMode.CLASSIC
+        _toastMessage.value = str(
+            if (isClassic) R.string.settings_pinned_to_edge_classic_fmt else R.string.settings_pinned_to_edge_fmt,
+            title
+        )
+    }
+
     override fun onCleared(){dismissConfigurationPreview();super.onCleared()}
 
 }

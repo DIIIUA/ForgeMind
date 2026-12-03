@@ -1209,7 +1209,7 @@ private fun EdgeTriggerSummaryCard(
     val contentSummary = if (trigger.quickAction != null) {
         "Действие: ${quickActionTitleRu(trigger.quickAction)}"
     } else {
-        trigger.modules.joinToString(" · ") { moduleTitleRu(it) }
+        trigger.modules.map { moduleTitleRu(it) }.joinToString(" · ")
     }
     val placement = "${anchorTitleRu(trigger.anchor)} · ${shapeTitleRu(trigger.shape)} (${trigger.widthDp}×${trigger.heightDp}dp)"
 
@@ -1578,6 +1578,59 @@ internal fun EdgeTriggerEditorDialog(
                         }
                     }
 
+                    if (EdgeModuleType.APP_SCREEN_PORTAL in draft.modules) {
+                        Text(
+                            stringResource(R.string.edge_portal_section_title),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextSecondary
+                        )
+                        val portalTabs = buildList {
+                            add("SETTINGS" to stringResource(R.string.nav_settings))
+                            add("RECONNECT_CENTER" to stringResource(R.string.settings_tab_reconnect_center))
+                            add("PERMISSIONS_RECOVERY" to stringResource(R.string.settings_tab_permissions_recovery))
+                            add("TERMUX_SETUP" to stringResource(R.string.settings_tab_termux_setup))
+                            add("ENVIRONMENTS" to stringResource(R.string.settings_tab_envs))
+                            add("MCP" to stringResource(R.string.settings_tab_mcp))
+                            add("MCP_HOST" to stringResource(R.string.settings_tab_mcp_host))
+                            add("SCREEN_CONTROL" to stringResource(R.string.settings_tab_screen_control))
+                            add("PROVIDERS" to stringResource(R.string.settings_tab_providers))
+                            add("LOCAL_AI" to stringResource(R.string.settings_tab_local_ai))
+                            add("ASSISTANTS" to stringResource(R.string.chat_menu_assistants))
+                            add("AGENT_PERMISSIONS" to stringResource(R.string.settings_tab_agent_permissions))
+                            add("AGENT_CONTEXT" to stringResource(R.string.settings_tab_agent_context))
+                            add("AGENT_PROMPT" to stringResource(R.string.settings_tab_agent_prompt))
+                            add("SKILLS" to stringResource(R.string.skills_title))
+                            add("CREDENTIALS" to stringResource(R.string.credentials_title))
+                            add("WEB_SEARCH" to stringResource(R.string.settings_tab_web_search))
+                            add("MEMORY" to stringResource(R.string.chat_menu_memory))
+                            add("SCHEDULES" to stringResource(R.string.chat_menu_schedules))
+                            add("EDGE_WORKSPACE" to stringResource(R.string.settings_tab_edge_workspace))
+                            add("VOICE" to stringResource(R.string.settings_tab_voice))
+                            add("THEME" to stringResource(R.string.settings_tab_theme))
+                            add("CHAT_READING" to stringResource(R.string.settings_tab_chat_reading))
+                            add("LANGUAGE" to stringResource(R.string.settings_language))
+                            add("API_JOURNAL" to stringResource(R.string.api_journal_title))
+                            add("STORAGE" to stringResource(R.string.settings_tab_storage))
+                            add("BACKUPS" to stringResource(R.string.settings_tab_backups))
+                            if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
+                                add("LICENSE" to stringResource(R.string.settings_tab_license))
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            portalTabs.forEach { (tabId, label) ->
+                                val selected = draft.portalSection.equals(tabId, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { draft = draft.copy(portalSection = tabId) },
+                                    label = { Text(label, fontSize = ForgeType.Caption) }
+                                )
+                            }
+                        }
+                    }
+
                     if (EdgeModuleType.CUSTOM_BUTTONS in draft.modules) {
                         Text("Плитки кнопок в панели (${draft.customButtons.size})", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1843,6 +1896,7 @@ private fun conditionTitleRu(c: TriggerCondition): String = when (c) {
     TriggerCondition.ON_APPROVAL -> "При подтверждении"
 }
 
+@Composable
 private fun moduleTitleRu(m: EdgeModuleType): String = when (m) {
     EdgeModuleType.CHAT -> "Полный Чат"
     EdgeModuleType.MODEL_SWITCHER -> "Инфо и выбор моделей"
@@ -1853,12 +1907,14 @@ private fun moduleTitleRu(m: EdgeModuleType): String = when (m) {
     EdgeModuleType.AGENT_CONTROL -> "Агент и подтверждения"
     EdgeModuleType.TERMINAL -> "Полный Терминал"
     EdgeModuleType.QUICK_SETTINGS -> "Быстрые настройки"
+    EdgeModuleType.CONNECTION_CENTER -> stringResource(R.string.edge_mod_connection_center)
     EdgeModuleType.FILES -> "Полные Файлы"
     EdgeModuleType.BROWSER -> "Полный Браузер"
     EdgeModuleType.CUSTOM_BUTTONS -> "Панель кнопок (функции)"
-    EdgeModuleType.APP_SCREEN_PORTAL -> "Полные Настройки"
+    EdgeModuleType.APP_SCREEN_PORTAL -> stringResource(R.string.edge_portal_section_title)
 }
 
+@Composable
 private fun quickActionTitleRu(a: EdgeQuickAction): String = when (a) {
     EdgeQuickAction.VOICE_INPUT -> "Голос (STT)"
     EdgeQuickAction.STOP_AGENT -> "Стоп агента"
@@ -1869,6 +1925,12 @@ private fun quickActionTitleRu(a: EdgeQuickAction): String = when (a) {
     EdgeQuickAction.COMPACT_CONTEXT -> "Сжать контекст"
     EdgeQuickAction.TOGGLE_TICKER -> "Бегущая строка ИИ"
     EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> "Режим настройки / Фиксация"
+    EdgeQuickAction.RECONNECT_ALL_STACK -> stringResource(R.string.edge_act_reconnect_all)
+    EdgeQuickAction.RECONNECT_CODING_STACK -> stringResource(R.string.edge_act_reconnect_coding)
+    EdgeQuickAction.RECONNECT_SERVER_STACK -> stringResource(R.string.edge_act_reconnect_server)
+    EdgeQuickAction.OPEN_RECONNECT_CENTER -> stringResource(R.string.edge_act_open_reconnect_center)
+    EdgeQuickAction.OPEN_PERMISSIONS_RECOVERY -> stringResource(R.string.edge_act_open_permissions_recovery)
+    EdgeQuickAction.OPEN_TERMUX_SETUP -> stringResource(R.string.edge_act_open_termux_setup)
     EdgeQuickAction.OPEN_CHAT -> "Окно: Чат"
     EdgeQuickAction.OPEN_FILES -> "Окно: Файлы"
     EdgeQuickAction.OPEN_TERMINAL -> "Окно: Терминал"

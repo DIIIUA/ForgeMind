@@ -23,7 +23,7 @@ import com.forgemind.app.ui.theme.ForgeColors
 
 @Composable
 fun EditionSummaryCard(vm: MainViewModel, onActivate: () -> Unit) {
-    if (!BuildConfig.DEMO_BUILD) return
+    if (!BuildConfig.DEMO_BUILD || BuildConfig.PLAY_STORE_BUILD) return
     val state by vm.licenseState.collectAsState()
     val unlocked = state.isActive && !vm.editionAccess.isLimited
     OutlinedCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -38,6 +38,7 @@ fun EditionSummaryCard(vm: MainViewModel, onActivate: () -> Unit) {
 /** Shown only by the resumed activity, so Classic and Edge do not show duplicate dialogs. */
 @Composable
 fun EditionAccessDialog(vm: MainViewModel) {
+    if (BuildConfig.PLAY_STORE_BUILD) return
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val notice by vm.editionAccess.notice.collectAsState()
     val showLicense by vm.editionAccess.activationRequested.collectAsState()

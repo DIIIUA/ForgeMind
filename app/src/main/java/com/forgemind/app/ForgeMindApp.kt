@@ -124,6 +124,29 @@ class AppContainer(app: Application) {
     val termuxPackageInventory: TermuxPackageInventoryManager by lazy {
         TermuxPackageInventoryManager(workspaceManager, termuxBridge)
     }
+    val permissionAuthStore by lazy {
+        com.forgemind.app.setup.PermissionAuthorizationStore(app)
+    }
+    val connectionShortcutStore by lazy {
+        com.forgemind.app.setup.ConnectionShortcutStore(app)
+    }
+    val connectionShortcutRunner by lazy {
+        com.forgemind.app.setup.ConnectionShortcutRunner(
+            com.forgemind.app.setup.AndroidConnectionTargetExecutor(
+                context = app,
+                db = db,
+                settingsRepo = settingsRepo,
+                termuxBridge = termuxBridge,
+                termuxPackageInventory = termuxPackageInventory,
+                mcpManager = mcpManager,
+                mcpHostServer = mcpHostServer,
+                permissionStore = permissionAuthStore,
+                appScope = appScope,
+                isAgentBusy = { engineDelegate.isInitialized() && engineDelegate.value.isRunning.value },
+                editionAccess = editionAccess
+            )
+        )
+    }
     val terminalManager: TerminalSessionManager by lazy {
         TerminalSessionManager(
             termuxBridge = termuxBridge,
@@ -336,7 +359,7 @@ class ForgeMindApp : Application() {
         runCatching { PDFBoxResourceLoader.init(applicationContext) }
         initTextMate()
 
-        appScope.launch {
+        val a11yHealJob = appScope.launch {
             runCatching {
                 com.forgemind.app.accessibility.ForgeAccessibilityService.ensureConnectedOrSelfHeal(applicationContext)
             }
@@ -348,6 +371,19 @@ class ForgeMindApp : Application() {
             if(!settingsAvailable)container.settingsRepo.initialization.first{it}
             runCatching { container.credentialVault.refresh() }
             runCatching { container.skillRepository.refresh() }
+            runCatching { a11yHealJob.join() }
+            runCatching {
+                val plan = container.permissionAuthStore.observeSystemGrants()
+                if (plan.droppedBySystem.isNotEmpty() && container.permissionAuthStore.state.value.autoRecoverViaAdbEnabled) {
+                    appScope.launch {
+                        runCatching {
+                            container.connectionShortcutRunner.reconnectSingle(
+                                com.forgemind.app.setup.ConnectionTarget.PERMISSIONS_ADB_RECOVERY
+                            )
+                        }
+                    }
+                }
+            }
             container.localAiManager.refreshState()
             container.licenseManager.refreshFromStorage()
             runCatching { container.localBackups.let { backups ->

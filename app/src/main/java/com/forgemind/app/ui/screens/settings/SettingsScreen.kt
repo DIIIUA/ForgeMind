@@ -195,6 +195,8 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
 
 private enum class SettingsTab(@StringRes val labelRes: Int) {
+    RECONNECT_CENTER(R.string.settings_tab_reconnect_center),
+    PERMISSIONS_RECOVERY(R.string.settings_tab_permissions_recovery),
     PROVIDERS(R.string.settings_tab_providers),
     CREDENTIALS(R.string.credentials_title),
     SKILLS(R.string.skills_title),
@@ -216,7 +218,12 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     CHAT_READING(R.string.settings_tab_chat_reading),
     STORAGE(R.string.settings_tab_storage),
     BACKUPS(R.string.settings_tab_backups),
-    LICENSE(R.string.settings_tab_license)
+    LICENSE(R.string.settings_tab_license),
+    LANGUAGE(R.string.settings_language),
+    ASSISTANTS(R.string.chat_menu_assistants),
+    MEMORY(R.string.chat_menu_memory),
+    SCHEDULES(R.string.chat_menu_schedules),
+    API_JOURNAL(R.string.api_journal_title)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -228,26 +235,31 @@ fun SettingsScreen(
     onPickSafFolder: () -> Unit,
     onLanguageChanged: () -> Unit = {},
     onHideToDesktop: () -> Unit = {},
-    initialTabName: String? = null
+    initialTabName: String? = null,
+    pinnedMode: Boolean = false
 ) {
+    val resolvedInitialTab = remember(initialTabName) {
+        initialTabName?.let { req ->
+            SettingsTab.entries.firstOrNull { it.name.equals(req, ignoreCase = true) }
+                ?.takeUnless { it == SettingsTab.LICENSE && com.forgemind.app.BuildConfig.PLAY_STORE_BUILD }
+        }
+    }
+    val pinnedRootTab = if (pinnedMode) resolvedInitialTab else null
     // null = the grouped root list; a tab = its own page with a back button (redesign).
     var activeTab by rememberSaveable(initialTabName) {
-        mutableStateOf(
-            initialTabName?.let { req ->
-                SettingsTab.entries.firstOrNull { it.name.equals(req, ignoreCase = true) }
-            }
-        )
+        mutableStateOf(resolvedInitialTab)
     }
     val pendingSettingsTab by vm.pendingSettingsTab.collectAsState()
-    LaunchedEffect(pendingSettingsTab) {
+    LaunchedEffect(pendingSettingsTab, pinnedMode) {
+        if (pinnedMode) return@LaunchedEffect
         val requested = pendingSettingsTab
         if (!requested.isNullOrBlank()) {
             if (requested == "__ROOT__") {
                 activeTab = null
             } else {
-                SettingsTab.entries.firstOrNull { it.name.equals(requested, ignoreCase = true) }?.let {
-                    activeTab = it
-                }
+                SettingsTab.entries.firstOrNull { it.name.equals(requested, ignoreCase = true) }
+                    ?.takeUnless { it == SettingsTab.LICENSE && com.forgemind.app.BuildConfig.PLAY_STORE_BUILD }
+                    ?.let { activeTab = it }
             }
             vm.consumePendingSettingsTab()
         }
@@ -268,7 +280,9 @@ fun SettingsScreen(
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
     }
 
-    BackHandler(enabled = activeTab != null) { activeTab = null }
+    BackHandler(enabled = activeTab != null && activeTab != pinnedRootTab) {
+        activeTab = pinnedRootTab
+    }
 
     Column(
         modifier = Modifier
@@ -355,11 +369,45 @@ fun SettingsScreen(
                 onMemory = { showMemoryDialog = true }
             )
         } else {
-            ForgePageHeader(
-                title = stringResource(tab.labelRes),
-                onBack = { activeTab = null },
-                backDescription = stringResource(R.string.action_back)
-            )
+            val tabTitle = stringResource(tab.labelRes)
+            if (pinnedMode && tab == pinnedRootTab) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = ForgeSpace.Gutter),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = tabTitle,
+                        fontSize = ForgeType.Title,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForgeColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ForgeIconButton(
+                        icon = FmIcons.Layers,
+                        contentDescription = stringResource(R.string.settings_pin_to_edge),
+                        onClick = { vm.pinSettingsTabToEdge(tab.name, tabTitle) }
+                    )
+                }
+            } else {
+                ForgePageHeader(
+                    title = tabTitle,
+                    onBack = { activeTab = pinnedRootTab },
+                    backDescription = stringResource(R.string.action_back),
+                    actions = {
+                        ForgeIconButton(
+                            icon = FmIcons.Layers,
+                            contentDescription = stringResource(R.string.settings_pin_to_edge),
+                            onClick = { vm.pinSettingsTabToEdge(tab.name, tabTitle) }
+                        )
+                    }
+                )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -369,6 +417,15 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(ForgeSpace.S)
             ) {
                 when (tab) {
+                    SettingsTab.RECONNECT_CENTER -> ConnectionCenterPane(
+                        vm = vm,
+                        onOpenTab = { targetName ->
+                            SettingsTab.entries.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+                                ?.takeUnless { it == SettingsTab.LICENSE && com.forgemind.app.BuildConfig.PLAY_STORE_BUILD }
+                                ?.let { activeTab = it }
+                        }
+                    )
+                    SettingsTab.PERMISSIONS_RECOVERY -> PermissionsRecoveryPane(vm)
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
                     SettingsTab.CREDENTIALS -> CredentialsSettingsPane(vm)
                     SettingsTab.SKILLS -> SkillsSettingsPane(vm)
@@ -392,7 +449,67 @@ fun SettingsScreen(
                     SettingsTab.CHAT_READING -> ChatReadingSettingsPane(vm)
                     SettingsTab.STORAGE -> TempStorageSettingsPane(vm)
                     SettingsTab.BACKUPS -> BackupsAndTransferPane(vm, onExportZip, onImportZip)
-                    SettingsTab.LICENSE -> LicenseSettingsPane(vm)
+                    SettingsTab.LICENSE -> if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) LicenseSettingsPane(vm)
+                    SettingsTab.LANGUAGE -> {
+                        Text(
+                            text = stringResource(R.string.settings_lang_subtitle),
+                            fontSize = ForgeType.Meta,
+                            color = ForgeColors.TextSecondary
+                        )
+                        ForgeGroup {
+                            AppLanguage.entries.forEachIndexed { idx, lang ->
+                                if (idx > 0) ForgeRowDivider()
+                                val isSelected = lang == activeLang
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .background(if (isSelected) ForgeColors.AccentTint else Color.Transparent)
+                                        .clickable {
+                                            vm.setAppLanguage(lang.code)
+                                            onLanguageChanged()
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (lang == AppLanguage.SYSTEM) stringResource(R.string.settings_lang_system) else lang.displayName,
+                                        fontSize = ForgeType.Body,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) ForgeColors.AccentText else ForgeColors.TextPrimary
+                                    )
+                                    if (isSelected) {
+                                        Icon(FmIcons.Check, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingsTab.ASSISTANTS -> {
+                        LaunchedEffect(Unit) { showAssistantsDialog = true }
+                        Button(onClick = { showAssistantsDialog = true }) {
+                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
+                        }
+                    }
+                    SettingsTab.MEMORY -> {
+                        LaunchedEffect(Unit) { showMemoryDialog = true }
+                        Button(onClick = { showMemoryDialog = true }) {
+                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
+                        }
+                    }
+                    SettingsTab.SCHEDULES -> {
+                        LaunchedEffect(Unit) { vm.showSchedules.value = true }
+                        Button(onClick = { vm.showSchedules.value = true }) {
+                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
+                        }
+                    }
+                    SettingsTab.API_JOURNAL -> {
+                        LaunchedEffect(Unit) { vm.openApiJournal() }
+                        Button(onClick = { vm.openApiJournal() }) {
+                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
+                        }
+                    }
                 }
             }
         }
@@ -431,17 +548,84 @@ private fun SettingsHub(
 
     val enabledMcp = mcpServers.count { it.enabled }
     val okMcp = mcpServers.count { it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null }
-    val activeSsh = sshProfiles.firstOrNull { it.enabled && it.isDefault } ?: sshProfiles.firstOrNull { it.enabled }
     val hubContext = LocalContext.current
     val hubResume = resumeRevision()
     val termuxBridgeReady = remember(hubResume, connectedSsh) { vm.isTermuxBridgeReady() }
+    val effectiveSshProfiles = remember(sshProfiles, termuxBridgeReady) {
+        com.forgemind.app.setup.AndroidConnectionTargetExecutor.filterEffectiveSshProfiles(
+            profiles = sshProfiles,
+            helperActiveOrConfigured = termuxBridgeReady || com.forgemind.app.bridge.TermuxDaemonApi.configured(hubContext)
+        )
+    }
+    val activeSsh = effectiveSshProfiles.firstOrNull { it.isDefault } ?: effectiveSshProfiles.firstOrNull()
     val adbClient = remember(hubContext) {
         if (android.os.Build.VERSION.SDK_INT >= 30) com.forgemind.app.setup.LocalAdb.get(hubContext) else null
     }
     val adbState = adbClient?.state?.collectAsState()?.value
+    val shortcutRunState by vm.shortcutRunState.collectAsState()
+    val permAuthState by vm.permissionAuthState.collectAsState()
+    LaunchedEffect(hubResume, a11yConnected) {
+        vm.observeSystemPermissions()
+    }
+    val permPlan = remember(hubResume, a11yConnected, permAuthState) {
+        com.forgemind.app.setup.PermissionAuthPolicy.buildRecoveryPlan(
+            state = permAuthState,
+            currentlyGranted = vm.snapshotSystemPermissions()
+        )
+    }
+    val isRuLocale = remember(activeLang) {
+        activeLang == AppLanguage.RUSSIAN ||
+            (activeLang == AppLanguage.SYSTEM && java.util.Locale.getDefault().language.equals("ru", ignoreCase = true))
+    }
 
     val rows = buildList {
-        add(HubRow(0, FmIcons.AiSpark, stringResource(R.string.setup_title), stringResource(R.string.setup_reopen_hint)) { vm.setupWizard.reopen() })
+        val connections = R.string.settings_group_connections_hub
+        add(HubRow(connections, FmIcons.Refresh, stringResource(R.string.settings_tab_reconnect_center), stringResource(R.string.settings_row_reconnect_center_sub), trailing = {
+            if (shortcutRunState.problemCount > 0) {
+                ForgeBadge(
+                    "${shortcutRunState.okCount}/${shortcutRunState.configuredCount.coerceAtLeast(shortcutRunState.okCount + shortcutRunState.problemCount)}",
+                    ForgeColors.AccentAmber
+                )
+            } else if (shortcutRunState.okCount > 0) {
+                ForgeBadge("OK", ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.RECONNECT_CENTER) })
+        add(HubRow(connections, FmIcons.Shield, stringResource(R.string.settings_tab_permissions_recovery), stringResource(R.string.settings_row_permissions_recovery_sub), trailing = {
+            val dropped = permPlan.droppedBySystem.size
+            if (dropped > 0) {
+                ForgeBadge("-$dropped", ForgeColors.AccentAmber)
+            } else if (permAuthState.authorizedManually.isNotEmpty()) {
+                ForgeBadge("OK", ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.PERMISSIONS_RECOVERY) })
+        add(HubRow(connections, FmIcons.Turbo, stringResource(R.string.settings_tab_termux_setup), stringResource(R.string.settings_row_termux_setup_sub), trailing = {
+            val adbConnected = adbState?.connected == true
+            val badgeLabel = when {
+                termuxBridgeReady && adbConnected -> "Termux · ADB"
+                termuxBridgeReady -> "Termux"
+                adbConnected -> "ADB"
+                else -> null
+            }
+            if (badgeLabel != null) {
+                ForgeBadge(badgeLabel, ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.TERMUX_SETUP) })
+        add(HubRow(connections, FmIcons.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
+            if (activeSsh != null) {
+                val sshOk = connectedSsh.contains(activeSsh.id)
+                ForgeBadge("SSH", if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
+            }
+        }) { onOpen(SettingsTab.ENVIRONMENTS) })
+        add(HubRow(connections, FmIcons.Mcp, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
+            if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
+        }) { onOpen(SettingsTab.MCP) })
+        add(HubRow(connections, FmIcons.Server, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
+        add(HubRow(connections, FmIcons.ScreenControl, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
+            ForgeBadge(
+                if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
+                if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.TextTertiary
+            )
+        }) { onOpen(SettingsTab.SCREEN_CONTROL) })
 
         val models = R.string.settings_group_models_only
         add(HubRow(models, FmIcons.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
@@ -459,46 +643,14 @@ private fun SettingsHub(
         add(HubRow(models, FmIcons.Assistant, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
 
         val agent = R.string.settings_group_agent
-        add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.skills_title), stringResource(R.string.skills_subtitle)) { onOpen(SettingsTab.SKILLS) })
-        add(HubRow(agent, FmIcons.Key, stringResource(R.string.credentials_title), stringResource(R.string.credentials_subtitle)) { onOpen(SettingsTab.CREDENTIALS) })
         add(HubRow(agent, FmIcons.Shield, stringResource(R.string.settings_tab_agent_permissions), stringResource(R.string.settings_row_agent_permissions_sub)) { onOpen(SettingsTab.AGENT_PERMISSIONS) })
         add(HubRow(agent, FmIcons.Context, stringResource(R.string.settings_tab_agent_context), stringResource(R.string.settings_row_agent_context_sub)) { onOpen(SettingsTab.AGENT_CONTEXT) })
         add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.settings_tab_agent_prompt), stringResource(R.string.settings_row_agent_prompt_sub)) { onOpen(SettingsTab.AGENT_PROMPT) })
+        add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.skills_title), stringResource(R.string.skills_subtitle)) { onOpen(SettingsTab.SKILLS) })
+        add(HubRow(agent, FmIcons.Key, stringResource(R.string.credentials_title), stringResource(R.string.credentials_subtitle)) { onOpen(SettingsTab.CREDENTIALS) })
+        add(HubRow(agent, FmIcons.WebSearch, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
+        add(HubRow(agent, FmIcons.Memory, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
         add(HubRow(agent, FmIcons.Clock, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
-
-        val tools = R.string.settings_group_tools
-        add(HubRow(tools, FmIcons.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
-            if (activeSsh != null) {
-                val sshOk = connectedSsh.contains(activeSsh.id)
-                ForgeBadge("SSH", if (sshOk) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
-            }
-        }) { onOpen(SettingsTab.ENVIRONMENTS) })
-        add(HubRow(tools, FmIcons.Turbo, stringResource(R.string.settings_tab_termux_setup), stringResource(R.string.settings_row_termux_setup_sub), trailing = {
-            val adbConnected = adbState?.connected == true
-            val badgeLabel = when {
-                termuxBridgeReady && adbConnected -> "Termux · ADB"
-                termuxBridgeReady -> "Termux"
-                adbConnected -> "ADB"
-                else -> null
-            }
-            if (badgeLabel != null) {
-                ForgeBadge(badgeLabel, ForgeColors.AccentEmerald)
-            }
-        }) { onOpen(SettingsTab.TERMUX_SETUP) })
-        add(HubRow(tools, FmIcons.Mcp, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
-            if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
-        }) { onOpen(SettingsTab.MCP) })
-        add(HubRow(tools, FmIcons.Server, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
-        add(HubRow(tools, FmIcons.WebSearch, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
-        add(HubRow(tools, FmIcons.ScreenControl, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
-            ForgeBadge(
-                if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
-                if (a11yConnected) ForgeColors.AccentEmerald else ForgeColors.TextTertiary
-            )
-        }) { onOpen(SettingsTab.SCREEN_CONTROL) })
-
-        add(HubRow(R.string.settings_group_memory, FmIcons.Memory, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
-        add(HubRow(R.string.settings_group_voice, FmIcons.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) { onOpen(SettingsTab.VOICE) })
 
         val ui = R.string.settings_group_interface
         add(HubRow(ui, FmIcons.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
@@ -516,6 +668,7 @@ private fun SettingsHub(
                 )
             }
         }) { onOpen(SettingsTab.EDGE_WORKSPACE) })
+        add(HubRow(ui, FmIcons.Mic, stringResource(R.string.settings_tab_voice), stringResource(R.string.settings_row_voice_sub)) { onOpen(SettingsTab.VOICE) })
         add(HubRow(ui, FmIcons.Palette, stringResource(R.string.settings_tab_theme), stringResource(R.string.settings_row_theme_sub), trailing = {
             Box(
                 modifier = Modifier
@@ -555,19 +708,44 @@ private fun SettingsHub(
             .padding(horizontal = ForgeSpace.Gutter)
             .padding(bottom = ForgeSpace.XL)
     ) {
-        Text(
-            text = stringResource(R.string.nav_settings),
-            fontSize = ForgeType.Display,
-            lineHeight = 30.sp,
-            fontWeight = FontWeight.Bold,
-            color = ForgeColors.TextPrimary,
-            modifier = Modifier.padding(start = ForgeSpace.XXS, top = ForgeSpace.L, bottom = ForgeSpace.S)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = ForgeSpace.XXS, top = ForgeSpace.L, bottom = ForgeSpace.S),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.nav_settings),
+                fontSize = ForgeType.Display,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = ForgeColors.TextPrimary
+            )
+            ForgeActionPill(
+                text = stringResource(R.string.setup_open_wizard_pill),
+                icon = FmIcons.AiSpark,
+                onClick = { vm.setupWizard.reopen() }
+            )
+        }
         com.forgemind.app.ui.components.EditionSummaryCard(vm) { onOpen(SettingsTab.LICENSE) }
+        Spacer(Modifier.height(ForgeSpace.XS))
+        QuickReconnectHeroCard(
+            vm = vm,
+            onOpenDetails = { onOpen(SettingsTab.RECONNECT_CENTER) }
+        )
+        if (permPlan.droppedBySystem.isNotEmpty()) {
+            Spacer(Modifier.height(ForgeSpace.XS))
+            OemDroppedPermissionsBanner(
+                droppedCount = permPlan.droppedBySystem.size,
+                onClick = { onOpen(SettingsTab.PERMISSIONS_RECOVERY) }
+            )
+        }
+        Spacer(Modifier.height(ForgeSpace.S))
         ForgeSearchField(
             query = query,
             onQueryChange = { query = it },
-            placeholder = stringResource(R.string.settings_search_hint),
+            placeholder = stringResource(R.string.settings_search_deep_hint),
             clearDescription = stringResource(R.string.action_clear)
         )
         val needle = query.trim().lowercase()
@@ -582,13 +760,16 @@ private fun SettingsHub(
                 }
             }
         } else {
-            val matches = rows.filter { row ->
+            val deepMatches = remember(needle) {
+                SettingsSearchCatalog.search(needle, com.forgemind.app.BuildConfig.PLAY_STORE_BUILD)
+            }
+            val rowMatches = rows.filter { row ->
                 row.title.lowercase().contains(needle) ||
                     row.subtitle.orEmpty().lowercase().contains(needle) ||
                     groupTitles.getValue(row.group).lowercase().contains(needle)
             }
             Spacer(Modifier.height(ForgeSpace.M))
-            if (matches.isEmpty()) {
+            if (deepMatches.isEmpty() && rowMatches.isEmpty()) {
                 Text(
                     stringResource(R.string.settings_search_empty),
                     fontSize = ForgeType.Body,
@@ -596,10 +777,55 @@ private fun SettingsHub(
                     modifier = Modifier.padding(ForgeSpace.XS)
                 )
             } else {
-                ForgeGroup {
-                    matches.forEachIndexed { index, row ->
-                        if (index > 0) ForgeRowDivider()
-                        ForgeNavRow(row.icon, row.title, row.subtitle, row.trailing, row.onClick)
+                if (deepMatches.isNotEmpty()) {
+                    ForgeGroup {
+                        deepMatches.forEachIndexed { index, item ->
+                            if (index > 0) ForgeRowDivider()
+                            val icon = when (item.actionType) {
+                                SettingsSearchActionType.RUN_SHORTCUT -> FmIcons.Refresh
+                                SettingsSearchActionType.OPEN_SETUP_WIZARD -> FmIcons.AiSpark
+                                SettingsSearchActionType.OPEN_LANGUAGE_DIALOG -> FmIcons.Language
+                                SettingsSearchActionType.OPEN_ASSISTANTS_DIALOG -> FmIcons.Assistant
+                                SettingsSearchActionType.OPEN_MEMORY_DIALOG -> FmIcons.Memory
+                                SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> FmIcons.Clock
+                                SettingsSearchActionType.OPEN_API_JOURNAL -> FmIcons.Info
+                                SettingsSearchActionType.OPEN_TAB -> FmIcons.Search
+                            }
+                            ForgeNavRow(
+                                icon = icon,
+                                title = if (isRuLocale) item.titleRu else item.titleEn,
+                                subtitle = if (isRuLocale) item.pathRu else item.pathEn,
+                                trailing = {
+                                    if (item.actionType == SettingsSearchActionType.RUN_SHORTCUT) {
+                                        ForgeBadge(stringResource(R.string.settings_search_run_shortcut), ForgeColors.AccentText)
+                                    }
+                                },
+                                onClick = {
+                                    when (item.actionType) {
+                                        SettingsSearchActionType.OPEN_TAB -> {
+                                            SettingsTab.entries.firstOrNull { it.name == item.target }?.let(onOpen)
+                                        }
+                                        SettingsSearchActionType.OPEN_SETUP_WIZARD -> vm.setupWizard.reopen()
+                                        SettingsSearchActionType.OPEN_LANGUAGE_DIALOG -> onLanguage()
+                                        SettingsSearchActionType.OPEN_ASSISTANTS_DIALOG -> onAssistants()
+                                        SettingsSearchActionType.OPEN_MEMORY_DIALOG -> onMemory()
+                                        SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> vm.showSchedules.value = true
+                                        SettingsSearchActionType.OPEN_API_JOURNAL -> vm.openApiJournal()
+                                        SettingsSearchActionType.RUN_SHORTCUT -> {
+                                            vm.runConnectionShortcut(item.target)
+                                            onOpen(SettingsTab.RECONNECT_CENTER)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    ForgeGroup {
+                        rowMatches.forEachIndexed { index, row ->
+                            if (index > 0) ForgeRowDivider()
+                            ForgeNavRow(row.icon, row.title, row.subtitle, row.trailing, row.onClick)
+                        }
                     }
                 }
             }

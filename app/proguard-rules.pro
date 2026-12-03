@@ -2,6 +2,7 @@
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 -keepclassmembers class com.forgemind.app.data.model.** { *; }
 -keepclassmembers class com.forgemind.app.mcp.** { *; }
+-keepclassmembers class com.forgemind.app.setup.** { *; }
 -keep class com.jcraft.jsch.** { *; }
 # JNI names and native field lookups are part of the terminal's ABI.
 -keep class com.termux.terminal.JNI { *; }

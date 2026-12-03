@@ -229,7 +229,8 @@ fun EdgeModuleSurface(
                         onPickSafFolder = callbacks.onPickSafFolder,
                         onLanguageChanged = callbacks.onLanguageChanged,
                         onHideToDesktop = callbacks.onHideToDesktop,
-                        initialTabName = inlineSettingsTab
+                        initialTabName = inlineSettingsTab,
+                        pinnedMode = true
                     )
                 }
             }
@@ -285,16 +286,33 @@ fun EdgeModuleSurface(
         }
 
         EdgeModuleType.APP_SCREEN_PORTAL -> {
-            AdaptiveFitViewport(designMinWidthDp = 380f, designMinHeightDp = 310f, modifier = modifier) {
-                SettingsScreen(
-                    vm = vm,
-                    onExportZip = callbacks.onExportZip,
-                    onImportZip = callbacks.onImportZip,
-                    onPickSafFolder = callbacks.onPickSafFolder,
-                    onLanguageChanged = callbacks.onLanguageChanged,
-                    onHideToDesktop = callbacks.onHideToDesktop,
-                    initialTabName = trigger.portalSection.takeIf { it.isNotBlank() && it != "SETTINGS" && it != "CHAT" }
-                )
+            val section = trigger.portalSection.trim()
+            when {
+                section.equals("ASSISTANTS", ignoreCase = true) -> {
+                    AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                        EdgeAssistantsPane(vm = vm)
+                    }
+                }
+                section.equals("MEMORY", ignoreCase = true) -> {
+                    AdaptiveFitViewport(designMinWidthDp = 250f, designMinHeightDp = 220f, modifier = modifier) {
+                        EdgeMemoryPane(vm = vm)
+                    }
+                }
+                else -> {
+                    val pinnedTab = section.takeIf { it.isNotBlank() && !it.equals("SETTINGS", ignoreCase = true) && !it.equals("CHAT", ignoreCase = true) }
+                    AdaptiveFitViewport(designMinWidthDp = 380f, designMinHeightDp = 310f, modifier = modifier) {
+                        SettingsScreen(
+                            vm = vm,
+                            onExportZip = callbacks.onExportZip,
+                            onImportZip = callbacks.onImportZip,
+                            onPickSafFolder = callbacks.onPickSafFolder,
+                            onLanguageChanged = callbacks.onLanguageChanged,
+                            onHideToDesktop = callbacks.onHideToDesktop,
+                            initialTabName = pinnedTab,
+                            pinnedMode = pinnedTab != null
+                        )
+                    }
+                }
             }
         }
 
@@ -349,6 +367,23 @@ fun EdgeModuleSurface(
                     vm = vm,
                     onOpenSettingsTab = { callbacks.onOpenSettingsTabInline(it) }
                 )
+            }
+        }
+
+        EdgeModuleType.CONNECTION_CENTER -> {
+            AdaptiveFitViewport(designMinWidthDp = 270f, designMinHeightDp = 230f, modifier = modifier) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ForgeColors.BgDeep)
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    com.forgemind.app.ui.screens.settings.ConnectionCenterPane(
+                        vm = vm,
+                        onOpenTab = { inlineSettingsTab = it }
+                    )
+                }
             }
         }
 
@@ -1115,6 +1150,10 @@ private fun EdgeQuickSettingsPane(
 
         // Direct buttons into full Settings tabs inside this very window
         val tabLinks = listOf(
+            "RECONNECT_CENTER" to stringResource(R.string.settings_tab_reconnect_center),
+            "PERMISSIONS_RECOVERY" to stringResource(R.string.settings_tab_permissions_recovery),
+            "TERMUX_SETUP" to stringResource(R.string.settings_tab_termux_setup),
+            "MCP_HOST" to stringResource(R.string.settings_tab_mcp_host),
             "PROVIDERS" to stringResource(R.string.settings_tab_providers),
             "MCP" to stringResource(R.string.settings_tab_mcp),
             "VOICE" to stringResource(R.string.settings_tab_voice),
@@ -1300,6 +1339,12 @@ fun edgeQuickActionLabel(action: EdgeQuickAction): String = when (action) {
     EdgeQuickAction.COMPACT_CONTEXT -> stringResource(R.string.chat_menu_context)
     EdgeQuickAction.TOGGLE_TICKER -> stringResource(R.string.edge_ticker_short)
     EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> stringResource(R.string.edge_action_edit_mode)
+    EdgeQuickAction.RECONNECT_ALL_STACK -> stringResource(R.string.conn_shortcut_all)
+    EdgeQuickAction.RECONNECT_CODING_STACK -> stringResource(R.string.conn_shortcut_coding)
+    EdgeQuickAction.RECONNECT_SERVER_STACK -> stringResource(R.string.conn_shortcut_server)
+    EdgeQuickAction.OPEN_RECONNECT_CENTER -> stringResource(R.string.settings_tab_reconnect_center)
+    EdgeQuickAction.OPEN_PERMISSIONS_RECOVERY -> stringResource(R.string.settings_tab_permissions_recovery)
+    EdgeQuickAction.OPEN_TERMUX_SETUP -> stringResource(R.string.settings_tab_termux_setup)
     EdgeQuickAction.OPEN_CHAT -> stringResource(R.string.nav_chat)
     EdgeQuickAction.OPEN_FILES -> stringResource(R.string.nav_files)
     EdgeQuickAction.OPEN_TERMINAL -> stringResource(R.string.nav_terminal)

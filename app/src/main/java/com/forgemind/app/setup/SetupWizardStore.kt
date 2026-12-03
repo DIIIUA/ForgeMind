@@ -16,6 +16,14 @@ class SetupWizardStore(context: Context) {
     )
     val edgeTutorialCompleted = _edgeTutorialCompleted.asStateFlow()
 
+    private val _profile = MutableStateFlow(SetupProfile.restore(prefs.getString("profile", null)))
+    val profile = _profile.asStateFlow()
+
+    fun setProfile(profile: SetupProfile) {
+        prefs.edit().putString("profile", profile.name).apply()
+        _profile.value = profile
+    }
+
     private fun save(value: SetupProgress) {
         prefs.edit().putString("step", value.step.name)
             .putString("disposition", value.disposition.name).putString("mode", value.mode.name).apply()
