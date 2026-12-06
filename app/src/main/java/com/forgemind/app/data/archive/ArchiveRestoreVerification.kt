@@ -6,17 +6,24 @@ import kotlinx.serialization.json.*
 
 object ArchiveAttachmentPaths {
     /** Change only localPath; provider-specific and future metadata must survive restoration. */
-    fun remapMetadata(raw: String, resolve: (String) -> String?): String {
+    fun remapMetadata(raw: String, clearMissing: Boolean = false, resolve: (String) -> String?): String {
         val original = Json.parseToJsonElement(raw).jsonArray
         var changed = false
         val result = original.map { element ->
             val fields = element.jsonObject
             val path = requireNotNull(fields["localPath"]?.jsonPrimitive?.contentOrNull) { "Вложение без пути к файлу" }
             val restored = resolve(path)
-            if (restored != null && restored != path) {
-                changed = true
-                JsonObject(fields + ("localPath" to JsonPrimitive(restored)))
-            } else element
+            when {
+                restored != null && restored != path -> {
+                    changed = true
+                    JsonObject(fields + ("localPath" to JsonPrimitive(restored)))
+                }
+                restored == null && clearMissing && path.isNotEmpty() -> {
+                    changed = true
+                    JsonObject(fields + ("localPath" to JsonPrimitive("")))
+                }
+                else -> element
+            }
         }
         return if (changed) JsonArray(result).toString() else raw
     }

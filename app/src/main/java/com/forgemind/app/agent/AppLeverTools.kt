@@ -1629,14 +1629,14 @@ internal class AppLeverTools(
                 val snapshots = workspaceManager.listSessionSnapshots(sessionId, 8)
                 val savedTasks = runCatching { summarizeCommandTasks(10) }.getOrDefault(emptyList())
                 val mcpServers = runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList())
-                val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.ensureConnectedOrSelfHeal() != null
+                val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.value
                 val out = buildString {
                     appendLine("=== UNIFIED AGENT WORKSPACE STATUS ===")
                     appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
                     termuxPackageInventory?.let { inv ->
                         appendLine("Termux packages snapshot: ${inv.formatStatusLine(internalProject)}")
                     }
-                    appendLine("Window-Tag DOM (Accessibility): ${if (a11yActive) "ACTIVE (ForgeMind windows hidden by default via include_self=false)" else "OFF"}")
+                    appendLine("Window-Tag DOM (Accessibility): ${if (a11yActive) "ACTIVE (ForgeMind windows always hidden)" else "OFF"}")
                     appendLine()
                     appendLine("-- Terminal & Background Tasks --")
                     val tm = terminalManager

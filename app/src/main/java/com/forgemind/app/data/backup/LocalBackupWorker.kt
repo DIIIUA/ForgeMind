@@ -24,7 +24,14 @@ class LocalBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         val manual = inputData.getBoolean("manual", false)
         if (!backups.shouldRun(manual)) return Result.success()
         return try {
-            setForeground(foreground())
+            try {
+                setForeground(foreground())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // On Android 12-16, background periodic/change workers may be denied FGS promotion;
+                // fall back gracefully to standard WorkManager execution.
+            }
             backups.createNow(manual)
             backups.followUpIfChanged()
             Result.success()
@@ -41,13 +48,15 @@ class LocalBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (failure is IOException && runAttemptCount < 2) Result.retry() else Result.failure()
         }
     }
+    override suspend fun getForegroundInfo(): ForegroundInfo = foreground()
+
     private fun foreground(): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel("local_chat_backups", applicationContext.getString(R.string.local_backup_title), NotificationManager.IMPORTANCE_LOW))
         val notification = NotificationCompat.Builder(applicationContext, "local_chat_backups")
             .setSmallIcon(R.drawable.ic_stat_forgemind).setContentTitle(applicationContext.getString(R.string.local_backup_title))
             .setContentText(applicationContext.getString(R.string.local_backup_building))
-            .addAction(0, applicationContext.getString(android.R.string.cancel), WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
+            .addAction(0, applicationContext.getString(R.string.action_cancel), WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
             .setOngoing(true).build()
         return ForegroundInfo((id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }

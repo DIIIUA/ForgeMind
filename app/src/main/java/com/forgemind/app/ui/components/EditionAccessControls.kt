@@ -86,7 +86,9 @@ fun EditionAccessDialog(vm: MainViewModel) {
         dismissButton = {
             Row {
                 TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://silentfish.dev/buy")))
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://silentfish.dev/buy")))
+                    }
                 }) { Text(stringResource(R.string.demo_get_full)) }
                 TextButton(onClick = vm.editionAccess::dismissNotice) { Text(stringResource(R.string.action_cancel)) }
             }

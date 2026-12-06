@@ -61,7 +61,7 @@ import kotlinx.coroutines.*
                 if(state.issue==HistorySyncIssue.SELECTION_INVALID)Text(stringResource(R.string.history_sync_selection_invalid),color=MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled=!busy,onClick=vm::synchronizeHistory){Text(stringResource(R.string.history_sync_review_refresh))}
-                    TextButton(onClick=onDismiss){Text(stringResource(android.R.string.cancel))}
+                    TextButton(onClick=onDismiss){Text(stringResource(R.string.action_cancel))}
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled=selected>0,onClick={selected--;confirmed=false}){Text("←")}

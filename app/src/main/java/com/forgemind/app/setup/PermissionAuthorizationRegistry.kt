@@ -215,6 +215,21 @@ class PermissionAuthorizationStore(private val context: Context) {
         private const val KEY_LAST_RECOVERY_MS = "last_recovery_ms"
         private const val KEY_LAST_RECOVERY_SUMMARY = "last_recovery_summary"
 
+        enum class AccessibilityRuntimeState {
+            CONNECTED,
+            AUTHORIZED_DISCONNECTED,
+            DISABLED
+        }
+
+        fun accessibilityRuntimeState(
+            isServiceConnected: Boolean,
+            isListedInSecureSettings: Boolean
+        ): AccessibilityRuntimeState = when {
+            isServiceConnected -> AccessibilityRuntimeState.CONNECTED
+            isListedInSecureSettings -> AccessibilityRuntimeState.AUTHORIZED_DISCONNECTED
+            else -> AccessibilityRuntimeState.DISABLED
+        }
+
         fun isAccessibilityAuthorizedBySystem(
             isServiceConnected: Boolean,
             isListedInSecureSettings: Boolean

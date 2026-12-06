@@ -8,12 +8,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -49,7 +51,7 @@ import java.util.UUID
                 val preview=state.preview
                 if(preview==null) {
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled=!state.busy,onClick={pick.launch(arrayOf("application/octet-stream"))}){Text(stringResource(R.string.history_owner_pick))}
+                        OutlinedButton(enabled=!state.busy,onClick={pick.launch(arrayOf("*/*"))}){Text(stringResource(R.string.history_owner_pick))}
                         TextButton(enabled=!state.busy,onClick={manager.refresh()}){Text(stringResource(R.string.history_owner_refresh))}
                     }
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -61,7 +63,7 @@ import java.util.UUID
                                     HistorySyncOwnerRole.INTENT->R.string.history_intent_kind_schedule
                                     else->R.string.history_intent_kind_file
                                 }),style=MaterialTheme.typography.titleSmall)
-                                Text(DateFormat.getDateTimeInstance().format(Date(entry.modifiedAt))+" · "+(entry.bytes/1024)+" KB")
+                                Text(DateFormat.getDateTimeInstance().format(Date(entry.modifiedAt))+" · "+(if(entry.bytes>0L) maxOf(1L,entry.bytes/1024L) else 0L)+" KB")
                                 entry.workspace?.let{SelectionContainer{Text(it,style=MaterialTheme.typography.labelSmall)}}
                                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(enabled=!state.busy,onClick={unlocking=entry;workspace=entry.workspace.orEmpty();password=""}){Text(stringResource(R.string.history_owner_view))}
@@ -86,7 +88,7 @@ import java.util.UUID
                     IntentPages(manager,preview,Modifier.weight(1f))
                     TextButton(enabled=!state.busy,onClick={manager.closePreview()}){Text(stringResource(R.string.history_owner_back))}
                 }
-                TextButton(enabled=!state.busy,onClick=onDismiss){Text(stringResource(android.R.string.cancel))}
+                TextButton(enabled=!state.busy,onClick=onDismiss){Text(stringResource(R.string.action_cancel))}
             }
         }
     }
@@ -97,11 +99,12 @@ import java.util.UUID
                 Text(stringResource(R.string.history_owner_unlock_help))
                 OutlinedTextField(value=workspace,onValueChange={workspace=it},singleLine=true,label={Text(stringResource(R.string.history_sync_workspace))})
                 OutlinedTextField(value=password,onValueChange={password=it},singleLine=true,label={Text(stringResource(R.string.history_sync_owner_password))},
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
                     visualTransformation=PasswordVisualTransformation())
                 OutlinedButton(enabled=valid && !state.busy,onClick={manager.open(entry,workspace.trim(),null);password="";unlocking=null}){Text(stringResource(R.string.history_owner_saved_key))}
             }},confirmButton={Button(enabled=valid && password.length>=12 && !state.busy,onClick={
                 val key=password.toCharArray();password="";unlocking=null;manager.open(entry,workspace.trim(),key)
-            }){Text(stringResource(R.string.history_owner_unlock))}},dismissButton={TextButton(onClick={unlocking=null;password=""}){Text(stringResource(android.R.string.cancel))}})
+            }){Text(stringResource(R.string.history_owner_unlock))}},dismissButton={TextButton(onClick={unlocking=null;password=""}){Text(stringResource(R.string.action_cancel))}})
     }
 }
 @Composable private fun intentPhase(phase:HistorySyncSchedulePhase)=stringResource(when(phase) {

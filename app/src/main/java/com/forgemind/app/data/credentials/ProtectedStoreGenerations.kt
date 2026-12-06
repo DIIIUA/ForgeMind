@@ -132,11 +132,11 @@ class ProtectedStoreGenerations(private val root:File,private val routing:File,p
         val selected=route.stores[name]
         return if(selected==null)legacyFingerprint(name)else fingerprint(File(folder(selected),"$name-active.bin"))
     }
-    fun prepare(id:String,binding:ConfigurationBinding,seeds:Map<String,Map<String,String>>,source:ByteArray,kind:String,supersede:String?=null):ProtectedGenerationOperation=synchronized(lock) {
-        prepareFiles(id,binding,seeds,source,kind,supersede,publish=true)
+    fun prepare(id:String,binding:ConfigurationBinding,seeds:Map<String,Map<String,String>>,source:ByteArray,kind:String,supersede:String?=null,allowRebind:Boolean=false):ProtectedGenerationOperation=synchronized(lock) {
+        prepareFiles(id,binding,seeds,source,kind,supersede,publish=true,allowRebind=allowRebind)
     }
     private fun prepareFiles(id:String,binding:ConfigurationBinding,seeds:Map<String,Map<String,String>>,source:ByteArray,
-        kind:String,supersede:String?,publish:Boolean):ProtectedGenerationOperation {
+        kind:String,supersede:String?,publish:Boolean,allowRebind:Boolean=false):ProtectedGenerationOperation {
         id(id);binding.validate();val inspected=runCatching{operation()}
         var ownerPrevious:ProtectedStoreRoute?=null
         val prior=if(inspected.isSuccess)inspected.getOrNull()else {
@@ -147,7 +147,7 @@ class ProtectedStoreGenerations(private val root:File,private val routing:File,p
                 checkNotNull(candidates.map{it.previous}.distinct().singleOrNull())
             };null
         }
-        if(prior?.pending==true)check(prior.id==supersede && prior.binding==binding)else check(supersede==null || (inspected.isFailure && supersede=="unavailable"))
+        if(prior?.pending==true)check(prior.id==supersede && (prior.binding==binding || allowRebind))else check(supersede==null || (inspected.isFailure && supersede=="unavailable"))
         require(seeds.isNotEmpty() && seeds.keys.all{it in STORES})
         seeds.values.forEach(::validateValues)
         // Owner repair can use the last completed map when the small pointer was lost. Ordinary reads cannot.

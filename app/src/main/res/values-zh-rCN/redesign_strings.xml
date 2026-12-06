@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">搜索设置</string>
+    <string name="settings_search_empty">未找到匹配项。请尝试其他关键词。</string>
+    <string name="settings_group_models_only">模型</string>
+    <string name="settings_group_tools">环境与工具</string>
+    <string name="settings_group_memory">记忆</string>
+    <string name="settings_group_voice">语音</string>
+    <string name="settings_group_interface">界面</string>
+    <string name="settings_group_data">数据</string>
+    <string name="settings_tab_agent_permissions">权限与批准</string>
+    <string name="settings_row_agent_permissions_sub">代理无需询问即可执行的操作、工具列表与限制</string>
+    <string name="settings_tab_agent_context">上下文与压缩</string>
+    <string name="settings_row_agent_context_sub">长聊天何时以及如何进行压缩</string>
+    <string name="settings_tab_agent_prompt">全局指令</string>
+    <string name="settings_row_agent_prompt_sub">添加到每一个聊天中</string>
+    <string name="settings_tab_web_search">网页搜索</string>
+    <string name="settings_row_web_search_sub">搜索引擎与页面渲染</string>
+    <string name="settings_tab_screen_control">屏幕控制</string>
+    <string name="settings_row_screen_control_sub">让代理查看并操作其他应用</string>
+    <string name="settings_tab_mcp_host">将本机作为 MCP 服务器</string>
+    <string name="settings_row_mcp_host_sub">让其他代理访问此手机</string>
+    <string name="settings_row_mcp_clients_sub">代理使用其工具的服务器</string>
+    <string name="settings_tab_chat_reading">聊天阅读</string>
+    <string name="settings_row_chat_reading_sub">在流式输出时自动跟随回答滚动</string>
+    <string name="settings_row_language_sub">界面语言</string>
+    <string name="settings_perm_more">更精细的权限 (%1$d)</string>
+    <string name="settings_agent_limits_title">限制</string>
+    <string name="settings_agent_lists_title">工具列表</string>
+    <string name="settings_value_saved">已保存</string>
+    <string name="edge_state_on">开</string>
+    <string name="edge_state_off">关</string>
+    <string name="edge_state_recording">录音中</string>
+    <string name="edge_state_compacting">正在压缩…</string>
+    <string name="edge_state_nothing_running">无任务</string>
+    <string name="edge_state_reading">朗读中</string>
+    <string name="edge_state_silent">静音</string>
+    <string name="edge_tts_off">关闭</string>
+    <string name="edge_tts_streaming">边生成边朗读</string>
+    <string name="edge_tts_after_reply">回复后朗读</string>
+    <string name="edge_new_actions_panel">操作面板</string>
+    <string name="edge_new_window">窗口</string>
+</resources>

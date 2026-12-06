@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">Пошук у налаштуваннях</string>
+    <string name="settings_search_empty">Нічого не знайдено. Спробуйте інше слово.</string>
+    <string name="settings_group_models_only">Моделі</string>
+    <string name="settings_group_tools">Середовища та інструменти</string>
+    <string name="settings_group_memory">Пам\'ять</string>
+    <string name="settings_group_voice">Голос</string>
+    <string name="settings_group_interface">Інтерфейс</string>
+    <string name="settings_group_data">Дані</string>
+    <string name="settings_tab_agent_permissions">Дозволи та підтвердження</string>
+    <string name="settings_row_agent_permissions_sub">Що агент робить без запитань, списки й ліміти інструментів</string>
+    <string name="settings_tab_agent_context">Контекст і стиснення</string>
+    <string name="settings_row_agent_context_sub">Коли та як стискаються довгі чати</string>
+    <string name="settings_tab_agent_prompt">Глобальна інструкція</string>
+    <string name="settings_row_agent_prompt_sub">Додається до кожного чату</string>
+    <string name="settings_tab_web_search">Вебпошук</string>
+    <string name="settings_row_web_search_sub">Пошукова система та рендеринг сторінок</string>
+    <string name="settings_tab_screen_control">Керування екраном</string>
+    <string name="settings_row_screen_control_sub">Дозволяє агенту бачити інші застосунки й керувати ними</string>
+    <string name="settings_tab_mcp_host">Цей телефон як MCP-сервер</string>
+    <string name="settings_row_mcp_host_sub">Надати іншим агентам доступ до цього телефону</string>
+    <string name="settings_row_mcp_clients_sub">Сервери, інструментами яких користується агент</string>
+    <string name="settings_tab_chat_reading">Читання чату</string>
+    <string name="settings_row_chat_reading_sub">Стеження за відповіддю під час потокового виведення</string>
+    <string name="settings_row_language_sub">Мова інтерфейсу</string>
+    <string name="settings_perm_more">Точніші дозволи (%1$d)</string>
+    <string name="settings_agent_limits_title">Ліміти</string>
+    <string name="settings_agent_lists_title">Списки інструментів</string>
+    <string name="settings_value_saved">Збережено</string>
+    <string name="edge_state_on">Увімк.</string>
+    <string name="edge_state_off">Вимк.</string>
+    <string name="edge_state_recording">Запис</string>
+    <string name="edge_state_compacting">Стискання…</string>
+    <string name="edge_state_nothing_running">Немає завдання</string>
+    <string name="edge_state_reading">Читає</string>
+    <string name="edge_state_silent">Тихо</string>
+    <string name="edge_tts_off">Вимк.</string>
+    <string name="edge_tts_streaming">Під час написання</string>
+    <string name="edge_tts_after_reply">Після відповіді</string>
+    <string name="edge_new_actions_panel">Панель дій</string>
+    <string name="edge_new_window">Вікно</string>
+</resources>

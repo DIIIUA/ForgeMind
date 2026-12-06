@@ -2,11 +2,13 @@ package com.forgemind.app.ui.screens.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
@@ -40,9 +42,9 @@ import kotlinx.coroutines.withContext
                 OutlinedTextField(value=user,onValueChange={user=it},enabled=!busy,label={Text(stringResource(R.string.webdav_username))},singleLine=true)
                 OutlinedTextField(value=workspace,onValueChange={workspace=it},enabled=!busy,label={Text(stringResource(R.string.history_sync_workspace))},singleLine=true)
                 OutlinedTextField(value=password,onValueChange={password=it},enabled=!busy,label={Text(stringResource(R.string.history_sync_owner_password))},
-                    singleLine=true,visualTransformation=PasswordVisualTransformation())
+                    singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
                 OutlinedTextField(value=http,onValueChange={http=it},enabled=!busy,label={Text(stringResource(R.string.history_sync_http_password))},
-                    singleLine=true,visualTransformation=PasswordVisualTransformation())
+                    singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
                 OutlinedButton(enabled=!busy && valid && password.length>=12,onClick={
                     val secret=password.toCharArray();val transport=http;password="";http="";manager.requestReconnect(remote,secret,transport)
                 }){Text(stringResource(R.string.history_sync_reconnect_prepare))}
@@ -55,5 +57,5 @@ import kotlinx.coroutines.withContext
             if(preview!=null && !preview.committed)Button(enabled=!busy,onClick={manager.requestConfirmReconnect(preview.id)}) {
                 Text(stringResource(R.string.history_sync_reconnect_confirm))
             }
-        },dismissButton={TextButton(enabled=!busy,onClick=onDismiss){Text(stringResource(android.R.string.cancel))}})
+        },dismissButton={TextButton(enabled=!busy,onClick=onDismiss){Text(stringResource(R.string.action_cancel))}})
 }

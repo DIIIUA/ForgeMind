@@ -45,6 +45,17 @@ internal object ArchiveZipScan {
                     override fun read(bytes:ByteArray,offset:Int,length:Int):Int {
                         val size=`in`.read(bytes,offset,length);accept(bytes,offset,size);return size
                     }
+                    override fun skip(n:Long):Long {
+                        if(n<=0L)return 0L
+                        val buf=ByteArray(minOf(n,8192L).toInt())
+                        var remaining=n
+                        while(remaining>0L) {
+                            val r=read(buf,0,minOf(remaining,buf.size.toLong()).toInt())
+                            if(r<0)break
+                            remaining-=r
+                        }
+                        return n-remaining
+                    }
                     override fun close()=Unit
                 }
                 if(!entry.isDirectory) {

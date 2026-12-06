@@ -68,7 +68,11 @@ class McpClientManager(
     private val mcpServerDao: McpServerDao,
     private val termuxBridge: TermuxBridge,
     private val chatFilesDir: File,
-    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
+    private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy(),
+    private val readSecretHeaders: (String, String) -> String = { _, fallback -> fallback },
+    private val writeSecretHeaders: (String, String) -> Unit = { _, _ -> },
+    private val deleteSecretHeaders: (String) -> Unit = {},
+    private val stripRoomHeaders: Boolean = false
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -144,7 +148,18 @@ class McpClientManager(
         }
     }
 
-    suspend fun getAllServers(): List<McpServerEntity> = mcpServerDao.getAll()
+    fun hydrateServer(server: McpServerEntity): McpServerEntity {
+        val resolved = readSecretHeaders(server.id, server.headersJson).trim().ifBlank { "{}" }
+        return if (resolved == server.headersJson) server else server.copy(headersJson = resolved)
+    }
+
+    fun hydrateServers(servers: List<McpServerEntity>): List<McpServerEntity> =
+        servers.map(::hydrateServer)
+
+    private fun stripForRoom(server: McpServerEntity): McpServerEntity =
+        if (stripRoomHeaders) server.copy(headersJson = "{}") else server
+
+    suspend fun getAllServers(): List<McpServerEntity> = hydrateServers(mcpServerDao.getAll())
 
     private val configurationMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -155,7 +170,19 @@ class McpClientManager(
                 com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS,
                 mcpServerDao.getEnabled().count { it.id != server.id }
             )
-            mcpServerDao.upsert(server)
+            if (stripRoomHeaders) {
+                writeSecretHeaders(server.id, server.headersJson)
+            }
+            mcpServerDao.upsert(stripForRoom(server))
+        } finally { configurationMutex.unlock() }
+    }
+
+    suspend fun deleteServer(serverId: String) {
+        configurationMutex.lock()
+        try {
+            resetServerSession(serverId)
+            deleteSecretHeaders(serverId)
+            mcpServerDao.deleteById(serverId)
         } finally { configurationMutex.unlock() }
     }
 
@@ -179,7 +206,8 @@ class McpClientManager(
         val limit = editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS)
         val enabled = if (limit == Int.MAX_VALUE) configured else configured.sortedBy { it.id }.take(limit)
         val out = linkedMapOf<McpServerEntity, List<McpToolInfo>>()
-        for (srv in enabled) {
+        for (rawSrv in enabled) {
+            val srv = hydrateServer(rawSrv)
             val cached = activeTools[srv.id] ?: decodeTools(srv.cachedToolsJson)
             out[srv] = cached
         }
@@ -191,22 +219,32 @@ class McpClientManager(
             attempt {
                 sessionIds.remove(serverId)
                 sseSessions.remove(serverId)?.close()
-                val server = mcpServerDao.getById(serverId) ?: error("MCP server not found: $serverId")
+                val rawServer = mcpServerDao.getById(serverId) ?: error("MCP server not found: $serverId")
+                val server = hydrateServer(rawServer)
+                if (stripRoomHeaders && rawServer.headersJson.trim() !in setOf("", "{}")) {
+                    writeSecretHeaders(server.id, server.headersJson)
+                }
                 val discovered = discoverServer(server).getOrThrow()
                 val tools = discovered.tools
                 activeTools[server.id] = tools
                 mcpServerDao.upsert(
-                    server.copy(
-                        cachedToolsJson = json.encodeToString(tools),
-                        lastConnectedAt = System.currentTimeMillis(),
-                        lastError = null,
-                        instructions = discovered.instructions
+                    stripForRoom(
+                        server.copy(
+                            cachedToolsJson = json.encodeToString(tools),
+                            lastConnectedAt = System.currentTimeMillis(),
+                            lastError = null,
+                            instructions = discovered.instructions
+                        )
                     )
                 )
                 tools
             }.onFailure { err ->
                 mcpServerDao.getById(serverId)?.let { srv ->
-                    mcpServerDao.upsert(srv.copy(lastError = err.message ?: "Connection failed"))
+                    val hydrated = hydrateServer(srv)
+                    if (stripRoomHeaders && srv.headersJson.trim() !in setOf("", "{}")) {
+                        writeSecretHeaders(hydrated.id, hydrated.headersJson)
+                    }
+                    mcpServerDao.upsert(stripForRoom(hydrated.copy(lastError = err.message ?: "Connection failed")))
                 }
             }
         }
@@ -239,10 +277,9 @@ class McpClientManager(
             if (discoveredRes.isFailure) {
                 val err = discoveredRes.exceptionOrNull() ?: IllegalStateException("MCP discovery failed")
                 if (existing == null) {
-                    runCatching { mcpServerDao.deleteById(entity.id) }
-                    resetServerSession(entity.id)
+                    runCatching { deleteServer(entity.id) }
                 } else {
-                    runCatching { mcpServerDao.upsert(entity.copy(lastError = err.message ?: "Connection failed")) }
+                    runCatching { mcpServerDao.upsert(stripForRoom(entity.copy(lastError = err.message ?: "Connection failed"))) }
                 }
                 throw err
             }
@@ -255,7 +292,7 @@ class McpClientManager(
                 lastError = null,
                 instructions = discovered.instructions
             )
-            mcpServerDao.upsert(saved)
+            mcpServerDao.upsert(stripForRoom(saved))
             saved to tools
         }
     }
@@ -265,7 +302,7 @@ class McpClientManager(
         toolName: String,
         argumentsJson: String
     ): McpCallResult = withContext(Dispatchers.IO) {
-        val server = mcpServerDao.getById(serverId)
+        val server = mcpServerDao.getById(serverId)?.let(::hydrateServer)
             ?: return@withContext McpCallResult("MCP server '$serverId' not found", isError = true)
 
         val argsElement = if (argumentsJson.isBlank()) {
@@ -365,7 +402,7 @@ class McpClientManager(
 
     suspend fun listResources(serverId: String): Result<String> = withContext(Dispatchers.IO) {
         attempt {
-            val server = mcpServerDao.getById(serverId) ?: error("MCP server not found")
+            val server = mcpServerDao.getById(serverId)?.let(::hydrateServer) ?: error("MCP server not found")
             val root = sendRpc(server, "resources/list", buildJsonObject {}).getOrThrow()
             (root["error"] as? JsonObject)?.let { err ->
                 error("MCP resources/list error: ${(err["message"] as? JsonPrimitive)?.contentOrNull ?: err}")
@@ -376,7 +413,7 @@ class McpClientManager(
 
     suspend fun readResource(serverId: String, uri: String): Result<String> = withContext(Dispatchers.IO) {
         attempt {
-            val server = mcpServerDao.getById(serverId) ?: error("MCP server not found")
+            val server = mcpServerDao.getById(serverId)?.let(::hydrateServer) ?: error("MCP server not found")
             val root = sendRpc(
                 server,
                 "resources/read",

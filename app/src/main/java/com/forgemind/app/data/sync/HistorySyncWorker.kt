@@ -33,7 +33,13 @@ class HistorySyncWorker(context:Context,parameters:WorkerParameters):CoroutineWo
             if(manager.hasPendingReview(checkNotNull(profile)))return Result.success(androidx.work.workDataOf("needs_review" to true))
         }catch(_:Exception){manager.reportWorkFailure(HistorySyncReviewUnavailable());return Result.failure()}
         return try {
-            setForeground(foreground())
+            try {
+                setForeground(foreground())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // On Android 12-16, background periodic sync workers may be denied FGS promotion.
+            }
             manager.synchronize(expected=checkNotNull(profile),decision=decision)
             Result.success()
         }catch(_:HistorySyncOutdated){Result.success()}
@@ -47,6 +53,8 @@ class HistorySyncWorker(context:Context,parameters:WorkerParameters):CoroutineWo
             if(retry)Result.retry() else Result.failure()
         }
     }
+    override suspend fun getForegroundInfo():ForegroundInfo=foreground()
+
     private fun foreground():ForegroundInfo {
         val notifications=applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notifications.createNotificationChannel(NotificationChannel("history_sync",applicationContext.getString(R.string.history_sync_title),NotificationManager.IMPORTANCE_LOW))
@@ -54,7 +62,7 @@ class HistorySyncWorker(context:Context,parameters:WorkerParameters):CoroutineWo
         val notification=NotificationCompat.Builder(applicationContext,"history_sync").setSmallIcon(R.drawable.ic_stat_forgemind)
             .setContentTitle(applicationContext.getString(R.string.history_sync_title))
             .setContentText(applicationContext.getString(R.string.history_sync_running))
-            .addAction(0,applicationContext.getString(android.R.string.cancel),cancel).setOngoing(true).build()
+            .addAction(0,applicationContext.getString(R.string.action_cancel),cancel).setOngoing(true).build()
         return ForegroundInfo((id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 }

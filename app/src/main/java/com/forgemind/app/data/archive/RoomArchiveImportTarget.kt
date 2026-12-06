@@ -12,6 +12,7 @@ interface ArchiveImportTarget:ArchiveRecordLookup {
     suspend fun <T> transaction(block:suspend ()->T):T
     suspend fun captureState(sink:ArchiveRecordVisitor)
     suspend fun <T:Any> put(kind:ArchiveKind<T>,value:T)
+    suspend fun putFolders(folders:List<ChatFolderEntity>) { folders.forEach { put(ArchiveKind.Folders, it) } }
     suspend fun installOriginal(hash:String,file:File):Boolean
     suspend fun removeUnreferencedOriginal(hash:String)
     suspend fun importDisabledSchedule(task:ScheduledPrompt)
@@ -51,6 +52,9 @@ class RoomArchiveImportTarget(private val db:ForgeMindDatabase,private val knowl
         ArchiveKind.Usage->db.usageLedgerDao().upsert(UsageAttemptEntity.from(value as com.forgemind.app.data.usage.UsageAttemptRecord))
         else->error("Unsupported transactional archive family")
     };Unit}
+    override suspend fun putFolders(folders:List<ChatFolderEntity>) {
+        if (folders.isNotEmpty()) db.folderDao().importFolders(folders)
+    }
     override suspend fun installOriginal(hash:String,file:File):Boolean {
         val existed=knowledge.sources.file(hash).isFile
         val bytes=file.inputStream().use{KnowledgeSourceStore.readBounded(it)}

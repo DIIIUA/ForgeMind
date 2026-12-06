@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">자동 Android 설정</string>
+    <string name="adb_intro">Android 11+에서 Wi-Fi에 연결하고 개발자 옵션과 무선 디버깅을 켠 뒤 \'페어링 코드로 기기 페어링\'을 선택하세요. ForgeMind 알림에 해당 코드를 입력합니다. 컴퓨터, root 및 별도의 Shizuku 앱은 필요하지 않습니다. 일부 제조사 설정은 여전히 수동 확인이 필요합니다.</string>
+    <string name="adb_not_paired">페어링되지 않음</string>
+    <string name="adb_paired">페어링이 저장되었습니다. 접근 권한을 확인하려면 연결하세요.</string>
+    <string name="adb_connected">Android shell(UID 2000)로 로컬 연결됨</string>
+    <string name="adb_pair_failed">페어링 실패</string>
+    <string name="adb_working">로컬 연결 확인 중…</string>
+    <string name="adb_retry">연결이 확인되지 않았습니다. 무선 디버깅과 현재 포트를 확인한 후 다시 시도하세요.</string>
+    <string name="adb_grants_checked">권한이 확인되었습니다. 아직 비활성화된 항목은 아래 Android 설정을 통해 구성할 수 있습니다.</string>
+    <string name="adb_searching">무선 디버깅 → 페어링 코드로 기기 페어링을 여세요. 로컬 페어링 서비스를 기다리는 중…</string>
+    <string name="adb_enter_code">페어링 코드 입력</string>
+    <string name="adb_code">6자리 페어링 코드</string>
+    <string name="adb_developer_settings">개발자 옵션 열기</string>
+    <string name="adb_pair_notification">알림으로 페어링</string>
+    <string name="adb_connect">연결 / 다시 연결</string>
+    <string name="adb_manual_ports">포트 직접 입력</string>
+    <string name="adb_split_screen">페어링 대화상자를 분할 화면으로 열어 두세요. 이 포트는 기본 무선 디버깅 화면의 연결 포트와 다릅니다.</string>
+    <string name="adb_pair_port">페어링 포트</string>
+    <string name="adb_connect_port">연결 포트</string>
+    <string name="adb_pair">페어링</string>
+    <string name="adb_invalid_input">올바른 포트와 6자리 페어링 코드를 입력하세요.</string>
+    <string name="adb_secure_settings">화면 제어 가용성 복원</string>
+    <string name="adb_termux_commands">Termux에서 명령 실행</string>
+    <string name="adb_apply">선택한 권한 적용 및 확인</string>
+    <string name="adb_disconnect">로컬 ADB 연결 해제</string>
+    <string name="daemon_prepare">Termux 도우미 설치 / 연결</string>
+    <string name="daemon_scope">Termux 내 자체 폴더에 내장된 ForgeMind 도우미를 설치합니다. 누락된 Python과 tmux는 다운로드가 필요할 수 있습니다. 기존 서버와 비밀번호는 보존됩니다.</string>
+    <string name="daemon_ready">Termux가 연결되었습니다. 실시간 터미널, 명령 및 파일을 사용할 수 있습니다.</string>
+    <string name="daemon_failed">Termux 연결이 확인되지 않았습니다. 명령 접근 권한과 allow-external-apps를 확인한 후 다시 시도하세요.</string>
+    <string name="daemon_status">Termux 도우미</string>
+</resources>

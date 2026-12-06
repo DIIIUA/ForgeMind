@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Android 自动设置</string>
+    <string name="adb_intro">在 Android 11+ 上，连接 Wi-Fi，开启开发者选项和无线调试，然后选择“使用配对码配对设备”。在 ForgeMind 通知中输入该配对码。无需电脑、root 或单独的 Shizuku 应用。部分厂商设置仍需手动确认。</string>
+    <string name="adb_not_paired">未配对</string>
+    <string name="adb_paired">配对已保存。请连接以验证访问权限。</string>
+    <string name="adb_connected">已在本地作为 Android shell (UID 2000) 连接</string>
+    <string name="adb_pair_failed">配对失败</string>
+    <string name="adb_working">正在检查本地连接…</string>
+    <string name="adb_retry">连接未确认。请检查无线调试及其当前端口，然后重试。</string>
+    <string name="adb_grants_checked">权限已检查。仍处于禁用状态的项目可通过下方 Android 设置进行配置。</string>
+    <string name="adb_searching">请打开无线调试 → 使用配对码配对设备。正在等待本地配对服务…</string>
+    <string name="adb_enter_code">输入配对码</string>
+    <string name="adb_code">六位配对码</string>
+    <string name="adb_developer_settings">打开开发者选项</string>
+    <string name="adb_pair_notification">通过通知配对</string>
+    <string name="adb_connect">连接 / 重新连接</string>
+    <string name="adb_manual_ports">手动输入端口</string>
+    <string name="adb_split_screen">请在分屏模式下保持配对对话框打开。其端口与无线调试主界面上的连接端口不同。</string>
+    <string name="adb_pair_port">配对端口</string>
+    <string name="adb_connect_port">连接端口</string>
+    <string name="adb_pair">配对</string>
+    <string name="adb_invalid_input">请输入有效的端口和六位配对码。</string>
+    <string name="adb_secure_settings">恢复屏幕控制可用性</string>
+    <string name="adb_termux_commands">在 Termux 中执行命令</string>
+    <string name="adb_apply">应用所选权限并检查</string>
+    <string name="adb_disconnect">断开本地 ADB</string>
+    <string name="daemon_prepare">安装 / 连接 Termux 助手</string>
+    <string name="daemon_scope">将内置的 ForgeMind 助手安装到 Termux 的独立文件夹中。缺失的 Python 和 tmux 可能需要下载。现有服务器和密码将会保留。</string>
+    <string name="daemon_ready">Termux 已连接。实时终端、命令和文件功能均已可用。</string>
+    <string name="daemon_failed">未确认 Termux 连接。请检查命令访问权限和 allow-external-apps，然后重试。</string>
+    <string name="daemon_status">Termux 助手</string>
+</resources>

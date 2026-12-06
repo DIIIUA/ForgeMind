@@ -140,7 +140,7 @@
         <service
             android:name=".accessibility.ForgeAccessibilityService"
             android:exported="false"
-            android:label="@string/a11y_service_label"
+            android:label="${a11yServiceLabel}"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

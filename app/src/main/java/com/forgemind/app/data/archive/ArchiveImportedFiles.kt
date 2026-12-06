@@ -42,7 +42,7 @@ class ArchiveImportedFiles(private val chatFiles:File,private val syncDirectory:
         check(ArchiveStreamInput.digest(input.file,cancelled)==input.digest){"Архив изменился после извлечения файлов"}
     }
     fun remap(message:ChatMessageEntity,metadata:ArchiveManifestMetadata):ChatMessageEntity = message.copy(
-        attachmentsJson=ArchiveAttachmentPaths.remapMetadata(message.attachmentsJson){original->
+        attachmentsJson=ArchiveAttachmentPaths.remapMetadata(message.attachmentsJson,clearMissing=true){original->
             val path=original.replace('\\','/')
             val restored=metadata.attachmentPaths[original]?.let{attachments[it]}
                 ?:attachments.entries.firstOrNull{path.endsWith("/"+it.key) || path==it.key}?.value

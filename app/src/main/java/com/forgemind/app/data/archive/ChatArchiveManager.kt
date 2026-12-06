@@ -53,7 +53,8 @@ class ChatArchiveManager(
     private val chatFilesDir: File,
     private val features: com.forgemind.app.data.prefs.ConversationFeatureStore? = null,
     private val knowledge: KnowledgeRepository = KnowledgeRepository(db,
-        KnowledgeSourceStore(File(chatFilesDir.parentFile, "knowledge_sources")))
+        KnowledgeSourceStore(File(chatFilesDir.parentFile, "knowledge_sources"))),
+    private val attachmentCacheDir: File? = null
 ) {
     private fun importer()=ArchiveStreamImport(RoomArchiveImportTarget(db,knowledge,features),
         File(requireNotNull(chatFilesDir.absoluteFile.parentFile),"archive_import_staging"),chatFilesDir,
@@ -76,9 +77,18 @@ class ChatArchiveManager(
 
     suspend fun exportFullZip(outputStream:OutputStream,sessionIds:Set<String>? = null):ArchiveImportStats =
         withContext(Dispatchers.IO) {KnowledgeSourceStore.mutationLock.withLock {
-            ArchiveStreamExporter(File(requireNotNull(chatFilesDir.absoluteFile.parentFile),"archive_export_staging"),
-                RoomArchiveExportSource(db,sessionIds) {features?.schedules?.value.orEmpty()},
-                {hash,size->knowledge.sources.verified(hash,size)}).export(outputStream)
+            val allowedRoots = buildList {
+                add(chatFilesDir)
+                val cacheRoot = attachmentCacheDir
+                    ?: chatFilesDir.absoluteFile.parentFile?.parentFile?.let { File(it, "cache/attachments") }
+                if (cacheRoot != null) add(cacheRoot)
+            }
+            ArchiveStreamExporter(
+                stagingParent = File(requireNotNull(chatFilesDir.absoluteFile.parentFile), "archive_export_staging"),
+                source = RoomArchiveExportSource(db, sessionIds) { features?.schedules?.value.orEmpty() },
+                allowedAttachmentRoots = allowedRoots,
+                originalSource = { hash, size -> knowledge.sources.verified(hash, size) }
+            ).export(outputStream)
         } }
 
     suspend fun importFullZip(inputStream:InputStream,expectedBaseline:String?=null,

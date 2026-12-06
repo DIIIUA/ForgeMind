@@ -12,6 +12,7 @@ class ConfigurationWriteGate(private val blocked:()->RuntimeException={Configura
     private val local=ThreadLocal<Any?>()
     private val leases=mutableSetOf<Any>()
     private var owner:String?=null
+    private var permanentFreeze=false
     private var changed=CompletableDeferred<Unit>()
     private fun signal(){val previous=changed;changed=CompletableDeferred();previous.complete(Unit)}
     private fun inherited()=local.get()?.let{it in leases || it==owner}==true
@@ -20,7 +21,11 @@ class ConfigurationWriteGate(private val blocked:()->RuntimeException={Configura
         var token:Any?=null
         while(token==null) {
             val wait=synchronized(lock) {
-                if(owner==null){token=Any().also{leases+=it};null}else changed
+                when {
+                    owner==null->{token=Any().also{leases+=it};null}
+                    permanentFreeze->throw blocked()
+                    else->changed
+                }
             }
             wait?.await()
         }
@@ -56,7 +61,8 @@ class ConfigurationWriteGate(private val blocked:()->RuntimeException={Configura
         synchronized(lock){check(owner==id && leases.isEmpty())}
         return withContext(local.asContextElement(id)){action()}
     }
-    fun release(id:String)=synchronized(lock){check(owner==id && leases.isEmpty());owner=null;signal()}
+    fun markPermanentFreeze(id:String)=synchronized(lock){check(owner==id && leases.isEmpty());permanentFreeze=true;signal()}
+    fun release(id:String)=synchronized(lock){check(owner==id && leases.isEmpty());owner=null;permanentFreeze=false;signal()}
     fun handoff(previous:String,next:String)=synchronized(lock){require(next.isNotBlank());check(owner==previous && leases.isEmpty());owner=next}
     val frozen:Boolean get()=synchronized(lock){owner!=null}
     internal val currentOwner:String? get()=synchronized(lock){owner}

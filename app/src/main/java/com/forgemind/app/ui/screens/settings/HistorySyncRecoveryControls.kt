@@ -4,10 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
@@ -24,16 +26,22 @@ import kotlinx.coroutines.withContext
     fun identity(profile:HistorySyncJobProfile)=profile.clientEpoch.orEmpty()+"/"+profile.slot
     var selected by remember{mutableStateOf<String?>(null)}
     var ownerPassword by remember{mutableStateOf("")};var httpPassword by remember{mutableStateOf("")}
-    var busy by remember{mutableStateOf(false)};var failed by remember{mutableStateOf(false)}
+    var busy by remember{mutableStateOf(false)};var errorRes by remember{mutableIntStateOf(0)}
     var reconnectOpen by remember{mutableStateOf(false)}
+    DisposableEffect(Unit){onDispose{ownerPassword="";httpPassword=""}}
     if(reconnectOpen)HistorySyncReconnectDialog(manager,profiles.firstOrNull{identity(it)==selected}?.remote){reconnectOpen=false}
-    LaunchedEffect(manager){try{profiles=withContext(Dispatchers.IO){manager.profiles()};selected=profiles.firstOrNull()?.let(::identity)}catch(_:Exception){failed=true}}
+    LaunchedEffect(manager){try{profiles=withContext(Dispatchers.IO){manager.profiles()};selected=profiles.firstOrNull()?.let(::identity)}catch(_:Exception){errorRes=R.string.history_sync_recovery_failed}}
     fun run(action:suspend ()->Unit) {
+        if(busy)return
         scope.launch {
-            busy=true;failed=false
+            busy=true;errorRes=0
             try{action();profiles=withContext(Dispatchers.IO){manager.profiles()}}
             catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-            catch(_:Exception){failed=true}
+            catch(error:Exception){errorRes=when(error){
+                is javax.crypto.AEADBadTagException, is com.forgemind.app.data.sync.HistorySyncOwnerPasswordMismatch->R.string.history_sync_wrong_password
+                is IllegalArgumentException->R.string.settings_transfer_bad_file
+                else->R.string.history_sync_recovery_failed
+            }}
             finally{busy=false}
         }
     }
@@ -48,9 +56,11 @@ import kotlinx.coroutines.withContext
         }
         OutlinedTextField(value=ownerPassword,onValueChange={ownerPassword=it},enabled=!busy,
             label={Text(stringResource(R.string.history_sync_owner_password))},singleLine=true,
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
             visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         OutlinedTextField(value=httpPassword,onValueChange={httpPassword=it},enabled=!busy,
             label={Text(stringResource(R.string.history_sync_http_password))},singleLine=true,
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
             visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         val profile=profiles.singleOrNull{identity(it)==selected}
         Button(enabled=!busy && profile!=null && ownerPassword.length>=12,onClick={
@@ -58,6 +68,6 @@ import kotlinx.coroutines.withContext
             run{try{manager.restoreKey(checkNotNull(profile),owner,http)}finally{owner.fill('\u0000')}}
         }){Text(stringResource(R.string.history_sync_restore_key))}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(failed)Text(stringResource(R.string.history_sync_recovery_failed),color=MaterialTheme.colorScheme.error)
+        if(errorRes!=0)Text(stringResource(errorRes),color=MaterialTheme.colorScheme.error)
     }
 }

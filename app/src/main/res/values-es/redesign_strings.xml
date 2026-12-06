@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">Buscar en ajustes</string>
+    <string name="settings_search_empty">No se encontró nada. Prueba con otra palabra.</string>
+    <string name="settings_group_models_only">Modelos</string>
+    <string name="settings_group_tools">Entornos y herramientas</string>
+    <string name="settings_group_memory">Memoria</string>
+    <string name="settings_group_voice">Voz</string>
+    <string name="settings_group_interface">Interfaz</string>
+    <string name="settings_group_data">Datos</string>
+    <string name="settings_tab_agent_permissions">Permisos y aprobaciones</string>
+    <string name="settings_row_agent_permissions_sub">Qué hace el agente sin preguntar, listas de herramientas y límites</string>
+    <string name="settings_tab_agent_context">Contexto y compactación</string>
+    <string name="settings_row_agent_context_sub">Cuándo y cómo se compactan los chats largos</string>
+    <string name="settings_tab_agent_prompt">Instrucción global</string>
+    <string name="settings_row_agent_prompt_sub">Se añade a todos los chats</string>
+    <string name="settings_tab_web_search">Búsqueda web</string>
+    <string name="settings_row_web_search_sub">Motor de búsqueda y renderizado de páginas</string>
+    <string name="settings_tab_screen_control">Control de pantalla</string>
+    <string name="settings_row_screen_control_sub">Permite al agente ver y operar otras aplicaciones</string>
+    <string name="settings_tab_mcp_host">Este teléfono como servidor MCP</string>
+    <string name="settings_row_mcp_host_sub">Da acceso a este teléfono a otros agentes</string>
+    <string name="settings_row_mcp_clients_sub">Servidores cuyas herramientas usa el agente</string>
+    <string name="settings_tab_chat_reading">Lectura del chat</string>
+    <string name="settings_row_chat_reading_sub">Seguir la respuesta mientras se transmite</string>
+    <string name="settings_row_language_sub">Idioma de la interfaz</string>
+    <string name="settings_perm_more">Permisos más precisos (%1$d)</string>
+    <string name="settings_agent_limits_title">Límites</string>
+    <string name="settings_agent_lists_title">Listas de herramientas</string>
+    <string name="settings_value_saved">Guardado</string>
+    <string name="edge_state_on">Act.</string>
+    <string name="edge_state_off">Des.</string>
+    <string name="edge_state_recording">Grabando</string>
+    <string name="edge_state_compacting">Compactando…</string>
+    <string name="edge_state_nothing_running">Sin tarea</string>
+    <string name="edge_state_reading">Leyendo</string>
+    <string name="edge_state_silent">Silencio</string>
+    <string name="edge_tts_off">Desactivado</string>
+    <string name="edge_tts_streaming">Mientras escribe</string>
+    <string name="edge_tts_after_reply">Tras responder</string>
+    <string name="edge_new_actions_panel">Panel de acciones</string>
+    <string name="edge_new_window">Ventana</string>
+</resources>

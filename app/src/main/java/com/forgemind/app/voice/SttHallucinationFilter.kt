@@ -40,7 +40,7 @@ object SttHallucinationFilter {
             if (PHRASES.any { normCur == it || (normCur.startsWith(it) && normCur.length <= it.length + 12) }) return ""
             for (p in PHRASES) {
                 val tail = Regex(
-                    "(?:([.!?…]+)[\\s,;—–-]*|[\\s,;—–-]+)" + Regex.escape(p) + "[\\s.!?…—–-]*$",
+                    "(?:([!?]+)[\\s.,;…—–-]*|[\\s.,;…—–-]+)" + Regex.escape(p) + "[\\s.!?…—–-]*$",
                     RegexOption.IGNORE_CASE
                 )
                 val next = out.replace(tail) { match -> match.groupValues[1] }.trim()

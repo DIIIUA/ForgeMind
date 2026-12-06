@@ -747,8 +747,12 @@ class MainActivity : ComponentActivity() {
                         // Translucent AI streaming marquee ticker inside Classic mode as well
                         InAppAiTickerOverlay(vm = vm)
 
-                        // Global RAG / Knowledge manager mount so Settings & Memory shortcuts always work
+                        // Global RAG / Knowledge & Schedules dialog mounts (single host per Activity)
                         com.forgemind.app.ui.screens.chat.KnowledgeManagerDialog(vm)
+                        val showSchedulesGlobal by vm.showSchedules.collectAsState()
+                        if (showSchedulesGlobal) {
+                            com.forgemind.app.ui.screens.chat.SchedulesDialog(vm)
+                        }
 
                         // Swipe-to-dismiss top notification bar (never blocks bottom input or navigation)
                         ForgeTopDismissibleSnackbarHost(

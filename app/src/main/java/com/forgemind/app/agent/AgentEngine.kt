@@ -209,7 +209,13 @@ class AgentEngine(
         }
     }
 
-    fun tryScheduledTurn(runId: String, sessionId: String, text: String, onFinished: (Boolean) -> Unit): Boolean = synchronized(runStateLock) {
+    fun tryScheduledTurn(
+        runId: String,
+        sessionId: String,
+        text: String,
+        manageForegroundService: Boolean = false,
+        onFinished: (Boolean) -> Unit
+    ): Boolean = synchronized(runStateLock) {
         if (_isRunning.value || maintenance || immediateHandoff) return@synchronized false
         scheduledRunId = runId
         launchAgentJob(sessionId, null, onFinished = { success ->
@@ -219,7 +225,7 @@ class AgentEngine(
             val session = sessionDao.getById(sessionId) ?: error("Чат удалён")
             val view = ConversationBranching.resolve(messageDao.getForSession(sessionId), session.branchSelectionsJson)
             val parent = insertUserMessage(sessionId, view.activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY, text, emptyList())
-            runAgentLoop(session, parent)
+            runAgentLoop(session, parent, manageForegroundService = manageForegroundService)
         }
         true
     }
@@ -1147,12 +1153,15 @@ class AgentEngine(
 
     private suspend fun runAgentLoop(
         initialSession: ChatSessionEntity,
-        initialParentOverride: String? = null
+        initialParentOverride: String? = null,
+        manageForegroundService: Boolean = true
     ): String {
         // Persist the user input before task metadata can fail (full disk/corrupt/newer plan).
         kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.let { taskPlans?.beginRun(initialSession.id, it.gate.runId) }
         // Every entry point has persisted its user input/branch before waiting for Android.
-        AgentForegroundService.startAndAwait(context, "")
+        if (manageForegroundService) {
+            AgentForegroundService.startAndAwait(context, "")
+        }
         val group=teamController?.conversations?.load(initialSession.id)
         if(group?.enabled==true) return runGroupConversation(initialSession,group,initialParentOverride)
         var session = initialSession
@@ -3746,7 +3755,7 @@ class AgentEngine(
             appendLine("- File environments: internal app sandbox ('internal'), device shared storage ('device_storage'), user-selected Android SAF folder ('saf'), and custom SSH/SFTP connections ('termux_ssh') configured in the Settings tab.")
             appendLine("- Embedded physical AI shell: a persistent local '/system/bin/sh' runs directly inside the app sandbox ('internal') and stays online even if SSH/Termux disconnects (standard Android POSIX/toybox utilities; full Linux packages like python3, nodejs, git, or CLI tools require connecting Termux or a remote host via 'termux_ssh'). Users can watch your live commands in 'Terminal -> Watch Agent (Live)' or type manually in 'Manual' mode.")
             appendLine("- Command execution and code editing: work through the built-in file, shell, and diff tools strictly within the active environment and user permissions.")
-            appendLine("- Built-in app levers (passive background mode): you have your own isolated agent workspace — background code editor buffer (`editor_*`), multi-tab background Agent Browser (`browser_agent_*`, including network log inspection), local HTTP server with loopback reverse proxy (`preview_server_control`), terminal tabs (`terminal_*`), private image inspection (`file_inspect_image`), unified workspace status (`agent_workspace_status`), session audit log (`session_audit_log`), rollback snapshots with diff preview and batch restore (`snapshot_*`), chat history and export (`chat_*`), context compaction (`context_compact`), tab navigation strictly on explicit user request (`app_navigate`), and speech synthesis (`voice_speak`). User and agent do not interfere with each other — ForgeMind's own windows stay hidden from `screen_read_windows` by default (`include_self=false`) so the user can keep using chat/floating windows while you act on other apps.")
+            appendLine("- Built-in app levers (passive background mode): you have your own isolated agent workspace — background code editor buffer (`editor_*`), multi-tab background Agent Browser (`browser_agent_*`, including network log inspection), local HTTP server with loopback reverse proxy (`preview_server_control`), terminal tabs (`terminal_*`), private image inspection (`file_inspect_image`), unified workspace status (`agent_workspace_status`), session audit log (`session_audit_log`), rollback snapshots with diff preview and batch restore (`snapshot_*`), chat history and export (`chat_*`), context compaction (`context_compact`), tab navigation strictly on explicit user request (`app_navigate`), and speech synthesis (`voice_speak`). User and agent do not interfere with each other — ForgeMind's own windows are always hidden from `screen_read_windows` so the user can keep using chat/floating windows while you act on other apps.")
             appendLine("- Connected MCP servers: MCP server instructions and tool schemas are loaded on demand (not preloaded into base context). Use `mcp_list_servers(server?, query?, tool_name?)` when you need a specific server's tools, and call them via `mcp_call_tool(server, tool_name, arguments_json)`. You can also connect your own local HTTP/SSE (`http://127.0.0.1:<port>/mcp`) or Termux stdio (`transport='SSH_STDIO'`) MCP servers via `mcp_connect`.")
             appendLine("- Fact verification: poll long-running background commands until completion, read files completely, and rely solely on real tool outputs (`exit_code`, `stdout`, `stderr`, size/content).")
             append("- To inspect an image you generated or saved yourself without cluttering the user's chat, call `file_inspect_image`; when you want the user to see an inline preview/file in chat, call `send_file_to_chat`.")
@@ -3764,7 +3773,7 @@ class AgentEngine(
             appendLine("1. Два режима UI, изоляция интерфейсов и статус окружения:")
             appendLine("   - У ForgeMind два режима: классический полноэкранный и Edge Workspace (кастомная панель плавающих кнопок-ярлыков на краю экрана и плавающие окна любой функции поверх любых других приложений). Ты работаешь в своих фоновых буферах и отдельном WebView, а не кликаешь по UI ForgeMind.")
             appendLine("   - Во вкладке «Браузер» есть два независимых WebView: «Обычный» (личный браузер пользователя) и «Агентный (Live)» (твой фоновый браузер). Пользователь может в любой момент нажать «Агентный (Live)», чтобы наблюдать за твоей работой изнутри.")
-            appendLine("   - По умолчанию `screen_read_windows` скрывает собственные окна ForgeMind (`include_self=false`), но видит все остальные окна Android — включая split-screen, плавающие окна других приложений и клавиатуру. Запрещено без прямой просьбы перехватывать экран пользователя: `app_navigate(section)` вызывай ТОЛЬКО по явному текстовому запросу пользователя в чате («открой терминал», «перейди в настройки» и т.п.).")
+            appendLine("   - `screen_read_windows` всегда скрывает собственные окна ForgeMind, но видит все остальные окна Android — включая split-screen, плавающие окна других приложений и клавиатуру. Запрещено без прямой просьбы перехватывать экран пользователя: `app_navigate(section)` вызывай ТОЛЬКО по явному текстовому запросу пользователя в чате («открой терминал», «перейди в настройки» и т.п.).")
             appendLine("   - Единый живой снимок твоей изолированной среды за 1 ход: `agent_workspace_status(include_editor_content?)` читает реальное состояние в момент вызова (НЕ кэшируется) — вкладки терминала/редактора/браузера, пути `internal` и `_temp/`, фоновые задачи, HTTP preview + reverse-proxy, снэпшоты, подключённые MCP-серверы и статус Window-Tag DOM. (Для проверки PATH-команд используется `check_environment_status(probe_commands=true)`, его кэш 10 мин сбрасывается через `refresh=true`.)")
             appendLine()
             appendLine("2. Мультиоконный Агентный браузер высокой скорости (до 20 живых фоновых окон), Cookies (JSON/Netscape), общий режим ⚡ Turbo и скрапер сайтов в Markdown:")
@@ -3811,7 +3820,7 @@ class AgentEngine(
             appendLine()
             appendLine("5. Чаты, Экран Android, Память, Сжатие, Уведомления, Голос и MCP:")
             appendLine("   - Диалоги и история: `chat_list_sessions(limit?, include_archived?, folder_id?)`, `chat_search_history(query, limit?)`, `chat_read_session(session_id, limit_messages?, message_id?, offset_char?, limit_chars?)` (с `message_id` читает полный несокращённый оригинал сообщения или вывода инструмента прямо из БД, даже если история была сжата), `chat_manage(action=create_session|rename_session|create_folder|assign_folder|pin|unpin, session_id?, title?, folder_id?)`, `chat_export_markdown(session_id?, filename?, attach_to_chat?)` (по умолчанию сохраняет в `_temp/exports/`).")
-            appendLine("   - Восприятие открытых окон и управление экраном Android в реальном времени (Window-Tag DOM): `screen_read_windows(include_self?, only_interactive?, window_filter?, max_nodes?)` читает все видимые окна `[W1..Wn]` (основное приложение, split-screen, плавающие окна других приложений, клавиатуру; окна ForgeMind скрыты при `include_self=false`) и их элементы `[#1..#k]` напрямую за миллисекунды; `screen_act_tag(action=click|long_click|set_text|append_text|scroll_forward|scroll_backward|focus|back|home|recents|notifications, tag?, text?, submit?)` выполняет точное действие по тегу `[#N]`; `screen_act_batch(steps, stop_on_error?, return_dom?)` выполняет цепочку кликов, ввода текста, свайпов и ожиданий `wait_text` за один вызов — если элемент исчез между шагами, при `stop_on_error=true` (по умолчанию) пакет останавливается с ошибкой и сразу возвращает свежий DOM, а при `stop_on_error=false` логирует ошибку и идёт дальше; `screen_capture(format?, max_edge?, quality?, include_dom?)` сохраняет быстрый аппаратный снимок экрана в `_temp/images/`.")
+            appendLine("   - Восприятие открытых окон и управление экраном Android в реальном времени (Window-Tag DOM): `screen_read_windows(only_interactive?, window_filter?, max_nodes?)` читает все видимые внешние окна `[W1..Wn]` (основное приложение, split-screen, плавающие окна других приложений, клавиатуру; окна ForgeMind всегда скрыты) и их элементы `[#1..#k]` напрямую за миллисекунды; `screen_act_tag(action=click|long_click|set_text|append_text|scroll_forward|scroll_backward|focus|back|home|recents|notifications, tag?, text?, submit?)` выполняет точное действие по тегу `[#N]`; `screen_act_batch(steps, stop_on_error?, return_dom?)` выполняет цепочку кликов, ввода текста, свайпов и ожиданий `wait_text` за один вызов — если элемент исчез между шагами, при `stop_on_error=true` (по умолчанию) пакет останавливается с ошибкой и сразу возвращает свежий DOM, а при `stop_on_error=false` логирует ошибку и идёт дальше; `screen_capture(format?, max_edge?, quality?, include_dom?)` сохраняет быстрый аппаратный снимок экрана в `_temp/images/`.")
             appendLine("   - Два вида памяти: CHAT — заметки только этой беседы, GLOBAL — явно одобренный профиль пользователя между чатами. История, сводка сжатия и автоматический поиск старых сообщений относятся только к своему чату и не становятся профилем пользователя. `memory_search(query?, mode=auto|semantic|text, note_id?, limit?, offset?)` читает подтверждённые заметки, а не историю. Пустой поиск не означает пустой чат: `chat_read_session` читает историю и summary. `memory_propose(action=create|update|delete, scope=CHAT|GLOBAL, title?, content?, note_id?)` создаёт черновик в «Меню чата → Память», который принимает сам пользователь, в том числе в автопилоте. При просьбе сохранить что-то в этом чате выбирай CHAT. GLOBAL предлагай только для сведений о пользователе, которые он явно разрешил применять между чатами; не переноси туда задачи, ответы или сводки бесед.")
             appendLine("   - Сжатие, навигация и голос: `context_compact()` сокращает контекст в выбранном режиме чата: сводка модели или база чата. Оригиналы, мысли и результаты инструментов НЕ удаляются; их можно прочитать через `chat_read_session` / `chat_search_history` без поиска ID текущего чата. В режиме сводки последние 3 сообщения пользователя закрепляются. Режим базы и пауза после ошибки сохраняются; не повторяй неудачное сжатие автоматически; `voice_speak(action=speak|stop|status, text?)` — озвучивание через TTS; `app_navigate(section=chat|files|terminal|preview|settings)` — переключение вкладки ТОЛЬКО по прямой текстовой просьбе пользователя в чате.")
             appendLine("   - Связь с людьми и буфер обмена: `device_clipboard(action=get|set, text?, label?)` читает и записывает системный буфер обмена Android напрямую (на Android 10+ чтение доступно, когда приложение на переднем плане); `notify_user(text, level?, title?)` отправляет настоящее системное уведомление Android (работает и в фоне, и при выключенном экране — используй, когда долгая задача завершена или нужна помощь); `report_tool_issue(tool, problem, expected?)` записывает баг инструмента в `agent_feedback.md` и позволяет продолжить обходным путём.")

@@ -21,9 +21,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.forgemind.app.R
 import com.forgemind.app.agent.ToolPermissionGroup
 import com.forgemind.app.agent.ToolPermissionPolicy
@@ -96,7 +101,24 @@ internal fun WebSearchSettingsPane(vm: MainViewModel) {
 @Composable
 internal fun ScreenControlSettingsPane(vm: MainViewModel) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val connected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
+    val hostCfg by vm.mcpHostSettings.collectAsState()
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val listedInSettings = remember(connected, resumeTick) {
+        com.forgemind.app.accessibility.ForgeAccessibilityService.isListedInSecureSettings(context)
+    }
+    val runtimeState = com.forgemind.app.setup.PermissionAuthorizationStore.accessibilityRuntimeState(
+        isServiceConnected = connected,
+        isListedInSecureSettings = listedInSettings
+    )
     var showDisclosure by remember { mutableStateOf(false) }
     if (showDisclosure) {
         com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
@@ -117,19 +139,42 @@ internal fun ScreenControlSettingsPane(vm: MainViewModel) {
                 color = ForgeColors.TextPrimary,
                 modifier = Modifier.weight(1f).padding(end = ForgeSpace.S)
             )
-            ForgeBadge(
-                text = if (connected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
-                color = if (connected) ForgeColors.AccentEmerald else ForgeColors.AccentAmber
-            )
+            val (badgeText, badgeColor) = when (runtimeState) {
+                com.forgemind.app.setup.PermissionAuthorizationStore.Companion.AccessibilityRuntimeState.CONNECTED ->
+                    stringResource(R.string.a11y_status_active) to ForgeColors.AccentEmerald
+                com.forgemind.app.setup.PermissionAuthorizationStore.Companion.AccessibilityRuntimeState.AUTHORIZED_DISCONNECTED ->
+                    stringResource(R.string.a11y_status_needs_restart) to ForgeColors.AccentAmber
+                com.forgemind.app.setup.PermissionAuthorizationStore.Companion.AccessibilityRuntimeState.DISABLED ->
+                    stringResource(R.string.a11y_status_off) to ForgeColors.AccentAmber
+            }
+            ForgeBadge(text = badgeText, color = badgeColor)
         }
         Text(stringResource(R.string.a11y_card_desc), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
+        if (runtimeState == com.forgemind.app.setup.PermissionAuthorizationStore.Companion.AccessibilityRuntimeState.AUTHORIZED_DISCONNECTED) {
+            Text(
+                stringResource(R.string.a11y_crashed_oem_hint),
+                fontSize = ForgeType.Meta,
+                color = ForgeColors.AccentAmber
+            )
+        }
         ForgeFilledButton(
             text = stringResource(R.string.a11y_open_settings_btn),
             onClick = {
-                if (connected) com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
-                else showDisclosure = true
+                if (runtimeState != com.forgemind.app.setup.PermissionAuthorizationStore.Companion.AccessibilityRuntimeState.DISABLED) {
+                    com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
+                } else {
+                    showDisclosure = true
+                }
             },
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+    ForgeCard {
+        ForgeSwitchRow(
+            title = stringResource(R.string.a11y_visual_touch_title),
+            checked = hostCfg.visualTouchFeedback,
+            onCheckedChange = { vm.updateMcpHostSettings(hostCfg.copy(visualTouchFeedback = it)) },
+            subtitle = stringResource(R.string.a11y_visual_touch_desc)
         )
     }
 }

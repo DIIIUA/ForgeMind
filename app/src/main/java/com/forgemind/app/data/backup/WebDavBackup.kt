@@ -84,7 +84,7 @@ class WebDavBackupTransport internal constructor(
             if (config.username.isNotEmpty()) header("Authorization", Credentials.basic(config.username, password, Charsets.UTF_8))
         }
 
-    private suspend fun <T> perform(request: Request, consume: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    private suspend fun <T> perform(request: Request, consume: (Response, () -> Boolean) -> T): T = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -93,9 +93,9 @@ class WebDavBackupTransport internal constructor(
             }
             override fun onResponse(call: Call, response: Response) {
                 try {
-                    val result = response.use(consume)
+                    val result = response.use { resp -> consume(resp) { call.isCanceled() || !continuation.isActive } }
                     if (continuation.isActive) continuation.resume(result)
-                } catch (failure: Exception) {
+                } catch (failure: Throwable) {
                     if (continuation.isActive) continuation.resumeWithException(failure)
                 }
             }
@@ -107,13 +107,14 @@ class WebDavBackupTransport internal constructor(
     }
 
     private suspend fun verify(config: WebDavBackupConfig, password: String, remote: HttpUrl, bytes: Long, expected: String) {
-        perform(request(config, password, remote).get().build()) { response ->
+        perform(request(config, password, remote).get().build()) { response, isCancelled ->
             requireSuccess(response, "GET", setOf(200))
             val digest = MessageDigest.getInstance("SHA-256")
             var read = 0L
             val buffer = ByteArray(65_536)
             requireNotNull(response.body).byteStream().use { input ->
                 while (true) {
+                    if (isCancelled()) throw IOException("Cancelled")
                     val count = input.read(buffer)
                     if (count < 0) break
                     read += count
@@ -128,21 +129,22 @@ class WebDavBackupTransport internal constructor(
 
     suspend fun upload(
         config: WebDavBackupConfig, password: String, archive: File, filename: String,
+        expectedSha256: String? = null,
         verifying: () -> Unit = {}
     ): String {
         require(archive.isFile && archive.length() in 1..ArchivePreviewReader.MAX_COMPRESSED)
         val destination = url(config, filename)
         val temporary = url(config, "$filename.part")
-        val expected = ArchivePreviewReader.hash(archive)
+        val expected = expectedSha256?.takeIf { it.matches(Regex("[a-f0-9]{64}")) } ?: ArchivePreviewReader.hash(archive)
         val length = archive.length()
         perform(request(config, password, temporary).header("If-None-Match", "*")
-            .put(archive.asRequestBody("application/zip".toMediaType())).build()) { response ->
+            .put(archive.asRequestBody("application/zip".toMediaType())).build()) { response, _ ->
             requireSuccess(response, "PUT", setOf(200, 201, 204))
         }
         verifying()
         verify(config, password, temporary, length, expected)
         perform(request(config, password, temporary).header("Destination", destination.toString()).header("Overwrite", "F")
-            .method("MOVE", ByteArray(0).toRequestBody()).build()) { response ->
+            .method("MOVE", ByteArray(0).toRequestBody()).build()) { response, _ ->
             requireSuccess(response, "MOVE", setOf(201, 204))
         }
         verify(config, password, destination, length, expected)
@@ -152,7 +154,7 @@ class WebDavBackupTransport internal constructor(
     suspend fun download(config: WebDavBackupConfig, password: String, status: WebDavBackupStatus, target: File) {
         check(status.remoteFile.isNotBlank() && status.targetKey == config.targetKey()) { "Нет проверенной копии для этого сервера" }
         check(status.bytes in 1..ArchivePreviewReader.MAX_COMPRESSED && status.sha256.matches(Regex("[a-f0-9]{64}")))
-        perform(request(config, password, url(config, status.remoteFile)).get().build()) { response ->
+        perform(request(config, password, url(config, status.remoteFile)).get().build()) { response, isCancelled ->
             requireSuccess(response, "GET", setOf(200))
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
@@ -160,6 +162,7 @@ class WebDavBackupTransport internal constructor(
             target.outputStream().use { output ->
                 requireNotNull(response.body).byteStream().use { input ->
                     while (true) {
+                        if (isCancelled()) throw IOException("Cancelled")
                         val count = input.read(buffer)
                         if (count < 0) break
                         bytes += count

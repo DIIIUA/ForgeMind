@@ -43,7 +43,10 @@ import org.eclipse.tm4e.core.registry.IThemeSource
 class AppContainer(app: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val editionAccess by lazy {
-        com.forgemind.app.license.EditionAccessPolicy(BuildConfig.DEMO_BUILD, licenseManager::hasFeature)
+        com.forgemind.app.license.EditionAccessPolicy(
+            BuildConfig.DEMO_BUILD,
+            if (BuildConfig.PLAY_STORE_BUILD) ({ _ -> true }) else licenseManager::hasFeature
+        )
     }
     val conversationFeatures by lazy { com.forgemind.app.data.prefs.ConversationFeatureStore(app, editionAccess) }
     val chatDrafts by lazy { com.forgemind.app.data.prefs.ChatDraftStore(app, appScope) }
@@ -167,7 +170,16 @@ class AppContainer(app: Application) {
         }
     }
     val mcpManager: McpClientManager by lazy {
-        McpClientManager(db.mcpServerDao(), termuxBridge, workspaceManager.chatFilesDir, editionAccess)
+        McpClientManager(
+            mcpServerDao = db.mcpServerDao(),
+            termuxBridge = termuxBridge,
+            chatFilesDir = workspaceManager.chatFilesDir,
+            editionAccess = editionAccess,
+            readSecretHeaders = settingsRepo::getMcpServerHeaders,
+            writeSecretHeaders = settingsRepo::saveMcpServerHeaders,
+            deleteSecretHeaders = settingsRepo::deleteMcpServerHeaders,
+            stripRoomHeaders = true
+        )
     }
     val mcpHostServer: ForgeMcpHostServer by lazy {
         ForgeMcpHostServer(
@@ -190,7 +202,12 @@ class AppContainer(app: Application) {
             webDavBackupStore, localBackups)
     }
     val archiveManager: ChatArchiveManager by lazy {
-        ChatArchiveManager(db, workspaceManager.chatFilesDir, conversationFeatures)
+        ChatArchiveManager(
+            db = db,
+            chatFilesDir = workspaceManager.chatFilesDir,
+            features = conversationFeatures,
+            attachmentCacheDir = java.io.File(app.cacheDir, "attachments")
+        )
     }
 
     val selectedSection = kotlinx.coroutines.flow.MutableStateFlow(AppSection.CHAT)
@@ -408,7 +425,9 @@ class ForgeMindApp : Application() {
                 }
             }
             container.localAiManager.refreshState()
-            container.licenseManager.refreshFromStorage()
+            if (!BuildConfig.PLAY_STORE_BUILD) {
+                container.licenseManager.refreshFromStorage()
+            }
             runCatching { container.localBackups.let { backups ->
                 runCatching { backups.restoreSchedule() }.onFailure { backups.reportFailure() }
             } }
@@ -455,7 +474,9 @@ class ForgeMindApp : Application() {
                 }
                 container.termuxBridge.updateProfiles(updatedList)
             }
-            container.termuxBridge.updateMcpServers(container.db.mcpServerDao().getAll())
+            container.termuxBridge.updateMcpServers(
+                container.mcpManager.hydrateServers(container.db.mcpServerDao().getAll())
+            )
             // Silently wake configured local Termux helper & sshd in background after reboot/kill,
             // then snapshot installed Termux packages into internal/_temp/termux_packages.txt.
             appScope.launch {

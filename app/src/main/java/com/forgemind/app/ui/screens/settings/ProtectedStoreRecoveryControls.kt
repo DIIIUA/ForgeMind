@@ -27,7 +27,7 @@ import kotlinx.coroutines.*
 fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
     val context=LocalContext.current;val container=(context.applicationContext as ForgeMindApp).container
     val manager=container.protectedStoreRecovery;val storage by container.databaseRecovery.state.collectAsState()
-    val scope=rememberCoroutineScope();var busy by remember{mutableStateOf(false)};var failed by remember{mutableStateOf(false)}
+    val scope=rememberCoroutineScope();var busy by remember{mutableStateOf(false)};var errorRes by remember{mutableIntStateOf(0)}
     var status by remember{mutableStateOf(ProtectedStoreRecoveryStatus())}
     var dialog by remember{mutableStateOf(false)};var password by remember{mutableStateOf("")}
     var pending by remember{mutableStateOf<CharArray?>(null)}
@@ -36,9 +36,14 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
     LaunchedEffect(manager,storage){status=withContext(Dispatchers.IO){manager.status()}}
     fun operation(action:suspend ()->Unit):Boolean {
         if(busy || running || !scope.isActive)return false
-        busy=true;failed=false
+        busy=true;errorRes=0
         scope.launch(start=CoroutineStart.UNDISPATCHED) {
-            try{action()}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){failed=true}
+            try{action()}catch(cancelled:CancellationException){throw cancelled}
+            catch(error:Exception){errorRes=when(error){
+                is javax.crypto.AEADBadTagException->R.string.settings_transfer_bad_password
+                is IllegalArgumentException->R.string.settings_transfer_bad_file
+                else->R.string.protected_generation_failed
+            }}
             finally{busy=false}
         };return true
     }
@@ -61,7 +66,7 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
             try{check(ConfigurationJournalFiles.hash(bytes)==expected)}finally{bytes.fill(0)}
         }}
     }
-    DisposableEffect(Unit){onDispose{pending?.fill('\u0000');preview?.close()}}
+    DisposableEffect(Unit){onDispose{password="";pending?.fill('\u0000');preview?.close()}}
     Column(Modifier.fillMaxWidth().padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.protected_generation_title),style=MaterialTheme.typography.titleMedium)
         Text(stringResource(R.string.protected_generation_description),style=MaterialTheme.typography.bodySmall)
@@ -71,7 +76,7 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
         if(storage.problem==StorageProblem.PROTECTED_STORAGE && status.retained)OutlinedButton(enabled=!busy && !running,onClick={operation{manager.resume()}}){Text(stringResource(R.string.protected_generation_resume))}
         if(status.retained)OutlinedButton(enabled=!busy && !running,onClick={save.launch("forgemind-protected-recovery-source.bin")}){Text(stringResource(R.string.protected_generation_export))}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(failed)Text(stringResource(R.string.protected_generation_failed),color=MaterialTheme.colorScheme.error)
+        if(errorRes!=0)Text(stringResource(errorRes),color=MaterialTheme.colorScheme.error)
     }
     if(dialog)AlertDialog(onDismissRequest={dialog=false;password=""},title={Text(stringResource(R.string.protected_generation_choose))},
         text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -80,10 +85,10 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
                 visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
         }},confirmButton={TextButton(enabled=password.length>=12 && !running && !busy,onClick={
             pending=password.toCharArray();password="";dialog=false;pick.launch(arrayOf("*/*"))
-        }){Text(stringResource(R.string.settings_transfer_choose))}},dismissButton={TextButton(onClick={password="";dialog=false}){Text(stringResource(android.R.string.cancel))}})
+        }){Text(stringResource(R.string.settings_transfer_choose))}},dismissButton={TextButton(onClick={password="";dialog=false}){Text(stringResource(R.string.action_cancel))}})
     preview?.let{ready->
         val review=ready.review
-        AlertDialog(onDismissRequest={if(!busy){ready.close();preview=null}},title={Text(stringResource(R.string.protected_generation_review_title))},
+        AlertDialog(onDismissRequest={if(!busy){preview=null;ready.close()}},title={Text(stringResource(R.string.protected_generation_review_title))},
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.protected_generation_scope))
                 Text(stringResource(R.string.protected_generation_counts,review.providerFields,
@@ -91,9 +96,13 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
                     review.proxies?.toString()?:stringResource(R.string.configuration_review_keep)))
                 if(review.localRecoveryKey)Text(stringResource(R.string.protected_generation_local_key))
                 Text(stringResource(R.string.protected_generation_preserved))
-            }},confirmButton={TextButton(enabled=canRestore && !busy && !running,onClick={operation{
-                manager.apply(ready);ready.close();preview=null
-            }}){Text(stringResource(R.string.protected_generation_apply))}},
-            dismissButton={TextButton(enabled=!busy,onClick={ready.close();preview=null}){Text(stringResource(android.R.string.cancel))}})
+            }},confirmButton={TextButton(enabled=canRestore && !busy && !running,onClick={
+                preview=null
+                val accepted=operation {
+                    try{manager.apply(ready)}finally{ready.close()}
+                }
+                if(!accepted)ready.close()
+            }){Text(stringResource(R.string.protected_generation_apply))}},
+            dismissButton={TextButton(enabled=!busy,onClick={preview=null;ready.close()}){Text(stringResource(R.string.action_cancel))}})
     }
 }

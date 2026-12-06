@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Configuração automática do Android</string>
+    <string name="adb_intro">No Android 11+, conecte-se ao Wi-Fi, ative as Opções do desenvolvedor e a Depuração sem fio e escolha Parear dispositivo com código de pareamento. Digite esse código na notificação do ForgeMind. Não são necessários computador, root nem um aplicativo Shizuku separado. Algumas configurações do fabricante ainda exigem confirmação manual.</string>
+    <string name="adb_not_paired">Não pareado</string>
+    <string name="adb_paired">Pareamento salvo. Conecte para verificar o acesso.</string>
+    <string name="adb_connected">Conectado localmente como shell do Android (UID 2000)</string>
+    <string name="adb_pair_failed">Falha no pareamento</string>
+    <string name="adb_working">Verificando a conexão local…</string>
+    <string name="adb_retry">Conexão não confirmada. Verifique a Depuração sem fio e sua porta atual e tente novamente.</string>
+    <string name="adb_grants_checked">Permissões verificadas. Itens ainda desativados podem ser configurados nas configurações do Android abaixo.</string>
+    <string name="adb_searching">Abra Depuração sem fio → Parear dispositivo com código de pareamento. Aguardando o serviço de pareamento local…</string>
+    <string name="adb_enter_code">Inserir código de pareamento</string>
+    <string name="adb_code">Código de pareamento de seis dígitos</string>
+    <string name="adb_developer_settings">Abrir Opções do desenvolvedor</string>
+    <string name="adb_pair_notification">Parear pela notificação</string>
+    <string name="adb_connect">Conectar / reconectar</string>
+    <string name="adb_manual_ports">Inserir portas manualmente</string>
+    <string name="adb_split_screen">Mantenha o diálogo de pareamento aberto em tela dividida. Sua porta é diferente da porta de conexão na tela principal da Depuração sem fio.</string>
+    <string name="adb_pair_port">Porta de pareamento</string>
+    <string name="adb_connect_port">Porta de conexão</string>
+    <string name="adb_pair">Parear</string>
+    <string name="adb_invalid_input">Informe uma porta válida e um código de pareamento de seis dígitos.</string>
+    <string name="adb_secure_settings">Restaurar disponibilidade do controle de tela</string>
+    <string name="adb_termux_commands">Executar comandos no Termux</string>
+    <string name="adb_apply">Aplicar permissões selecionadas e verificar</string>
+    <string name="adb_disconnect">Desconectar ADB local</string>
+    <string name="daemon_prepare">Instalar / conectar auxiliar do Termux</string>
+    <string name="daemon_scope">Instala o auxiliar integrado do ForgeMind em sua própria pasta no Termux. Python e tmux ausentes podem exigir download. Servidores e senhas existentes são preservados.</string>
+    <string name="daemon_ready">Termux conectado. Terminal ao vivo, comandos e arquivos estão disponíveis.</string>
+    <string name="daemon_failed">Conexão com o Termux não confirmada. Verifique o acesso a comandos e allow-external-apps e tente novamente.</string>
+    <string name="daemon_status">Auxiliar do Termux</string>
+</resources>

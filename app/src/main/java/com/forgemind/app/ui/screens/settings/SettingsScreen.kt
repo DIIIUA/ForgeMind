@@ -350,15 +350,11 @@ fun SettingsScreen(
             )
         }
 
-        val showSchedulesDialog by vm.showSchedules.collectAsState()
         if (showAssistantsDialog) {
             com.forgemind.app.ui.screens.chat.AssistantProfilesDialog(vm) { showAssistantsDialog = false }
         }
         if (showMemoryDialog) {
             com.forgemind.app.ui.screens.chat.MemoryManagerDialog(vm) { showMemoryDialog = false }
-        }
-        if (showSchedulesDialog) {
-            com.forgemind.app.ui.screens.chat.SchedulesDialog(vm)
         }
 
         val tab = activeTab

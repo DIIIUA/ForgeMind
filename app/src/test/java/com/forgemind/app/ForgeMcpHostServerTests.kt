@@ -167,8 +167,10 @@ class ForgeMcpHostServerTests {
             assertEquals(expectedSafeCount, tools.size)
             assertFalse(tools.any { it.name == "run_command" })
             assertFalse(tools.any { it.name == "file_write" })
-            assertTrue(tools.any { it.name == "screen_act_batch" })
-            assertTrue(tools.any { it.name == "screen_capture" })
+            assertFalse(tools.any { it.name == "screen_act_tag" })
+            assertFalse(tools.any { it.name == "screen_act_batch" })
+            assertFalse(tools.any { it.name == "screen_capture" })
+            assertTrue(tools.any { it.name == "screen_read_windows" })
 
             // 3) Direct tools/call on blocked write/shell tool must be rejected
             val blockedCall = clientManager.callTool(

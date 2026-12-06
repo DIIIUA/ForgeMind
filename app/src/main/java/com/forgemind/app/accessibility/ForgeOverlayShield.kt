@@ -4,7 +4,10 @@ import com.forgemind.app.edge.EdgeWorkspaceBridge
 import com.forgemind.app.edge.EdgeWorkspaceService
 import com.forgemind.app.floating.FloatingChatService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.hypot
@@ -34,6 +37,7 @@ data class ProtectedOverlayRect(
 
 object ForgeOverlayShield {
     const val DEFAULT_GUARD_PAD_PX = 6
+    private val captureHideMutex = Mutex()
 
     fun hitAtPoint(
         x: Float,
@@ -82,31 +86,52 @@ object ForgeOverlayShield {
         return out.filter { it.isValid }
     }
 
+    /** Main-thread safe snapshot of visible overlay rects (avoids off-UI View reads). */
+    suspend fun collectActiveProtectedRectsOnMain(): List<ProtectedOverlayRect> =
+        withContext(Dispatchers.Main) { collectActiveProtectedRects() }
+
     /**
      * Temporarily hides ForgeMind edge buttons, marquee ticker, windowed-mode cards, and
      * floating chat overlays for a single hardware screenshot frame so the model never sees
      * ForgeMind's own UI when inspecting the underlying Android screen.
      */
-    suspend fun <T> withOverlaysHiddenForCapture(block: suspend () -> T): T {
-        val hadAnyOverlay = withContext(Dispatchers.Main) {
-            var hid = false
-            if (EdgeWorkspaceService.setTemporarilyHiddenForScreenCapture(true)) hid = true
-            if (EdgeWorkspaceBridge.setHiddenForScreenCapture(true)) hid = true
-            if (FloatingChatService.setTemporarilyHiddenForScreenCapture(true)) hid = true
-            hid
-        }
-        if (hadAnyOverlay) {
-            // Allow 2-3 SurfaceFlinger frames to composite cleanly without ForgeMind overlays.
-            delay(95L)
-        }
-        return try {
+    suspend fun <T> withOverlaysHiddenForCapture(block: suspend () -> T): T =
+        withOverlaysHiddenForCapture(
+            hide = {
+                var hid = false
+                if (EdgeWorkspaceService.setTemporarilyHiddenForScreenCapture(true)) hid = true
+                if (EdgeWorkspaceBridge.setHiddenForScreenCapture(true)) hid = true
+                if (FloatingChatService.setTemporarilyHiddenForScreenCapture(true)) hid = true
+                hid
+            },
+            restore = {
+                runCatching { EdgeWorkspaceService.setTemporarilyHiddenForScreenCapture(false) }
+                runCatching { EdgeWorkspaceBridge.setHiddenForScreenCapture(false) }
+                runCatching { FloatingChatService.setTemporarilyHiddenForScreenCapture(false) }
+            },
+            settleDelayMs = 95L,
+            dispatcher = Dispatchers.Main,
+            block = block
+        )
+
+    internal suspend fun <T> withOverlaysHiddenForCapture(
+        hide: () -> Boolean,
+        restore: () -> Unit,
+        settleDelayMs: Long = 95L,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
+        block: suspend () -> T
+    ): T = captureHideMutex.withLock {
+        val hadAnyOverlay = withContext(dispatcher) { hide() }
+        try {
+            if (hadAnyOverlay && settleDelayMs > 0L) {
+                // Allow 2-3 SurfaceFlinger frames to composite cleanly without ForgeMind overlays.
+                delay(settleDelayMs)
+            }
             block()
         } finally {
             if (hadAnyOverlay) {
-                withContext(Dispatchers.Main) {
-                    runCatching { EdgeWorkspaceService.setTemporarilyHiddenForScreenCapture(false) }
-                    runCatching { EdgeWorkspaceBridge.setHiddenForScreenCapture(false) }
-                    runCatching { FloatingChatService.setTemporarilyHiddenForScreenCapture(false) }
+                withContext(NonCancellable + dispatcher) {
+                    runCatching { restore() }
                 }
             }
         }

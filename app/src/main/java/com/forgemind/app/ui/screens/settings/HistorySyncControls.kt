@@ -45,6 +45,7 @@ import java.util.UUID
     var configurationScopes by remember(shown?.revision,shown?.generation,creating){mutableStateOf(shown?.configurationScopes.orEmpty())}
     var ownerPassword by remember{mutableStateOf("")};var httpPassword by remember{mutableStateOf("")}
     var clearHttpPassword by remember{mutableStateOf(false)}
+    DisposableEffect(Unit){onDispose{ownerPassword="";httpPassword=""}}
     LaunchedEffect(vm){vm.refreshHistorySync()}
     LaunchedEffect(profile?.revision,profile?.generation){creating=false;ownerPassword="";httpPassword="";clearHttpPassword=false}
     val remote=HistorySyncRemoteConfig(url.trim(),user.trim(),workspace.trim())

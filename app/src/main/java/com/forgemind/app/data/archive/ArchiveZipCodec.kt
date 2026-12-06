@@ -31,6 +31,7 @@ data class ArchiveInspection(
 object ArchiveZipCodec {
     internal const val MAX_ENTRIES = 20_000
     internal const val MAX_INTEGRITY_BYTES = 8L * 1024 * 1024
+    internal const val MAX_INSPECT_MANIFEST_BYTES = 128L * 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val sink = object : OutputStream() {
         override fun write(value: Int) = Unit
@@ -94,7 +95,28 @@ object ArchiveZipCodec {
     }
 
     fun inspect(input: InputStream): ArchiveInspection {
-        val scanned = ArchiveZipScan.read(input) { json.decodeFromStream<ChatArchiveBundle>(it) }
+        val scanned = ArchiveZipScan.read(input) { manifestStream ->
+            var manifestRead = 0L
+            val bounded = object : java.io.FilterInputStream(manifestStream) {
+                override fun read(): Int {
+                    val v = `in`.read()
+                    if (v >= 0) {
+                        manifestRead++
+                        require(manifestRead <= MAX_INSPECT_MANIFEST_BYTES) { "manifest.json слишком велик для загрузки в память" }
+                    }
+                    return v
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val n = `in`.read(b, off, len)
+                    if (n > 0) {
+                        manifestRead += n
+                        require(manifestRead <= MAX_INSPECT_MANIFEST_BYTES) { "manifest.json слишком велик для загрузки в память" }
+                    }
+                    return n
+                }
+            }
+            json.decodeFromStream<ChatArchiveBundle>(bounded)
+        }
         val restored = scanned.manifest
         val observed = scanned.observed
         require(restored.formatVersion in 1..10) { "Неподдерживаемая версия архива" }

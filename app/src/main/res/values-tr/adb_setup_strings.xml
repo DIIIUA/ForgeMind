@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Otomatik Android kurulumu</string>
+    <string name="adb_intro">Android 11+ üzerinde Wi-Fi\'a bağlanın, Geliştirici seçeneklerini ve Kablosuz hata ayıklamayı etkinleştirin, ardından Cihazı eşleştirme koduyla eşle\'yi seçin. Bu kodu ForgeMind bildirimine girin. Bilgisayar, root ve ayrı bir Shizuku uygulaması gerekmez. Bazı üretici ayarları hâlâ elle onay gerektirir.</string>
+    <string name="adb_not_paired">Eşleştirilmedi</string>
+    <string name="adb_paired">Eşleştirme kaydedildi. Erişimi doğrulamak için bağlanın.</string>
+    <string name="adb_connected">Android shell olarak yerel olarak bağlandı (UID 2000)</string>
+    <string name="adb_pair_failed">Eşleştirme başarısız</string>
+    <string name="adb_working">Yerel bağlantı kontrol ediliyor…</string>
+    <string name="adb_retry">Bağlantı doğrulanmadı. Kablosuz hata ayıklamayı ve geçerli bağlantı noktasını kontrol edip yeniden deneyin.</string>
+    <string name="adb_grants_checked">İzinler kontrol edildi. Hâlâ devre dışı olan öğeler aşağıdaki Android ayarları kullanılarak yapılandırılabilir.</string>
+    <string name="adb_searching">Kablosuz hata ayıklama → Cihazı eşleştirme koduyla eşle\'yi açın. Yerel eşleştirme hizmeti bekleniyor…</string>
+    <string name="adb_enter_code">Eşleştirme kodunu girin</string>
+    <string name="adb_code">Altı haneli eşleştirme kodu</string>
+    <string name="adb_developer_settings">Geliştirici seçeneklerini aç</string>
+    <string name="adb_pair_notification">Bildirim üzerinden eşleştir</string>
+    <string name="adb_connect">Bağlan / yeniden bağlan</string>
+    <string name="adb_manual_ports">Bağlantı noktalarını elle gir</string>
+    <string name="adb_split_screen">Eşleştirme iletişim kutusunu bölünmüş ekranda açık tutun. Bağlantı noktası, ana Kablosuz hata ayıklama ekranındaki bağlantı noktasından farklıdır.</string>
+    <string name="adb_pair_port">Eşleştirme portu</string>
+    <string name="adb_connect_port">Bağlantı portu</string>
+    <string name="adb_pair">Eşleştir</string>
+    <string name="adb_invalid_input">Geçerli bir bağlantı noktası ve altı haneli bir eşleştirme kodu girin.</string>
+    <string name="adb_secure_settings">Ekran denetimi kullanılabilirliğini geri yükle</string>
+    <string name="adb_termux_commands">Termux\'ta komutları çalıştır</string>
+    <string name="adb_apply">Seçilen izinleri uygula ve kontrol et</string>
+    <string name="adb_disconnect">Yerel ADB bağlantısını kes</string>
+    <string name="daemon_prepare">Termux yardımcısını yükle / bağla</string>
+    <string name="daemon_scope">Paketli ForgeMind yardımcısını Termux\'taki kendi klasörüne kurar. Eksik Python ve tmux indirme gerektirebilir. Mevcut sunucular ve şifreler korunur.</string>
+    <string name="daemon_ready">Termux bağlandı. Canlı terminal, komutlar ve dosyalar kullanılabilir durumda.</string>
+    <string name="daemon_failed">Termux bağlantısı doğrulanmadı. Komut erişimini ve allow-external-apps\'i kontrol edip yeniden deneyin.</string>
+    <string name="daemon_status">Termux yardımcısı</string>
+</resources>

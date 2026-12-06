@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">設定を検索</string>
+    <string name="settings_search_empty">見つかりませんでした。別のキーワードをお試しください。</string>
+    <string name="settings_group_models_only">モデル</string>
+    <string name="settings_group_tools">環境とツール</string>
+    <string name="settings_group_memory">メモリ</string>
+    <string name="settings_group_voice">音声</string>
+    <string name="settings_group_interface">インターフェース</string>
+    <string name="settings_group_data">データ</string>
+    <string name="settings_tab_agent_permissions">権限と承認</string>
+    <string name="settings_row_agent_permissions_sub">確認なしで実行する操作、ツール一覧、上限設定</string>
+    <string name="settings_tab_agent_context">コンテキストと圧縮</string>
+    <string name="settings_row_agent_context_sub">長いチャットを圧縮するタイミングと方法</string>
+    <string name="settings_tab_agent_prompt">グローバル指示</string>
+    <string name="settings_row_agent_prompt_sub">すべてのチャットに追加されます</string>
+    <string name="settings_tab_web_search">Web 検索</string>
+    <string name="settings_row_web_search_sub">検索エンジンとページ描画</string>
+    <string name="settings_tab_screen_control">画面操作</string>
+    <string name="settings_row_screen_control_sub">エージェントが他のアプリを見て操作できるようにします</string>
+    <string name="settings_tab_mcp_host">この端末を MCP サーバーにする</string>
+    <string name="settings_row_mcp_host_sub">他のエージェントにこの端末へのアクセスを許可</string>
+    <string name="settings_row_mcp_clients_sub">エージェントがツールを利用するサーバー</string>
+    <string name="settings_tab_chat_reading">チャット閲覧</string>
+    <string name="settings_row_chat_reading_sub">ストリーミング中の回答に追従</string>
+    <string name="settings_row_language_sub">インターフェース言語</string>
+    <string name="settings_perm_more">より詳細な権限（%1$d）</string>
+    <string name="settings_agent_limits_title">上限</string>
+    <string name="settings_agent_lists_title">ツール一覧</string>
+    <string name="settings_value_saved">保存しました</string>
+    <string name="edge_state_on">オン</string>
+    <string name="edge_state_off">オフ</string>
+    <string name="edge_state_recording">録音中</string>
+    <string name="edge_state_compacting">圧縮中…</string>
+    <string name="edge_state_nothing_running">タスクなし</string>
+    <string name="edge_state_reading">読み上げ中</string>
+    <string name="edge_state_silent">サイレント</string>
+    <string name="edge_tts_off">オフ</string>
+    <string name="edge_tts_streaming">出力と同時に</string>
+    <string name="edge_tts_after_reply">回答後</string>
+    <string name="edge_new_actions_panel">操作パネル</string>
+    <string name="edge_new_window">ウィンドウ</string>
+</resources>

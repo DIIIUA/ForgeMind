@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import java.io.*
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipOutputStream
@@ -20,11 +21,20 @@ fun interface ArchiveExportSource { suspend fun capture(sink:ArchiveRecordVisito
 
 /** Disk-backed snapshot first, ZIP/Markdown second. No aggregate collection of message bodies. */
 @OptIn(ExperimentalSerializationApi::class)
-class ArchiveStreamExporter(private val stagingParent:File,private val source:ArchiveExportSource,
-    private val originalSource:(String,Int)->File? = {_,_->null}) {
+class ArchiveStreamExporter(
+    private val stagingParent: File,
+    private val source: ArchiveExportSource,
+    private val allowedAttachmentRoots: List<File>? = null,
+    private val originalSource: (String, Int) -> File? = { _, _ -> null }
+) {
+    constructor(
+        stagingParent: File,
+        source: ArchiveExportSource,
+        originalSource: (String, Int) -> File?
+    ) : this(stagingParent, source, null, originalSource)
     suspend fun export(output:OutputStream):ArchiveImportStats {
         val coroutine=currentCoroutineContext();val checkCancelled={coroutine.ensureActive()}
-        Capture(stagingParent,originalSource,checkCancelled).use { snapshot ->
+        Capture(stagingParent,originalSource,allowedAttachmentRoots,checkCancelled).use { snapshot ->
             source.capture(snapshot);checkCancelled();snapshot.seal()
             val checked=object:FilterOutputStream(output) {
                 override fun write(value:Int) {checkCancelled();out.write(value)}
@@ -62,7 +72,9 @@ class ArchiveStreamExporter(private val stagingParent:File,private val source:Ar
     }
 
     private data class Slice(val file:File,val start:Long,val length:Long)
-    private class Capture(parent:File,private val originalSource:(String,Int)->File?,private val cancelled:()->Unit):ArchiveRecordVisitor,Closeable {
+    private class Capture(parent:File,private val originalSource:(String,Int)->File?,
+        allowedRoots:List<File>?,private val cancelled:()->Unit):ArchiveRecordVisitor,Closeable {
+        private val allowedCanonicalRoots=allowedRoots?.map { it.canonicalFile.toPath() }
         private val json=Json {encodeDefaults=true;ignoreUnknownKeys=true}
         private val root:File
         private var sealed=false
@@ -113,8 +125,15 @@ class ArchiveStreamExporter(private val stagingParent:File,private val source:Ar
             graph.getOrPut(value.sessionId){mutableListOf()}.add(ChatMessageEntity(value.id,value.sessionId,value.orderIndex,
                 value.role,parentMessageId=value.parentMessageId,createdAt=value.createdAt))
             for(attachment in json.decodeFromString<List<ChatAttachment>>(value.attachmentsJson)) {
-                val file=File(attachment.localPath)
-                if(file.isFile) {val relative=ArchiveAttachmentPaths.relative(file);attachments[relative]=file;paths[attachment.localPath]=relative}
+                val rawPath=attachment.localPath.trim()
+                val file=if(rawPath.isNotEmpty()) File(rawPath) else null
+                val allowed=file!=null && file.isFile && runCatching {
+                    !Files.isSymbolicLink(file.toPath()) &&
+                        (allowedCanonicalRoots==null || allowedCanonicalRoots.any { root ->
+                            file.canonicalFile.toPath().startsWith(root)
+                        })
+                }.getOrDefault(false)
+                if(allowed && file!=null) {val relative=ArchiveAttachmentPaths.relative(file);attachments[relative]=file;paths[attachment.localPath]=relative}
                 else missing+=MissingArchiveAttachment(value.id,attachment.id,attachment.name)
             }
         }

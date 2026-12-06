@@ -111,7 +111,17 @@ class StorageRecoveryActivity : ComponentActivity() {
             ForgeMindTheme {
                 val state by recovery.state.collectAsState()
                 val ownerState by (application as ForgeMindApp).container.historyOwner.state.collectAsState()
-                val running=busy || ownerState.busy
+                val restoreState by recovery.restoreState.collectAsState()
+                val running=busy || ownerState.busy || restoreState.running
+                LaunchedEffect(restoreState.error) {
+                    val err=restoreState.error ?: return@LaunchedEffect
+                    error=getString(when(err) {
+                        is javax.crypto.AEADBadTagException -> R.string.settings_transfer_bad_password
+                        is IllegalArgumentException -> R.string.settings_transfer_bad_file
+                        else -> R.string.storage_recovery_failure
+                    })
+                    recovery.clearRestoreError()
+                }
                 LaunchedEffect(state.phase) { if (state.phase == StoragePhase.READY) forward() }
                 // Healthy cold starts remain transparent; the emergency surface appears only on failure.
                 if (state.phase != StoragePhase.CHECKING && state.phase != StoragePhase.READY) {
@@ -159,7 +169,8 @@ class StorageRecoveryActivity : ComponentActivity() {
                                     runOperation { preparePreview { recovery.localPreview(copy.name) } }
                                 },modifier=Modifier.fillMaxWidth()) {
                                     Text(stringResource(R.string.webdav_local_copy_fmt,
-                                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(copy.modifiedAt)),copy.bytes/1024))
+                                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(copy.modifiedAt)),
+                                        if(copy.bytes>0L) maxOf(1L,copy.bytes/1024L) else 0L))
                                 }
                                 preview?.let { ready ->
                                     HorizontalDivider()
@@ -233,7 +244,7 @@ class StorageRecoveryActivity : ComponentActivity() {
                                 }
                             }){Text(stringResource(R.string.configuration_review_title))}},
                             dismissButton={TextButton(onClick={configurationUri=null;configurationPassword=""}) {
-                                Text(stringResource(android.R.string.cancel))
+                                Text(stringResource(R.string.action_cancel))
                             }})
                     }
                     if(artifactsOpen)RecoveryArtifactsDialog(recovery,onDismiss={artifactsOpen=false},
@@ -263,12 +274,14 @@ class StorageRecoveryActivity : ComponentActivity() {
         preview=load()
     }
     private fun restorePreview(ready:RecoveryPreview) {
-        if(busy)return
-        // Transfer UI ownership before launching; rotation cannot delete an input in use or close its writer.
+        if(busy || recovery.restoreState.value.running)return
+        // Transfer ownership to application-owned DatabaseRecoveryManager so rotation never aborts an active restore.
         preview=null
         val settings=configurationPreview;configurationPreview=null
-        runOperation {
-            try{recovery.restore(ready,settings)}finally{settings?.close();ready.file.delete()}
+        error=""
+        if(!recovery.startRestore(ready,settings)) {
+            settings?.close()
+            ready.file.delete()
         }
     }
     override fun onDestroy() {
@@ -277,12 +290,16 @@ class StorageRecoveryActivity : ComponentActivity() {
         super.onDestroy();owned?.delete()
     }
     private fun runOperation(action:suspend ()->Unit) {
-        if (busy) return
+        if (busy || recovery.restoreState.value.running) return
         busy=true;error=""
         lifecycleScope.launch(start=CoroutineStart.UNDISPATCHED) {
             try { action() }
             catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){error=getString(R.string.storage_recovery_failure)}
+            catch(failure:Exception){error=getString(when(failure) {
+                is javax.crypto.AEADBadTagException -> R.string.settings_transfer_bad_password
+                is IllegalArgumentException -> R.string.settings_transfer_bad_file
+                else -> R.string.storage_recovery_failure
+            })}
             finally{busy=false}
         }
     }

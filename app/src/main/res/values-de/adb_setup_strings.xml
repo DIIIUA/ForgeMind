@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Automatische Android-Einrichtung</string>
+    <string name="adb_intro">Verbinden Sie sich unter Android 11+ mit WLAN, aktivieren Sie Entwickleroptionen und Kabelloses Debugging und wählen Sie „Gerät per Kopplungscode koppeln“. Geben Sie diesen Code in der ForgeMind-Benachrichtigung ein. Ein Computer, Root und eine separate Shizuku-App sind nicht nötig. Einige Herstellereinstellungen erfordern dennoch eine manuelle Bestätigung.</string>
+    <string name="adb_not_paired">Nicht gekoppelt</string>
+    <string name="adb_paired">Kopplung gespeichert. Verbinden Sie sich, um den Zugriff zu prüfen.</string>
+    <string name="adb_connected">Lokal als Android-Shell verbunden (UID 2000)</string>
+    <string name="adb_pair_failed">Kopplung fehlgeschlagen</string>
+    <string name="adb_working">Lokale Verbindung wird geprüft…</string>
+    <string name="adb_retry">Verbindung nicht bestätigt. Prüfen Sie Kabelloses Debugging und den aktuellen Port und versuchen Sie es erneut.</string>
+    <string name="adb_grants_checked">Berechtigungen geprüft. Weiterhin deaktivierte Punkte können unten über die Android-Einstellungen konfiguriert werden.</string>
+    <string name="adb_searching">Öffnen Sie Kabelloses Debugging → Gerät per Kopplungscode koppeln. Warten auf den lokalen Kopplungsdienst…</string>
+    <string name="adb_enter_code">Kopplungscode eingeben</string>
+    <string name="adb_code">Sechsstelliger Kopplungscode</string>
+    <string name="adb_developer_settings">Entwickleroptionen öffnen</string>
+    <string name="adb_pair_notification">Über Benachrichtigung koppeln</string>
+    <string name="adb_connect">Verbinden / neu verbinden</string>
+    <string name="adb_manual_ports">Ports manuell eingeben</string>
+    <string name="adb_split_screen">Lassen Sie den Kopplungsdialog im geteilten Bildschirm geöffnet. Sein Port unterscheidet sich vom Verbindungsport auf dem Hauptbildschirm für Kabelloses Debugging.</string>
+    <string name="adb_pair_port">Kopplungsport</string>
+    <string name="adb_connect_port">Verbindungsport</string>
+    <string name="adb_pair">Koppeln</string>
+    <string name="adb_invalid_input">Geben Sie einen gültigen Port und einen sechsstelligen Kopplungscode ein.</string>
+    <string name="adb_secure_settings">Verfügbarkeit der Bildschirmsteuerung wiederherstellen</string>
+    <string name="adb_termux_commands">Befehle in Termux ausführen</string>
+    <string name="adb_apply">Ausgewählte Berechtigungen anwenden und prüfen</string>
+    <string name="adb_disconnect">Lokales ADB trennen</string>
+    <string name="daemon_prepare">Termux-Helfer installieren / verbinden</string>
+    <string name="daemon_scope">Installiert den integrierten ForgeMind-Helfer in seinem eigenen Ordner in Termux. Fehlendes Python und tmux erfordern möglicherweise einen Download. Bestehende Server und Passwörter bleiben erhalten.</string>
+    <string name="daemon_ready">Termux verbunden. Live-Terminal, Befehle und Dateien sind verfügbar.</string>
+    <string name="daemon_failed">Termux-Verbindung nicht bestätigt. Prüfen Sie Befehlszugriff und allow-external-apps und versuchen Sie es erneut.</string>
+    <string name="daemon_status">Termux-Helfer</string>
+</resources>

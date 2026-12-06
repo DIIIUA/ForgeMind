@@ -26,6 +26,9 @@ internal fun WebDavBackupControls(vm: MainViewModel) {
     val restoring by vm.archiveBusy.collectAsState()
     var draft by remember(config.revision) { mutableStateOf(config) }
     var password by remember { mutableStateOf("") }
+    DisposableEffect(Unit) { onDispose { password = "" } }
+    val draftTargetKey = remember(draft.directoryUrl, draft.username) { draft.targetKey() }
+    val savedTargetKey = remember(config.directoryUrl, config.username) { config.targetKey() }
     fun save(runNow: Boolean) {
         vm.configureWebDavBackup(draft, password.takeIf { it.isNotEmpty() }, runNow)
         password = ""
@@ -80,13 +83,14 @@ internal fun WebDavBackupControls(vm: MainViewModel) {
             Text(stringResource(if(staleActive) R.string.webdav_inactive_run else phaseLabel), style = MaterialTheme.typography.bodyMedium)
             if (status.error.isNotEmpty()) Text(status.error, color = MaterialTheme.colorScheme.error)
             if (status.lastSuccessAt > 0) Text(stringResource(R.string.webdav_last_success_fmt,
-                DateFormat.getDateTimeInstance().format(Date(status.lastSuccessAt)), status.bytes / 1024), style = MaterialTheme.typography.bodySmall)
+                DateFormat.getDateTimeInstance().format(Date(status.lastSuccessAt)),
+                if (status.bytes > 0L) maxOf(1L, status.bytes / 1024L) else 0L), style = MaterialTheme.typography.bodySmall)
             if (status.warningCount > 0) Text(stringResource(R.string.webdav_warnings_fmt, status.warningCount), color = MaterialTheme.colorScheme.error)
             OutlinedButton(enabled = !restoring && !running && status.remoteFile.isNotBlank() &&
-                draft.targetKey() == config.targetKey() && status.targetKey == config.targetKey(), onClick = vm::restoreLastWebDavBackup) {
+                draftTargetKey == savedTargetKey && status.targetKey == savedTargetKey, onClick = vm::restoreLastWebDavBackup) {
                 Text(stringResource(R.string.webdav_restore_last))
             }
-            TextButton(enabled = !busy && !running && draft.targetKey() == config.targetKey(), onClick = vm::forgetWebDavPassword) { Text(stringResource(R.string.webdav_forget_password)) }
+            TextButton(enabled = !busy && !running && draftTargetKey == savedTargetKey, onClick = vm::forgetWebDavPassword) { Text(stringResource(R.string.webdav_forget_password)) }
             if (busy || running || restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }

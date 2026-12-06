@@ -6,8 +6,22 @@ object LocalAdbPolicy {
     fun pairingCode(text: String): String = text.trim().also { require(it.matches(Regex("[0-9]{6}"))) }
     fun accessibilityServices(existing: String, component: String): String {
         require(component.matches(Regex("[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+")))
-        return (existing.trim().takeUnless { it == "null" }.orEmpty().split(':')
-            .filter { it.isNotBlank() } + component).distinct().joinToString(":")
+        val pkg = component.substringBefore('/')
+        val cls = component.substringAfter('/')
+        val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
+        val shortCls = if (fullCls.startsWith("$pkg.")) ".${fullCls.removePrefix("$pkg.")}" else fullCls
+        val canonicalFull = "$pkg/$fullCls"
+        val canonicalShort = "$pkg/$shortCls"
+        val others = existing.trim().takeUnless { it == "null" }.orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { entry ->
+                entry.isNotEmpty() &&
+                    !entry.equals(component, ignoreCase = true) &&
+                    !entry.equals(canonicalFull, ignoreCase = true) &&
+                    !entry.equals(canonicalShort, ignoreCase = true)
+            }
+        return (others + component).distinct().joinToString(":")
     }
     fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
 }

@@ -8,6 +8,16 @@ import java.nio.charset.CodingErrorAction
 /** Grammar-aware framing, not a replacement for typed serialization: at most one record is captured. */
 class ArchiveJsonStream(input: InputStream, private val arrays: Set<String>, private val scalars: Set<String>,
     private val checkCancelled: () -> Unit = {}) {
+    internal var maxRecordChars: Int = MAX_RECORD_CHARS
+    companion object {
+        internal const val MAX_RECORD_CHARS = 64 * 1024 * 1024
+    }
+    private fun append(out: StringBuilder?, c: Char) {
+        if (out != null) {
+            require(out.length < maxRecordChars) { "Archive JSON record exceeds limit" }
+            out.append(c)
+        }
+    }
     private val reader = InputStreamReader(input, Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))
     private val buffer = CharArray(8192)
@@ -26,44 +36,44 @@ class ArchiveJsonStream(input: InputStream, private val arrays: Set<String>, pri
     private fun take(): Int = peek().also { if (it >= 0) offset++ }
     private fun whitespace() { while (true) { when (peek()) { 32,9,10,13 -> take(); else -> return } } }
     private fun expect(char: Char, out: StringBuilder? = null) {
-        require(take() == char.code) { "Invalid JSON in archive" }; out?.append(char)
+        require(take() == char.code) { "Invalid JSON in archive" }; append(out, char)
     }
     private fun string(out: StringBuilder?, name: Boolean = false) {
         expect('"', out)
         while (true) {
             val char = take(); require(char >= 32) { "Invalid JSON string in archive" }
-            out?.append(char.toChar())
+            append(out, char.toChar())
             if (name) require(out!!.length <= 4096) { "Archive field name is too long" }
             when (char) {
                 '"'.code -> return
                 '\\'.code -> {
                     val escaped = take(); require(escaped >= 0 && escaped.toChar() in "\"\\/bfnrtu") { "Invalid JSON escape in archive" }
-                    out?.append(escaped.toChar())
+                    append(out, escaped.toChar())
                     if (escaped == 'u'.code) repeat(4) {
                         val hex = take(); require(hex >= 0 && hex.toChar() in "0123456789abcdefABCDEF") { "Invalid Unicode escape in archive" }
-                        out?.append(hex.toChar())
+                        append(out, hex.toChar())
                     }
                 }
             }
         }
     }
     private fun number(out: StringBuilder?) {
-        if (peek() == '-'.code) { val sign=take();out?.append(sign.toChar()) }
-        if (peek() == '0'.code) { val zero=take();out?.append(zero.toChar()) }
+        if (peek() == '-'.code) { val sign=take();append(out, sign.toChar()) }
+        if (peek() == '0'.code) { val zero=take();append(out, zero.toChar()) }
         else {
             require(peek() in '1'.code..'9'.code) { "Invalid JSON number in archive" }
-            while (peek() in '0'.code..'9'.code) { val c=take();out?.append(c.toChar()) }
+            while (peek() in '0'.code..'9'.code) { val c=take();append(out, c.toChar()) }
         }
         if (peek() == '.'.code) {
-            val c=take();out?.append(c.toChar())
+            val c=take();append(out, c.toChar())
             require(peek() in '0'.code..'9'.code)
-            while (peek() in '0'.code..'9'.code) { val digit=take();out?.append(digit.toChar()) }
+            while (peek() in '0'.code..'9'.code) { val digit=take();append(out, digit.toChar()) }
         }
         if (peek() == 'e'.code || peek() == 'E'.code) {
-            val c=take();out?.append(c.toChar())
-            if (peek() == '+'.code || peek() == '-'.code) { val sign=take();out?.append(sign.toChar()) }
+            val c=take();append(out, c.toChar())
+            if (peek() == '+'.code || peek() == '-'.code) { val sign=take();append(out, sign.toChar()) }
             require(peek() in '0'.code..'9'.code)
-            while (peek() in '0'.code..'9'.code) { val digit=take();out?.append(digit.toChar()) }
+            while (peek() in '0'.code..'9'.code) { val digit=take();append(out, digit.toChar()) }
         }
     }
     private fun value(depth: Int, out: StringBuilder?) {

@@ -47,16 +47,19 @@ class LocalBackupCoordinator(private val context: Context, private val db: Forge
     fun restoreSchedule() {
         repository.refresh()
         if (started.compareAndSet(false, true)) {
-            // Persist the startup reconciliation marker before installing asynchronous producers.
-            try { store.changed(); db.invalidationTracker.addObserver(observer) }
+            try { db.invalidationTracker.addObserver(observer) }
             catch (failure: Exception) { started.set(false); throw failure }
             scope.launch { for (ignored in mutations) {
                 try { store.changed(); scheduleChanged() }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (_: Exception) { reportFailure() }
             } }
-            scope.launch { features.schedules.collect { mutations.trySend(Unit) } }
-            // Reconcile after process death even if an earlier asynchronous invalidation never arrived.
+            scope.launch {
+                var firstEmission = true
+                features.schedules.collect {
+                    if (firstEmission) firstEmission = false else mutations.trySend(Unit)
+                }
+            }
         }
         val config = store.config.value
         if (!config.enabled) {
@@ -83,7 +86,10 @@ class LocalBackupCoordinator(private val context: Context, private val db: Forge
         work.enqueueUniqueWork(CHANGED, if (appendAfterRunning) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
     }
     fun enqueueNow() {
-        store.update { it.copy(phase = BackupPhase.QUEUED, error = "") }
+        store.update { current ->
+            if (current.phase == BackupPhase.BUILDING) current
+            else current.copy(phase = BackupPhase.QUEUED, error = "")
+        }
         work.enqueueUniqueWork(MANUAL, ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<LocalBackupWorker>().setInputData(workDataOf("manual" to true))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())

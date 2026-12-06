@@ -488,7 +488,7 @@
     <string name="branch_prev">Предыдущая ветка</string>
     <string name="branch_next">Следующая ветка</string>
     <string name="floating_ticker_empty">Ожидание ответа модели... (тап по строке: 1 / 2 строки)</string>
-    <string name="a11y_service_label">ForgeMind Публичный — Управление экраном</string>
+    <string name="a11y_service_label">ForgeMind — Управление экраном</string>
     <string name="a11y_service_description">Превращает открытые окна на экране и их текст в точные теги [W1..Wn] и [#1..#k], чтобы ИИ-агент видел все окна напрямую без слепого гадания по скриншотам.</string>
     <string name="a11y_card_title">Восприятие окон экрана (Window-Tag DOM)</string>
     <string name="a11y_status_active">Активно</string>
@@ -2586,4 +2586,34 @@
     <string name="edge_icon_compact">Сжатие</string>
     <string name="edge_icon_add">Новый</string>
     <string name="edge_icon_stop">Стоп</string>
+    <string name="unit_bytes_short">%1$d Б</string>
+    <!-- Feature #13: Screen Control & Schedules -->
+    <string name="a11y_status_needs_restart">Нужен перезапуск</string>
+    <string name="a11y_crashed_oem_hint">Служба разрешена в Android, но сейчас не подключена (система усыпила или сбросила её). Откройте Спецвозможности, выключите и снова включите ForgeMind.</string>
+    <string name="a11y_visual_touch_title">Подсветка касаний</string>
+    <string name="a11y_visual_touch_desc">Показывать короткое кольцо нажатия и след свайпа, когда ИИ действует на экране.</string>
+    <string name="sched_notif_channel">Задачи по расписанию</string>
+    <string name="sched_notif_running">ForgeMind выполняет задачу по расписанию. Нажмите, чтобы открыть чат.</string>
+    <string name="sched_empty_state">Задач по расписанию пока нет. Нажмите «Создать для этого чата», чтобы запланировать разовый или ежедневный запуск ИИ.</string>
+    <string name="sched_kind_once">Разово</string>
+    <string name="sched_kind_daily">Ежедневно</string>
+    <string name="sched_chat_deleted">Чат удалён</string>
+    <string name="sched_chat_prefix_fmt">Чат: %1$s</string>
+    <string name="sched_next_run_fmt">Следующий: %1$s</string>
+    <string name="sched_last_run_fmt">Последний: %1$s</string>
+    <string name="sched_status_waiting">Ожидает</string>
+    <string name="sched_status_disabled">Отключено</string>
+    <string name="sched_status_running">Выполняется</string>
+    <string name="sched_status_done">Выполнено</string>
+    <string name="sched_status_failed">Ошибка</string>
+    <string name="sched_status_needs_review">Нужна проверка</string>
+    <string name="sched_status_interrupted">Прервано</string>
+    <string name="sched_status_synced_disabled">Синхронизировано (выкл.)</string>
+    <string name="sched_err_chat_deleted">Чат удалён</string>
+    <string name="sched_err_demo_cap">Остановлено лимитом активных расписаний Demo</string>
+    <string name="sched_err_timeout">Превышен лимит времени (25 мин). Проверьте чат.</string>
+    <string name="sched_err_invalid_time_daily">Неверный формат времени. Используйте ЧЧ:мм (например 09:00).</string>
+    <string name="sched_err_invalid_time_once">Неверный формат даты/времени. Используйте ГГГГ-ММ-ДДTЧЧ:мм (например 2026-12-31T09:00).</string>
+    <string name="sched_err_invalid_zone">Неизвестный часовой пояс IANA (например UTC или Europe/Berlin).</string>
+    <string name="sched_err_past_time">Время запуска уже прошло. Выберите дату/время в будущем.</string>
 </resources>

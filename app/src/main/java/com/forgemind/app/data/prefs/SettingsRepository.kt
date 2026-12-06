@@ -74,6 +74,7 @@ class SettingsRepository(private val context: Context,
         val FAVORITE_MODELS_JSON = stringPreferencesKey("favorite_models_json")
         val SAVED_SSH_PASSWORD_PREFIX = "ssh_pwd_"
         val SAVED_SSH_KEY_PREFIX = "ssh_key_"
+        const val MCP_HEADERS_PREFIX = "mcp_headers_"
         const val LICENSE_TOKEN_SF1 = "license_token_sf1"
     }
 
@@ -86,6 +87,27 @@ class SettingsRepository(private val context: Context,
             if (clean.isEmpty()) remove(Keys.LICENSE_TOKEN_SF1)
             else putString(Keys.LICENSE_TOKEN_SF1, clean)
         }.apply()
+    }
+
+    fun saveMcpServerHeaders(serverId: String, headersJson: String) {
+        if (serverId.isBlank()) return
+        val clean = headersJson.trim().ifBlank { "{}" }
+        val key = "${Keys.MCP_HEADERS_PREFIX}$serverId"
+        secretPrefs.edit().apply {
+            if (clean == "{}") remove(key) else putString(key, clean)
+        }.commit()
+    }
+
+    fun getMcpServerHeaders(serverId: String, fallbackPlaintext: String = "{}"): String {
+        if (serverId.isBlank()) return fallbackPlaintext.trim().ifBlank { "{}" }
+        val stored = runCatching { secretPrefs.getString("${Keys.MCP_HEADERS_PREFIX}$serverId", null) }.getOrNull()
+        if (!stored.isNullOrBlank() && stored != "{}") return stored
+        return fallbackPlaintext.trim().ifBlank { "{}" }
+    }
+
+    fun deleteMcpServerHeaders(serverId: String) {
+        if (serverId.isBlank()) return
+        runCatching { secretPrefs.edit().remove("${Keys.MCP_HEADERS_PREFIX}$serverId").commit() }
     }
 
     private val _providerConfigs = MutableStateFlow(defaultProviderConfigs())

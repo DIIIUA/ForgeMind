@@ -6,8 +6,11 @@ import com.forgemind.app.data.archive.*
 import com.forgemind.app.data.db.*
 import com.forgemind.app.data.knowledge.*
 import com.forgemind.app.scheduling.ScheduledPrompt
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -66,11 +69,12 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
         return HistorySyncSnapshot.captureFromWithConfiguration(workspace,scratch,blobs,configurationState,source)
     }
     override suspend fun capture():HistorySyncSnapshot = configuration?.capture{captureHistory(it)}?:captureHistory()
-    private suspend fun captureHistory(configurationState:ConfigurationSyncState?=null):HistorySyncSnapshot {
-        mayMutate();val before=external.capture();val identity=HistorySyncNativeIdentity()
-        val value=db.withTransaction{snapshot(before.tasks,identity,configurationState)}
-        try{check(external.capture()==before);captured=before;capturedNative=identity.finish();return value}catch(error:Throwable){value.close();throw error}
-    }
+    private suspend fun captureHistory(configurationState:ConfigurationSyncState?=null):HistorySyncSnapshot =
+        KnowledgeSourceStore.mutationLock.withLock {
+            mayMutate();val before=external.capture();val identity=HistorySyncNativeIdentity()
+            val value=db.withTransaction{snapshot(before.tasks,identity,configurationState)}
+            try{check(external.capture()==before);captured=before;capturedNative=identity.finish();return@withLock value}catch(error:Throwable){value.close();throw error}
+        }
     /** Recovery reads native logical fields even if an attachment file later went missing. */
     suspend fun databaseFingerprint():String=db.withTransaction {
         val identity=HistorySyncNativeIdentity()
@@ -93,7 +97,7 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
         // Detect an existing-ID ownership violation before the engine publishes a new remote head.
         db.withTransaction{ownership(merged,RoomArchiveImportTarget(db,knowledge,null))}
     }
-    private fun install(hash:String,source:File):String {
+    private fun install(hash:String,source:File,newlyInstalled:MutableSet<String>?=null):String {
         require(HistorySyncMerge.hash(hash));check(installed.isDirectory || installed.mkdirs())
         check(!Files.isSymbolicLink(installed.toPath()))
         val file=File(installed,hash)
@@ -104,6 +108,7 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
             check(HistorySyncHashes.file(part)==hash)
             Files.move(part.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE)
             com.forgemind.app.data.recovery.DatabaseRecoveryManager.syncDirectory(installed)
+            newlyInstalled?.add(hash)
         }finally{part.delete()}
         return file.absolutePath
     }
@@ -123,13 +128,19 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
         for(row in merged.rows(ArchiveKind.Usage))target.get(ArchiveKind.Usage,row.id)?.let{
             check(it.chargeId==row.chargeId && it.sessionId==row.sessionId && it.rootSessionId==row.rootSessionId && it.messageId==row.messageId)}
     }
-    private suspend fun put(merged:HistorySyncSnapshot,target:RoomArchiveImportTarget) {
+    private suspend fun put(
+        merged:HistorySyncSnapshot,
+        target:RoomArchiveImportTarget,
+        installedOriginals:MutableSet<String>,
+        installedSyncFiles:MutableSet<String>
+    ) {
         for(row in merged.rows(ArchiveKind.Assistants)) {
             if(db.assistantDao().get(row.id)==null)db.assistantDao().insert(row) else db.assistantDao().update(row)
         }
         val folders=merged.rows(ArchiveKind.Folders).associateBy{it.id}
         fun depth(id:String):Int {var at:String?=id;val seen=mutableSetOf<String>();while(at!=null && seen.add(at))at=folders[at]?.parentId;return seen.size}
-        for(row in folders.values.sortedBy{depth(it.id)})db.folderDao().upsert(row)
+        val orderedFolders=folders.values.sortedWith(compareBy<ChatFolderEntity>{depth(it.id)}.thenBy{it.id})
+        if(orderedFolders.isNotEmpty())db.folderDao().importFolders(orderedFolders)
         for(row in merged.rows(ArchiveKind.Sessions))db.sessionDao().upsertFromArchive(row)
         for(row in merged.rows(ArchiveKind.Notes)) {
             if(db.memoryDao().note(row.id)==null)db.memoryDao().insert(row) else db.memoryDao().update(row)
@@ -140,9 +151,15 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
             db.openHelper.writableDatabase.execSQL("DELETE FROM compaction_checkpoints WHERE id = ?",arrayOf(row.id))
             target.put(ArchiveKind.Checkpoints,row)
         }
-        for(row in merged.rows(ArchiveKind.Messages))db.messageDao().upsert(HistorySyncNormalization.materializeMessage(row,merged.blobs,::install))
+        for(row in merged.rows(ArchiveKind.Messages)) {
+            db.messageDao().upsert(HistorySyncNormalization.materializeMessage(row,merged.blobs){hash,file->
+                install(hash,file,installedSyncFiles)
+            })
+        }
         for(row in merged.rows(ArchiveKind.Knowledge)) {
-            target.installOriginal(row.document.sourceHash,checkNotNull(merged.blobs[row.document.sourceHash]))
+            if(target.installOriginal(row.document.sourceHash,checkNotNull(merged.blobs[row.document.sourceHash]))) {
+                installedOriginals+=row.document.sourceHash
+            }
             if(db.knowledgeDao().document(row.document.id)==null)db.knowledgeDao().insert(row.document) else {
                 db.knowledgeDao().deleteChunks(row.document.id);db.knowledgeDao().update(row.document)
             }
@@ -151,33 +168,87 @@ class RoomHistorySyncTarget(private val context:Context,private val db:ForgeMind
         for(row in merged.rows(ArchiveKind.Usage))target.put(ArchiveKind.Usage,row)
         for(row in merged.rows(ArchiveKind.Snapshots))target.put(ArchiveKind.Snapshots,row)
     }
+    private fun extractSyncHashesFromAttachmentsJson(raw:String):Set<String> {
+        if(raw.isBlank() || raw=="[]")return emptySet()
+        return runCatching {
+            val arr=kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray ?: return emptySet()
+            arr.mapNotNull { el ->
+                val p=(el as? kotlinx.serialization.json.JsonObject)?.get("localPath")
+                    ?.let{it as? kotlinx.serialization.json.JsonPrimitive}?.content
+                p?.let(::known)
+            }.toSet()
+        }.getOrDefault(emptySet())
+    }
+    private suspend fun pruneUnreferencedSyncFiles(candidates:Set<String>) {
+        if(candidates.isEmpty() || !installed.isDirectory)return
+        val referenced=mutableSetOf<String>()
+        runCatching {
+            db.openHelper.readableDatabase.query("SELECT attachmentsJson FROM chat_messages WHERE attachmentsJson != '[]'").use { cursor ->
+                while(cursor.moveToNext()) {
+                    referenced+=extractSyncHashesFromAttachmentsJson(cursor.getString(0).orEmpty())
+                }
+            }
+        }.onFailure { return }
+        for(hash in candidates) {
+            if(hash !in referenced && HistorySyncMerge.hash(hash)) {
+                runCatching { File(installed,hash).delete() }
+            }
+        }
+    }
     override suspend fun apply(expectedFingerprint:String,merged:HistorySyncSnapshot) {
         val before=checkNotNull(captured);validate(merged)
         val change=HistorySyncDatabaseChange(checkNotNull(capturedNative),desiredNative(merged),expectedFingerprint).also{it.validate()}
         maintenance {
-            mayMutate();check(external.capture()==before)
-            val commit:suspend(suspend()->Unit)->Unit={action->
-                if(configuration!=null)configuration.apply(checkNotNull(merged.configuration),merged.rows(ArchiveKind.Schedules).toList(),change,action)
-                else external.apply(before,merged.rows(ArchiveKind.Schedules).toList(),change,action)
-            }
-            commit {
-                db.withTransaction {
-                    mayMutate();check(external.capture()==before)
-                    val current=mutableMapOf<ArchiveKind<*>,Set<String>>()
-                    snapshot(before.tasks,configurationState=configuration?.currentOwned()).use{value->
-                        check(value.fingerprint()==expectedFingerprint){"Local history changed during synchronization"}
-                        ArchiveKind.ALL.forEach{current[it]=value.ids(it)}
+            KnowledgeSourceStore.mutationLock.withLock {
+                mayMutate();check(external.capture()==before)
+                val commit:suspend(suspend()->Unit)->Unit={action->
+                    if(configuration!=null)configuration.apply(checkNotNull(merged.configuration),merged.rows(ArchiveKind.Schedules).toList(),change,action)
+                    else external.apply(before,merged.rows(ArchiveKind.Schedules).toList(),change,action)
+                }
+                val candidateOriginals=mutableSetOf<String>()
+                val candidateSyncFiles=mutableSetOf<String>()
+                try {
+                    commit {
+                        db.withTransaction {
+                            mayMutate();check(external.capture()==before)
+                            val current=mutableMapOf<ArchiveKind<*>,Set<String>>()
+                            snapshot(before.tasks,configurationState=configuration?.currentOwned()).use{value->
+                                check(value.fingerprint()==expectedFingerprint){"Local history changed during synchronization"}
+                                ArchiveKind.ALL.forEach{current[it]=value.ids(it)}
+                            }
+                            val target=RoomArchiveImportTarget(db,knowledge,null);ownership(merged,target)
+                            val removedFolders=current[ArchiveKind.Folders].orEmpty()-merged.ids(ArchiveKind.Folders)
+                            // Detach folders scheduled for deletion before upserting reparented depth-3 hierarchies.
+                            for(id in removedFolders) {
+                                db.openHelper.writableDatabase.execSQL("UPDATE chat_folders SET parentId = NULL WHERE id = ?",arrayOf(id))
+                            }
+                            for(id in current[ArchiveKind.Knowledge].orEmpty()-merged.ids(ArchiveKind.Knowledge)) {
+                                db.knowledgeDao().document(id)?.sourceHash?.let(candidateOriginals::add)
+                            }
+                            for(id in current[ArchiveKind.Messages].orEmpty()-merged.ids(ArchiveKind.Messages)) {
+                                db.openHelper.writableDatabase.query("SELECT attachmentsJson FROM chat_messages WHERE id = ?",arrayOf(id)).use { cursor ->
+                                    if(cursor.moveToFirst())candidateSyncFiles+=extractSyncHashesFromAttachmentsJson(cursor.getString(0).orEmpty())
+                                }
+                            }
+                            put(merged,target,candidateOriginals,candidateSyncFiles)
+                            for(kind in listOf(ArchiveKind.Proposals,ArchiveKind.Checkpoints,ArchiveKind.Messages,ArchiveKind.Snapshots,
+                                ArchiveKind.Knowledge,ArchiveKind.Usage,ArchiveKind.Notes,ArchiveKind.Sessions,ArchiveKind.Folders,ArchiveKind.Assistants)) {
+                                val table=checkNotNull(tables[kind.name])
+                                for(id in current[kind].orEmpty()-merged.ids(kind)) {
+                                    if(kind==ArchiveKind.Knowledge)db.knowledgeDao().deleteChunks(id)
+                                    db.openHelper.writableDatabase.execSQL("DELETE FROM "+table+" WHERE id = ?",arrayOf(id))
+                                }
+                            }
+                            db.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{check(!it.moveToFirst())}
+                            snapshot(merged.rows(ArchiveKind.Schedules).toList()).use{check(it.index()==merged.index()){"Room rows do not match the synchronized outcome"}}
+                        }
                     }
-                    val target=RoomArchiveImportTarget(db,knowledge,null);ownership(merged,target)
-                    put(merged,target)
-                    for(kind in listOf(ArchiveKind.Proposals,ArchiveKind.Checkpoints,ArchiveKind.Messages,ArchiveKind.Snapshots,
-                        ArchiveKind.Knowledge,ArchiveKind.Usage,ArchiveKind.Notes,ArchiveKind.Sessions,ArchiveKind.Folders,ArchiveKind.Assistants)) {
-                        val table=checkNotNull(tables[kind.name])
-                        for(id in current[kind].orEmpty()-merged.ids(kind))
-                            db.openHelper.writableDatabase.execSQL("DELETE FROM "+table+" WHERE id = ?",arrayOf(id))
+                } finally {
+                    withContext(NonCancellable) {
+                        val cleanupTarget=RoomArchiveImportTarget(db,knowledge,null)
+                        for(hash in candidateOriginals)runCatching{cleanupTarget.removeUnreferencedOriginal(hash)}
+                        runCatching{pruneUnreferencedSyncFiles(candidateSyncFiles)}
                     }
-                    db.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{check(!it.moveToFirst())}
-                    snapshot(merged.rows(ArchiveKind.Schedules).toList()).use{check(it.index()==merged.index()){"Room rows do not match the synchronized outcome"}}
                 }
             }
         }

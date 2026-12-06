@@ -64,7 +64,10 @@ class WebDavBackupCoordinator(
         config.validate(); config.target()
         val request = OneTimeWorkRequestBuilder<WebDavBackupWorker>().setInputData(workDataOf("manual" to true))
             .setConstraints(constraints(config)).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-        store.update(config.revision) { it.copy(phase = BackupPhase.QUEUED, error = "") }
+        store.update(config.revision) { current ->
+            if (current.phase in setOf(BackupPhase.BUILDING, BackupPhase.UPLOADING, BackupPhase.VERIFYING)) current
+            else current.copy(phase = BackupPhase.QUEUED, error = "")
+        }
         work.enqueueUniqueWork(MANUAL, ExistingWorkPolicy.KEEP, request)
     }
 
@@ -80,7 +83,7 @@ class WebDavBackupCoordinator(
             localBackups.withSnapshot(allowIncomplete = manual, allowEmpty = manual) { snapshot ->
                 val archive = snapshot.file; val name = archive.name
                 phase(config, BackupPhase.UPLOADING)
-                val digest = transport.upload(config, store.password(config), archive, name) { phase(config, BackupPhase.VERIFYING) }
+                val digest = transport.upload(config, store.password(config), archive, name, expectedSha256 = snapshot.sha256) { phase(config, BackupPhase.VERIFYING) }
                 store.update(config.revision) { old -> old.copy(phase = BackupPhase.SUCCEEDED,
                     lastSuccessAt = System.currentTimeMillis(), remoteFile = name, sha256 = digest,
                     bytes = archive.length(), targetKey = config.targetKey(), warningCount = snapshot.stats.warnings.size, error = "") }

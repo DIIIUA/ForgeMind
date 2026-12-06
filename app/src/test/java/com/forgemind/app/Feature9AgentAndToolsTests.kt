@@ -111,8 +111,10 @@ class Feature9AgentAndToolsTests {
             assertTrue("schedule_manage" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
             assertTrue("chat_export_markdown" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
             assertTrue("report_tool_issue" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
-            assertFalse("screen_act_batch" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
-            assertFalse("screen_capture" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
+            assertTrue("screen_act_tag" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
+            assertTrue("screen_act_batch" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
+            assertTrue("screen_capture" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
+            assertFalse("screen_read_windows" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
         } finally {
             tempDir.deleteRecursively()
         }

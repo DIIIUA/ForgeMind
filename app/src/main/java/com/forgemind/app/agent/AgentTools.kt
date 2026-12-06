@@ -438,7 +438,7 @@ class AgentToolRegistry(
             val browserStatus = if (browserTurbo) "⚡ Turbo=ВКЛ" else "готов"
             val previewPort = localPreviewServer?.port ?: 0
             val a11yReady = ForgeAccessibilityService.isConnected.value
-            appendLine("• Window-Tag DOM и управление экраном Android (screen_read_windows / screen_act_tag / screen_act_batch / screen_capture): ${if (a11yReady) "АКТИВЕН — читает окна [W1..Wn] и теги [#1..#k] за миллисекунды, выполняет пакеты шагов без пауз и делает быстрый снимок по запросу" else "выключен в Спецвозможностях Android (пользователь может включить в Настройки -> Агент -> Window-Tag DOM)"}.")
+            appendLine("• Window-Tag DOM и управление экраном Android (screen_read_windows / screen_act_tag / screen_act_batch / screen_capture): ${if (a11yReady) "АКТИВЕН — читает окна [W1..Wn] и теги [#1..#k] за миллисекунды, выполняет пакеты шагов без пауз и делает быстрый снимок по запросу" else "выключен в Спецвозможностях Android (пользователь может включить в Настройки -> Подключения -> Управление экраном)"}.")
             appendLine("• Встроенные рычаги (пассивный фон, не мешают UI пользователя): мультиоконный Агентный браузер ($browserStatus), HTTP preview (${if (previewPort > 0) "http://127.0.0.1:$previewPort/" else "выкл"}), буфер редактора кода, фоновый терминал, снэпшоты, история чатов, сжатие контекста и TTS.")
             liveCapabilityAvailability()?.let { avail ->
                 append(avail.formatPromptSummary())
@@ -1147,7 +1147,7 @@ class AgentToolRegistry(
                     browserController?.let { ctrl ->
                         appendLine("- Мультиоконный Агентный браузер: ⚡ Turbo=${if (ctrl.turboModeEnabled.value) "ВКЛ" else "выкл"}, окон=${ctrl.agentTabs.value.size} (активное=[${ctrl.activeAgentTabId.value}])")
                     }
-                    val screenOn = ForgeAccessibilityService.ensureConnectedOrSelfHeal() != null
+                    val screenOn = ForgeAccessibilityService.isConnected.value
                     appendLine("- Управление экраном (Window-Tag DOM): ${if (screenOn) "включено" else "выключено в Спецвозможностях Android; пользователь включает кнопкой «Включить» в листе «Подключения»"}")
                     appendLine("- MCP-серверы: запрашиваются по требованию через `mcp_list_servers` (без предзагрузки в контекст).")
                 }
@@ -3577,6 +3577,9 @@ class AgentToolRegistry(
             "mcp_connect",
             "mcp_call_tool",
             "schedule_manage",
+            "screen_act_tag",
+            "screen_act_batch",
+            "screen_capture",
             "chat_export_markdown",
             "report_tool_issue",
             "web_download",

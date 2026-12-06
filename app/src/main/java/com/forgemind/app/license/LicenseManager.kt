@@ -3,6 +3,7 @@ package com.forgemind.app.license
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 interface LicenseTokenStorage {
     fun getToken(): String?
@@ -120,16 +121,25 @@ class LicenseManager(
         val stored = storage.getToken()?.let(LicenseVerifier::normalizeToken).orEmpty()
         if (stored.isEmpty()) {
             val res = OnlineVerifyResult.Rejected(0, "No license key saved")
-            _state.value = _state.value.copy(onlineCheckInProgress = false, onlineCheckResult = res)
+            _state.update { it.copy(onlineCheckInProgress = false, onlineCheckResult = res) }
             return res
         }
-        _state.value = _state.value.copy(onlineCheckInProgress = true)
-        val result = networkClient.verifyOnline(stored)
-        _state.value = _state.value.copy(
-            onlineCheckInProgress = false,
-            onlineCheckResult = result
-        )
-        return result
+        _state.update { it.copy(onlineCheckInProgress = true) }
+        var completedResult: OnlineVerifyResult? = null
+        try {
+            val result = networkClient.verifyOnline(stored)
+            completedResult = result
+            return result
+        } finally {
+            val currentStored = storage.getToken()?.let(LicenseVerifier::normalizeToken).orEmpty()
+            _state.update { cur ->
+                if (completedResult != null && currentStored == stored) {
+                    cur.copy(onlineCheckInProgress = false, onlineCheckResult = completedResult)
+                } else {
+                    cur.copy(onlineCheckInProgress = false)
+                }
+            }
+        }
     }
 
     private fun evaluateStoredToken(): LicenseState {
@@ -163,7 +173,12 @@ class LicenseManager(
     companion object {
         fun maskToken(token: String): String {
             val clean = LicenseVerifier.normalizeToken(token)
-            return if (clean.length <= 18) clean else "${clean.take(10)}…${clean.takeLast(6)}"
+            return when {
+                clean.isEmpty() -> ""
+                clean.length <= 6 -> "••••"
+                clean.length <= 18 -> "${clean.take(3)}…${clean.takeLast(2)}"
+                else -> "${clean.take(10)}…${clean.takeLast(6)}"
+            }
         }
     }
 }

@@ -71,6 +71,7 @@ abstract class ForgeMindDatabase : RoomDatabase() {
         LargeTextSqlite.spillOversizedRows(openHelper.writableDatabase)
 
     companion object {
+        const val SCHEMA_VERSION = 17
         val MIGRATION_16_17 = object : androidx.room.migration.Migration(16,17) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(MessageReadMetadataSql.CREATE)

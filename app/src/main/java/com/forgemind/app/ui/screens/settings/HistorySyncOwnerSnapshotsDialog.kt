@@ -40,7 +40,7 @@ import java.util.UUID
         val entry=exporting;exporting=null;if(uri!=null && entry!=null)manager.export(entry,uri)
     }
     LaunchedEffect(manager){manager.refresh()}
-    DisposableEffect(manager){onDispose{manager.closePreview()}}
+    DisposableEffect(manager){onDispose{password="";manager.closePreview()}}
     Dialog(onDismissRequest={if(!state.busy)onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxWidth().fillMaxHeight(.95f).padding(8.dp),shape=MaterialTheme.shapes.large) {
             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -77,7 +77,7 @@ import java.util.UUID
                     }
                 }else {
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled=!state.busy,onClick={open.launch(arrayOf("application/octet-stream"))}){Text(stringResource(R.string.history_owner_pick))}
+                        OutlinedButton(enabled=!state.busy,onClick={open.launch(arrayOf("*/*"))}){Text(stringResource(R.string.history_owner_pick))}
                         TextButton(enabled=!state.busy,onClick={manager.refresh()}){Text(stringResource(R.string.history_owner_refresh))}
                     }
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -91,7 +91,7 @@ import java.util.UUID
                                     HistorySyncOwnerRole.REMOTE->R.string.history_owner_remote
                                     else->R.string.history_owner_imported
                                 }),style=MaterialTheme.typography.titleMedium)
-                                Text(DateFormat.getDateTimeInstance().format(Date(entry.modifiedAt))+" · "+(entry.bytes/1024)+" KB")
+                                Text(DateFormat.getDateTimeInstance().format(Date(entry.modifiedAt))+" · "+(if(entry.bytes>0L) maxOf(1L,entry.bytes/1024L) else 0L)+" KB")
                                 entry.workspace?.let{SelectionContainer{Text(it,style=MaterialTheme.typography.labelSmall)}}
                                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(enabled=!state.busy,onClick={selected=entry;workspace=entry.workspace.orEmpty();password=""}) {
@@ -105,7 +105,7 @@ import java.util.UUID
                         }
                     }
                 }
-                TextButton(enabled=!state.busy,onClick=onDismiss){Text(stringResource(android.R.string.cancel))}
+                TextButton(enabled=!state.busy,onClick=onDismiss){Text(stringResource(R.string.action_cancel))}
             }
         }
     }
@@ -123,7 +123,7 @@ import java.util.UUID
                 }
             }},confirmButton={Button(enabled=valid && password.length>=12 && !state.busy,onClick={
                 val secret=password.toCharArray();password="";selected=null;manager.open(entry,workspace.trim(),secret)
-            }){Text(stringResource(R.string.history_owner_unlock))}},dismissButton={TextButton(onClick={selected=null;password=""}){Text(stringResource(android.R.string.cancel))}})
+            }){Text(stringResource(R.string.history_owner_unlock))}},dismissButton={TextButton(onClick={selected=null;password=""}){Text(stringResource(R.string.action_cancel))}})
     }
     if(confirm)state.preview?.let{preview->
         AlertDialog(onDismissRequest={confirm=false},title={Text(stringResource(R.string.history_owner_restore))},
@@ -133,7 +133,7 @@ import java.util.UUID
             }},confirmButton={Button(onClick={confirm=false
                 if(storage.phase==StoragePhase.BLOCKED && !storage.ownerHistoryRepairable && onRecovery!=null)manager.stageRecovery(preview.id){ready->onRecovery(ready)}
                 else manager.restore(preview.id)
-            }){Text(stringResource(android.R.string.ok))}},dismissButton={TextButton(onClick={confirm=false}){Text(stringResource(android.R.string.cancel))}})
+            }){Text(stringResource(R.string.action_confirm))}},dismissButton={TextButton(onClick={confirm=false}){Text(stringResource(R.string.action_cancel))}})
     }
 }
 

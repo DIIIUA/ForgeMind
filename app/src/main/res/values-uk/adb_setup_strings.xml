@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Автоматичне налаштування Android</string>
+    <string name="adb_intro">На Android 11+ підключіться до Wi-Fi, увімкніть «Параметри розробника» та «Бездротове налагодження», а потім виберіть «Створити пару за допомогою коду». Введіть цей код у сповіщенні ForgeMind. Комп\'ютер, root та окремий застосунок Shizuku не потрібні. Деякі налаштування виробника все одно потребують ручного підтвердження.</string>
+    <string name="adb_not_paired">Не сполучено</string>
+    <string name="adb_paired">Сполучення збережено. Підключіться для перевірки доступу.</string>
+    <string name="adb_connected">Підключено локально як Android shell (UID 2000)</string>
+    <string name="adb_pair_failed">Помилка сполучення</string>
+    <string name="adb_working">Перевірка локального підключення…</string>
+    <string name="adb_retry">Підключення не підтверджено. Перевірте бездротове налагодження та його поточний порт, потім повторіть.</string>
+    <string name="adb_grants_checked">Дозволи перевірено. Пункти, що залишилися вимкненими, можна налаштувати через системні екрани Android нижче.</string>
+    <string name="adb_searching">Відкрийте «Бездротове налагодження» → «Створити пару за допомогою коду». Очікування локальної служби сполучення…</string>
+    <string name="adb_enter_code">Ввести код сполучення</string>
+    <string name="adb_code">Шестизначний код сполучення</string>
+    <string name="adb_developer_settings">Відкрити параметри розробника</string>
+    <string name="adb_pair_notification">Сполучити через сповіщення</string>
+    <string name="adb_connect">Підключити / перепідключити</string>
+    <string name="adb_manual_ports">Ввести порти вручну</string>
+    <string name="adb_split_screen">Тримайте діалог сполучення відкритим у розділеному екрані. Його порт відрізняється від порту підключення на головному екрані бездротового налагодження.</string>
+    <string name="adb_pair_port">Порт сполучення</string>
+    <string name="adb_connect_port">Порт підключення</string>
+    <string name="adb_pair">Сполучити</string>
+    <string name="adb_invalid_input">Введіть дійсний порт і шестизначний код сполучення.</string>
+    <string name="adb_secure_settings">Відновити доступність керування екраном</string>
+    <string name="adb_termux_commands">Виконання команд у Termux</string>
+    <string name="adb_apply">Застосувати вибрані дозволи та перевірити</string>
+    <string name="adb_disconnect">Відключити локальний ADB</string>
+    <string name="daemon_prepare">Установити / підключити помічник Termux</string>
+    <string name="daemon_scope">Установлює вбудований помічник ForgeMind у власну папку в Termux. Відсутні Python і tmux можуть вимагати завантаження. Наявні сервери й паролі зберігаються.</string>
+    <string name="daemon_ready">Termux підключено. Доступні живий термінал, команди та файли.</string>
+    <string name="daemon_failed">Підключення Termux не підтверджено. Перевірте доступ до команд і allow-external-apps, потім повторіть.</string>
+    <string name="daemon_status">Помічник Termux</string>
+</resources>

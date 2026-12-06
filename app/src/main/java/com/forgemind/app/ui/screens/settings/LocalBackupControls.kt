@@ -64,7 +64,8 @@ internal fun LocalBackupControls(vm: MainViewModel) {
                 for (copy in copies) OutlinedButton(enabled = !restoring && !running,
                     onClick = { vm.restoreLocalBackup(copy.name) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.webdav_local_copy_fmt,
-                        DateFormat.getDateTimeInstance().format(Date(copy.modifiedAt)), copy.bytes / 1024))
+                        DateFormat.getDateTimeInstance().format(Date(copy.modifiedAt)),
+                        if (copy.bytes > 0L) maxOf(1L, copy.bytes / 1024L) else 0L))
                 }
             }
             if (saving || running || restoring) LinearProgressIndicator(Modifier.fillMaxWidth())

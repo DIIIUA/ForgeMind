@@ -300,7 +300,7 @@ class LicenseVerifier(
          * Strips surrounding whitespace and accidental line breaks inserted by email/chat copy-paste.
          */
         fun normalizeToken(raw: String): String =
-            raw.trim().replace("\r", "").replace("\n", "").replace(" ", "")
+            raw.trim().replace(Regex("[\\s\\u00A0]+"), "")
 
         internal fun decodeBase64UrlStrict(input: String): ByteArray? {
             if (input.isEmpty() || !BASE64URL_REGEX.matches(input)) return null

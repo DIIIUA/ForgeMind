@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">स्वचालित Android सेटअप</string>
+    <string name="adb_intro">Android 11+ पर, Wi-Fi से कनेक्ट करें, डेवलपर विकल्प और वायरलेस डीबगिंग सक्षम करें, फिर \'पेयरिंग कोड से डिवाइस पेयर करें\' चुनें। ForgeMind सूचना में वह कोड दर्ज करें। कंप्यूटर, root और अलग Shizuku ऐप की आवश्यकता नहीं है। कुछ निर्माता सेटिंग्स को अभी भी मैनुअल पुष्टि की आवश्यकता होती है।</string>
+    <string name="adb_not_paired">पेयर नहीं है</string>
+    <string name="adb_paired">पेयरिंग सहेजी गई। एक्सेस सत्यापित करने के लिए कनेक्ट करें।</string>
+    <string name="adb_connected">Android shell (UID 2000) के रूप में स्थानीय रूप से कनेक्टेड</string>
+    <string name="adb_pair_failed">पेयरिंग विफल रही</string>
+    <string name="adb_working">स्थानीय कनेक्शन जांचा जा रहा है…</string>
+    <string name="adb_retry">कनेक्शन की पुष्टि नहीं हुई। वायरलेस डीबगिंग और इसका वर्तमान पोर्ट जांचें, फिर पुनः प्रयास करें।</string>
+    <string name="adb_grants_checked">अनुमतियां जांची गईं। जो आइटम अभी भी अक्षम हैं, उन्हें नीचे Android सेटिंग्स का उपयोग करके कॉन्फ़िगर किया जा सकता है।</string>
+    <string name="adb_searching">वायरलेस डीबगिंग → पेयरिंग कोड से डिवाइस पेयर करें खोलें। स्थानीय पेयरिंग सेवा की प्रतीक्षा की जा रही है…</string>
+    <string name="adb_enter_code">पेयरिंग कोड दर्ज करें</string>
+    <string name="adb_code">छह-अंकीय पेयरिंग कोड</string>
+    <string name="adb_developer_settings">डेवलपर विकल्प खोलें</string>
+    <string name="adb_pair_notification">सूचना के माध्यम से पेयर करें</string>
+    <string name="adb_connect">कनेक्ट / पुनः कनेक्ट करें</string>
+    <string name="adb_manual_ports">पोर्ट मैनुअल रूप से दर्ज करें</string>
+    <string name="adb_split_screen">पेयरिंग संवाद को स्प्लिट-स्क्रीन में खुला रखें। इसका पोर्ट मुख्य वायरलेस डीबगिंग स्क्रीन पर दिखने वाले कनेक्शन पोर्ट से भिन्न होता है।</string>
+    <string name="adb_pair_port">पेयरिंग पोर्ट</string>
+    <string name="adb_connect_port">कनेक्शन पोर्ट</string>
+    <string name="adb_pair">पेयर करें</string>
+    <string name="adb_invalid_input">एक मान्य पोर्ट और छह-अंकीय पेयरिंग कोड दर्ज करें।</string>
+    <string name="adb_secure_settings">स्क्रीन-नियंत्रण उपलब्धता रीस्टोर करें</string>
+    <string name="adb_termux_commands">Termux में कमांड निष्पादित करें</string>
+    <string name="adb_apply">चयनित अनुमतियां लागू करें और जांचें</string>
+    <string name="adb_disconnect">स्थानीय ADB डिस्कनेक्ट करें</string>
+    <string name="daemon_prepare">Termux हेल्पर इंस्टॉल / कनेक्ट करें</string>
+    <string name="daemon_scope">Termux में बंडल किए गए ForgeMind हेल्पर को उसके अपने फ़ोल्डर में इंस्टॉल करता है। अनुपस्थित Python और tmux को डाउनलोड की आवश्यकता हो सकती है। मौजूदा सर्वर और पासवर्ड सुरक्षित रहते हैं।</string>
+    <string name="daemon_ready">Termux कनेक्टेड। लाइव टर्मिनल, कमांड और फ़ाइलें उपलब्ध हैं।</string>
+    <string name="daemon_failed">Termux कनेक्शन की पुष्टि नहीं हुई। कमांड एक्सेस और allow-external-apps जांचें, फिर पुनः प्रयास करें।</string>
+    <string name="daemon_status">Termux हेल्पर</string>
+</resources>

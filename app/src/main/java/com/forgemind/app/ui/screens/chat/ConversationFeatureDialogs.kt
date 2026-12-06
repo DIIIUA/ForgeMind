@@ -17,8 +17,6 @@ import com.forgemind.app.ui.theme.ForgeType
 
 @Composable
 fun ConversationFeatureDialogs(vm: MainViewModel) {
-    val schedules by vm.showSchedules.collectAsState()
-    if (schedules) SchedulesDialog(vm)
     BranchMergeDialog(vm)
     ContinueProjectDialog(vm)
     val history by vm.showCompactionHistory.collectAsState()

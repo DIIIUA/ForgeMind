@@ -522,6 +522,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServers = c.db.mcpServerDao().observeAll()
+        .map { c.mcpManager.hydrateServers(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val sshProfiles = c.db.sshProfileDao().observeAll()
@@ -1375,7 +1376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Sync MCP servers into TermuxBridge for automatic Cloudflare Access token reuse
         viewModelScope.launch {
             c.db.mcpServerDao().observeAll().collect { servers ->
-                c.termuxBridge.updateMcpServers(servers)
+                c.termuxBridge.updateMcpServers(c.mcpManager.hydrateServers(servers))
             }
         }
 
@@ -1549,6 +1550,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (knowledgeDialogSession.value == sessionId) forceCloseKnowledge()
             drafts.remove(sessionId)
+            runCatching { c.schedules.deleteForSessions(setOf(sessionId)) }
             c.db.sessionDao().deleteById(sessionId)
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value == sessionId) {
@@ -1665,6 +1667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (knowledgeDialogSession.value in ids) forceCloseKnowledge()
             ids.forEach(drafts::remove)
+            runCatching { c.schedules.deleteForSessions(ids) }
             c.db.sessionDao().deleteByIds(ids.toList())
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value in ids) {
@@ -2442,20 +2445,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showSchedules = MutableStateFlow(false)
     val scheduleError = MutableStateFlow<String?>(null)
     val scheduledPrompts = c.conversationFeatures.schedules
+    fun clearScheduleError() { scheduleError.value = null }
+
+    private fun formatScheduleError(failure: Throwable): String {
+        val msg = failure.message.orEmpty()
+        return when {
+            msg.startsWith("INVALID_TIME_DAILY:") -> str(R.string.sched_err_invalid_time_daily)
+            msg.startsWith("INVALID_TIME_ONCE:") -> str(R.string.sched_err_invalid_time_once)
+            msg.startsWith("INVALID_TIME_ZONE:") -> str(R.string.sched_err_invalid_zone)
+            msg == "PAST_SCHEDULE_TIME" -> str(R.string.sched_err_past_time)
+            else -> msg.ifBlank { failure::class.java.simpleName }
+        }
+    }
+
     fun saveSchedule(task: com.forgemind.app.scheduling.ScheduledPrompt, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
             scheduleError.value = null
             try {
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    check(c.db.sessionDao().getById(task.sessionId) != null) { str(R.string.vm_err_chat_deleted) }
+                    val existing = c.conversationFeatures.schedules.value.any { it.id == task.id }
+                    if (task.enabled || !existing) {
+                        check(c.db.sessionDao().getById(task.sessionId) != null) { str(R.string.vm_err_chat_deleted) }
+                    }
                     c.schedules.save(task)
                 }
                 onSaved()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { scheduleError.value = failure.message }
+            catch (limit: com.forgemind.app.license.EditionLimitException) {
+                // EditionAccessDialog already displays the localized capacity prompt; avoid raw English red text.
+                scheduleError.value = null
+            } catch (failure: Exception) {
+                scheduleError.value = formatScheduleError(failure)
+            }
         }
     }
-    fun deleteSchedule(id: String) { viewModelScope.launch(Dispatchers.IO) { runCatching { c.schedules.delete(id) }.onFailure { scheduleError.value = it.message } } }
+    fun deleteSchedule(id: String) {
+        scheduleError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { c.schedules.delete(id) }.onFailure { scheduleError.value = formatScheduleError(it) }
+        }
+    }
     val showCompactionHistory = MutableStateFlow(false)
     val toolGrants = c.conversationFeatures.grants
     val compactionEvents = c.conversationFeatures.compactions
@@ -4153,7 +4182,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val cleanEndpoint = endpoint.trim()
             val normalizedHeaders = headersJson.ifBlank { "{}" }
-            val existing = id?.let { c.db.mcpServerDao().getById(it) }
+            val existing = id?.let { c.db.mcpServerDao().getById(it)?.let(c.mcpManager::hydrateServer) }
             val sameConfig = existing != null &&
                 existing.transport == transport.name &&
                 existing.endpoint.trim().trimEnd('/').equals(cleanEndpoint.trimEnd('/'), ignoreCase = true) &&
@@ -4199,8 +4228,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMcpServer(id: String) {
         viewModelScope.launch {
-            c.mcpManager.resetServerSession(id)
-            c.db.mcpServerDao().deleteById(id)
+            c.mcpManager.deleteServer(id)
         }
     }
 
@@ -4463,26 +4491,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportAllArchiveZip(targetUri: Uri) {
+        if (archiveBusy.value) return
+        archiveBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                WorkspaceManager.writeStreamToSafUri(
+            try {
+                val stats = WorkspaceManager.writeStreamToSafUri(
                     getApplication<ForgeMindApp>(),
                     targetUri,
                     "application/zip"
                 ) { out ->
                     c.archiveManager.exportFullZip(out)
                 }
-            }.fold(
-                onSuccess = { stats ->
-                    _toastMessage.value = str(
-                        R.string.toast_export_zip_ok_fmt,
-                        stats.sessionsImported,
-                        stats.messagesImported,
-                        stats.filesRestored
-                    )
-                },
-                onFailure = { _toastMessage.value = str(R.string.toast_export_err_fmt, it.message.orEmpty()) }
-            )
+                _toastMessage.value = str(
+                    R.string.toast_export_zip_ok_fmt,
+                    stats.sessionsImported,
+                    stats.messagesImported,
+                    stats.filesRestored
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _toastMessage.value = str(R.string.toast_export_err_fmt, failure.message.orEmpty())
+            } finally {
+                archiveBusy.value = false
+            }
         }
     }
 
@@ -4637,11 +4669,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportCurrentSessionMarkdown(targetUri: Uri, explicitSessionId: String? = null) {
+        if (archiveBusy.value) return
+        archiveBusy.value = true
         val fallbackSession = currentSession.value
         val fallbackMsgs = currentMessages.value
         val targetId = explicitSessionId ?: _currentSessionId.value ?: fallbackSession?.id
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val session = (targetId?.let { c.db.sessionDao().getById(it) })
                     ?: fallbackSession
                     ?: c.db.sessionDao().getAll().maxByOrNull { it.updatedAt }
@@ -4650,42 +4684,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val msgs = if (dbMsgs.isNotEmpty() || fallbackSession?.id != session.id) dbMsgs else fallbackMsgs
                 val md = c.archiveManager.exportSessionToMarkdown(session, msgs)
                 writeUtf8ToSafUri(targetUri, md)
-            }.fold(
-                onSuccess = { _toastMessage.value = str(R.string.toast_exported_md) },
-                onFailure = { _toastMessage.value = str(R.string.toast_export_err_fmt, it.message.orEmpty()) }
-            )
+                _toastMessage.value = str(R.string.toast_exported_md)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _toastMessage.value = str(R.string.toast_export_err_fmt, failure.message.orEmpty())
+            } finally {
+                archiveBusy.value = false
+            }
         }
     }
 
     fun exportSelectedArchiveZip(targetUri: Uri, ids: Set<String>) {
-        if (ids.isEmpty()) return
+        if (ids.isEmpty() || archiveBusy.value) return
+        archiveBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                WorkspaceManager.writeStreamToSafUri(
+            try {
+                val stats = WorkspaceManager.writeStreamToSafUri(
                     getApplication<ForgeMindApp>(),
                     targetUri,
                     "application/zip"
                 ) { out ->
                     c.archiveManager.exportFullZip(out, sessionIds = ids)
                 }
-            }.fold(
-                onSuccess = { stats ->
-                    _toastMessage.value = str(
-                        R.string.toast_export_zip_ok_fmt,
-                        stats.sessionsImported,
-                        stats.messagesImported,
-                        stats.filesRestored
-                    )
-                },
-                onFailure = { _toastMessage.value = str(R.string.toast_export_err_fmt, it.message.orEmpty()) }
-            )
+                _toastMessage.value = str(
+                    R.string.toast_export_zip_ok_fmt,
+                    stats.sessionsImported,
+                    stats.messagesImported,
+                    stats.filesRestored
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _toastMessage.value = str(R.string.toast_export_err_fmt, failure.message.orEmpty())
+            } finally {
+                archiveBusy.value = false
+            }
         }
     }
 
     fun exportSessionsMarkdownToFolder(treeUri: Uri, ids: Set<String>) {
-        if (ids.isEmpty()) return
+        if (ids.isEmpty() || archiveBusy.value) return
+        archiveBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val app = getApplication<ForgeMindApp>()
                 val rootDoc = DocumentFile.fromTreeUri(app, treeUri)
                     ?: error(str(R.string.err_dir_read))
@@ -4704,13 +4746,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     writeUtf8ToSafUri(docFile.uri, md)
                     written++
                 }
-                written
-            }.fold(
-                onSuccess = { count ->
-                    _toastMessage.value = str(R.string.toast_batch_saved_md_folder_fmt, count)
-                },
-                onFailure = { _toastMessage.value = str(R.string.toast_export_err_fmt, it.message.orEmpty()) }
-            )
+                _toastMessage.value = str(R.string.toast_batch_saved_md_folder_fmt, written)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _toastMessage.value = str(R.string.toast_export_err_fmt, failure.message.orEmpty())
+            } finally {
+                archiveBusy.value = false
+            }
         }
     }
 
@@ -4796,9 +4839,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    val licenseState: StateFlow<com.forgemind.app.license.LicenseState> = c.licenseManager.state
+    val licenseState: StateFlow<com.forgemind.app.license.LicenseState> =
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
+            MutableStateFlow(com.forgemind.app.license.LicenseState()).asStateFlow()
+        } else {
+            c.licenseManager.state
+        }
 
-    fun hasLicenseFeature(feature: String): Boolean = c.licenseManager.hasFeature(feature)
+    fun hasLicenseFeature(feature: String): Boolean =
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) true else c.licenseManager.hasFeature(feature)
     val editionAccess get() = c.editionAccess
 
     fun activateLicense(rawToken: String): com.forgemind.app.license.LicenseVerificationResult {
@@ -4816,6 +4865,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearLicense() {
+        if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) return
         c.licenseManager.clear()
         showToast(str(R.string.license_toast_removed))
     }
@@ -4964,6 +5014,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    override fun onCleared(){dismissConfigurationPreview();super.onCleared()}
+    override fun onCleared() {
+        archivePreview.value?.file?.delete()
+        archivePreview.value = null
+        dismissConfigurationPreview()
+        super.onCleared()
+    }
 
 }

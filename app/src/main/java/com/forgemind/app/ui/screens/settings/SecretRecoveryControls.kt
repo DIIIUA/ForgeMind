@@ -15,6 +15,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.forgemind.app.BuildConfig
 import com.forgemind.app.ForgeMindApp
 import com.forgemind.app.R
 import com.forgemind.app.data.archive.SettingsBackupCipher
@@ -51,7 +52,9 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
         if(info.available && !settings.initialization.value)withContext(Dispatchers.IO){runCatching{settings.loadAll()}}
     }
     suspend fun reload(){withContext(Dispatchers.IO){settings.loadAll()
-        runCatching{(context.applicationContext as ForgeMindApp).container.licenseManager.refreshFromStorage()}};refresh()}
+        if(!BuildConfig.PLAY_STORE_BUILD) {
+            runCatching{(context.applicationContext as ForgeMindApp).container.licenseManager.refreshFromStorage()}
+        }};refresh()}
     val create=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
         val request=pending;pending=null
         if(uri!=null && request!=null) {val accepted=operation {
@@ -88,8 +91,11 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
                 if(!info.available)Text(stringResource(R.string.secret_recovery_unavailable),color=MaterialTheme.colorScheme.error)
                 if(info.legacyPending>0)Text(stringResource(R.string.secret_recovery_pending,info.legacyPending))
                 Text(stringResource(R.string.secret_recovery_values_hidden),style=MaterialTheme.typography.bodySmall)
+                val visibleVersions=remember(info.versions) {
+                    if(BuildConfig.PLAY_STORE_BUILD)info.versions.filterNot{it.key=="license_token_sf1"} else info.versions
+                }
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    items(info.versions,key={it.id}) {item->
+                    items(visibleVersions,key={it.id}) {item->
                         OutlinedCard(Modifier.fillMaxWidth()) {Column(Modifier.padding(10.dp)) {
                             val label=when {
                                 item.key.startsWith("api_key_")->context.getString(R.string.secret_recovery_provider,item.key.removePrefix("api_key_"))
@@ -97,7 +103,7 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
                                 item.key.startsWith("ssh_")->context.getString(R.string.secret_recovery_ssh)
                                 item.key.startsWith("voice_") || item.key.startsWith("xtts_") || item.key=="openai_tts_key"->context.getString(R.string.secret_recovery_voice)
                                 item.key.startsWith("search_")->context.getString(R.string.secret_recovery_search)
-                                item.key=="mcp_host_token"->context.getString(R.string.secret_recovery_mcp)
+                                item.key=="mcp_host_token" || item.key.startsWith("mcp_headers_")->context.getString(R.string.secret_recovery_mcp)
                                 else->context.getString(R.string.secret_recovery_other)
                             }
                             Text(label,style=MaterialTheme.typography.titleSmall)
@@ -113,7 +119,7 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
                         }}
                     }
                 }
-                if(info.versions.isEmpty() && info.available)Text(stringResource(R.string.secret_recovery_empty))
+                if(visibleVersions.isEmpty() && info.available)Text(stringResource(R.string.secret_recovery_empty))
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(enabled=!busy && !running && pending==null && info.available,onClick={passwordMode="all"}) {Text(stringResource(R.string.secret_recovery_export))}
                     OutlinedButton(enabled=!busy && !running && pending==null && info.legacyPending>0,onClick={passwordMode="legacy"}) {Text(stringResource(R.string.secret_recovery_export_legacy))}
@@ -141,11 +147,16 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
             }){Text(stringResource(R.string.settings_transfer_choose))}},dismissButton={TextButton(onClick={dismiss()}){Text(stringResource(R.string.action_cancel))}})
     }
     preview?.let {ready->
-        AlertDialog(onDismissRequest={if(!busy){ready.close();preview=null}},title={Text(stringResource(R.string.secret_recovery_preview,ready.keys.size))},
+        AlertDialog(onDismissRequest={if(!busy){preview=null;ready.close()}},title={Text(stringResource(R.string.secret_recovery_preview,ready.keys.size))},
             text={Text(stringResource(R.string.secret_recovery_backup_scope))},
-            confirmButton={TextButton(enabled=!busy && !running && info.available,onClick={operation {
-                withContext(Dispatchers.IO){ready.apply(store)};ready.close();preview=null;reload();notice=R.string.secret_recovery_selected
-            }}){Text(stringResource(R.string.secret_recovery_apply))}},
-            dismissButton={TextButton(enabled=!busy,onClick={ready.close();preview=null}){Text(stringResource(R.string.action_cancel))}})
+            confirmButton={TextButton(enabled=!busy && !running && info.available,onClick={
+                preview=null
+                val accepted=operation {
+                    try{withContext(Dispatchers.IO){ready.apply(store)};reload();notice=R.string.secret_recovery_selected}
+                    finally{ready.close()}
+                }
+                if(!accepted)ready.close()
+            }){Text(stringResource(R.string.secret_recovery_apply))}},
+            dismissButton={TextButton(enabled=!busy,onClick={preview=null;ready.close()}){Text(stringResource(R.string.action_cancel))}})
     }
 }

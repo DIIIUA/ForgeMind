@@ -581,23 +581,23 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             val caller = kotlinx.coroutines.currentCoroutineContext()
             caller.ensureActive()
             val inst = activeInstance
-            return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val addedFlags = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    runCatching {
-                        val win = inst?.window ?: return@runCatching 0
-                        val desired = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        val added = desired and win.attributes.flags.inv()
-                        if (added != 0) win.addFlags(added)
-                        added
-                    }.getOrDefault(0)
-                }
-                try {
-                    if (addedFlags != 0) kotlinx.coroutines.delay(25L)
-                    caller.ensureActive() // A stop before dispatch sends no touch at all.
-                    block() // An already sent gesture reaches its callback before restoring the stage.
-                } finally {
-                    if (addedFlags != 0) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            val addedFlags = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                runCatching {
+                    val win = inst?.window ?: return@runCatching 0
+                    val desired = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    val added = desired and win.attributes.flags.inv()
+                    if (added != 0) win.addFlags(added)
+                    added
+                }.getOrDefault(0)
+            }
+            return try {
+                if (addedFlags != 0) kotlinx.coroutines.delay(25L)
+                caller.ensureActive() // A stop before dispatch sends no touch at all.
+                block() // Cancellable + bounded by gesture timeout so stop never deadlocks stage flags.
+            } finally {
+                if (addedFlags != 0) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Main) {
                         runCatching { inst?.window?.clearFlags(addedFlags) }
                     }
                 }
@@ -1028,8 +1028,12 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     // Fallback in-app ticker if service ticker isn't already drawn globally
                     InAppAiTickerOverlay(vm = vm)
 
-                    // Global RAG / Knowledge manager mount for Edge & Memory/Settings entrypoints
+                    // Global RAG / Knowledge & Schedules mounts for Edge multi-window (single host per Activity)
                     com.forgemind.app.ui.screens.chat.KnowledgeManagerDialog(vm)
+                    val showSchedulesGlobal by vm.showSchedules.collectAsState()
+                    if (showSchedulesGlobal) {
+                        com.forgemind.app.ui.screens.chat.SchedulesDialog(vm)
+                    }
 
                     // Human-in-the-loop browser verification handoff banner inside windowed mode
                     if (!showSetupWizard && !showButtonsTutorial) {

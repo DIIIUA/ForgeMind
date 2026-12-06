@@ -11,6 +11,9 @@ import com.forgemind.app.data.backup.LocalBackupCopy
 import com.forgemind.app.data.db.ForgeMindDatabase
 import com.forgemind.app.data.prefs.ConversationFeatureStore
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -28,6 +31,7 @@ data class RecoveryPreview(val file: File, val digest: String, val selectionFing
     val sessions: Int, val messages: Int, val warnings: Int)
 data class RecoveryAttemptPreview(val token:RecoveryArtifactToken,val journalFingerprint:String,val selectionFingerprint:String?,
     val database:String,val sessions:Int,val messages:Int,val warnings:Int)
+data class RestoreExecutionState(val running:Boolean=false,val error:Throwable?=null)
 
 /** No ViewModel, provider, Termux service or canonical chat read is required to inspect a backup. */
 class DatabaseRecoveryManager(private val context: Context, private val db: () -> ForgeMindDatabase,
@@ -52,9 +56,30 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
     private val candidates=RecoveryDatabaseCandidates(attempts,selection){state.value.phase==StoragePhase.BLOCKED}
     private val artifacts = RecoveryArtifactCatalog(archives,snapshots,File(privateRoot,"volatile-state.json"),
         File(context.filesDir,"archive_import_staging"),attempts,candidates)
-    @Volatile private var configurationOpen=false
+    private val configurationOpen=ThreadLocal<Boolean>()
     private val historySyncOpen=ThreadLocal<Boolean>()
     private val ownerRestoreOpen=ThreadLocal<Boolean>()
+    private val restoreScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val _restoreState=MutableStateFlow(RestoreExecutionState())
+    val restoreState:StateFlow<RestoreExecutionState> = _restoreState.asStateFlow()
+    fun clearRestoreError(){_restoreState.value=_restoreState.value.copy(error=null)}
+    fun startRestore(preview:RecoveryPreview,configuration:ConfigurationPreview?=null):Boolean {
+        synchronized(_restoreState) {
+            if(_restoreState.value.running)return false
+            _restoreState.value=RestoreExecutionState(running=true,error=null)
+        }
+        restoreScope.launch {
+            var failure:Throwable?=null
+            try{restore(preview,configuration)}
+            catch(error:Throwable){failure=error}
+            finally {
+                runCatching{configuration?.close()}
+                runCatching{preview.file.delete()}
+                _restoreState.value=RestoreExecutionState(running=false,error=failure)
+            }
+        }
+        return true
+    }
     fun blockHistorySync() {
         // A sync failure must never downgrade an independently observed corruption/settings failure.
         val name=state.value.database.ifEmpty{runCatching{choiceForOpen().active}.getOrDefault("")}
@@ -72,12 +97,17 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
         check(state.value.phase==StoragePhase.BLOCKED && state.value.problem==StorageProblem.HISTORY_SYNC && historySyncOpen.get()==true)
         return ownerBaseline(db())
     }
-    fun blockProtectedStorage(){gate.block(choiceForOpen().active,StorageProblem.PROTECTED_STORAGE);onBlocked()}
-    fun blockConfiguration(){gate.block(choiceForOpen().active,StorageProblem.CONFIGURATION);onBlocked()}
+    fun blockProtectedStorage(){
+        val name=state.value.database.ifEmpty{runCatching{choiceForOpen().active}.getOrDefault("")}
+        if(gate.blockUnlessUnavailable(name,StorageProblem.PROTECTED_STORAGE))onBlocked()
+    }
+    fun blockConfiguration(){
+        val name=state.value.database.ifEmpty{runCatching{choiceForOpen().active}.getOrDefault("")}
+        if(gate.blockUnlessUnavailable(name,StorageProblem.CONFIGURATION))onBlocked()
+    }
     internal suspend fun <T> allowConfigurationOpen(action:suspend ()->T):T {
         check(state.value.problem==StorageProblem.CONFIGURATION)
-        configurationOpen=true
-        return try{action()}finally{configurationOpen=false}
+        return withContext(configurationOpen.asContextElement(true)){action()}
     }
     private suspend fun <T> withConfiguration(action:suspend (DatabaseConfigurationRecovery?)->T):T {
         val manager=configurationRecovery?.invoke()
@@ -89,7 +119,7 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
         val configGate=AndroidConfigurationStore.gate(context);configGate.freeze(id)
         return try{configGate.owned(id){action(null)}}finally{configGate.release(id)}
     }
-    private var choice: DatabaseChoice? = null
+    @Volatile private var choice: DatabaseChoice? = null
     private var preserved: DatabaseRecoveryReceipt? = null
     /** Best-effort durable capture before a corruption exception can end the current process. */
     fun preserveVolatile(payload: String) {
@@ -149,6 +179,7 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
         } catch(error:Throwable){file.delete();throw error}
     }
     private fun marker(name: String) = File(privateRoot, "$name.blocked").also { require(DatabaseSelectionFiles.validName(name)) }
+    @Synchronized
     fun choiceForOpen(): DatabaseChoice = choice ?: selection.initialize(
         File(context.noBackupFilesDir, "chat-backups").listFiles().orEmpty().any { it.isFile && it.extension == "zip" } ||
             File(context.filesDir, "chat_files").listFiles().orEmpty().any { it.isFile }
@@ -157,7 +188,7 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
         mayOpen = { !marker(name).exists() && state.value.phase != StoragePhase.SWITCHED &&
             (!attempts.pending(name) || (ownRecovery && attempts.isLive(name))) &&
             !(state.value.phase == StoragePhase.BLOCKED && state.value.database == name &&
-                !(configurationOpen && state.value.problem==StorageProblem.CONFIGURATION) &&
+                !(configurationOpen.get()==true && state.value.problem==StorageProblem.CONFIGURATION) &&
                 !(historySyncOpen.get()==true && state.value.problem==StorageProblem.HISTORY_SYNC) &&
                 !(ownerRestoreOpen.get()==true && state.value.problem==StorageProblem.OWNER_RESTORE)) },
         onCorruption = { blockCorruption(name) })
@@ -205,7 +236,7 @@ class DatabaseRecoveryManager(private val context: Context, private val db: () -
         catch(_:Exception){gate.block(selected.active,StorageProblem.CONFIGURATION);onBlocked();return@withLock false}
         val ticket = gate.checking(selected.active)
         try {
-            check(db().openHelper.writableDatabase.version == 17)
+            check(db().openHelper.writableDatabase.version == ForgeMindDatabase.SCHEMA_VERSION)
             choice = selection.markInitialized(selected)
             try{historySyncStartup()}
             catch(cancelled:CancellationException){throw cancelled}

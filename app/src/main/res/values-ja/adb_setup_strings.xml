@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="adb_title">Android 自動セットアップ</string>
+    <string name="adb_intro">Android 11+ では、Wi-Fi に接続し、開発者向けオプションとワイヤレスデバッグを有効にしてから、「ペア設定コードによるデバイスのペア設定」を選択してください。そのコードを ForgeMind の通知に入力します。PC、root、別の Shizuku アプリは不要です。メーカー固有の一部の設定には手動確認が必要です。</string>
+    <string name="adb_not_paired">未ペア設定</string>
+    <string name="adb_paired">ペア設定を保存しました。接続してアクセスを確認してください。</string>
+    <string name="adb_connected">Android シェル（UID 2000）としてローカル接続済み</string>
+    <string name="adb_pair_failed">ペア設定に失敗しました</string>
+    <string name="adb_working">ローカル接続を確認中…</string>
+    <string name="adb_retry">接続を確認できませんでした。ワイヤレスデバッグと現在のポートを確認して再試行してください。</string>
+    <string name="adb_grants_checked">権限を確認しました。無効なままの項目は下の Android 設定から設定できます。</string>
+    <string name="adb_searching">ワイヤレスデバッグ → ペア設定コードによるデバイスのペア設定 を開いてください。ローカルのペア設定サービスを待機中…</string>
+    <string name="adb_enter_code">ペア設定コードを入力</string>
+    <string name="adb_code">6 桁のペア設定コード</string>
+    <string name="adb_developer_settings">開発者向けオプションを開く</string>
+    <string name="adb_pair_notification">通知からペア設定</string>
+    <string name="adb_connect">接続 / 再接続</string>
+    <string name="adb_manual_ports">ポートを手動入力</string>
+    <string name="adb_split_screen">ペア設定ダイアログを分割画面で開いたままにしてください。そのポートはワイヤレスデバッグのメイン画面にある接続ポートとは異なります。</string>
+    <string name="adb_pair_port">ペア設定ポート</string>
+    <string name="adb_connect_port">接続ポート</string>
+    <string name="adb_pair">ペア設定</string>
+    <string name="adb_invalid_input">有効なポートと 6 桁のペア設定コードを入力してください。</string>
+    <string name="adb_secure_settings">画面操作の利用可否を復元</string>
+    <string name="adb_termux_commands">Termux でコマンドを実行</string>
+    <string name="adb_apply">選択した権限を適用して確認</string>
+    <string name="adb_disconnect">ローカル ADB を切断</string>
+    <string name="daemon_prepare">Termux ヘルパーをインストール / 接続</string>
+    <string name="daemon_scope">同梱の ForgeMind ヘルパーを Termux 内の専用フォルダーにインストールします。不足している Python と tmux のダウンロードが必要になる場合があります。既存のサーバーとパスワードは保持されます。</string>
+    <string name="daemon_ready">Termux が接続されました。ライブターミナル、コマンド、ファイルが利用可能です。</string>
+    <string name="daemon_failed">Termux との接続を確認できませんでした。コマンドアクセスと allow-external-apps を確認して再試行してください。</string>
+    <string name="daemon_status">Termux ヘルパー</string>
+</resources>

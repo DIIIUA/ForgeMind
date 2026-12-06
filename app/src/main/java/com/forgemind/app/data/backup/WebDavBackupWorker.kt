@@ -23,7 +23,13 @@ class WebDavBackupWorker(context: Context, params: WorkerParameters) : Coroutine
         val config = backups.store.config.value
         if (!config.enabled && !inputData.getBoolean("manual", false)) return Result.success()
         return try {
-            setForeground(foreground())
+            try {
+                setForeground(foreground())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // On Android 12-16, background periodic workers may be denied FGS promotion.
+            }
             backups.backup(config, manual = inputData.getBoolean("manual", false))
             Result.success()
         } catch (_: EmptyLocalSnapshot) {
@@ -32,8 +38,6 @@ class WebDavBackupWorker(context: Context, params: WorkerParameters) : Coroutine
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 backups.store.update(config.revision) { it.copy(phase = BackupPhase.CANCELLED) }
-                // Cancelling this occurrence must not silently disable the saved periodic setting.
-                if (!inputData.getBoolean("manual", false) && backups.store.config.value.enabled) backups.restoreSchedule()
             }
             throw cancelled
         } catch (failure: Exception) {
@@ -54,6 +58,8 @@ class WebDavBackupWorker(context: Context, params: WorkerParameters) : Coroutine
         }
     }
 
+    override suspend fun getForegroundInfo(): ForegroundInfo = foreground()
+
     private fun foreground(): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(NotificationChannel("chat_backups", applicationContext.getString(R.string.webdav_title), NotificationManager.IMPORTANCE_LOW))
@@ -61,7 +67,7 @@ class WebDavBackupWorker(context: Context, params: WorkerParameters) : Coroutine
         val notification = NotificationCompat.Builder(applicationContext, "chat_backups")
             .setSmallIcon(R.drawable.ic_stat_forgemind).setContentTitle(applicationContext.getString(R.string.webdav_title))
             .setContentText(applicationContext.getString(R.string.webdav_notification))
-            .addAction(0, applicationContext.getString(android.R.string.cancel), cancel).setOngoing(true).build()
+            .addAction(0, applicationContext.getString(R.string.action_cancel), cancel).setOngoing(true).build()
         return ForegroundInfo((id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 }

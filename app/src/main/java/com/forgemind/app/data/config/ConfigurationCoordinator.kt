@@ -61,6 +61,7 @@ class ConfigurationCoordinator(private val gate:ConfigurationWriteGate,private v
             files.advance(state,final)
         }
         // Keep the write gate closed until the app restarts; loaded repositories still have old caches.
+        gate.markPermanentFreeze(state.id)
         completed()
     }}
     /** Called before repositories are initialized in a fresh process. Completed historical operations do not replay. */

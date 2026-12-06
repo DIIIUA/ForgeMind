@@ -19,7 +19,7 @@ object HistorySyncSnapshotArchive {
     internal suspend fun prepareCandidate(context:android.content.Context,db:com.forgemind.app.data.db.ForgeMindDatabase,
         snapshot:HistorySyncSnapshot) {
         db.withTransaction {
-            for(table in listOf("memory_proposals","compaction_checkpoints","file_snapshots","knowledge_documents","usage_attempts",
+            for(table in listOf("memory_proposals","compaction_checkpoints","file_snapshots","knowledge_chunks","knowledge_documents","usage_attempts",
                 "chat_messages","memory_notes","chat_sessions","chat_folders","assistant_profiles"))
                 db.openHelper.writableDatabase.execSQL("DELETE FROM "+table)
             db.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{check(!it.moveToFirst())}

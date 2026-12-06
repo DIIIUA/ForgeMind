@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">Einstellungen durchsuchen</string>
+    <string name="settings_search_empty">Nichts gefunden. Versuchen Sie ein anderes Wort.</string>
+    <string name="settings_group_models_only">Modelle</string>
+    <string name="settings_group_tools">Umgebungen und Werkzeuge</string>
+    <string name="settings_group_memory">Speicher</string>
+    <string name="settings_group_voice">Sprache</string>
+    <string name="settings_group_interface">Oberfläche</string>
+    <string name="settings_group_data">Daten</string>
+    <string name="settings_tab_agent_permissions">Berechtigungen und Freigaben</string>
+    <string name="settings_row_agent_permissions_sub">Was der Agent ohne Nachfrage tut, Werkzeuglisten und Limits</string>
+    <string name="settings_tab_agent_context">Kontext und Komprimierung</string>
+    <string name="settings_row_agent_context_sub">Wann und wie lange Chats komprimiert werden</string>
+    <string name="settings_tab_agent_prompt">Globale Anweisung</string>
+    <string name="settings_row_agent_prompt_sub">Wird jedem Chat hinzugefügt</string>
+    <string name="settings_tab_web_search">Websuche</string>
+    <string name="settings_row_web_search_sub">Suchmaschine und Seiten-Rendering</string>
+    <string name="settings_tab_screen_control">Bildschirmsteuerung</string>
+    <string name="settings_row_screen_control_sub">Ermöglicht dem Agenten, andere Apps zu sehen und zu bedienen</string>
+    <string name="settings_tab_mcp_host">Dieses Telefon als MCP-Server</string>
+    <string name="settings_row_mcp_host_sub">Anderen Agenten Zugriff auf dieses Telefon geben</string>
+    <string name="settings_row_mcp_clients_sub">Server, deren Werkzeuge der Agent nutzt</string>
+    <string name="settings_tab_chat_reading">Chat-Lesemodus</string>
+    <string name="settings_row_chat_reading_sub">Der Antwort folgen, während sie gestreamt wird</string>
+    <string name="settings_row_language_sub">Sprache der Benutzeroberfläche</string>
+    <string name="settings_perm_more">Genauere Berechtigungen (%1$d)</string>
+    <string name="settings_agent_limits_title">Limits</string>
+    <string name="settings_agent_lists_title">Werkzeuglisten</string>
+    <string name="settings_value_saved">Gespeichert</string>
+    <string name="edge_state_on">Ein</string>
+    <string name="edge_state_off">Aus</string>
+    <string name="edge_state_recording">Aufnahme</string>
+    <string name="edge_state_compacting">Komprimiert…</string>
+    <string name="edge_state_nothing_running">Keine Aufgabe</string>
+    <string name="edge_state_reading">Liest</string>
+    <string name="edge_state_silent">Stumm</string>
+    <string name="edge_tts_off">Aus</string>
+    <string name="edge_tts_streaming">Während des Schreibens</string>
+    <string name="edge_tts_after_reply">Nach Antwort</string>
+    <string name="edge_new_actions_panel">Aktionspanel</string>
+    <string name="edge_new_window">Fenster</string>
+</resources>

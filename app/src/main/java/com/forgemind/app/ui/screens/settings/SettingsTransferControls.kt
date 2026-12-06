@@ -51,7 +51,7 @@ fun SettingsTransferControls(vm: MainViewModel) {
         if (uri != null && secret != null) vm.transferSettings(uri, secret, restore = true)
         else secret?.fill('\u0000')
     }
-    DisposableEffect(Unit) { onDispose { pending?.fill('\u0000') } }
+    DisposableEffect(Unit) { onDispose { password = ""; repeated = ""; pending?.fill('\u0000') } }
     Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.settings_transfer_title))
         OutlinedButton(onClick = { restoreDialog = false }, enabled = !busy && !running && pending == null) {
@@ -76,7 +76,7 @@ fun SettingsTransferControls(vm: MainViewModel) {
                 Text(stringResource(R.string.configuration_review_language,review.language))
             }},
             confirmButton={TextButton(enabled=!busy && !running,onClick={vm.confirmConfigurationImport()}){Text(stringResource(R.string.configuration_review_apply))}},
-            dismissButton={TextButton(enabled=!busy,onClick={vm.dismissConfigurationPreview()}){Text(stringResource(android.R.string.cancel))}})
+            dismissButton={TextButton(enabled=!busy,onClick={vm.dismissConfigurationPreview()}){Text(stringResource(R.string.action_cancel))}})
     }
     restoreDialog?.let { restore ->
         fun dismiss() { password = ""; repeated = ""; restoreDialog = null }
@@ -114,7 +114,7 @@ fun SettingsTransferControls(vm: MainViewModel) {
                     if (restore) open.launch(arrayOf("*/*")) else create.launch("forgemind-settings.fms")
                 }) { Text(stringResource(R.string.settings_transfer_choose)) }
             },
-            dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(android.R.string.cancel)) } }
+            dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.action_cancel)) } }
         )
     }
 }

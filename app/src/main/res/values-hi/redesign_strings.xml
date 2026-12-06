@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">सेटिंग्स खोजें</string>
+    <string name="settings_search_empty">कुछ नहीं मिला। कोई अन्य शब्द आज़माएं।</string>
+    <string name="settings_group_models_only">मॉडल</string>
+    <string name="settings_group_tools">वातावरण और टूल</string>
+    <string name="settings_group_memory">मेमोरी</string>
+    <string name="settings_group_voice">वॉयस</string>
+    <string name="settings_group_interface">इंटरफ़ेस</string>
+    <string name="settings_group_data">डेटा</string>
+    <string name="settings_tab_agent_permissions">अनुमतियां और अनुमोदन</string>
+    <string name="settings_row_agent_permissions_sub">एजेंट बिना पूछे क्या करता है, टूल सूचियां और सीमाएं</string>
+    <string name="settings_tab_agent_context">संदर्भ और संकुचन</string>
+    <string name="settings_row_agent_context_sub">लंबे चैट कब और कैसे संकुचित होते हैं</string>
+    <string name="settings_tab_agent_prompt">ग्लोबल निर्देश</string>
+    <string name="settings_row_agent_prompt_sub">हर चैट में जोड़ा जाता है</string>
+    <string name="settings_tab_web_search">वेब खोज</string>
+    <string name="settings_row_web_search_sub">खोज इंजन और पृष्ठ रेंडरिंग</string>
+    <string name="settings_tab_screen_control">स्क्रीन नियंत्रण</string>
+    <string name="settings_row_screen_control_sub">एजेंट को अन्य ऐप्स देखने और संचालित करने देता है</string>
+    <string name="settings_tab_mcp_host">MCP सर्वर के रूप में यह फ़ोन</string>
+    <string name="settings_row_mcp_host_sub">अन्य एजेंटों को इस फ़ोन का एक्सेस दें</string>
+    <string name="settings_row_mcp_clients_sub">वे सर्वर जिनके टूल का उपयोग एजेंट करता है</string>
+    <string name="settings_tab_chat_reading">चैट पठन</string>
+    <string name="settings_row_chat_reading_sub">स्ट्रीम होते समय उत्तर का अनुसरण करना</string>
+    <string name="settings_row_language_sub">इंटरफ़ेस भाषा</string>
+    <string name="settings_perm_more">अधिक सटीक अनुमतियां (%1$d)</string>
+    <string name="settings_agent_limits_title">सीमाएं</string>
+    <string name="settings_agent_lists_title">टूल सूचियां</string>
+    <string name="settings_value_saved">सहेजा गया</string>
+    <string name="edge_state_on">चालू</string>
+    <string name="edge_state_off">बंद</string>
+    <string name="edge_state_recording">रिकॉर्डिंग</string>
+    <string name="edge_state_compacting">संकुचित हो रहा है…</string>
+    <string name="edge_state_nothing_running">कोई कार्य नहीं</string>
+    <string name="edge_state_reading">पढ़ रहा है</string>
+    <string name="edge_state_silent">मौन</string>
+    <string name="edge_tts_off">बंद</string>
+    <string name="edge_tts_streaming">लिखते समय</string>
+    <string name="edge_tts_after_reply">उत्तर के बाद</string>
+    <string name="edge_new_actions_panel">क्रिया पैनल</string>
+    <string name="edge_new_window">विंडो</string>
+</resources>

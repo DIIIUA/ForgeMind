@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">البحث في الإعدادات</string>
+    <string name="settings_search_empty">لم يُعثر على شيء. جرّب كلمة أخرى.</string>
+    <string name="settings_group_models_only">النماذج</string>
+    <string name="settings_group_tools">البيئات والأدوات</string>
+    <string name="settings_group_memory">الذاكرة</string>
+    <string name="settings_group_voice">الصوت</string>
+    <string name="settings_group_interface">الواجهة</string>
+    <string name="settings_group_data">البيانات</string>
+    <string name="settings_tab_agent_permissions">الأذونات والموافقات</string>
+    <string name="settings_row_agent_permissions_sub">ما يفعله الوكيل دون سؤال، قوائم الأدوات والحدود</string>
+    <string name="settings_tab_agent_context">السياق والضغط</string>
+    <string name="settings_row_agent_context_sub">متى وكيف تُضغط المحادثات الطويلة</string>
+    <string name="settings_tab_agent_prompt">التعليمة العامة</string>
+    <string name="settings_row_agent_prompt_sub">تُضاف إلى كل محادثة</string>
+    <string name="settings_tab_web_search">بحث الويب</string>
+    <string name="settings_row_web_search_sub">محرك البحث وتصيير الصفحات</string>
+    <string name="settings_tab_screen_control">التحكم بالشاشة</string>
+    <string name="settings_row_screen_control_sub">يتيح للوكيل رؤية التطبيقات الأخرى وتشغيلها</string>
+    <string name="settings_tab_mcp_host">هذا الهاتف كخادم MCP</string>
+    <string name="settings_row_mcp_host_sub">منح الوكلاء الآخرين وصولاً إلى هذا الهاتف</string>
+    <string name="settings_row_mcp_clients_sub">الخوادم التي يستخدم الوكيل أدواتها</string>
+    <string name="settings_tab_chat_reading">قراءة المحادثة</string>
+    <string name="settings_row_chat_reading_sub">متابعة الإجابة أثناء تدفقها</string>
+    <string name="settings_row_language_sub">لغة الواجهة</string>
+    <string name="settings_perm_more">أذونات أدق (%1$d)</string>
+    <string name="settings_agent_limits_title">الحدود</string>
+    <string name="settings_agent_lists_title">قوائم الأدوات</string>
+    <string name="settings_value_saved">تم الحفظ</string>
+    <string name="edge_state_on">مفعّل</string>
+    <string name="edge_state_off">متوقف</string>
+    <string name="edge_state_recording">يسجّل</string>
+    <string name="edge_state_compacting">جارٍ الضغط…</string>
+    <string name="edge_state_nothing_running">لا توجد مهمة</string>
+    <string name="edge_state_reading">يقرأ</string>
+    <string name="edge_state_silent">صامت</string>
+    <string name="edge_tts_off">متوقف</string>
+    <string name="edge_tts_streaming">أثناء الكتابة</string>
+    <string name="edge_tts_after_reply">بعد الرد</string>
+    <string name="edge_new_actions_panel">لوحة الإجراءات</string>
+    <string name="edge_new_window">نافذة</string>
+</resources>

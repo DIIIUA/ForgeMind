@@ -32,16 +32,20 @@ import kotlinx.coroutines.withContext
 fun ConfigurationRecoveryControls(manager:ConfigurationRecoveryManager) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     var status by remember{mutableStateOf(ConfigurationRecoveryStatus())}
-    var busy by remember{mutableStateOf(false)};var failed by remember{mutableStateOf(false)}
+    var busy by remember{mutableStateOf(false)};var errorRes by remember{mutableIntStateOf(0)}
     var rollback by remember{mutableStateOf(false)}
     var ownerRollback by remember{mutableStateOf<Boolean?>(null)}
     var ownerPassword by remember{mutableStateOf("")}
     DisposableEffect(Unit){onDispose{ownerPassword=""}}
 
     LaunchedEffect(manager){status=withContext(Dispatchers.IO){manager.status()}}
-    fun operate(action:suspend ()->Unit){if(busy)return;busy=true;failed=false;scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+    fun operate(action:suspend ()->Unit){if(busy)return;busy=true;errorRes=0;scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
         try{action()}catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-        catch(_:Exception){failed=true}finally{status=withContext(Dispatchers.IO){manager.status()};busy=false}
+        catch(error:Exception){errorRes=when(error){
+            is javax.crypto.AEADBadTagException->R.string.settings_transfer_bad_password
+            is IllegalArgumentException->R.string.settings_transfer_bad_file
+            else->R.string.configuration_recovery_failed
+        }}finally{status=withContext(Dispatchers.IO){manager.status()};busy=false}
     }}
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
         if(uri!=null)operate{withContext(Dispatchers.IO){
@@ -65,12 +69,12 @@ fun ConfigurationRecoveryControls(manager:ConfigurationRecoveryManager) {
         }
         if(status.retained)OutlinedButton(enabled=!busy,onClick={export.launch("forgemind-original-settings.fms")}){Text(stringResource(R.string.configuration_recovery_export))}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(failed)Text(stringResource(R.string.configuration_recovery_failed))
+        if(errorRes!=0)Text(stringResource(errorRes),color=androidx.compose.material3.MaterialTheme.colorScheme.error)
     }
     if(rollback)AlertDialog(onDismissRequest={rollback=false},title={Text(stringResource(R.string.configuration_recovery_rollback))},
         text={Text(stringResource(R.string.configuration_recovery_rollback_info))},
         confirmButton={TextButton(onClick={rollback=false;operate{manager.resume(true)}}){Text(stringResource(R.string.configuration_recovery_rollback))}},
-        dismissButton={TextButton(onClick={rollback=false}){Text(stringResource(android.R.string.cancel))}})
+        dismissButton={TextButton(onClick={rollback=false}){Text(stringResource(R.string.action_cancel))}})
     if(ownerRollback!=null)AlertDialog(
         onDismissRequest={if(!busy){ownerPassword="";ownerRollback=null}},
         title={Text(stringResource(R.string.configuration_owner_restore_title))},
@@ -87,6 +91,6 @@ fun ConfigurationRecoveryControls(manager:ConfigurationRecoveryManager) {
             ownerPassword="";ownerRollback=null
             operate{try{manager.restoreWithPassword(direction,password)}finally{password.fill('\u0000')}}
         }}){Text(stringResource(if(ownerRollback==true)R.string.configuration_owner_restore_rollback else R.string.configuration_owner_restore_forward))}},
-        dismissButton={TextButton(enabled=!busy,onClick={ownerPassword="";ownerRollback=null}){Text(stringResource(android.R.string.cancel))}})
+        dismissButton={TextButton(enabled=!busy,onClick={ownerPassword="";ownerRollback=null}){Text(stringResource(R.string.action_cancel))}})
 
 }

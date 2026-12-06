@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">설정 검색</string>
+    <string name="settings_search_empty">검색 결과가 없습니다. 다른 단어로 시도해 보세요.</string>
+    <string name="settings_group_models_only">모델</string>
+    <string name="settings_group_tools">환경 및 도구</string>
+    <string name="settings_group_memory">메모리</string>
+    <string name="settings_group_voice">음성</string>
+    <string name="settings_group_interface">인터페이스</string>
+    <string name="settings_group_data">데이터</string>
+    <string name="settings_tab_agent_permissions">권한 및 승인</string>
+    <string name="settings_row_agent_permissions_sub">에이전트가 묻지 않고 실행할 작업, 도구 목록 및 한도</string>
+    <string name="settings_tab_agent_context">컨텍스트 및 압축</string>
+    <string name="settings_row_agent_context_sub">긴 채팅이 압축되는 시점 및 방식</string>
+    <string name="settings_tab_agent_prompt">전역 지침</string>
+    <string name="settings_row_agent_prompt_sub">모든 채팅에 추가됨</string>
+    <string name="settings_tab_web_search">웹 검색</string>
+    <string name="settings_row_web_search_sub">검색 엔진 및 페이지 렌더링</string>
+    <string name="settings_tab_screen_control">화면 제어</string>
+    <string name="settings_row_screen_control_sub">에이전트가 다른 앱을 보고 조작할 수 있도록 허용</string>
+    <string name="settings_tab_mcp_host">이 휴대폰을 MCP 서버로 사용</string>
+    <string name="settings_row_mcp_host_sub">다른 에이전트에게 이 휴대폰 접근 권한 부여</string>
+    <string name="settings_row_mcp_clients_sub">에이전트가 도구를 사용하는 서버</string>
+    <string name="settings_tab_chat_reading">채팅 읽기</string>
+    <string name="settings_row_chat_reading_sub">스트리밍 중인 응답 따라가기</string>
+    <string name="settings_row_language_sub">인터페이스 언어</string>
+    <string name="settings_perm_more">세부 권한 (%1$d)</string>
+    <string name="settings_agent_limits_title">한도</string>
+    <string name="settings_agent_lists_title">도구 목록</string>
+    <string name="settings_value_saved">저장됨</string>
+    <string name="edge_state_on">켜짐</string>
+    <string name="edge_state_off">꺼짐</string>
+    <string name="edge_state_recording">녹음 중</string>
+    <string name="edge_state_compacting">압축 중…</string>
+    <string name="edge_state_nothing_running">작업 없음</string>
+    <string name="edge_state_reading">읽는 중</string>
+    <string name="edge_state_silent">조용함</string>
+    <string name="edge_tts_off">꺼짐</string>
+    <string name="edge_tts_streaming">작성 중 읽기</string>
+    <string name="edge_tts_after_reply">답변 후 읽기</string>
+    <string name="edge_new_actions_panel">동작 패널</string>
+    <string name="edge_new_window">창</string>
+</resources>

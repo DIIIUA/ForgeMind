@@ -26,10 +26,20 @@ class ProtectedStoreRecoveryManager(private val context:Context,private val reco
         catch(_:Exception){ProtectedStoreRecoveryStatus(unavailable=true)}
     suspend fun apply(preview:ProtectedStoreRecoveryPreview)=withContext(Dispatchers.IO+NonCancellable){mutex.withLock {
         var damaged=false
+        var rebindingStale=false
         val prior=if(recovery().state.value.phase==StoragePhase.READY)null else {
             check(recovery().state.value.problem==StorageProblem.PROTECTED_STORAGE)
             val inspected=runCatching{files.operation()}
-            if(inspected.isFailure){damaged=true;null}else checkNotNull(inspected.getOrNull()).also{check(it.pending && it.binding==binding())}
+            if(inspected.isFailure){damaged=true;null}
+            else {
+                val op=inspected.getOrNull()
+                if(op==null) null
+                else {
+                    check(op.pending)
+                    if(op.binding!=binding()) rebindingStale=true
+                    op
+                }
+            }
         }
         val operation=UUID.randomUUID().toString()
         val lease=ProtectedStoreRecovery.leaseId(operation,prior?.id,damaged,gate.currentOwner)
@@ -40,7 +50,8 @@ class ProtectedStoreRecoveryManager(private val context:Context,private val reco
                 val seeds=ProtectedStoreRecovery.retainWorkingLocalKey(preview.values()){
                     AndroidCredentialBackend(context,ProtectedStoreGenerations.CONFIGURATION_KEY).read()
                 }
-                files.prepare(operation,binding(),seeds,source,preview.review.kind,supersede=if(damaged)"unavailable" else prior?.id)
+                files.prepare(operation,binding(),seeds,source,preview.review.kind,
+                    supersede=if(damaged)"unavailable" else prior?.id,allowRebind=rebindingStale)
             }finally{source.fill(0)}
         };if(lease!=operation)gate.handoff(lease,operation)}catch(error:Throwable){
             val pending=runCatching{files.operation()}

@@ -143,7 +143,15 @@ class ArchiveStreamImport(private val target:ArchiveImportTarget,private val sta
         }
         val parents=records.folders.associate{it.id to it.parentId}
         fun depth(id:String):Int {var at:String?=id;val seen=mutableSetOf<String>();while(at!=null && seen.add(at))at=parents[at];return seen.size}
-        for(id in folders.sortedWith(compareBy<String>{depth(it)}.thenBy{it}))exact(ArchiveKind.Folders,requireNotNull(records.get(ArchiveKind.Folders,id)))
+        val orderedFolders=folders.sortedWith(compareBy<String>{depth(it)}.thenBy{it}).map{requireNotNull(records.get(ArchiveKind.Folders,it))}
+        if(orderedFolders.isNotEmpty()) {
+            cancelled()
+            target.putFolders(orderedFolders)
+            for(folder in orderedFolders) {
+                ArchiveRestoreVerification.requireExact(ArchiveKind.Folders.name,folder.id,folder,target.get(ArchiveKind.Folders,folder.id))
+                verified++
+            }
+        }
         for(session in records.sessions){require(session.assistantId==null || session.assistantId in assistants);exact(ArchiveKind.Sessions,session)}
         for(note in records.memoryNotes) {
             MemoryPolicy.validateStored(note)

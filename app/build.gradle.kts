@@ -31,6 +31,7 @@ android {
             .orElse(if (isDemoBuild) "com.forgemind.app.demo" else "com.forgemind.app").get()
         manifestPlaceholders["appLabel"] = providers.gradleProperty("appNameOverride")
             .orElse(if (isDemoBuild) "ForgeMind Demo" else "@string/app_name").get()
+        manifestPlaceholders["a11yServiceLabel"] = if (isDemoBuild) "ForgeMind Demo — Screen control" else "@string/a11y_service_label"
         minSdk = 29
         targetSdk = 36
         buildConfigField("boolean", "TERMUX_PLUGIN", "false")

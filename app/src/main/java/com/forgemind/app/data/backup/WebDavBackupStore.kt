@@ -36,10 +36,15 @@ class WebDavBackupStore(context: Context) {
     @Synchronized
     fun configure(config: WebDavBackupConfig, password: String?): WebDavBackupConfig {
         config.validate()
-        val next = config.copy(directoryUrl = config.directoryUrl.trim().trimEnd('/'), revision = currentConfig.value.revision + 1)
+        val previous = currentConfig.value
+        val previousKey = previous.targetKey()
+        val next = config.copy(directoryUrl = config.directoryUrl.trim().trimEnd('/'), revision = previous.revision + 1)
+        val targetChanged = next.targetKey() != previousKey
         if (password != null) check(credentials.edit().putString(next.targetKey(), password).commit()) { "Не удалось сохранить пароль WebDAV" }
         check(prefs.edit().putString("config", json.encodeToString(next)).commit()) { "Не удалось сохранить настройки бэкапа" }
-        val targetChanged = next.targetKey() != currentConfig.value.targetKey()
+        if (targetChanged && previous.directoryUrl.isNotBlank()) {
+            runCatching { credentials.edit().remove(previousKey).commit() }
+        }
         currentConfig.value = next
         val old = currentStatus.value
         saveStatus(if (targetChanged) WebDavBackupStatus() else old.copy(phase = BackupPhase.IDLE, error = ""))

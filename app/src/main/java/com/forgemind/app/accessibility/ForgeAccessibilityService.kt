@@ -32,6 +32,7 @@ import com.forgemind.app.edge.EdgeWorkspaceActivity
 import com.forgemind.app.edge.EdgeWorkspaceBridge
 import com.forgemind.app.floating.FloatingChatService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -88,6 +90,7 @@ class ForgeAccessibilityService : AccessibilityService() {
 
     private val tagSnapshot = ConcurrentHashMap<Int, CapturedWindowTag>()
     private val knownImePackages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val activePulseViews: MutableSet<View> = ConcurrentHashMap.newKeySet()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -103,10 +106,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-            cur.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
-                AccessibilityEvent.TYPE_VIEW_FOCUSED or
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            cur.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             cur.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             cur.notificationTimeout = 220L
             serviceInfo = cur
@@ -137,11 +137,22 @@ class ForgeAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    private fun clearActivePulseViews() {
+        mainHandler.removeCallbacksAndMessages(null)
+        val wm = runCatching { getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
+        val snapshot = activePulseViews.toList()
+        activePulseViews.clear()
+        if (wm != null) {
+            snapshot.forEach { v -> runCatching { wm.removeViewImmediate(v) } }
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         if (instance === this) {
             instance = null
             _isConnected.value = false
         }
+        clearActivePulseViews()
         lastForegroundAppPkg = null
         tagSnapshot.clear()
         return super.onUnbind(intent)
@@ -152,6 +163,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             instance = null
             _isConnected.value = false
         }
+        clearActivePulseViews()
         lastForegroundAppPkg = null
         tagSnapshot.clear()
         super.onDestroy()
@@ -357,7 +369,37 @@ class ForgeAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun isNodeSensitive(node: AccessibilityNodeInfo): Boolean {
+        val dataSensitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching { node.isAccessibilityDataSensitive }.getOrDefault(false)
+        } else false
+        val hintTextStr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { node.hintText?.toString() }.getOrNull()
+        } else null
+        val inputType = runCatching { node.inputType }.getOrDefault(0)
+        val variation = inputType and android.text.InputType.TYPE_MASK_VARIATION
+        val isPasswordInputType = variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        return isSensitiveCredentialField(
+            isPassword = node.isPassword || isPasswordInputType,
+            isDataSensitive = dataSensitive,
+            autofillHints = hintTextStr?.let { arrayOf(it) },
+            viewResourceId = node.viewIdResourceName
+        )
+    }
+
     suspend fun captureWindowsDom(
+        includeSelf: Boolean = false,
+        onlyInteractive: Boolean = false,
+        windowFilter: String? = null,
+        maxNodes: Int = 260
+    ): String = screenActionMutex.withLock {
+        captureWindowsDomInternal(includeSelf, onlyInteractive, windowFilter, maxNodes)
+    }
+
+    private suspend fun captureWindowsDomInternal(
         includeSelf: Boolean = false,
         onlyInteractive: Boolean = false,
         windowFilter: String? = null,
@@ -411,8 +453,14 @@ class ForgeAccessibilityService : AccessibilityService() {
             var occludedByImeNodes = 0
             val isAppWindow = win.rawType == AccessibilityWindowInfo.TYPE_APPLICATION
 
-            fun visit(node: AccessibilityNodeInfo?, isRoot: Boolean = false) {
+            var windowVisited = 0
+            fun visit(node: AccessibilityNodeInfo?, isRoot: Boolean = false, depth: Int = 0) {
                 if (node == null) return
+                if (depth > MAX_DOM_DEPTH || ++windowVisited > MAX_DOM_VISITED) {
+                    truncated = true
+                    windowTruncatedByLimit = true
+                    return
+                }
                 if (node.packageName?.toString() == selfPkg) return
                 if (nextTagId > cappedMax) {
                     truncated = true
@@ -436,13 +484,22 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
 
                 val privacyScope=CredentialPrivacy.app(node.packageName?.toString().orEmpty())
-                val rawText = if(node.isPassword) "[credential]" else CredentialPrivacy.redact(privacyScope,node.text?.toString()?.trim().orEmpty())
-                val rawDesc = CredentialPrivacy.redact(privacyScope,node.contentDescription?.toString()?.trim().orEmpty())
+                val sensitive = isNodeSensitive(node)
+                val rawText = if (sensitive) "[credential]" else CredentialPrivacy.redact(privacyScope, node.text?.toString()?.trim().orEmpty())
+                val rawDesc = if (sensitive) {
+                    if (node.contentDescription.isNullOrBlank()) "" else "[credential]"
+                } else {
+                    CredentialPrivacy.redact(privacyScope, node.contentDescription?.toString()?.trim().orEmpty())
+                }
                 val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    CredentialPrivacy.redact(privacyScope,node.hintText?.toString()?.trim().orEmpty())
+                    CredentialPrivacy.redact(privacyScope, node.hintText?.toString()?.trim().orEmpty())
                 } else ""
                 val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    CredentialPrivacy.redact(privacyScope,node.stateDescription?.toString()?.trim().orEmpty())
+                    if (sensitive) {
+                        if (node.stateDescription.isNullOrBlank()) "" else "[credential]"
+                    } else {
+                        CredentialPrivacy.redact(privacyScope, node.stateDescription?.toString()?.trim().orEmpty())
+                    }
                 } else ""
 
                 val clickable = node.isClickable
@@ -466,7 +523,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 )
 
                 val resolvedLabel = if (shouldEmit && primaryLabel.isEmpty() && interactive) {
-                    collectShortChildText(node, maxDepth = 3).take(90)
+                    collectShortChildText(node, maxDepth = 3, selfPkg = selfPkg).take(90)
                 } else {
                     primaryLabel
                 }
@@ -495,7 +552,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
 
                 val childCount = node.childCount
-                if (childCount > 0 && nextTagId <= cappedMax) {
+                if (childCount > 0 && nextTagId <= cappedMax && depth < MAX_DOM_DEPTH && windowVisited < MAX_DOM_VISITED) {
                     val children = ArrayList<Pair<Rect, AccessibilityNodeInfo>>(childCount)
                     for (i in 0 until childCount) {
                         val ch = runCatching { node.getChild(i) }.getOrNull() ?: continue
@@ -505,7 +562,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                     }
                     children.sortWith(compareBy<Pair<Rect, AccessibilityNodeInfo>>({ it.first.top / 24 }, { it.first.left }))
                     for ((_, ch) in children) {
-                        visit(ch, isRoot = false)
+                        visit(ch, isRoot = false, depth = depth + 1)
                     }
                 } else if (childCount > 0 && nextTagId > cappedMax) {
                     truncated = true
@@ -513,7 +570,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
             }
 
-            visit(win.root, isRoot = true)
+            visit(win.root, isRoot = true, depth = 0)
 
             // Skip passive status-bar / non-interactive SYSTEM overlays when unfiltered `only_interactive=true` is requested
             if (collected.isEmpty() && !windowTruncatedByLimit && onlyInteractive && filterClean == null &&
@@ -604,7 +661,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             val field=live
             val bounds=Rect();field.getBoundsInScreen(bounds)
             check(field.windowId==captured.windowId && bounds==captured.bounds &&
-                (captured.viewResourceId.isNullOrBlank() || field.viewIdResourceName?.substringAfter('/')==captured.viewResourceId)) { "Credential field moved or changed" }
+                (captured.viewResourceId.isNullOrBlank() || field.viewIdResourceName?.substringAfterLast('/')==captured.viewResourceId)) { "Credential field moved or changed" }
             check(expectedPackage!=packageName && captured.packageName==expectedPackage &&
                 live.packageName?.toString()==expectedPackage && field.packageName?.toString()==expectedPackage &&
                 field.isVisibleToUser && field.isEnabled && (!password || field.isPassword)) {
@@ -616,22 +673,48 @@ class ForgeAccessibilityService : AccessibilityService() {
             }
         } }
 
-    /** Mask password fields and vault values before a bitmap can leave the device as a tool result. */
+    /** Mask password/sensitive fields, IME suggestion bar on sensitive focus, and vault values before a bitmap leaves the device. */
     private fun maskCredentialFields(bitmap: Bitmap) {
-        val canvas=Canvas(bitmap); val paint=Paint().apply { color=Color.BLACK }
-        var visited=0
-        fun visit(node: AccessibilityNodeInfo?) {
-            if(node==null) return
-            check(++visited<=5000) { "Cannot verify screenshot credential masking" }
-            val scope=CredentialPrivacy.app(node.packageName?.toString().orEmpty())
-            if(node.isVisibleToUser && (node.isPassword || CredentialPrivacy.containsEverywhere(node.text?.toString().orEmpty()) ||
-                    CredentialPrivacy.containsEverywhere(node.contentDescription?.toString().orEmpty()))) {
-                val bounds=Rect();node.getBoundsInScreen(bounds);canvas.drawRect(bounds,paint)
+        val canvas = Canvas(bitmap)
+        val paint = Paint().apply { color = Color.BLACK }
+        val rawWindows = runCatching { windows }.getOrNull().orEmpty()
+        var imeTop: Int? = null
+        for (w in rawWindows) {
+            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                val r = Rect()
+                runCatching { w.getBoundsInScreen(r) }
+                if (r.height() > 80) imeTop = minOf(imeTop ?: r.top, r.top)
             }
-            for(i in 0 until node.childCount) visit(node.getChild(i))
         }
-        val roots=windows.orEmpty().mapNotNull { it.root }
-        if(roots.isEmpty()) visit(rootInActiveWindow) else roots.forEach(::visit)
+        // Mask IME autofill/suggestion strip when a password or sensitive field holds input focus.
+        val focusedInput = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (focusedInput != null && isNodeSensitive(focusedInput) && imeTop != null) {
+            val stripH = (resources.displayMetrics.density * 72f).roundToInt().coerceAtLeast(96)
+            val top = (imeTop - 4).coerceAtLeast(0)
+            val bottom = (imeTop + stripH).coerceAtMost(bitmap.height)
+            if (bottom > top) {
+                canvas.drawRect(0f, top.toFloat(), bitmap.width.toFloat(), bottom.toFloat(), paint)
+            }
+        }
+
+        var visited = 0
+        fun visit(node: AccessibilityNodeInfo?, depth: Int = 0) {
+            if (node == null || depth > MAX_DOM_DEPTH) return
+            check(++visited <= 5000) { "Cannot verify screenshot credential masking" }
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val hasValidBounds = bounds.width() > 2 && bounds.height() > 2 &&
+                bounds.right > 0 && bounds.bottom > 0 && bounds.left < bitmap.width && bounds.top < bitmap.height
+            val sensitive = isNodeSensitive(node)
+            val secretMatched = CredentialPrivacy.containsEverywhere(node.text?.toString().orEmpty()) ||
+                CredentialPrivacy.containsEverywhere(node.contentDescription?.toString().orEmpty())
+            if (hasValidBounds && (sensitive || (node.isVisibleToUser && secretMatched))) {
+                canvas.drawRect(bounds, paint)
+            }
+            for (i in 0 until node.childCount) visit(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
+        }
+        val roots = rawWindows.mapNotNull { runCatching { it.root }.getOrNull() }
+        if (roots.isEmpty()) visit(runCatching { rootInActiveWindow }.getOrNull()) else roots.forEach { visit(it) }
     }
 
     suspend fun actOnTag(tagId: Int?, action: String, text: String? = null, submit: Boolean = false): Result<String> =
@@ -737,9 +820,10 @@ class ForgeAccessibilityService : AccessibilityService() {
                 if (scrolled) {
                     Result.success("Прокрутка вперёд выполнена на [#$id].")
                 } else {
-                    val cx = captured.bounds.centerX().toFloat()
-                    val startY = (captured.bounds.bottom - captured.bounds.height() * 0.22f).coerceAtLeast(captured.bounds.top + 10f)
-                    val endY = (captured.bounds.top + captured.bounds.height() * 0.22f).coerceAtMost(startY - 40f)
+                    val dm = resources.displayMetrics
+                    val minimum = maxOf(android.view.ViewConfiguration.get(this).scaledTouchSlop * 2f, dm.density * 24f)
+                    val cx = captured.bounds.centerX().toFloat().coerceIn(2f, (dm.widthPixels - 2).coerceAtLeast(2).toFloat())
+                    val (startY, endY) = computeSafeScrollSwipe(captured.bounds.top, captured.bounds.bottom, dm.heightPixels, minimum, forward = true)
                     dispatchSwipeGestureProtected(cx, startY, cx, endY, 240L).map {
                         "Прокрутка вперёд (свайп вверх) выполнена в границах [#$id]."
                     }
@@ -751,9 +835,10 @@ class ForgeAccessibilityService : AccessibilityService() {
                 if (scrolled) {
                     Result.success("Прокрутка назад выполнена на [#$id].")
                 } else {
-                    val cx = captured.bounds.centerX().toFloat()
-                    val startY = (captured.bounds.top + captured.bounds.height() * 0.22f)
-                    val endY = (captured.bounds.bottom - captured.bounds.height() * 0.22f).coerceAtLeast(startY + 40f)
+                    val dm = resources.displayMetrics
+                    val minimum = maxOf(android.view.ViewConfiguration.get(this).scaledTouchSlop * 2f, dm.density * 24f)
+                    val cx = captured.bounds.centerX().toFloat().coerceIn(2f, (dm.widthPixels - 2).coerceAtLeast(2).toFloat())
+                    val (startY, endY) = computeSafeScrollSwipe(captured.bounds.top, captured.bounds.bottom, dm.heightPixels, minimum, forward = false)
                     dispatchSwipeGestureProtected(cx, startY, cx, endY, 240L).map {
                         "Прокрутка назад (свайп вниз) выполнена в границах [#$id]."
                     }
@@ -834,7 +919,7 @@ class ForgeAccessibilityService : AccessibilityService() {
             }
             report.appendLine()
             report.append(
-                captureWindowsDom(
+                captureWindowsDomInternal(
                     includeSelf = includeSelf,
                     onlyInteractive = onlyInteractive,
                     windowFilter = windowFilter,
@@ -865,7 +950,7 @@ class ForgeAccessibilityService : AccessibilityService() {
 
         return when (action) {
             "read_windows", "refresh_dom" -> {
-                captureWindowsDom(
+                captureWindowsDomInternal(
                     includeSelf = false,
                     onlyInteractive = bool("only_interactive", onlyInteractive),
                     windowFilter = str("window_filter") ?: windowFilter,
@@ -1058,54 +1143,68 @@ class ForgeAccessibilityService : AccessibilityService() {
         format: String = "webp",
         maxEdge: Int = 1280,
         quality: Int = 75
-    ): Result<CapturedScreenFile> {
+    ): Result<CapturedScreenFile> = screenActionMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return Result.failure(
+            return@withLock Result.failure(
                 UnsupportedOperationException("Аппаратный снимок экрана Accessibility требует Android 11+ (API 30+).")
             )
         }
         val t0 = SystemClock.elapsedRealtime()
         val rawPair = ForgeOverlayShield.withOverlaysHiddenForCapture {
-            suspendCancellableCoroutine<Result<Pair<Bitmap, Pair<Int, Int>>>> { cont ->
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            val wrapped = runCatching {
-                                val hwBuffer = screenshot.hardwareBuffer
-                                try {
-                                    val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                        ?: error("Не удалось обернуть HardwareBuffer снимка")
-                                    val origW = hwBmp.width
-                                    val origH = hwBmp.height
-                                    val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, true)
-                                    maskCredentialFields(softBmp)
-                                    hwBmp.recycle()
-                                    softBmp to (origW to origH)
-                                } finally {
-                                    runCatching { hwBuffer.close() }
+            withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Result<Pair<Bitmap, Pair<Int, Int>>>> { cont ->
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        Dispatchers.IO.asExecutor(),
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val wrapped = runCatching {
+                                    val hwBuffer = screenshot.hardwareBuffer
+                                    try {
+                                        val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                            ?: error("Не удалось обернуть HardwareBuffer снимка")
+                                        var softBmp: Bitmap? = null
+                                        try {
+                                            val origW = hwBmp.width
+                                            val origH = hwBmp.height
+                                            softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, true)
+                                                ?: error("Не удалось скопировать HardwareBuffer снимка")
+                                            maskCredentialFields(softBmp)
+                                            val resultBmp = softBmp
+                                            softBmp = null
+                                            resultBmp to (origW to origH)
+                                        } finally {
+                                            hwBmp.recycle()
+                                            softBmp?.recycle()
+                                        }
+                                    } finally {
+                                        runCatching { hwBuffer.close() }
+                                    }
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(wrapped)
+                                } else {
+                                    wrapped.getOrNull()?.first?.recycle()
                                 }
                             }
-                            if (cont.isActive) cont.resume(wrapped)
-                        }
 
-                        override fun onFailure(errorCode: Int) {
-                            if (cont.isActive) {
-                                cont.resume(
-                                    Result.failure(
-                                        IllegalStateException("Accessibility takeScreenshot вернул код ошибки $errorCode (возможна частотная защита или защищённое окно FLAG_SECURE).")
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        Result.failure(
+                                            IllegalStateException("Accessibility takeScreenshot вернул код ошибки $errorCode (возможна частотная защита или защищённое окно FLAG_SECURE).")
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
-                    }
-                )
-            }
+                    )
+                }
+            } ?: Result.failure(IllegalStateException("Таймаут аппаратного снимка экрана (${SCREENSHOT_TIMEOUT_MS}ms)."))
         }
 
-        val (srcBitmap, origDim) = rawPair.getOrElse { return Result.failure(it) }
-        return withContext(Dispatchers.IO) {
+        val (srcBitmap, origDim) = rawPair.getOrElse { return@withLock Result.failure(it) }
+        withContext(Dispatchers.IO) {
             runCatching {
                 outDir.mkdirs()
                 val cappedEdge = maxEdge.coerceIn(128, 4096)
@@ -1120,40 +1219,42 @@ class ForgeAccessibilityService : AccessibilityService() {
                 } else {
                     srcBitmap
                 }
-
-                val normFmt = format.trim().lowercase()
-                val (compressFormat, ext, mime) = when (normFmt) {
-                    "png" -> Triple(Bitmap.CompressFormat.PNG, "png", "image/png")
-                    "jpg", "jpeg" -> Triple(Bitmap.CompressFormat.JPEG, "jpg", "image/jpeg")
-                    else -> {
-                        val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            Bitmap.CompressFormat.WEBP_LOSSY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            Bitmap.CompressFormat.WEBP
+                try {
+                    val normFmt = format.trim().lowercase()
+                    val (compressFormat, ext, mime) = when (normFmt) {
+                        "png" -> Triple(Bitmap.CompressFormat.PNG, "png", "image/png")
+                        "jpg", "jpeg" -> Triple(Bitmap.CompressFormat.JPEG, "jpg", "image/jpeg")
+                        else -> {
+                            val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
+                            Triple(webpFmt, "webp", "image/webp")
                         }
-                        Triple(webpFmt, "webp", "image/webp")
                     }
-                }
 
-                val q = quality.coerceIn(10, 95)
-                val outFile = File(outDir, "screen_${System.currentTimeMillis()}.$ext")
-                FileOutputStream(outFile).use { fos ->
-                    finalBmp.compress(compressFormat, q, fos)
+                    val q = quality.coerceIn(10, 95)
+                    val outFile = File(outDir, "screen_${System.currentTimeMillis()}.$ext")
+                    FileOutputStream(outFile).use { fos ->
+                        finalBmp.compress(compressFormat, q, fos)
+                    }
+                    val finalW = finalBmp.width
+                    val finalH = finalBmp.height
+                    val elapsed = SystemClock.elapsedRealtime() - t0
+                    CapturedScreenFile(
+                        file = outFile,
+                        mimeType = mime,
+                        width = finalW,
+                        height = finalH,
+                        originalWidth = origDim.first,
+                        originalHeight = origDim.second,
+                        elapsedMs = elapsed
+                    )
+                } finally {
+                    if (!finalBmp.isRecycled) finalBmp.recycle()
                 }
-                val finalW = finalBmp.width
-                val finalH = finalBmp.height
-                finalBmp.recycle()
-                val elapsed = SystemClock.elapsedRealtime() - t0
-                CapturedScreenFile(
-                    file = outFile,
-                    mimeType = mime,
-                    width = finalW,
-                    height = finalH,
-                    originalWidth = origDim.first,
-                    originalHeight = origDim.second,
-                    elapsedMs = elapsed
-                )
             }
         }
     }
@@ -1200,20 +1301,28 @@ class ForgeAccessibilityService : AccessibilityService() {
         val sysBack = findSystemNavBackNode()
         if (sysBack != null) {
             val (node, rect) = sysBack
-            val clicked = performOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK) ||
-                dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat(), 70L)
-            if (clicked) {
-                showTouchPulse(rect.centerX().toFloat(), rect.centerY().toFloat())
+            val cx = rect.centerX().toFloat()
+            val cy = rect.centerY().toFloat()
+            val viaNode = performOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)
+            if (viaNode) {
+                showTouchPulse(cx, cy)
+                return Result.success("Выполнено системное действие: BACK (через системную кнопку Назад)")
+            }
+            if (dispatchTapGestureProtected(cx, cy, 70L).isSuccess) {
                 return Result.success("Выполнено системное действие: BACK (через системную кнопку Назад)")
             }
         }
 
-        // 3. Fallback B: Android Edge-Back gesture swipe from left screen edge (for gesture navigation on HyperOS/Android 10+)
+        // 3. Fallback B: Android Edge-Back gesture swipe from left screen edge (protected against overlays)
         val dm = resources.displayMetrics
         val startX = 4f
-        val endX = (dm.widthPixels * 0.32f).coerceAtLeast(180f)
-        val midY = dm.heightPixels * 0.52f
-        if (dispatchSwipeGesture(startX, midY, endX, midY, 125L)) {
+        val endX = (dm.widthPixels * 0.32f).coerceAtLeast(180f).coerceAtMost((dm.widthPixels - 2).coerceAtLeast(8).toFloat())
+        val protectedRects = collectProtectedRectsWithSelfWindows()
+        val candidateYs = listOf(0.52f, 0.36f, 0.68f, 0.24f, 0.78f).map { dm.heightPixels * it }
+        val safeMidY = candidateYs.firstOrNull { y ->
+            ForgeOverlayShield.hitAlongSegment(startX, y, endX, y, protectedRects) == null
+        } ?: (dm.heightPixels * 0.52f)
+        if (dispatchSwipeGestureProtected(startX, safeMidY, endX, safeMidY, 125L).isSuccess) {
             return Result.success("Выполнено системное действие: BACK (системным жестом от края экрана)")
         }
 
@@ -1226,8 +1335,9 @@ class ForgeAccessibilityService : AccessibilityService() {
             if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
             val root = runCatching { w.root }.getOrNull() ?: continue
             var found: Pair<AccessibilityNodeInfo, Rect>? = null
-            fun walk(n: AccessibilityNodeInfo?) {
-                if (n == null || found != null || !n.isVisibleToUser) return
+            var visited = 0
+            fun walk(n: AccessibilityNodeInfo?, depth: Int = 0) {
+                if (n == null || found != null || !n.isVisibleToUser || depth > MAX_DOM_DEPTH || ++visited > MAX_DOM_VISITED) return
                 val r = Rect()
                 n.getBoundsInScreen(r)
                 if (r.width() > 6 && r.height() > 6) {
@@ -1244,7 +1354,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                     }
                 }
                 for (i in 0 until n.childCount) {
-                    walk(runCatching { n.getChild(i) }.getOrNull())
+                    walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1)
                 }
             }
             walk(root)
@@ -1260,6 +1370,11 @@ class ForgeAccessibilityService : AccessibilityService() {
         submit: Boolean,
         labelForReport: String
     ): Result<String> {
+        if (append && isNodeSensitive(target)) {
+            return Result.failure(
+                SecurityException("append_text запрещён для защищённого/парольного поля $labelForReport; используйте set_text или credential_manager.")
+            )
+        }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val existing = if (append) {
             val showingHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) target.isShowingHintText else false
@@ -1312,16 +1427,21 @@ class ForgeAccessibilityService : AccessibilityService() {
         val qLower = query.lowercase()
         var best: Pair<AccessibilityNodeInfo, Rect>? = null
         var bestArea = Long.MAX_VALUE
+        var visited = 0
 
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || !node.isVisibleToUser) return
+        fun walk(node: AccessibilityNodeInfo?, depth: Int = 0) {
+            if (node == null || !node.isVisibleToUser || depth > MAX_DOM_DEPTH || ++visited > MAX_DOM_VISITED) return
             if (node.packageName?.toString() == selfPkg) return
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() > 6 && r.height() > 6) {
-                val txt = node.text?.toString().orEmpty()
-                val desc = node.contentDescription?.toString().orEmpty()
-                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else ""
+                val sensitive = isNodeSensitive(node)
+                val privacyScope = CredentialPrivacy.app(node.packageName?.toString().orEmpty())
+                val txt = if (sensitive) "" else CredentialPrivacy.redact(privacyScope, node.text?.toString().orEmpty())
+                val desc = if (sensitive) "" else CredentialPrivacy.redact(privacyScope, node.contentDescription?.toString().orEmpty())
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    CredentialPrivacy.redact(privacyScope, node.hintText?.toString().orEmpty())
+                } else ""
                 val resId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
                 val hay = "$txt $desc $hint $resId"
                 if (hay.lowercase().contains(qLower)) {
@@ -1333,7 +1453,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
             }
             for (i in 0 until node.childCount) {
-                walk(runCatching { node.getChild(i) }.getOrNull())
+                walk(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
             }
         }
 
@@ -1352,15 +1472,16 @@ class ForgeAccessibilityService : AccessibilityService() {
         }
         for (root in iterCandidateRoots(false)) {
             var found: AccessibilityNodeInfo? = null
-            fun walk(n: AccessibilityNodeInfo?) {
-                if (n == null || found != null || !n.isVisibleToUser) return
+            var visited = 0
+            fun walk(n: AccessibilityNodeInfo?, depth: Int = 0) {
+                if (n == null || found != null || !n.isVisibleToUser || depth > MAX_DOM_DEPTH || ++visited > MAX_DOM_VISITED) return
                 if (n.packageName?.toString() == selfPkg) return
                 if (n.isEditable) {
                     found = n
                     return
                 }
                 for (i in 0 until n.childCount) {
-                    walk(runCatching { n.getChild(i) }.getOrNull())
+                    walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1)
                 }
             }
             walk(root)
@@ -1373,15 +1494,16 @@ class ForgeAccessibilityService : AccessibilityService() {
         val selfPkg = packageName
         for (root in iterCandidateRoots(false)) {
             var found: AccessibilityNodeInfo? = null
-            fun walk(n: AccessibilityNodeInfo?) {
-                if (n == null || found != null || !n.isVisibleToUser) return
+            var visited = 0
+            fun walk(n: AccessibilityNodeInfo?, depth: Int = 0) {
+                if (n == null || found != null || !n.isVisibleToUser || depth > MAX_DOM_DEPTH || ++visited > MAX_DOM_VISITED) return
                 if (n.packageName?.toString() == selfPkg) return
                 if (n.isScrollable) {
                     found = n
                     return
                 }
                 for (i in 0 until n.childCount) {
-                    walk(runCatching { n.getChild(i) }.getOrNull())
+                    walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1)
                 }
             }
             walk(root)
@@ -1402,9 +1524,10 @@ class ForgeAccessibilityService : AccessibilityService() {
 
         var bestNode: AccessibilityNodeInfo? = null
         var bestScore = Double.MAX_VALUE
+        var visited = 0
 
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null || !node.isVisibleToUser) return
+        fun walk(node: AccessibilityNodeInfo?, depth: Int = 0) {
+            if (node == null || !node.isVisibleToUser || depth > MAX_DOM_DEPTH || ++visited > MAX_DOM_VISITED) return
             if (node.packageName?.toString() == selfPkg) return
             val r = Rect()
             node.getBoundsInScreen(r)
@@ -1425,7 +1548,7 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
             }
             for (i in 0 until node.childCount) {
-                walk(runCatching { node.getChild(i) }.getOrNull())
+                walk(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
             }
         }
 
@@ -1461,17 +1584,21 @@ class ForgeAccessibilityService : AccessibilityService() {
         return if (depth == 0) node else null
     }
 
-    private fun collectProtectedRectsWithSelfWindows(): List<ProtectedOverlayRect> {
+    private suspend fun collectProtectedRectsWithSelfWindows(): List<ProtectedOverlayRect> {
         val rects = ArrayList<ProtectedOverlayRect>(16)
-        rects += ForgeOverlayShield.collectActiveProtectedRects()
+        rects += ForgeOverlayShield.collectActiveProtectedRectsOnMain()
 
         val selfPkg = packageName
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
         val stageVisible = EdgeWorkspaceBridge.isStageVisible.value
+        val classicForeground = EdgeWorkspaceBridge.isClassicForeground
+        var skippedTransparentStage = false
 
-        val rawWins = runCatching { windows }.getOrNull().orEmpty()
+        // Sort highest layer first so when EdgeWorkspaceActivity floats over MainActivity,
+        // only the single topmost transparent stage window is skipped and MainActivity stays protected.
+        val rawWins = runCatching { windows }.getOrNull().orEmpty().sortedByDescending { it.layer }
         for (w in rawWins) {
             if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
             val root = runCatching { w.root }.getOrNull() ?: continue
@@ -1480,14 +1607,16 @@ class ForgeAccessibilityService : AccessibilityService() {
             val b = Rect()
             runCatching { w.getBoundsInScreen(b) }
             if (b.width() <= 0 || b.height() <= 0) continue
-            // Transparent EdgeWorkspaceActivity covers the whole screen while its actual windowed panels
-            // are already registered accurately in EdgeWorkspaceBridge; skip only its fullscreen transparent frame
-            // so taps aimed at external apps outside ForgeMind panels can pass through safely.
             val isFullscreenTransparentStage = stageVisible &&
+                !skippedTransparentStage &&
+                !classicForeground &&
                 w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 b.width() >= screenW - 24 &&
                 b.height() >= screenH - 24
-            if (isFullscreenTransparentStage) continue
+            if (isFullscreenTransparentStage) {
+                skippedTransparentStage = true
+                continue
+            }
             val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 w.title?.toString()?.trim().orEmpty()
             } else ""
@@ -1504,6 +1633,9 @@ class ForgeAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchTapGestureProtected(x: Float, y: Float, durationMs: Long): Result<Unit> {
+        val dm = resources.displayMetrics
+        runCatching { ScreenGesturePolicy.point(x, y, dm.widthPixels, dm.heightPixels) }
+            .exceptionOrNull()?.let { return Result.failure(it) }
         val protectedRects = collectProtectedRectsWithSelfWindows()
         ForgeOverlayShield.hitAtPoint(x, y, protectedRects)?.let { hit ->
             return Result.failure(SecurityException(ForgeOverlayShield.formatBlockedTapMessage(hit, x, y)))
@@ -1543,24 +1675,26 @@ class ForgeAccessibilityService : AccessibilityService() {
         val path = Path().apply { moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f)) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return suspendCancellableCoroutine { cont ->
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
+        return withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_PAD_MS) {
+            suspendCancellableCoroutine { cont ->
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                null
-            )
-            if (!dispatched && cont.isActive) {
-                cont.resume(false)
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
             }
-        }
+        } ?: false
     }
 
     private suspend fun dispatchSwipeGesture(
@@ -1578,24 +1712,26 @@ class ForgeAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return suspendCancellableCoroutine { cont ->
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
+        return withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_PAD_MS) {
+            suspendCancellableCoroutine { cont ->
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
 
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                null
-            )
-            if (!dispatched && cont.isActive) {
-                cont.resume(false)
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
             }
-        }
+        } ?: false
     }
 
     private fun showTouchPulse(x: Float, y: Float) {
@@ -1639,7 +1775,9 @@ class ForgeAccessibilityService : AccessibilityService() {
                     this.y = y.roundToInt() - half
                 }
                 wm.addView(pulseView, lp)
+                activePulseViews += pulseView
                 mainHandler.postDelayed({
+                    activePulseViews.remove(pulseView)
                     runCatching { wm.removeViewImmediate(pulseView) }
                 }, 180L)
             }
@@ -1675,24 +1813,33 @@ class ForgeAccessibilityService : AccessibilityService() {
                     PixelFormat.TRANSLUCENT
                 )
                 wm.addView(trailView, lp)
+                activePulseViews += trailView
                 mainHandler.postDelayed({
+                    activePulseViews.remove(trailView)
                     runCatching { wm.removeViewImmediate(trailView) }
                 }, 220L)
             }
         }
     }
 
-    private fun collectShortChildText(node: AccessibilityNodeInfo, maxDepth: Int): String {
+    private fun collectShortChildText(node: AccessibilityNodeInfo, maxDepth: Int, selfPkg: String = packageName): String {
         if (maxDepth <= 0) return ""
         val parts = mutableListOf<String>()
         for (i in 0 until node.childCount) {
             val ch = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            val t = ch.text?.toString()?.trim().orEmpty()
-                .ifBlank { ch.contentDescription?.toString()?.trim().orEmpty() }
-            if (t.isNotBlank()) parts += t
-            else {
-                val sub = collectShortChildText(ch, maxDepth - 1)
-                if (sub.isNotBlank()) parts += sub
+            val chPkg = ch.packageName?.toString().orEmpty()
+            if (chPkg == selfPkg) continue
+            if (isNodeSensitive(ch)) {
+                parts += "[credential]"
+            } else {
+                val scope = CredentialPrivacy.app(chPkg)
+                val t = CredentialPrivacy.redact(scope, ch.text?.toString()?.trim().orEmpty())
+                    .ifBlank { CredentialPrivacy.redact(scope, ch.contentDescription?.toString()?.trim().orEmpty()) }
+                if (t.isNotBlank()) parts += t
+                else {
+                    val sub = collectShortChildText(ch, maxDepth - 1, selfPkg)
+                    if (sub.isNotBlank()) parts += sub
+                }
             }
             if (parts.size >= 3) break
         }
@@ -1715,6 +1862,58 @@ class ForgeAccessibilityService : AccessibilityService() {
 
     companion object {
         const val MAX_BATCH_STEPS = 25
+        internal const val MAX_DOM_DEPTH = 48
+        internal const val MAX_DOM_VISITED = 4000
+        internal const val GESTURE_TIMEOUT_PAD_MS = 4_000L
+        internal const val SCREENSHOT_TIMEOUT_MS = 8_000L
+
+        private val SENSITIVE_ID_REGEX = Regex(
+            "(?:^|[_\\-.])(pass|passwd|password|pin|otp|totp|2fa|cvv|cvc|csc|card[_\\-]?num|secret|seed[_\\-]?phrase|recovery[_\\-]?code)(?:$|[_\\-.0-9])",
+            RegexOption.IGNORE_CASE
+        )
+
+        internal fun isSensitiveCredentialField(
+            isPassword: Boolean,
+            isDataSensitive: Boolean = false,
+            autofillHints: Array<String>? = null,
+            viewResourceId: String? = null
+        ): Boolean {
+            if (isPassword || isDataSensitive) return true
+            if (autofillHints != null) {
+                for (raw in autofillHints) {
+                    val h = raw.lowercase()
+                    if ("password" in h || "otp" in h || "pin" in h || "creditcard" in h || "securitycode" in h) {
+                        return true
+                    }
+                }
+            }
+            val shortId = viewResourceId?.substringAfterLast('/')?.trim().orEmpty()
+            if (shortId.isNotEmpty() && SENSITIVE_ID_REGEX.containsMatchIn(shortId)) return true
+            return false
+        }
+
+        internal fun computeSafeScrollSwipe(
+            boundsTop: Int,
+            boundsBottom: Int,
+            screenHeight: Int,
+            minimumDistance: Float,
+            forward: Boolean
+        ): Pair<Float, Float> {
+            val maxY = (screenHeight - 2).coerceAtLeast(4).toFloat()
+            val minY = 2f
+            val h = (boundsBottom - boundsTop).coerceAtLeast(0).toFloat()
+            val span = h * 0.56f
+            return if (span >= minimumDistance * 1.15f) {
+                val topY = (boundsTop + h * 0.22f).coerceIn(minY, maxY)
+                val botY = (boundsBottom - h * 0.22f).coerceIn(minY, maxY)
+                if (forward) botY to topY else topY to botY
+            } else {
+                // Element is too short for a legal non-tap swipe; fall back to safe viewport swipe.
+                val topY = (screenHeight * 0.28f).coerceIn(minY, maxY)
+                val botY = (screenHeight * 0.72f).coerceIn(minY, maxY)
+                if (forward) botY to topY else topY to botY
+            }
+        }
 
         @Volatile
         var instance: ForgeAccessibilityService? = null
@@ -1819,9 +2018,9 @@ class ForgeAccessibilityService : AccessibilityService() {
                 }
             } else {
                 if (english) {
-                    "Window-Tag DOM service is not enabled yet in Android Accessibility Settings. Ask the user to open 'Settings -> Web & Agent -> Window-Tag DOM' and enable ForgeMind."
+                    "Window-Tag DOM service is not enabled yet in Android Accessibility Settings. Ask the user to open 'Settings -> Connections -> Screen control' and enable ForgeMind."
                 } else {
-                    "Служба Window-Tag DOM ещё не включена в Спецвозможностях Android. Подскажите пользователю открыть «Настройки -> Агент и Веб -> Window-Tag DOM» и включить службу ForgeMind."
+                    "Служба Window-Tag DOM ещё не включена в Спецвозможностях Android. Подскажите пользователю открыть «Настройки -> Подключения -> Управление экраном» и включить службу ForgeMind."
                 }
             }
         }

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_search_hint">Ayarlarda ara</string>
+    <string name="settings_search_empty">Hiçbir şey bulunamadı. Başka bir kelime deneyin.</string>
+    <string name="settings_group_models_only">Modeller</string>
+    <string name="settings_group_tools">Ortamlar ve araçlar</string>
+    <string name="settings_group_memory">Bellek</string>
+    <string name="settings_group_voice">Ses</string>
+    <string name="settings_group_interface">Arayüz</string>
+    <string name="settings_group_data">Veriler</string>
+    <string name="settings_tab_agent_permissions">İzinler ve onaylar</string>
+    <string name="settings_row_agent_permissions_sub">Ajanın sormadan yaptıkları, araç listeleri ve sınırlar</string>
+    <string name="settings_tab_agent_context">Bağlam ve sıkıştırma</string>
+    <string name="settings_row_agent_context_sub">Uzun sohbetlerin ne zaman ve nasıl sıkıştırılacağı</string>
+    <string name="settings_tab_agent_prompt">Genel yönerge</string>
+    <string name="settings_row_agent_prompt_sub">Her sohbete eklenir</string>
+    <string name="settings_tab_web_search">Web araması</string>
+    <string name="settings_row_web_search_sub">Arama motoru ve sayfa oluşturma</string>
+    <string name="settings_tab_screen_control">Ekran denetimi</string>
+    <string name="settings_row_screen_control_sub">Ajanın diğer uygulamaları görmesini ve çalıştırmasını sağlar</string>
+    <string name="settings_tab_mcp_host">MCP sunucusu olarak bu telefon</string>
+    <string name="settings_row_mcp_host_sub">Diğer ajanlara bu telefona erişim ver</string>
+    <string name="settings_row_mcp_clients_sub">Ajanın araçlarını kullandığı sunucular</string>
+    <string name="settings_tab_chat_reading">Sohbet okuma</string>
+    <string name="settings_row_chat_reading_sub">Akış sırasında yanıtı takip etme</string>
+    <string name="settings_row_language_sub">Arayüz dili</string>
+    <string name="settings_perm_more">Daha hassas izinler (%1$d)</string>
+    <string name="settings_agent_limits_title">Sınırlar</string>
+    <string name="settings_agent_lists_title">Araç listeleri</string>
+    <string name="settings_value_saved">Kaydedildi</string>
+    <string name="edge_state_on">Açık</string>
+    <string name="edge_state_off">Kapalı</string>
+    <string name="edge_state_recording">Kaydediyor</string>
+    <string name="edge_state_compacting">Sıkıştırılıyor…</string>
+    <string name="edge_state_nothing_running">Görev yok</string>
+    <string name="edge_state_reading">Okuyor</string>
+    <string name="edge_state_silent">Sessiz</string>
+    <string name="edge_tts_off">Kapalı</string>
+    <string name="edge_tts_streaming">Yazarken</string>
+    <string name="edge_tts_after_reply">Yanıttan sonra</string>
+    <string name="edge_new_actions_panel">İşlem paneli</string>
+    <string name="edge_new_window">Pencere</string>
+</resources>

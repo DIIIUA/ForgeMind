@@ -490,7 +490,7 @@
     <string name="branch_prev">Previous branch</string>
     <string name="branch_next">Next branch</string>
     <string name="floating_ticker_empty">Waiting for AI reply... (tap text to toggle 1/2 lines)</string>
-    <string name="a11y_service_label">ForgeMind Public — Screen control</string>
+    <string name="a11y_service_label">ForgeMind — Screen control</string>
     <string name="a11y_service_description">Reads open interactive windows and UI elements as structured [W1..Wn] and [#1..#k] tags so the AI agent can understand and act on screen elements directly without blind screenshot guessing.</string>
     <string name="a11y_card_title">Multi-Window Perception (Window-Tag DOM)</string>
     <string name="a11y_status_active">Active</string>
@@ -1250,7 +1250,7 @@
     <string name="setup_back_to_review">Back to Summary</string>
     <string name="setup_return_to_review_banner">Opened from Summary — tap here or Back when finished</string>
     <string name="setup_show_buttons_tutorial_on_finish">Show visual buttons tutorial after finishing</string>
-    <string name="setup_overlay_permission_required_toast">Grant "Display over other apps" permission first to use screen buttons</string>
+    <string name="setup_overlay_permission_required_toast">Grant \"Display over other apps\" permission first to use screen buttons</string>
     <string name="edge_tut_btn_voice_desc">Voice message to AI — tap this microphone button to start speaking right away over any app.</string>
     <string name="edge_tut_btn_ticker_desc">Toggles the live AI streaming ticker bar so you can read responses without opening the chat window.</string>
     <string name="edge_tut_btn_layout_desc">Toggles layout edit mode so you can move and resize windows or add new buttons.</string>
@@ -2588,4 +2588,33 @@
     <string name="edge_icon_compact">Compact</string>
     <string name="edge_icon_add">New</string>
     <string name="edge_icon_stop">Stop</string>
+    <!-- Feature #13: Screen Control & Schedules -->
+    <string name="a11y_status_needs_restart">Needs restart</string>
+    <string name="a11y_crashed_oem_hint">Accessibility is authorized in Android, but the service is not running (OEM paused or crashed it). Open Accessibility Settings, toggle ForgeMind off and on again.</string>
+    <string name="a11y_visual_touch_title">Visual touch feedback</string>
+    <string name="a11y_visual_touch_desc">Show a brief pulse ring and swipe trail when the AI taps or swipes on screen.</string>
+    <string name="sched_notif_channel">Scheduled tasks</string>
+    <string name="sched_notif_running">ForgeMind is running a scheduled task. Tap to open chat.</string>
+    <string name="sched_empty_state">No scheduled prompts yet. Tap \"Create for current chat\" to schedule a one-time or daily AI task.</string>
+    <string name="sched_kind_once">One-time</string>
+    <string name="sched_kind_daily">Daily</string>
+    <string name="sched_chat_deleted">Deleted chat</string>
+    <string name="sched_chat_prefix_fmt">Chat: %1$s</string>
+    <string name="sched_next_run_fmt">Next: %1$s</string>
+    <string name="sched_last_run_fmt">Last: %1$s</string>
+    <string name="sched_status_waiting">Waiting</string>
+    <string name="sched_status_disabled">Disabled</string>
+    <string name="sched_status_running">Running</string>
+    <string name="sched_status_done">Done</string>
+    <string name="sched_status_failed">Failed</string>
+    <string name="sched_status_needs_review">Needs review</string>
+    <string name="sched_status_interrupted">Interrupted</string>
+    <string name="sched_status_synced_disabled">Synced (disabled)</string>
+    <string name="sched_err_chat_deleted">Chat was deleted</string>
+    <string name="sched_err_demo_cap">Paused by Demo active-schedule limit</string>
+    <string name="sched_err_timeout">Timed out after 25 minutes. Check chat.</string>
+    <string name="sched_err_invalid_time_daily">Invalid daily time. Use HH:mm (for example 09:00).</string>
+    <string name="sched_err_invalid_time_once">Invalid date/time. Use YYYY-MM-DDTHH:mm (for example 2026-12-31T09:00).</string>
+    <string name="sched_err_invalid_zone">Unknown IANA time zone (for example UTC or Europe/Berlin).</string>
+    <string name="sched_err_past_time">Scheduled time is in the past. Pick a future date/time.</string>
 </resources>
