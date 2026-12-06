@@ -2,6 +2,7 @@ package com.forgemind.app.ui
 
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.update
 
 import android.app.Application
 import android.content.Context
@@ -75,11 +76,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -145,8 +148,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openTaskPlan(sessionId: String? = null) { taskPlanDialogSession.value = sessionId ?: currentSessionId.value }
     fun closeTaskPlan() { taskPlanDialogSession.value = null }
     private val actionJournal by lazy { com.forgemind.app.data.history.SessionActionJournal(com.forgemind.app.data.history.RoomActionJournalStore(c.db)) }
-    suspend fun taskJournalPage(sessionId:String,beforeId:String?,onlyErrors:Boolean) = withContext(Dispatchers.IO) {
-        actionJournal.page(sessionId,beforeId,30,onlyErrors)
+    suspend fun taskJournalPage(sessionId:String,beforeId:String?,onlyErrors:Boolean,category:String="all") = withContext(Dispatchers.IO) {
+        actionJournal.page(sessionId,beforeId,30,onlyErrors,category)
     }
     suspend fun taskJournalResult(sessionId:String,messageId:String) = withContext(Dispatchers.IO) {
         actionJournal.result(sessionId,messageId)
@@ -227,7 +230,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 setupTermuxResult.value = null
-                val ok = c.termuxBridge.remote.available()
+                var ok = c.termuxBridge.remote.available()
+                val appCtx = getApplication<ForgeMindApp>()
+                if (!ok && com.forgemind.app.bridge.TermuxDaemonApi.configured(appCtx)) {
+                    runCatching {
+                        com.forgemind.app.setup.TermuxHelperSetup.ensureRunningOnLaunch(appCtx, force = true)
+                    }
+                    ok = c.termuxBridge.remote.available()
+                }
                 c.termuxBridge.refreshConnectionStates()
                 if (ok) {
                     c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "termux_reconnect", force = true)
@@ -282,7 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTickerFontSize(sp: Float) {
-        updateEdgeWorkspaceConfig { it.copy(tickerFontSizeSp = sp.coerceIn(11f, 24f)) }
+        updateEdgeWorkspaceConfig { it.copy(tickerFontSizeSp = sp.coerceIn(9f, 24f)) }
     }
 
     fun updateTickerYFraction(yFraction: Float) {
@@ -422,8 +432,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pendingApprovals = c.agentEngine.pendingApprovals
     val pendingModelFallback = c.agentEngine.pendingModelFallback
 
-    val isRecording = c.audioRecorder.isRecording
-    val voiceAmplitude = c.audioRecorder.amplitude
+    val isRecording: StateFlow<Boolean> = combine(
+        c.audioRecorder.isRecording,
+        c.sttManager.isAndroidListening
+    ) { rec, listening -> rec || listening }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val voiceAmplitude: StateFlow<Float> = combine(
+        c.audioRecorder.amplitude,
+        c.sttManager.androidRmsAmplitude,
+        c.sttManager.isAndroidListening
+    ) { recAmp, androidAmp, listening -> if (listening) androidAmp else recAmp }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
+
+    private val voiceCaptureBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     val isSpeakingTts = c.ttsManager.isSpeaking
     val isTtsPaused = c.ttsManager.isPaused
     val speakingMessageId = c.ttsManager.speakingMessageId
@@ -467,6 +489,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val archivedSessions = c.db.sessionDao().observeByArchive(true)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val lineageRefreshTick = MutableStateFlow(0L)
+    val chatLineageGraph: StateFlow<com.forgemind.app.data.history.ChatLineageGraph> =
+        combine(activeSessions, archivedSessions, lineageRefreshTick) { active, archived, _ -> active + archived }
+            .mapLatest { all ->
+                withContext(Dispatchers.IO) {
+                    runCatching { com.forgemind.app.data.history.ChatLineageResolver.loadFromDb(c.db, all) }
+                        .getOrDefault(com.forgemind.app.data.history.ChatLineageGraph())
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, com.forgemind.app.data.history.ChatLineageGraph())
+
+    fun refreshChatLineage() {
+        lineageRefreshTick.value = lineageRefreshTick.value + 1L
+    }
+
+    data class ArchivedSessionUndo(val sessionId: String, val title: String, val previousSessionId: String?)
+    private val _archiveUndo = MutableStateFlow<ArchivedSessionUndo?>(null)
+    val archiveUndo: StateFlow<ArchivedSessionUndo?> = _archiveUndo.asStateFlow()
+
+    data class ContinueProjectTarget(val sourceSessionId: String, val folderId: String?, val folderName: String?)
+    val mergeBranchDialogSessionId = MutableStateFlow<String?>(null)
+    val continueProjectDialogState = MutableStateFlow<ContinueProjectTarget?>(null)
+    private val _branchOperationBusy = MutableStateFlow(false)
+    val branchOperationBusy: StateFlow<Boolean> = _branchOperationBusy.asStateFlow()
+    private val _branchOperationError = MutableStateFlow<String?>(null)
+    val branchOperationError: StateFlow<String?> = _branchOperationError.asStateFlow()
+    private val branchMergeRepo by lazy { com.forgemind.app.data.history.BranchMergeRepository(c.db, c.llmRouter) }
 
     val folders = c.db.folderDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -571,6 +621,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fragmentBranches=com.forgemind.app.data.history.FragmentBranchOwnership()
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
+
+    private val _workModesBySession = MutableStateFlow<Map<String, com.forgemind.app.ui.components.ChatWorkMode>>(emptyMap())
+    val currentWorkMode: StateFlow<com.forgemind.app.ui.components.ChatWorkMode> =
+        combine(_currentSessionId, _workModesBySession) { sid, map ->
+            if (sid == null) com.forgemind.app.ui.components.ChatWorkMode.DEFAULT
+            else map[sid] ?: com.forgemind.app.ui.components.ChatWorkMode.DEFAULT
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, com.forgemind.app.ui.components.ChatWorkMode.DEFAULT)
+
+    fun setCurrentWorkMode(mode: com.forgemind.app.ui.components.ChatWorkMode) {
+        val sid = _currentSessionId.value ?: return
+        c.agentEngine.setSessionWorkMode(sid, mode)
+        _workModesBySession.update { cur ->
+            if (mode == com.forgemind.app.ui.components.ChatWorkMode.DEFAULT) cur - sid else cur + (sid to mode)
+        }
+    }
     val usageStorageError=c.usageLedger.storageError
     val usageChatRecords=currentSessionId.flatMapLatest { id ->
         if(id==null) kotlinx.coroutines.flow.flowOf(emptyList()) else c.usageLedger.chat(id)
@@ -630,7 +695,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val title=str(R.string.group_new_title)+" · "+com.forgemind.app.agent.team.AgentTeamPolicy.page(
                     question.replace(Regex("\\s+")," ").trim(),0,64).second
                 val id=c.agentTeam.createGroup(parentId,tasks,title)
-                if(currentSessionId.value==parentId) selectSession(id)
+                withContext(Dispatchers.Main) {
+                    if (currentSessionId.value == parentId) selectSession(id)
+                }
                 c.agentEngine.sendUserTurn(id,question,emptyList()) { reply ->
                     c.ttsManager.speakAutoReply(null,reply,c.settingsRepo.voiceSettings.value)
                 }
@@ -691,6 +758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val running = runningAgentSessionId.value?.let { c.db.sessionDao().getById(it) }
         check(!isAgentRunning.value || running?.assistantId != profile.id) { str(R.string.vm_err_stop_before_delete_assistant) }
         assistantRepository.delete(profile)
+        runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
     }
     val knowledgeDialogSession = MutableStateFlow<String?>(null)
     val knowledgeDocuments = MutableStateFlow<List<com.forgemind.app.data.knowledge.KnowledgeDocumentEntity>>(emptyList())
@@ -700,17 +768,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val knowledgeError = MutableStateFlow<String?>(null)
     private var knowledgeJob: kotlinx.coroutines.Job? = null
     fun openKnowledge() {
+        knowledgeJob?.cancel()
+        knowledgeJob = null
+        knowledgeBusy.value = false
         knowledgeDocuments.value = emptyList(); knowledgeResults.value = null; knowledgeReading.value = null
         knowledgeError.value = null; knowledgeDialogSession.value = currentSessionId.value
     }
-    fun closeKnowledge() { if (!knowledgeBusy.value) knowledgeDialogSession.value = null }
+    fun closeKnowledge() {
+        if (!knowledgeBusy.value) {
+            knowledgeDialogSession.value = null
+            knowledgeReading.value = null
+            knowledgeError.value = null
+        }
+    }
+    private fun forceCloseKnowledge() {
+        knowledgeJob?.cancel()
+        knowledgeJob = null
+        knowledgeBusy.value = false
+        knowledgeDialogSession.value = null
+        knowledgeDocuments.value = emptyList()
+        knowledgeResults.value = null
+        knowledgeReading.value = null
+        knowledgeError.value = null
+    }
     fun cancelKnowledge() { knowledgeJob?.cancel() }
     private fun knowledgeAction(block: suspend (com.forgemind.app.data.memory.MemoryContext) -> Unit) {
         if (knowledgeJob?.isActive == true) return
         val sid = knowledgeDialogSession.value ?: return
         knowledgeBusy.value = true; knowledgeError.value = null
         knowledgeJob = viewModelScope.launch(Dispatchers.IO) {
-            try { block(c.knowledgeRepository.context(sid)) }
+            try {
+                val session = c.db.sessionDao().getById(sid)
+                val fallbackModel = session?.let { s ->
+                    s.modelId.ifBlank { providerConfigs.value[s.providerId]?.modelId.orEmpty() }
+                }
+                block(c.knowledgeRepository.context(sid, provider = session?.providerId, model = fallbackModel))
+            }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { knowledgeError.value = failure.message ?: "Knowledge operation failed" }
             finally { knowledgeBusy.value = false }
@@ -766,6 +859,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val semanticModelReady = c.semanticSearch.ready
     val semanticStatus = c.semanticSearch.status
     val semanticUiBusy = MutableStateFlow(false)
+    val semanticError = MutableStateFlow<String?>(null)
     val memorySemanticMode = MutableStateFlow(false)
     val semanticMemoryResults = MutableStateFlow<List<Pair<com.forgemind.app.data.db.MemoryNoteEntity,Float>>?>(null)
     private val semanticResultKey = MutableStateFlow<Pair<com.forgemind.app.data.memory.MemoryContext,String>?>(null)
@@ -779,19 +873,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     private fun semanticUiAction(operation: String, block: suspend () -> Unit) {
         semanticUiJob?.cancel()
-        memoryError.value = null
+        val targetError = if (operation == "search") memoryError else semanticError
+        targetError.value = null
         semanticUiBusy.value = true
         val generation = ++semanticGeneration
         semanticOperation = operation
         semanticUiJob = viewModelScope.launch {
             try { block() }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (error: Exception) { memoryError.value = error.message.orEmpty() }
+            catch (error: Exception) { targetError.value = error.message.orEmpty() }
             finally { if (generation == semanticGeneration) semanticUiBusy.value = false }
         }
     }
     fun downloadSemanticModel() = semanticUiAction("download") { c.semanticSearch.download() }
-    fun removeSemanticModel() = semanticUiAction("remove") { c.semanticSearch.remove(); semanticMemoryResults.value = null }
+    fun removeSemanticModel() = semanticUiAction("remove") {
+        c.semanticSearch.remove()
+        com.forgemind.app.data.history.HistoryRecallIndex.clearPersistedSemanticVectors(getApplication())
+        semanticMemoryResults.value = null
+    }
 
     // ---- Local On-Device Vision & Text AI Models (LiteRT-LM) ----
     val localAiState = c.localAiManager.state
@@ -843,6 +942,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unloadLocalAiRuntime() {
         c.localAiManager.releaseRuntime()
+    }
+
+    fun cancelLocalAiInference() {
+        c.localAiManager.cancelActiveInference()
+    }
+
+    fun discardLocalAiPartial(modelId: String) {
+        viewModelScope.launch {
+            c.localAiManager.discardPartialDownload(modelId)
+        }
     }
 
     suspend fun testLocalAiImageUri(uri: Uri, prompt: String): com.forgemind.app.localai.LocalAiInferenceResult {
@@ -919,6 +1028,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         memoryAction({
             val context = memoryRepository.context(targetChatId)
             memoryRepository.assignLegacy(context, note, profile)
+            legacyMemoryNotes.value = memoryRepository.legacyNotes()
+        })
+    }
+    fun deleteLegacyMemory(note: com.forgemind.app.data.db.MemoryNoteEntity) {
+        memoryAction({
+            memoryRepository.deleteLegacy(note)
             legacyMemoryNotes.value = memoryRepository.legacyNotes()
         })
     }
@@ -1151,6 +1266,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pendingUploadSecondPane: Boolean = false
     private var pendingSafSecondPane: Boolean = false
+    private var explorerRefreshJob: Job? = null
+    private var secondExplorerRefreshJob: Job? = null
+    private var explorerRefreshGen: Long = 0L
+    private var secondExplorerRefreshGen: Long = 0L
     private var sshReachabilityJob: Job? = null
     private var fullProviderProbeJob: Job? = null
     private val singleProviderProbeJobs = mutableMapOf<String, Job>()
@@ -1173,9 +1292,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatSearchQuery = MutableStateFlow("")
     val chatSearchTarget = MutableStateFlow<ChatSearchHit?>(null)
     val chatSearchTargetId = chatSearchTarget.map { it?.messageId }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _chatSearchBusy = MutableStateFlow(false)
+    val chatSearchBusy: StateFlow<Boolean> = _chatSearchBusy.asStateFlow()
+    private val searchHistoryKey = historyPage
+        .map { Triple(it.sessionId, it.branchSelections, it.fullHeaders.size) }
+        .distinctUntilChanged()
     @OptIn(kotlinx.coroutines.FlowPreview::class)
-    private val searchSnapshotResults=combine(currentSessionId,historyPage,showChatSearch,chatSearchQuery) { id,page,visible,query ->
-        Triple(id,visible,query) to page
+    private val searchSnapshotResults=combine(currentSessionId,searchHistoryKey,showChatSearch,chatSearchQuery) { id,histKey,visible,query ->
+        Triple(id,visible,query) to histKey
+    }.onEach { (request,_) ->
+        val (id,visible,query) = request
+        _chatSearchBusy.value = id != null && visible && query.isNotBlank()
     }.debounce(200).mapLatest { (request,_) ->
         val (id,visible,query)=request
         val hits=if(id==null || !visible || query.isBlank()) emptyList() else withContext(Dispatchers.IO) {
@@ -1183,6 +1310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catch(cancelled:CancellationException) {throw cancelled}
             catch(_:Exception) {showToast(str(R.string.history_load_error));emptyList()}
         }
+        _chatSearchBusy.value = false
         Triple(id,query,hits)
     }
     val currentChatSearchSnapshot=combine(searchSnapshotResults,currentSessionId,chatSearchQuery) { result,id,query ->
@@ -1203,6 +1331,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.db.messageDao().resetStaleStreaming()
             val settingsAvailable=runCatching{c.settingsRepo.loadAll()}.isSuccess
             if(settingsAvailable)runCatching{c.licenseManager.refreshFromStorage()}
+            c.settingsRepo.safTreeUri.value?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                runCatching { c.workspaceManager.safRootUri = Uri.parse(uriStr) }
+            }
             _settingsLoaded.value = true
             val savedId = c.settingsRepo.activeSessionIdFlow().first()
             val existing = savedId?.let { c.db.sessionDao().getById(it) }
@@ -1243,7 +1374,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Sync MCP servers into TermuxBridge for automatic Cloudflare Access token reuse
         viewModelScope.launch {
-            mcpServers.collect { servers ->
+            c.db.mcpServerDao().observeAll().collect { servers ->
                 c.termuxBridge.updateMcpServers(servers)
             }
         }
@@ -1276,21 +1407,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun showToast(msg: String) {
         val trimmed = msg.trim()
         if (trimmed.isEmpty()) return
-        // Suppress noisy copy/paste confirmations (buttons already animate a checkmark and Android 13+ shows system clipboard UI).
+        // Suppress exact trivial copy confirmations (buttons already animate a checkmark and Android 13+ shows system clipboard UI).
         val lower = trimmed.lowercase()
         val isTrivialClipboardNotice = lower == str(R.string.copied_to_clipboard).lowercase() ||
             lower == str(R.string.code_copied).lowercase() ||
             lower == str(R.string.toast_copied_clipboard).lowercase() ||
             lower == str(R.string.action_copied).lowercase() ||
-            lower == str(R.string.vm_toast_quote_added).lowercase() ||
-            (trimmed.length <= 56 && (
-                lower.contains("скопирован") ||
-                    lower.contains("copied") ||
-                    lower.contains("вставлен") ||
-                    lower.contains("pasted")
-                ))
+            lower == str(R.string.vm_toast_quote_added).lowercase()
         if (isTrivialClipboardNotice) return
         _toastMessage.value = trimmed
+    }
+
+    private var pendingShareText: String? = null
+    private var pendingShareUri: Uri? = null
+
+    fun receiveIncomingShare(sharedText: String?, streamUri: Uri?) {
+        val cleanText = sharedText?.takeIf { it.isNotBlank() }
+        if (cleanText == null && streamUri == null) return
+        if (_currentSessionId.value != null) {
+            if (cleanText != null) updateComposerText(cleanText)
+            if (streamUri != null) addAttachmentFromUri(streamUri)
+        } else {
+            if (cleanText != null) pendingShareText = cleanText
+            if (streamUri != null) pendingShareUri = streamUri
+        }
+    }
+
+    private fun flushPendingIncomingShare() {
+        val text = pendingShareText
+        val uri = pendingShareUri
+        if (text == null && uri == null) return
+        pendingShareText = null
+        pendingShareUri = null
+        if (text != null) updateComposerText(text)
+        if (uri != null) addAttachmentFromUri(uri)
     }
 
     // ---- Chat Sessions & Folders ----
@@ -1315,6 +1465,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSession(sessionId: String) {
         fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
+            if (!c.agentEngine.isRunning.value) {
+                c.ttsManager.stop()
+            }
             closeTeamWorkspace()
             historyWindow.value=HistoryWindow(sessionId)
             persistComposer()
@@ -1327,24 +1480,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             memoryFolderOverride.value = null
             memoryQuery.value = ""
             semanticMemoryResults.value = null
-            knowledgeJob?.cancel()
-            closeKnowledge()
+            forceCloseKnowledge()
             showChatSearch.value = false
             chatSearchQuery.value = ""
             chatSearchTarget.value = null
+            regenerationRequest.value = null
+            exclusionRequest.value = null
+            if (branchUndo.value?.sessionId != sessionId) {
+                branchUndo.value = null
+            }
+            flushPendingIncomingShare()
         }
         viewModelScope.launch { c.settingsRepo.setActiveSessionId(sessionId) }
     }
 
     fun toggleArchiveSession(sessionId: String, archived: Boolean) {
         viewModelScope.launch {
+            val prevActive = _currentSessionId.value
+            val targetTitle = withContext(Dispatchers.IO) { c.db.sessionDao().getById(sessionId)?.title }.orEmpty()
             c.db.sessionDao().setArchived(sessionId, archived)
-            if (archived && _currentSessionId.value == sessionId) {
-                val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id != sessionId }
-                if (next != null) selectSession(next.id) else createNewSession()
+            if (archived) {
+                _archiveUndo.value = ArchivedSessionUndo(sessionId, targetTitle.ifBlank { str(R.string.floating_new_chat) }, prevActive)
+                if (prevActive == sessionId) {
+                    val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id != sessionId }
+                    if (next != null) selectSession(next.id) else createNewSession()
+                }
+            } else if (_archiveUndo.value?.sessionId == sessionId) {
+                _archiveUndo.value = null
             }
             _toastMessage.value = str(if (archived) R.string.toast_chat_archived else R.string.toast_chat_unarchived)
         }
+    }
+
+    fun undoLastArchive() {
+        val undo = _archiveUndo.value ?: return
+        _archiveUndo.value = null
+        viewModelScope.launch {
+            c.db.sessionDao().setArchived(undo.sessionId, false)
+            if (undo.previousSessionId == undo.sessionId) {
+                selectSession(undo.sessionId)
+            }
+            _toastMessage.value = str(R.string.toast_chat_unarchived)
+        }
+    }
+
+    fun dismissArchiveUndo() {
+        _archiveUndo.value = null
     }
 
     fun togglePinSession(sessionId: String, pinned: Boolean) {
@@ -1353,11 +1534,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
+            if (c.agentEngine.runningSessionId.value == sessionId) {
+                c.ttsManager.stop()
+                c.agentEngine.cancelRun()
+            } else if (_currentSessionId.value == sessionId && !c.agentEngine.isRunning.value) {
+                c.ttsManager.stop()
+            }
+            c.agentEngine.clearQueuedForSessions(setOf(sessionId))
+            if (regenerationRequest.value?.sessionId == sessionId) regenerationRequest.value = null
+            if (branchUndo.value?.sessionId == sessionId) branchUndo.value = null
+            if (exclusionRequest.value?.sessionId == sessionId) exclusionRequest.value = null
             if (_currentSessionId.value == sessionId) {
                 _composerText.value = ""; _draftAttachments.value = emptyList(); _commandMode.value = false
             }
+            if (knowledgeDialogSession.value == sessionId) forceCloseKnowledge()
             drafts.remove(sessionId)
             c.db.sessionDao().deleteById(sessionId)
+            runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value == sessionId) {
                 val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull()
                 if (next != null) selectSession(next.id) else createNewSession()
@@ -1412,6 +1605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 c.db.folderDao().deleteById(folderId)
             }
+            runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (memoryFolderOverride.value == folderId) {
                 memoryFolderOverride.value = null
             }
@@ -1456,11 +1650,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSessions(ids: Set<String>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
+            if (c.agentEngine.runningSessionId.value in ids) {
+                c.ttsManager.stop()
+                c.agentEngine.cancelRun()
+            } else if (_currentSessionId.value in ids && !c.agentEngine.isRunning.value) {
+                c.ttsManager.stop()
+            }
+            c.agentEngine.clearQueuedForSessions(ids)
+            if (regenerationRequest.value?.sessionId in ids) regenerationRequest.value = null
+            if (branchUndo.value?.sessionId in ids) branchUndo.value = null
+            if (exclusionRequest.value?.sessionId in ids) exclusionRequest.value = null
             if (_currentSessionId.value in ids) {
                 _composerText.value = ""; _draftAttachments.value = emptyList(); _commandMode.value = false
             }
+            if (knowledgeDialogSession.value in ids) forceCloseKnowledge()
             ids.forEach(drafts::remove)
             c.db.sessionDao().deleteByIds(ids.toList())
+            runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value in ids) {
                 val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id !in ids }
                 if (next != null) selectSession(next.id) else createNewSession()
@@ -1763,14 +1969,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun attachWorkspaceFolderInChat(item: WorkspaceFileItem, switchToChat: Boolean = false) {
-        val targetSessionId = _currentSessionId.value ?: return
+    fun attachWorkspaceFolderInChat(
+        item: WorkspaceFileItem,
+        switchToChat: Boolean = false,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        val targetSessionId = _currentSessionId.value ?: run { onResult(false); return }
         if (!item.isDirectory) {
-            if (switchToChat) addOutgoingAttachmentFromWorkspace(item) else attachWorkspaceItemInChat(item)
+            if (switchToChat) {
+                addOutgoingAttachmentFromWorkspace(item)
+                onResult(true)
+            } else {
+                attachWorkspaceItemInChat(item, onResult)
+            }
             return
         }
         viewModelScope.launch {
-            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: return@launch
+            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: run {
+                onResult(false)
+                return@launch
+            }
             c.workspaceManager.attachWorkspaceFolderToChat(
                 env = item.envType,
                 folderPath = item.path,
@@ -1780,6 +1998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { res ->
                     if (res.attachments.isEmpty()) {
                         _toastMessage.value = str(R.string.toast_folder_attach_empty_fmt, res.folderName)
+                        onResult(false)
                     } else {
                         res.attachments.forEach { addDraftAttachment(targetSessionId, it) }
                         if (switchToChat) c.selectedSection.value = AppSection.CHAT
@@ -1788,9 +2007,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             str(R.string.toast_folder_attached_fmt, res.folderName, res.attachments.size)
                         }
+                        onResult(true)
                     }
                 },
-                onFailure = { _toastMessage.value = str(R.string.toast_read_file_err_fmt, it.message.orEmpty()) }
+                onFailure = {
+                    _toastMessage.value = str(R.string.toast_read_file_err_fmt, it.message.orEmpty())
+                    onResult(false)
+                }
             )
         }
     }
@@ -1808,19 +2031,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun attachWorkspaceItemInChat(item: WorkspaceFileItem) {
-        val targetSessionId = _currentSessionId.value ?: return
-        if (item.isDirectory) return
+    fun attachWorkspaceItemInChat(item: WorkspaceFileItem, onResult: (Boolean) -> Unit = {}) {
+        val targetSessionId = _currentSessionId.value ?: run { onResult(false); return }
+        if (item.isDirectory) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
-            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: return@launch
+            val proj = c.db.sessionDao().getById(targetSessionId)?.workspacePath ?: run {
+                onResult(false)
+                return@launch
+            }
             c.workspaceManager.prepareAssistantOutgoingFile(
                 item.envType, item.path, proj, sshServer = item.sshServerId
             ).fold(
                 onSuccess = { att ->
                     addDraftAttachment(targetSessionId, att.copy(isFromAssistant = false))
                     _toastMessage.value = str(R.string.toast_attached_ai_file_fmt, item.name)
+                    onResult(true)
                 },
-                onFailure = { _toastMessage.value = str(R.string.toast_read_file_err_fmt, it.message.orEmpty()) }
+                onFailure = {
+                    _toastMessage.value = str(R.string.toast_read_file_err_fmt, it.message.orEmpty())
+                    onResult(false)
+                }
             )
         }
     }
@@ -1866,14 +2099,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() && atts.isEmpty()) return
         if (_compactionBusy.value) { showToast(str(R.string.vm_toast_wait_or_cancel_compaction)); return }
         showLatestHistory()
-        val command = ChatTerminalCommand.extract(rawText, _commandMode.value)
+        val effectiveCommandMode = overrideText == null && _commandMode.value
+        val command = ChatTerminalCommand.extract(rawText, effectiveCommandMode)
+        if (effectiveCommandMode) {
+            if (command != null) previewChatCommand(command, text)
+            return
+        }
         if (command != null) { previewChatCommand(command, text); return }
 
         val onReply: (String) -> Unit = { replyText ->
             c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
         }
         try {
-            if (c.agentEngine.isRunning.value) c.agentEngine.enqueueUserInput(sid, text, atts, mode, onReply)
+            val effectiveMode = if (mode == QueuedInputMode.NEXT_STEP && c.agentEngine.runningSessionId.value != sid) {
+                QueuedInputMode.AFTER_RUN
+            } else mode
+            if (c.agentEngine.isRunning.value) c.agentEngine.enqueueUserInput(sid, text, atts, effectiveMode, onReply)
             else c.agentEngine.sendUserTurn(sid, text, atts, onReply)
             if (overrideText == null) _composerText.value = ""
             _draftAttachments.value = emptyList()
@@ -1881,7 +2122,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (failure: Exception) { showToast(failure.message ?: str(R.string.vm_toast_send_failed_draft_kept)) }
     }
 
-    fun sendQueuedNow(id: String) = c.agentEngine.sendQueuedNow(id)
+    fun sendQueuedNow(id: String) {
+        if (!c.agentEngine.sendQueuedNow(id) && c.agentEngine.isRunning.value) {
+            showToast(str(R.string.vm_toast_stop_turn_first))
+        }
+    }
     fun removeQueued(id: String) = c.agentEngine.removeQueued(id)
 
     /** Put a queued message back into the composer to change it. */
@@ -1912,7 +2157,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmRegeneration() {
         val message = regenerationRequest.value ?: return
         regenerationRequest.value = null
-        val session = currentSession.value ?: return
+        if (isAgentRunning.value) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
+        if (_compactionBusy.value) { showToast(str(R.string.vm_toast_wait_or_cancel_compaction)); return }
+        val session = currentSession.value?.takeIf { it.id == message.sessionId } ?: return
         val view = historyPage.value.branch
         val previous = ConversationBranching.decodeSelections(session.branchSelectionsJson).toMutableMap()
         view.activeMessages.forEach { msg -> view.effectiveParentById[msg.id]?.let { previous[it] = msg.id } }
@@ -1923,8 +2170,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val undo = branchUndo.value ?: return
         if (isAgentRunning.value) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
         viewModelScope.launch {
-            c.db.sessionDao().updateBranchSelections(undo.sessionId, undo.selections)
-            branchUndo.value = null
+            try {
+                changeConversationBranch(undo.sessionId) { _, _ -> undo.selections }
+                branchUndo.value = null
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { showToast(failure.message.orEmpty()) }
         }
     }
     fun prepareFragmentBranch(message: ChatMessageEntity, text: String) {
@@ -1933,19 +2183,195 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissFragmentBranch(request:com.forgemind.app.data.history.FragmentBranchRequest) {
         fragmentBranches.dismiss(request)
     }
-    fun createFragmentBranch(request:com.forgemind.app.data.history.FragmentBranchRequest,text: String) {
-        val claim=fragmentBranches.claim(request,text) ?: return
+    fun createFragmentBranch(
+        request: com.forgemind.app.data.history.FragmentBranchRequest,
+        text: String,
+        sendImmediately: Boolean = true,
+        question: String = ""
+    ) {
+        val claim = fragmentBranches.claim(request, text) ?: return
         viewModelScope.launch {
             try {
-                val id=com.forgemind.app.data.history.FragmentBranchRepository(c.db).create(claim) { title,messageId,excerpt ->
-                    str(R.string.vm_frag_branch_prompt_fmt,title,messageId,excerpt)
+                var renderedPrompt = ""
+                val id = com.forgemind.app.data.history.FragmentBranchRepository(c.db).create(
+                    claim = claim,
+                    writeInitialMessage = false
+                ) { title, messageId, excerpt ->
+                    val base = str(R.string.vm_frag_branch_prompt_fmt, title, messageId, excerpt)
+                    val q = question.trim()
+                    val combined = if (q.isNotEmpty()) "$base\n\n$q" else base
+                    renderedPrompt = combined
+                    combined
                 }
-                if(fragmentBranches.maySelect(claim)) selectSession(id)
-            } catch(cancelled:CancellationException) {throw cancelled}
-            catch(_:com.forgemind.app.data.history.FragmentBranchSourceMissingException) {
-                if(fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_source_missing))
-            } catch(_:Exception) {
-                if(fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_failed))
+                refreshChatLineage()
+                if (!sendImmediately) {
+                    drafts.set(id, com.forgemind.app.data.prefs.ChatDraft(text = renderedPrompt))
+                    if (fragmentBranches.maySelect(claim)) selectSession(id)
+                } else {
+                    if (fragmentBranches.maySelect(claim)) selectSession(id)
+                    val onReply: (String) -> Unit = { replyText ->
+                        c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
+                    }
+                    if (c.agentEngine.isRunning.value) {
+                        c.agentEngine.enqueueUserInput(id, renderedPrompt, emptyList(), QueuedInputMode.AFTER_RUN, onReply)
+                    } else {
+                        c.agentEngine.sendUserTurn(id, renderedPrompt, emptyList(), onReply)
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: com.forgemind.app.data.history.FragmentBranchSourceMissingException) {
+                if (fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_source_missing))
+            } catch (_: Exception) {
+                if (fragmentBranches.maySelect(claim)) showToast(str(R.string.frag_branch_failed))
+            }
+        }
+    }
+
+    fun openMergeBranchDialog(sessionId: String) {
+        _branchOperationError.value = null
+        mergeBranchDialogSessionId.value = sessionId
+    }
+
+    fun closeMergeBranchDialog() {
+        mergeBranchDialogSessionId.value = null
+        _branchOperationError.value = null
+    }
+
+    fun openContinueProjectForFolder(folderId: String) {
+        val allFolders = folders.value
+        val folder = allFolders.firstOrNull { it.id == folderId } ?: return
+        val ids = com.forgemind.app.data.db.FolderHierarchy.descendants(folderId, allFolders)
+        val latest = activeSessions.value.firstOrNull { it.folderId in ids }
+            ?: archivedSessions.value.firstOrNull { it.folderId in ids }
+        if (latest == null) {
+            createNewSession(folderId)
+            return
+        }
+        _branchOperationError.value = null
+        continueProjectDialogState.value = ContinueProjectTarget(latest.id, folder.id, folder.name)
+    }
+
+    fun openContinueProjectForSession(sessionId: String) {
+        val sess = activeSessions.value.firstOrNull { it.id == sessionId }
+            ?: archivedSessions.value.firstOrNull { it.id == sessionId }
+            ?: return
+        val folder = sess.folderId?.let { fid -> folders.value.firstOrNull { it.id == fid } }
+        _branchOperationError.value = null
+        continueProjectDialogState.value = ContinueProjectTarget(sess.id, folder?.id, folder?.name)
+    }
+
+    fun closeContinueProjectDialog() {
+        continueProjectDialogState.value = null
+        _branchOperationError.value = null
+    }
+
+    suspend fun loadInternalForks(sessionId: String): List<com.forgemind.app.data.history.InternalBranchVariant> =
+        runCatching { branchMergeRepo.listInternalForks(sessionId) }.getOrDefault(emptyList())
+
+    fun readWorkspaceProjectProfile(workspacePath: String = currentSession.value?.workspacePath ?: "default"): String =
+        runCatching {
+            val dir = c.workspaceManager.getInternalProjectDir(workspacePath.ifBlank { "default" })
+            com.forgemind.app.ui.components.ProjectProfileReader.readProfileText(dir)
+        }.getOrDefault("")
+
+    fun executeBranchMerge(
+        request: com.forgemind.app.data.history.BranchMergeRequest,
+        onDone: (String) -> Unit = {}
+    ) {
+        if (_branchOperationBusy.value) return
+        _branchOperationBusy.value = true
+        _branchOperationError.value = null
+        viewModelScope.launch {
+            try {
+                val cfg = if (request.mode == com.forgemind.app.data.history.ContextTransferMode.AI_SUMMARY) {
+                    c.settingsRepo.getActiveProviderConfig()
+                } else null
+                val result = branchMergeRepo.mergeSessions(request, summaryConfig = cfg)
+                refreshChatLineage()
+                mergeBranchDialogSessionId.value = null
+                selectSession(result.targetSessionId)
+                showToast(str(R.string.merge_toast_done))
+                onDone(result.targetSessionId)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                _branchOperationError.value = failure.message ?: str(R.string.frag_branch_failed)
+            } finally {
+                _branchOperationBusy.value = false
+            }
+        }
+    }
+
+    fun executeInternalBranchMerge(
+        sessionId: String,
+        parentKey: String,
+        sourceChildMessageId: String,
+        mode: com.forgemind.app.data.history.ContextTransferMode,
+        note: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (_branchOperationBusy.value) return
+        _branchOperationBusy.value = true
+        _branchOperationError.value = null
+        viewModelScope.launch {
+            try {
+                val cfg = if (mode == com.forgemind.app.data.history.ContextTransferMode.AI_SUMMARY) {
+                    c.settingsRepo.getActiveProviderConfig()
+                } else null
+                branchMergeRepo.mergeInternalBranch(sessionId, parentKey, sourceChildMessageId, mode, cfg, note)
+                refreshChatLineage()
+                mergeBranchDialogSessionId.value = null
+                showToast(str(R.string.merge_toast_done))
+                onDone()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                _branchOperationError.value = failure.message ?: str(R.string.frag_branch_failed)
+            } finally {
+                _branchOperationBusy.value = false
+            }
+        }
+    }
+
+    fun executeContinueProject(
+        sourceSessionId: String,
+        folderId: String?,
+        folderName: String?,
+        mode: com.forgemind.app.data.history.ContextTransferMode,
+        newTitle: String,
+        note: String,
+        onDone: (String) -> Unit = {}
+    ) {
+        if (_branchOperationBusy.value) return
+        _branchOperationBusy.value = true
+        _branchOperationError.value = null
+        viewModelScope.launch {
+            try {
+                val cfg = if (mode == com.forgemind.app.data.history.ContextTransferMode.AI_SUMMARY) {
+                    c.settingsRepo.getActiveProviderConfig()
+                } else null
+                val sourceSession = withContext(Dispatchers.IO) { c.db.sessionDao().getById(sourceSessionId) }
+                val profileText = withContext(Dispatchers.IO) {
+                    readWorkspaceProjectProfile(sourceSession?.workspacePath ?: "default")
+                }
+                val result = branchMergeRepo.continueProject(
+                    sourceSessionId = sourceSessionId,
+                    targetFolderId = folderId,
+                    folderName = folderName,
+                    mode = mode,
+                    summaryConfig = cfg,
+                    projectProfileText = profileText,
+                    newChatTitle = newTitle,
+                    note = note
+                )
+                refreshChatLineage()
+                continueProjectDialogState.value = null
+                selectSession(result.targetSessionId)
+                showToast(str(R.string.continue_toast_done))
+                onDone(result.targetSessionId)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                _branchOperationError.value = failure.message ?: str(R.string.frag_branch_failed)
+            } finally {
+                _branchOperationBusy.value = false
             }
         }
     }
@@ -1953,30 +2379,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (message.role == "USER") { editUserMessage(message, text, resend); return }
         if (isAgentRunning.value || message.role != "ASSISTANT" || text.isBlank()) return
         viewModelScope.launch {
-            val source = c.db.sessionDao().getById(message.sessionId) ?: return@launch
-            val view = ConversationBranching.resolve(c.db.messageDao().getForSession(source.id), source.branchSelectionsJson)
-            val parent = view.effectiveParentById[message.id] ?: ConversationBranching.ROOT_KEY
-            val edited = message.copy(id = UUID.randomUUID().toString(), content = text, isStreaming = false, isError = false,
-                orderIndex = c.db.messageDao().getMaxOrderIndex(source.id) + 1, parentMessageId = parent,
-                createdAt = System.currentTimeMillis())
-            c.db.messageDao().upsert(edited)
-            c.db.sessionDao().updateBranchSelections(source.id, ConversationBranching.withSelection(source.branchSelectionsJson, parent, edited.id))
-            // A previous summary must not silently retain an earlier version of the edited answer.
-            val session = c.db.sessionDao().getById(message.sessionId)
-            if (session != null && message.orderIndex <= session.compactedUpToOrder)
-                c.db.sessionDao().updateCompaction(session.id, "", 0, 0)
+            try {
+                withContext(Dispatchers.IO) {
+                    c.agentEngine.withMaintenance {
+                        c.db.withTransaction {
+                            val source = c.db.sessionDao().getById(message.sessionId) ?: return@withTransaction
+                            val view = ConversationBranching.resolve(c.db.messageDao().getForSession(source.id), source.branchSelectionsJson)
+                            val parent = view.effectiveParentById[message.id] ?: ConversationBranching.ROOT_KEY
+                            val edited = message.copy(
+                                id = UUID.randomUUID().toString(),
+                                content = text,
+                                isStreaming = false,
+                                isError = false,
+                                orderIndex = c.db.messageDao().getMaxOrderIndex(source.id) + 1,
+                                parentMessageId = parent,
+                                createdAt = System.currentTimeMillis()
+                            )
+                            c.db.messageDao().upsert(edited)
+                            c.db.sessionDao().updateBranchSelections(
+                                source.id,
+                                ConversationBranching.withSelection(source.branchSelectionsJson, parent, edited.id)
+                            )
+                            // A previous summary must not silently retain an earlier version of the edited answer.
+                            if (message.orderIndex <= source.compactedUpToOrder && source.compactedUpToOrder > 0) {
+                                c.db.sessionDao().updateCompaction(source.id, "", 0, 0)
+                                c.db.sessionDao().invalidateCompactions(source.id)
+                            }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { showToast(failure.message.orEmpty()) }
         }
     }
 
     fun retryMessage(message: ChatMessageEntity) {
-        val sid = _currentSessionId.value ?: return
+        val sid = message.sessionId.takeIf { it.isNotBlank() } ?: _currentSessionId.value ?: return
         c.agentEngine.retryFromMessage(sid, message) { replyText ->
             c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
         }
     }
 
     fun editUserMessage(message: ChatMessageEntity, newText: String, resend: Boolean) {
-        val sid = _currentSessionId.value ?: return
+        val sid = message.sessionId.takeIf { it.isNotBlank() } ?: _currentSessionId.value ?: return
         c.agentEngine.editUserMessage(sid, message, newText, resend) { replyText ->
             c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
         }
@@ -2049,10 +2494,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreSnapshot(snapshotId: String) {
         viewModelScope.launch {
             val proj = currentSession.value?.workspacePath ?: "default"
+            val snap = c.workspaceManager.getSnapshotById(snapshotId)
             c.workspaceManager.restoreSnapshot(snapshotId, proj, userConfirmed = true).fold(
-                onSuccess = {
-                    _toastMessage.value = it
+                onSuccess = { msg ->
+                    if (snap != null) {
+                        val (snapEnv, snapSsh) = WorkspaceManager.decodeSnapshotEnv(snap.envType)
+                        if (snap.fileExistedBefore && snap.previousContent != null) {
+                            c.editorTabs.value = c.editorTabs.value.map { tab ->
+                                if (tab.env == snapEnv && tab.path == snap.filePath && tab.sshServerId == snapSsh) {
+                                    tab.copy(
+                                        content = snap.previousContent,
+                                        isDirty = false,
+                                        version = tab.version + 1
+                                    )
+                                } else tab
+                            }
+                        } else if (!snap.fileExistedBefore) {
+                            val toClose = c.editorTabs.value.filter {
+                                it.env == snapEnv && it.path == snap.filePath && it.sshServerId == snapSsh
+                            }
+                            toClose.forEach { closeEditorTab(it.id) }
+                        }
+                        _toastMessage.value = str(R.string.files_reverted_fmt, snap.filePath)
+                    } else {
+                        _toastMessage.value = msg
+                    }
                     refreshExplorer()
+                    if (_splitExplorerEnabled.value) {
+                        refreshSecondExplorer()
+                    }
                 },
                 onFailure = { _toastMessage.value = str(R.string.toast_revert_err_fmt, it.message.orEmpty()) }
             )
@@ -2135,78 +2605,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleVoiceRecording(isWindowed: Boolean = false) {
+    fun cancelVoiceRecording() {
+        if (c.sttManager.isAndroidListening.value) {
+            c.sttManager.cancelAndroidSpeech()
+        }
         if (c.audioRecorder.isRecording.value) {
+            c.audioRecorder.cancelRecording()
+            c.ttsManager.onUserMicFinished()
+        }
+        voiceCaptureBusy.set(false)
+    }
+
+    fun toggleVoiceRecording(isWindowed: Boolean = false) {
+        if (c.sttManager.isAndroidListening.value) {
+            c.sttManager.stopAndroidSpeech()
+            return
+        }
+        if (c.audioRecorder.isRecording.value) {
+            if (!voiceCaptureBusy.compareAndSet(false, true)) return
             viewModelScope.launch {
-                val wav = try {
-                    c.audioRecorder.stopRecording()
-                } finally {
-                    c.ttsManager.onUserMicFinished()
-                }
-                if (wav == null) {
-                    _toastMessage.value = str(R.string.toast_recording_empty)
-                    return@launch
-                }
-                val v = c.settingsRepo.voiceSettings.value
-                _toastMessage.value = str(R.string.toast_transcribing_voice)
-                val res = if (v.sttProvider == SttProviderType.ANDROID_SPEECH) {
-                    val primary = c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
-                    if (primary.isFailure && SttFallbackPolicy.shouldTryCloudFallback(v.sttProvider, v.sttAutoFallback)) {
-                        c.sttManager.transcribeCloudFallback(wav, v)
-                    } else primary
-                } else {
-                    val primary = c.sttManager.transcribeAudioFile(wav, v)
-                    if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(v.sttProvider, v.sttAutoFallback)) {
+                var wav: File? = null
+                var micReleased = false
+                try {
+                    wav = c.audioRecorder.stopRecording()
+                    val file = wav
+                    if (file == null) {
+                        _toastMessage.value = str(R.string.toast_recording_empty)
+                        return@launch
+                    }
+                    val v = c.settingsRepo.voiceSettings.value
+                    _toastMessage.value = str(R.string.toast_transcribing_voice)
+                    val primary = c.sttManager.transcribeAudioFile(file, v)
+                    val res = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(v.sttProvider, v.sttAutoFallback)) {
+                        _toastMessage.value = str(R.string.floating_listening)
                         c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
-                    } else primary
+                    } else {
+                        primary
+                    }
+                    val cleaned = res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                    // Release barge-in suppression right before auto-send can start AgentEngine on IO.
+                    c.ttsManager.onUserMicFinished()
+                    micReleased = true
+                    cleaned.fold(
+                        onSuccess = { recognized ->
+                            handleRecognizedVoiceInput(
+                                recognized = recognized,
+                                settings = c.settingsRepo.voiceSettings.value,
+                                fromWindowed = isWindowed
+                            )
+                        },
+                        onFailure = { _toastMessage.value = str(R.string.floating_stt_err, it.message.orEmpty()) }
+                    )
+                } finally {
+                    runCatching { wav?.delete() }
+                    if (!micReleased) c.ttsManager.onUserMicFinished()
+                    voiceCaptureBusy.set(false)
                 }
-                runCatching { wav.delete() }
-                res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }.fold(
-                    onSuccess = { recognized ->
-                        handleRecognizedVoiceInput(
-                            recognized = recognized,
-                            settings = c.settingsRepo.voiceSettings.value,
-                            fromWindowed = isWindowed
-                        )
-                    },
-                    onFailure = { _toastMessage.value = "STT: ${it.message}" }
-                )
             }
         } else {
+            if (!voiceCaptureBusy.compareAndSet(false, true)) return
             // Barge-in: immediately silence AI speech (regular or streaming) when user presses mic.
             c.ttsManager.onUserMicStarted()
             val v = c.settingsRepo.voiceSettings.value
-            if (v.sttProvider == SttProviderType.ANDROID_SPEECH && !v.sttAutoFallback) {
+            if (v.sttProvider == SttProviderType.ANDROID_SPEECH) {
                 viewModelScope.launch {
+                    var micReleased = false
                     try {
                         c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
                             .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
                             .fold(
                                 onSuccess = { recognized ->
-                                    // Release barge-in suppression before auto-send can start AgentEngine on IO.
                                     c.ttsManager.onUserMicFinished()
+                                    micReleased = true
                                     handleRecognizedVoiceInput(
                                         recognized = recognized,
                                         settings = c.settingsRepo.voiceSettings.value,
                                         fromWindowed = isWindowed
                                     )
                                 },
-                                onFailure = { _toastMessage.value = "STT: ${it.message}" }
+                                onFailure = {
+                                    _toastMessage.value = str(R.string.floating_stt_err, it.message.orEmpty())
+                                }
                             )
                     } finally {
-                        c.ttsManager.onUserMicFinished()
+                        if (!micReleased) c.ttsManager.onUserMicFinished()
+                        voiceCaptureBusy.set(false)
                     }
                 }
             } else {
-                // Cloud STT, or offline STT with cloud fallback enabled: record to a wav file
-                // so the fallback engine has audio to transcribe if the primary engine fails.
                 val out = File(getApplication<ForgeMindApp>().cacheDir, "voice_in_${System.currentTimeMillis()}.wav")
                 c.audioRecorder.startRecording(out).onFailure {
                     c.ttsManager.onUserMicFinished()
                     _toastMessage.value = str(R.string.toast_mic_denied_fmt, it.message.orEmpty())
                 }
+                voiceCaptureBusy.set(false)
             }
         }
+    }
+
+    fun testVoiceSettings(messageId: String, text: String, draft: VoiceSettings) {
+        saveVoiceSettings(draft)
+        c.ttsManager.speak(messageId, text, draft)
     }
 
     fun setAutoSpeakMode(mode: com.forgemind.app.data.model.AutoSpeakMode) {
@@ -2258,17 +2757,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         setTtsSpeed(next)
     }
 
-    fun loadEdgeTtsVoices(forceRefresh: Boolean = true, onDone: (String) -> Unit = {}) {
+    fun loadEdgeTtsVoices(
+        forceRefresh: Boolean = true,
+        onStatus: ((String, Boolean) -> Unit)? = null,
+        onDone: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             c.ttsManager.loadMicrosoftEdgeVoices(forceRefresh = forceRefresh).fold(
                 onSuccess = { list ->
                     if (list.isNotEmpty()) {
                         _edgeTtsVoices.value = list
                     }
-                    onDone(str(R.string.edge_tts_voices_loaded_fmt, list.size))
+                    val msg = str(R.string.edge_tts_voices_loaded_fmt, list.size)
+                    onDone(msg)
+                    onStatus?.invoke(msg, true)
                 },
                 onFailure = { err ->
-                    onDone(str(R.string.toast_generic_err_fmt, err.message.orEmpty()))
+                    val msg = str(R.string.toast_generic_err_fmt, err.message.orEmpty())
+                    onDone(msg)
+                    onStatus?.invoke(msg, false)
                 }
             )
         }
@@ -2355,23 +2862,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshExplorer() {
-        viewModelScope.launch {
+        val gen = ++explorerRefreshGen
+        val targetEnv = _explorerEnv.value
+        val targetPath = _explorerPath.value
+        val sshId = activeExplorerSshId()
+        explorerRefreshJob?.cancel()
+        explorerRefreshJob = viewModelScope.launch {
             _explorerLoading.value = true
             _explorerError.value = null
             val proj = currentSession.value?.workspacePath ?: "default"
-            val sshId = activeExplorerSshId()
-            c.workspaceManager.listFiles(_explorerEnv.value, _explorerPath.value, proj, sshServer = sshId).fold(
+            c.workspaceManager.listFiles(targetEnv, targetPath, proj, sshServer = sshId).fold(
                 onSuccess = { list ->
+                    if (gen != explorerRefreshGen) return@fold
                     _explorerItems.value = if (sshId != null) {
                         list.map { it.copy(sshServerId = sshId) }
                     } else list
                 },
-                onFailure = {
+                onFailure = { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    if (gen != explorerRefreshGen) return@fold
                     _explorerItems.value = emptyList()
-                    _explorerError.value = it.message ?: str(R.string.err_dir_read)
+                    _explorerError.value = err.message ?: str(R.string.err_dir_read)
                 }
             )
-            _explorerLoading.value = false
+            if (gen == explorerRefreshGen) {
+                _explorerLoading.value = false
+            }
         }
     }
 
@@ -2402,23 +2918,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshSecondExplorer() {
-        viewModelScope.launch {
+        val gen = ++secondExplorerRefreshGen
+        val targetEnv = _secondExplorerEnv.value
+        val targetPath = _secondExplorerPath.value
+        val sshId = activeSecondExplorerSshId()
+        secondExplorerRefreshJob?.cancel()
+        secondExplorerRefreshJob = viewModelScope.launch {
             _secondExplorerLoading.value = true
             _secondExplorerError.value = null
             val proj = currentSession.value?.workspacePath ?: "default"
-            val sshId = activeSecondExplorerSshId()
-            c.workspaceManager.listFiles(_secondExplorerEnv.value, _secondExplorerPath.value, proj, sshServer = sshId).fold(
+            c.workspaceManager.listFiles(targetEnv, targetPath, proj, sshServer = sshId).fold(
                 onSuccess = { list ->
+                    if (gen != secondExplorerRefreshGen) return@fold
                     _secondExplorerItems.value = if (sshId != null) {
                         list.map { it.copy(sshServerId = sshId) }
                     } else list
                 },
-                onFailure = {
+                onFailure = { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    if (gen != secondExplorerRefreshGen) return@fold
                     _secondExplorerItems.value = emptyList()
-                    _secondExplorerError.value = it.message ?: str(R.string.err_dir_read)
+                    _secondExplorerError.value = err.message ?: str(R.string.err_dir_read)
                 }
             )
-            _secondExplorerLoading.value = false
+            if (gen == secondExplorerRefreshGen) {
+                _secondExplorerLoading.value = false
+            }
         }
     }
 
@@ -2426,8 +2951,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingUploadSecondPane = toSecondPane
     }
 
+    fun cancelPendingExplorerUpload() {
+        pendingUploadSecondPane = false
+    }
+
     fun prepareExplorerSafPick(forSecondPane: Boolean) {
         pendingSafSecondPane = forSecondPane
+    }
+
+    fun cancelPendingExplorerSafPick() {
+        pendingSafSecondPane = false
     }
 
     fun uploadFileToExplorer(uri: Uri, toSecondPane: Boolean = pendingUploadSecondPane) {
@@ -2459,7 +2992,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (successCount > 0) {
                 _toastMessage.value = if (successCount == 1 && lastMessage != null) {
-                    lastMessage
+                    val uploadedName = lastMessage!!.substringAfter("'", "").substringBefore("'", "")
+                    if (uploadedName.isNotBlank()) str(R.string.files_uploaded_fmt, uploadedName) else lastMessage
                 } else {
                     str(R.string.toast_uploaded_many_fmt, successCount)
                 }
@@ -2467,10 +3001,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_splitExplorerEnabled.value || toSecondPane) {
                     refreshSecondExplorer()
                 }
-            } else if (lastError != null) {
-                _toastMessage.value = str(R.string.toast_upload_err_fmt, lastError.orEmpty())
+            } else {
+                if (toSecondPane) _secondExplorerLoading.value = false else _explorerLoading.value = false
+                if (lastError != null) {
+                    _toastMessage.value = str(R.string.toast_upload_err_fmt, lastError.orEmpty())
+                }
             }
-            if (toSecondPane) _secondExplorerLoading.value = false else _explorerLoading.value = false
         }
     }
 
@@ -2490,9 +3026,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshSecondExplorer()
                     }
                 },
-                onFailure = { _toastMessage.value = str(R.string.toast_upload_err_fmt, it.message.orEmpty()) }
+                onFailure = {
+                    if (toSecondPane) _secondExplorerLoading.value = false else _explorerLoading.value = false
+                    _toastMessage.value = str(R.string.toast_upload_err_fmt, it.message.orEmpty())
+                }
             )
-            if (toSecondPane) _secondExplorerLoading.value = false else _explorerLoading.value = false
         }
     }
 
@@ -2505,8 +3043,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val proj = currentSession.value?.workspacePath ?: "default"
         val sshId = if (inSecondPane) activeSecondExplorerSshId() else activeExplorerSshId()
         viewModelScope.launch {
+            if (!isDir && c.workspaceManager.existsInEnv(targetEnv, full, proj, sshServer = sshId)) {
+                _toastMessage.value = str(R.string.files_file_already_exists_fmt, clean)
+                return@launch
+            }
             val res = if (isDir) {
                 c.workspaceManager.createFolder(targetEnv, full, proj, sshServer = sshId)
+                    .map { str(R.string.files_folder_created_fmt, clean) }
             } else {
                 c.workspaceManager.writeFile(targetEnv, full, "", saveSnapshot = false, internalProject = proj, sshServer = sshId)
                     .map { str(R.string.toast_created_fmt, clean) }
@@ -2516,6 +3059,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastMessage.value = it
                     refreshExplorer()
                     if (_splitExplorerEnabled.value || inSecondPane) {
+                        refreshSecondExplorer()
+                    }
+                },
+                onFailure = { _toastMessage.value = str(R.string.toast_generic_err_fmt, it.message.orEmpty()) }
+            )
+        }
+    }
+
+    fun renameExplorerItem(item: WorkspaceFileItem, newName: String) {
+        val clean = newName.trim().replace('/', '_').replace('\\', '_')
+        if (clean.isEmpty() || clean == item.name || clean == "." || clean == "..") return
+        val parentDir = item.path.trimEnd('/').let { p ->
+            val idx = p.lastIndexOf('/')
+            when {
+                idx < 0 -> ""
+                idx == 0 -> "/"
+                else -> p.substring(0, idx)
+            }
+        }
+        val destPath = c.workspaceManager.joinEnvPath(item.envType, parentDir, clean)
+        val proj = currentSession.value?.workspacePath ?: "default"
+        viewModelScope.launch {
+            c.workspaceManager.moveOrRenameFile(item.envType, item.path, destPath, proj, sshServer = item.sshServerId).fold(
+                onSuccess = {
+                    c.editorTabs.value = c.editorTabs.value.map { tab ->
+                        if (tab.env == item.envType && tab.sshServerId == item.sshServerId) {
+                            when {
+                                tab.path == item.path -> tab.copy(path = destPath, title = clean)
+                                item.isDirectory && tab.path.startsWith(item.path.trimEnd('/') + "/") -> {
+                                    val suffix = tab.path.removePrefix(item.path.trimEnd('/'))
+                                    tab.copy(path = destPath.trimEnd('/') + suffix)
+                                }
+                                else -> tab
+                            }
+                        } else tab
+                    }
+                    _toastMessage.value = str(R.string.files_renamed_fmt, clean)
+                    refreshExplorer()
+                    if (_splitExplorerEnabled.value) {
                         refreshSecondExplorer()
                     }
                 },
@@ -2535,7 +3117,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) {
                         _fileClipboard.value = null
                     }
-                    _toastMessage.value = it
+                    val deletedPrefix = item.path.trimEnd('/') + "/"
+                    val staleTabIds = c.editorTabs.value.filter { tab ->
+                        tab.env == item.envType && tab.sshServerId == item.sshServerId &&
+                            (tab.path == item.path || (item.isDirectory && tab.path.startsWith(deletedPrefix)))
+                    }.map { it.id }
+                    staleTabIds.forEach { closeEditorTab(it) }
+                    _toastMessage.value = str(R.string.files_deleted_fmt, item.name)
                     refreshExplorer()
                     if (_splitExplorerEnabled.value) {
                         refreshSecondExplorer()
@@ -2613,9 +3201,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) {
                         _fileClipboard.value = null
                     }
+                    if (move) {
+                        val movedPrefix = item.path.trimEnd('/') + "/"
+                        c.editorTabs.value = c.editorTabs.value.map { tab ->
+                            if (tab.env == item.envType && tab.sshServerId == item.sshServerId) {
+                                when {
+                                    tab.path == item.path -> tab.copy(
+                                        env = targetEnv,
+                                        path = destPath,
+                                        sshServerId = targetSshServerId
+                                    )
+                                    item.isDirectory && tab.path.startsWith(movedPrefix) -> {
+                                        val suffix = tab.path.removePrefix(item.path.trimEnd('/'))
+                                        tab.copy(
+                                            env = targetEnv,
+                                            path = destPath.trimEnd('/') + suffix,
+                                            sshServerId = targetSshServerId
+                                        )
+                                    }
+                                    else -> tab
+                                }
+                            } else tab
+                        }
+                    }
                     _toastMessage.value = str(R.string.files_transfer_done_fmt, item.name)
                     refreshExplorer()
-                    refreshSecondExplorer()
+                    if (_splitExplorerEnabled.value) {
+                        refreshSecondExplorer()
+                    }
                 },
                 onFailure = { _toastMessage.value = str(R.string.toast_transfer_err_fmt, it.message.orEmpty()) }
             )
@@ -2639,21 +3252,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val proj = currentSession.value?.workspacePath ?: "default"
         val appCtx = getApplication<ForgeMindApp>()
         val cacheKey = "${item.envType.id}:${item.sshServerId.orEmpty()}:${item.path}:${item.lastModified}:${item.sizeBytes}"
+        val maxPreviewReadBytes = 32 * 1024 * 1024
+        val maxTextEditorBytes = 8 * 1024 * 1024
         viewModelScope.launch {
-            c.workspaceManager.readRawBytes(item.envType, item.path, proj, sshServer = item.sshServerId).fold(
+            if (item.sizeBytes > maxPreviewReadBytes.toLong()) {
+                val directLocalPath = when (item.envType) {
+                    WorkspaceEnvType.INTERNAL -> runCatching {
+                        java.io.File(c.workspaceManager.getInternalProjectDir(proj), item.path).canonicalPath
+                    }.getOrNull()
+                    WorkspaceEnvType.DEVICE_STORAGE -> runCatching {
+                        java.io.File(c.workspaceManager.getDeviceStorageRoot(), item.path.trimStart('/')).canonicalPath
+                    }.getOrNull()
+                    else -> null
+                }
+                val tab = OpenEditorTab(
+                    id = UUID.randomUUID().toString(),
+                    title = item.name,
+                    path = item.path,
+                    env = item.envType,
+                    sshServerId = item.sshServerId,
+                    kind = EditorTabKind.BINARY,
+                    localCachePath = directLocalPath,
+                    sizeBytes = item.sizeBytes,
+                    mimeType = WorkspaceManager.guessMimeType(item.name)
+                )
+                val added = try { c.addOrGetEditorTab(tab) }
+                catch (_: com.forgemind.app.license.EditionLimitException) { return@launch }
+                c.activeEditorTabId.value = added.id
+                return@launch
+            }
+            c.workspaceManager.readRawBytes(
+                item.envType,
+                item.path,
+                proj,
+                sshServer = item.sshServerId,
+                maxBytes = maxPreviewReadBytes
+            ).fold(
                 onSuccess = { bytes ->
+                    var tooLargeForText = false
                     val tab = withContext(Dispatchers.IO) {
                         val mime = WorkspaceManager.guessMimeType(item.name)
-                        val cachedFile = InAppDocumentParser.cacheBytesForPreview(
-                            cacheDir = appCtx.cacheDir,
-                            uniqueKey = cacheKey,
-                            fileName = item.name,
-                            bytes = bytes
-                        )
+                        val needsCachedPreview = InAppDocumentParser.isImageExtension(item.name) ||
+                            InAppDocumentParser.isPdfExtension(item.name) ||
+                            InAppDocumentParser.isOfficeDocumentExtension(item.name) ||
+                            InAppDocumentParser.isArchiveExtension(item.name) ||
+                            WorkspaceManager.looksBinaryBytes(bytes) ||
+                            bytes.size > maxTextEditorBytes
+                        val cachedFile = if (needsCachedPreview) {
+                            InAppDocumentParser.cacheBytesForPreview(
+                                cacheDir = appCtx.cacheDir,
+                                uniqueKey = cacheKey,
+                                fileName = item.name,
+                                bytes = bytes
+                            )
+                        } else null
                         when {
                             InAppDocumentParser.isImageExtension(item.name) -> {
                                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeFile(cachedFile.absolutePath, opts)
+                                BitmapFactory.decodeFile(cachedFile!!.absolutePath, opts)
                                 val dims = if (opts.outWidth > 0 && opts.outHeight > 0) {
                                     "${opts.outWidth}x${opts.outHeight}"
                                 } else null
@@ -2680,7 +3336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     content = parsed.text,
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.PDF,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = cachedFile!!.absolutePath,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = "application/pdf",
                                     subtitle = if (parsed.pageCount > 0) str(R.string.viewer_pages_count_fmt, parsed.pageCount) else null
@@ -2696,7 +3352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     content = parsed.text,
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.DOCUMENT,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = cachedFile!!.absolutePath,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = mime,
                                     subtitle = InAppDocumentParser.extensionOf(item.name).uppercase()
@@ -2712,7 +3368,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     content = parsed.text,
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.ARCHIVE,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = cachedFile!!.absolutePath,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = mime,
                                     subtitle = str(R.string.viewer_archive_entries_fmt, parsed.entryCount)
@@ -2726,7 +3382,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     env = item.envType,
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.BINARY,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = cachedFile!!.absolutePath,
+                                    sizeBytes = bytes.size.toLong(),
+                                    mimeType = mime
+                                )
+                            }
+                            bytes.size > maxTextEditorBytes -> {
+                                tooLargeForText = true
+                                OpenEditorTab(
+                                    id = UUID.randomUUID().toString(),
+                                    title = item.name,
+                                    path = item.path,
+                                    env = item.envType,
+                                    sshServerId = item.sshServerId,
+                                    kind = EditorTabKind.BINARY,
+                                    localCachePath = cachedFile!!.absolutePath,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = mime
                                 )
@@ -2740,7 +3410,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     content = bytes.toString(Charsets.UTF_8),
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.MARKDOWN,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = null,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = "text/markdown"
                                 )
@@ -2754,16 +3424,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     content = bytes.toString(Charsets.UTF_8),
                                     sshServerId = item.sshServerId,
                                     kind = EditorTabKind.TEXT_CODE,
-                                    localCachePath = cachedFile.absolutePath,
+                                    localCachePath = null,
                                     sizeBytes = bytes.size.toLong(),
                                     mimeType = mime
                                 )
                             }
                         }
                     }
-                    try { c.addEditorTab(tab) }
+                    val added = try { c.addOrGetEditorTab(tab) }
                     catch (_: com.forgemind.app.license.EditionLimitException) { return@fold }
-                    c.activeEditorTabId.value = tab.id
+                    c.activeEditorTabId.value = added.id
+                    if (tooLargeForText) {
+                        _toastMessage.value = str(
+                            R.string.files_file_too_large_editor_fmt,
+                            formatByteCount(bytes.size.toLong()),
+                            formatByteCount(maxTextEditorBytes.toLong())
+                        )
+                    }
                 },
                 onFailure = { _toastMessage.value = str(R.string.toast_open_err_fmt, it.message.orEmpty()) }
             )
@@ -2775,10 +3452,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeEditorTab(id: String) {
-        val rest = c.editorTabs.value.filterNot { it.id == id }
+        val currentTabs = c.editorTabs.value
+        val closed = currentTabs.firstOrNull { it.id == id }
+        val rest = currentTabs.filterNot { it.id == id }
         c.editorTabs.value = rest
         if (c.activeEditorTabId.value == id) {
             c.activeEditorTabId.value = rest.lastOrNull()?.id
+        }
+        val cachePath = closed?.localCachePath
+        if (!cachePath.isNullOrBlank() && rest.none { it.localCachePath == cachePath }) {
+            val previewRoot = java.io.File(getApplication<ForgeMindApp>().cacheDir, "previews").canonicalPath
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val f = java.io.File(cachePath)
+                    if (f.canonicalPath.startsWith(previewRoot + java.io.File.separator)) {
+                        f.delete()
+                    }
+                }
+            }
         }
     }
 
@@ -2788,24 +3479,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveActiveEditorTab() {
-        val tab = c.editorTabs.value.firstOrNull { it.id == c.activeEditorTabId.value } ?: return
+    fun saveActiveEditorTab(tabId: String? = null, onSaved: (() -> Unit)? = null) {
+        val targetId = tabId ?: c.activeEditorTabId.value
+        val tab = c.editorTabs.value.firstOrNull { it.id == targetId } ?: return
+        val savedContent = tab.content
         val proj = currentSession.value?.workspacePath ?: "default"
         viewModelScope.launch {
             c.workspaceManager.writeFile(
                 tab.env,
                 tab.path,
-                tab.content,
+                savedContent,
                 saveSnapshot = false,
                 internalProject = proj,
                 sshServer = tab.sshServerId
             ).fold(
                 onSuccess = {
                     c.editorTabs.value = c.editorTabs.value.map {
-                        if (it.id == tab.id) it.copy(isDirty = false) else it
+                        if (it.id == tab.id && it.content == savedContent) it.copy(isDirty = false) else it
                     }
                     _toastMessage.value = str(R.string.toast_saved_name_fmt, tab.title)
                     refreshExplorer()
+                    if (_splitExplorerEnabled.value) {
+                        refreshSecondExplorer()
+                    }
+                    onSaved?.invoke()
                 },
                 onFailure = { _toastMessage.value = str(R.string.toast_save_err_fmt, it.message.orEmpty()) }
             )
@@ -2860,9 +3557,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var managedTerminalsRestored = false
     fun restoreTermuxTerminalsOnce() {
         if (managedTerminalsRestored) return
-        terminalAction {
-            c.terminalManager.openManagedTermux(newSession = false)
-            managedTerminalsRestored = true
+        managedTerminalsRestored = true
+        viewModelScope.launch {
+            val available = runCatching { c.termuxBridge.remote.available(forCommands = true) }.getOrDefault(false)
+            if (!available) return@launch
+            terminalAction {
+                c.terminalManager.openManagedTermux(newSession = false)
+            }
         }
     }
     fun openAgentTerminalTab() = terminalAction {
@@ -2905,10 +3606,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.browserController.switchAgentTab(tabId)
     }
 
-    fun createNewAgentBrowserTab() {
-        try { c.browserController.createOrSelectTab(requestedTabId = null, initialUrl = "", makeActive = true) }
-        catch (_: com.forgemind.app.license.EditionLimitException) { }
-        catch (limit: IllegalStateException) { android.widget.Toast.makeText(getApplication(), limit.message, android.widget.Toast.LENGTH_SHORT).show() }
+    fun createNewAgentBrowserTab(): Boolean = try {
+        c.browserController.createOrSelectTab(requestedTabId = null, initialUrl = "", makeActive = true)
+        true
+    } catch (_: com.forgemind.app.license.EditionLimitException) {
+        false
+    } catch (limit: IllegalStateException) {
+        _toastMessage.value = limit.message
+        false
     }
 
     fun closeAgentBrowserTab(tabId: String) {
@@ -2952,18 +3657,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startStaticPreviewServer(openInBrowser: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            val proj = currentSession.value?.workspacePath ?: "default"
-            val dir = c.workspaceManager.getInternalProjectDir(proj)
-            val port = c.localPreviewServer.start(dir)
-            c.previewPort.value = port
-            if (openInBrowser && port > 0) {
-                val url = "http://127.0.0.1:$port/"
-                if (agentBrowserMode.value) {
-                    c.browserController.navigate(url, enableAgentMode = false)
-                } else {
-                    c.browserController.navigateFromUser(url)
+            runCatching {
+                val proj = currentSession.value?.workspacePath ?: "default"
+                val dir = c.workspaceManager.getInternalProjectDir(proj)
+                val port = c.localPreviewServer.start(dir)
+                c.previewPort.value = port
+                if (openInBrowser && port > 0) {
+                    val url = "http://127.0.0.1:$port/"
+                    if (agentBrowserMode.value) {
+                        c.browserController.navigate(url, enableAgentMode = false)
+                    } else {
+                        c.browserController.navigateFromUser(url)
+                    }
                 }
+            }.onFailure { err ->
+                _toastMessage.value = str(R.string.toast_generic_err_fmt, err.message.orEmpty())
             }
+        }
+    }
+
+    fun stopStaticPreviewServer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { c.localPreviewServer.stop() }
+            c.previewPort.value = 0
+            _toastMessage.value = str(R.string.browser_local_server_stopped)
         }
     }
 
@@ -3037,9 +3754,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveProviderConfig(config: ProviderConfig, makeActive: Boolean = false) {
         viewModelScope.launch {
+            val prevCfg = c.settingsRepo.getProviderConfig(config.providerId)
+            val invalidPrices = config.modelPrices.size > 500 ||
+                config.modelPrices.keys.any { it.isBlank() || it.length > 512 } ||
+                runCatching { config.modelPrices.values.forEach { it.validate() } }.isFailure
+            if (invalidPrices) {
+                _toastMessage.value = str(R.string.usage_invalid_price)
+                return@launch
+            }
             try { c.settingsRepo.saveProviderConfig(config) }
             catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(_: Exception) { _toastMessage.value=str(R.string.proxy_save_failed);return@launch }
+            if (prevCfg.baseUrl != config.baseUrl ||
+                prevCfg.modelsEndpointUrl != config.modelsEndpointUrl ||
+                prevCfg.effectiveWireProtocol() != config.effectiveWireProtocol()
+            ) {
+                _scannedModels.value = _scannedModels.value - config.providerId
+            }
             val shouldSyncCurrentSession = makeActive ||
                 c.settingsRepo.activeProviderId.value == config.providerId ||
                 currentSession.value?.providerId == config.providerId
@@ -3078,6 +3809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(providerId = fallbackCfg.providerId, modelId = fallbackCfg.modelId)
                 )
             }
+            _scannedModels.value = _scannedModels.value - providerId
             _providerHealth.value = _providerHealth.value - providerId
             _toastMessage.value = str(R.string.prov_deleted_toast)
             probeProvidersHealth()
@@ -3091,6 +3823,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetBuiltInProviders(clearApiKeys: Boolean = false) {
         viewModelScope.launch {
             c.settingsRepo.resetBuiltInProviders(clearApiKeys)
+            _scannedModels.value = emptyMap()
             _toastMessage.value = str(R.string.prov_reset_done_toast)
             probeProvidersHealth()
         }
@@ -3193,26 +3926,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return cfg
     }
 
-    fun scanModelsForProvider(config: ProviderConfig, onDone: (String) -> Unit = {}) {
+    fun scanModelsForProvider(
+        config: ProviderConfig,
+        persistContextUpdate: Boolean = true,
+        onStatus: ((message: String, isError: Boolean) -> Unit)? = null,
+        onDone: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             c.modelScanner.scanModels(config).fold(
                 onSuccess = { rawList ->
                     val list = ModelScanner.deduplicateModels(rawList)
                     c.agentEngine.rememberModelCapabilities(config, list)
                     _scannedModels.value = _scannedModels.value + (config.providerId to list)
-                    val latest = c.settingsRepo.getProviderConfig(config.providerId)
-                    val activeModelInfo = list.firstOrNull { it.id == latest.modelId }
-                    if (activeModelInfo?.contextLength != null &&
-                        activeModelInfo.contextLength >= 1_024 &&
-                        latest.autoContextWindow &&
-                        !latest.isManualContextForModel(latest.modelId) &&
-                        latest.contextWindow != activeModelInfo.contextLength
-                    ) {
-                        c.settingsRepo.saveProviderConfig(latest.copy(contextWindow = activeModelInfo.contextLength))
+                    if (persistContextUpdate) {
+                        val latest = c.settingsRepo.getProviderConfig(config.providerId)
+                        val activeModelInfo = list.firstOrNull { it.id == latest.modelId }
+                        if (activeModelInfo?.contextLength != null &&
+                            activeModelInfo.contextLength >= 1_024 &&
+                            latest.autoContextWindow &&
+                            !latest.isManualContextForModel(latest.modelId) &&
+                            latest.contextWindow != activeModelInfo.contextLength
+                        ) {
+                            c.settingsRepo.saveProviderConfig(latest.copy(contextWindow = activeModelInfo.contextLength))
+                        }
                     }
-                    onDone(str(R.string.scan_models_found_fmt, list.size))
+                    val msg = str(R.string.scan_models_found_fmt, list.size)
+                    onStatus?.invoke(msg, false)
+                    onDone(msg)
                 },
-                onFailure = { onDone(str(R.string.scan_err_fmt, it.message.orEmpty())) }
+                onFailure = {
+                    val msg = str(R.string.scan_err_fmt, it.message.orEmpty())
+                    onStatus?.invoke(msg, true)
+                    onDone(msg)
+                }
             )
         }
     }
@@ -3319,11 +4065,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } }
     }
 
-    fun setSafFolderUri(uri: Uri, setAsChatEnv: Boolean = false) {
+    private fun releasePersistedSafUriBestEffort(oldUriString: String?, keepUriString: String? = null) {
+        if (oldUriString.isNullOrBlank() || oldUriString == keepUriString) return
+        runCatching {
+            val oldUri = Uri.parse(oldUriString)
+            val resolver = getApplication<ForgeMindApp>().contentResolver
+            resolver.releasePersistableUriPermission(
+                oldUri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+    }
+
+    fun setSafFolderUri(uri: Uri, setAsChatEnv: Boolean = false, readOnly: Boolean = false) {
         val forSecondPane = pendingSafSecondPane && !setAsChatEnv
         pendingSafSecondPane = false
         viewModelScope.launch {
             val uriStr = uri.toString()
+            val prevUriStr = c.settingsRepo.safTreeUri.value
+            releasePersistedSafUriBestEffort(prevUriStr, keepUriString = uriStr)
             c.workspaceManager.safRootUri = uri
             c.settingsRepo.setSafTreeUri(uriStr)
             if (forSecondPane) {
@@ -3344,12 +4104,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_splitExplorerEnabled.value || forSecondPane) {
                 refreshSecondExplorer()
             }
-            _toastMessage.value = str(R.string.toast_saf_connected_fmt, formatSafTreeLabelLocalized(localizedAppContext, uriStr))
+            _toastMessage.value = if (readOnly) {
+                str(R.string.files_saf_readonly_toast)
+            } else {
+                str(R.string.toast_saf_connected_fmt, formatSafTreeLabelLocalized(localizedAppContext, uriStr))
+            }
         }
     }
 
     fun clearSafFolderUri() {
         viewModelScope.launch {
+            val prevUriStr = c.settingsRepo.safTreeUri.value
+            releasePersistedSafUriBestEffort(prevUriStr)
             c.workspaceManager.safRootUri = null
             c.settingsRepo.setSafTreeUri(null)
             if (_explorerEnv.value == WorkspaceEnvType.SAF) {
@@ -3373,32 +4139,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _testingMcpServerIds = MutableStateFlow<Set<String>>(emptySet())
+    val testingMcpServerIds: StateFlow<Set<String>> = _testingMcpServerIds.asStateFlow()
+
     fun upsertMcpServer(
         id: String? = null,
         name: String,
         transport: McpTransport,
         endpoint: String,
-        headersJson: String
+        headersJson: String,
+        onResult: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
             val cleanEndpoint = endpoint.trim()
+            val normalizedHeaders = headersJson.ifBlank { "{}" }
             val existing = id?.let { c.db.mcpServerDao().getById(it) }
-            val sameEndpoint = existing != null &&
-                existing.endpoint.trim().trimEnd('/').equals(cleanEndpoint.trimEnd('/'), ignoreCase = true)
+            val sameConfig = existing != null &&
+                existing.transport == transport.name &&
+                existing.endpoint.trim().trimEnd('/').equals(cleanEndpoint.trimEnd('/'), ignoreCase = true) &&
+                existing.headersJson == normalizedHeaders
             val server = McpServerEntity(
                 id = id ?: UUID.randomUUID().toString(),
                 name = name.trim(),
                 transport = transport.name,
                 endpoint = cleanEndpoint,
-                headersJson = headersJson.ifBlank { "{}" },
-                enabled = true,
-                cachedToolsJson = if (sameEndpoint) existing!!.cachedToolsJson else "[]",
-                instructions = if (sameEndpoint) existing!!.instructions else "",
-                lastConnectedAt = if (sameEndpoint) existing!!.lastConnectedAt else null
+                headersJson = normalizedHeaders,
+                enabled = existing?.enabled ?: true,
+                cachedToolsJson = if (sameConfig) existing!!.cachedToolsJson else "[]",
+                instructions = if (sameConfig) existing!!.instructions else "",
+                lastConnectedAt = if (sameConfig) existing!!.lastConnectedAt else null,
+                lastError = if (sameConfig) existing!!.lastError else null
             )
+            if (existing != null && !sameConfig) {
+                c.mcpManager.resetServerSession(server.id)
+            }
             try { c.mcpManager.saveServer(server) }
-            catch (_: com.forgemind.app.license.EditionLimitException) { return@launch }
-            testMcpServer(server.id)
+            catch (_: com.forgemind.app.license.EditionLimitException) {
+                onResult(false)
+                return@launch
+            }
+            onResult(true)
+            if (server.enabled) {
+                testMcpServer(server.id)
+            }
         }
     }
 
@@ -3422,14 +4205,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testMcpServer(serverId: String) {
+        var added = false
+        _testingMcpServerIds.update { cur ->
+            if (serverId in cur) cur else {
+                added = true
+                cur + serverId
+            }
+        }
+        if (!added) return
         viewModelScope.launch {
-            _toastMessage.value = str(R.string.toast_mcp_connecting)
-            c.mcpManager.connectAndDiscover(serverId).fold(
-                onSuccess = { tools ->
-                    _toastMessage.value = str(R.string.toast_mcp_connected_fmt, tools.size)
-                },
-                onFailure = { _toastMessage.value = str(R.string.toast_mcp_err_fmt, it.message.orEmpty()) }
-            )
+            try {
+                _toastMessage.value = str(R.string.toast_mcp_connecting)
+                c.mcpManager.connectAndDiscover(serverId).fold(
+                    onSuccess = { tools ->
+                        _toastMessage.value = str(R.string.toast_mcp_connected_fmt, tools.size)
+                    },
+                    onFailure = { _toastMessage.value = str(R.string.toast_mcp_err_fmt, it.message.orEmpty()) }
+                )
+            } finally {
+                _testingMcpServerIds.update { it - serverId }
+            }
         }
     }
 
@@ -3516,7 +4311,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun testSshConnection(profile: SshProfileEntity, onResult: (String) -> Unit) {
+    fun testSshConnection(
+        profile: SshProfileEntity,
+        onStatus: ((String, Boolean) -> Unit)? = null,
+        onResult: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
             c.termuxBridge.testSshConnection(profile).fold(
                 onSuccess = {
@@ -3527,8 +4326,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         c.termuxPackageInventory.refreshAsync(viewModelScope, reason = "ssh_test", force = true)
                     }
                     onResult(it)
+                    onStatus?.invoke(it, true)
                 },
-                onFailure = { onResult(str(R.string.toast_generic_err_fmt, it.message.orEmpty())) }
+                onFailure = {
+                    val msg = str(R.string.toast_generic_err_fmt, it.message.orEmpty())
+                    onResult(msg)
+                    onStatus?.invoke(msg, false)
+                }
             )
         }
     }
@@ -3934,6 +4738,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        paths += drafts.allReferencedAttachmentPaths()
         return paths
     }
 
@@ -4048,6 +4853,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.permissionAuthStore.setAutoRecoverViaAdbEnabled(enabled)
     }
 
+    fun recordPermissionRecoveryOutcome(summary: String) {
+        c.permissionAuthStore.recordRecoveryOutcome(summary)
+    }
+
     fun inspectConnectionCenter() {
         viewModelScope.launch {
             c.connectionShortcutRunner.inspectTargets()
@@ -4066,7 +4875,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reconnectConnectionTarget(target: com.forgemind.app.setup.ConnectionTarget) {
         viewModelScope.launch {
-            val diag = c.connectionShortcutRunner.reconnectSingle(target)
+            val labelRes = when (target) {
+                com.forgemind.app.setup.ConnectionTarget.PERMISSIONS_ADB_RECOVERY -> R.string.conn_target_adb_recovery
+                com.forgemind.app.setup.ConnectionTarget.TERMUX_HELPER -> R.string.conn_target_termux
+                com.forgemind.app.setup.ConnectionTarget.SSH_PROFILES -> R.string.conn_target_ssh
+                com.forgemind.app.setup.ConnectionTarget.MCP_HOST -> R.string.conn_target_mcp_host
+                com.forgemind.app.setup.ConnectionTarget.MCP_CLIENTS -> R.string.conn_target_mcp_clients
+                com.forgemind.app.setup.ConnectionTarget.SAF_STORAGE -> R.string.conn_target_saf
+                com.forgemind.app.setup.ConnectionTarget.OVERLAY_EDGE -> R.string.conn_target_overlay_edge
+                com.forgemind.app.setup.ConnectionTarget.SCREEN_ACCESSIBILITY -> R.string.conn_target_a11y
+            }
+            val diag = c.connectionShortcutRunner.reconnectSingle(target, str(labelRes))
             _toastMessage.value = diag.detail
         }
     }
@@ -4090,37 +4909,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pinSettingsTabToEdge(tabName: String, title: String) {
         if (com.forgemind.app.BuildConfig.PLAY_STORE_BUILD && tabName.equals("LICENSE", ignoreCase = true)) return
+        val pinnedId = "pinned_tab_${tabName.lowercase()}"
+        val cleanTitle = title.trim().take(32).ifBlank { tabName }
         updateEdgeWorkspaceConfig { cur ->
             val existing = cur.triggers.firstOrNull {
-                it.quickAction == null &&
-                    com.forgemind.app.data.model.EdgeModuleType.APP_SCREEN_PORTAL in it.modules &&
-                    it.portalSection.equals(tabName, ignoreCase = true)
+                it.id == pinnedId || (
+                    it.quickAction == null &&
+                        com.forgemind.app.data.model.EdgeModuleType.APP_SCREEN_PORTAL in it.modules &&
+                        it.portalSection.equals(tabName, ignoreCase = true)
+                    )
             }
             if (existing != null) {
                 cur.copy(
+                    buttonsCollapsed = false,
                     triggers = cur.triggers.map {
-                        if (it.id == existing.id) it.copy(enabled = true, showEdgeButton = true) else it
+                        if (it.id == existing.id) {
+                            it.copy(
+                                title = cleanTitle,
+                                enabled = true,
+                                showEdgeButton = true,
+                                portalSection = tabName
+                            )
+                        } else it
                     }
                 )
             } else {
-                val offset = (0.18f + (cur.triggers.size % 6) * 0.11f).coerceIn(0.12f, 0.86f)
+                val occupied = cur.triggers
+                    .filter { it.enabled && it.showEdgeButton }
+                    .map { it.edgeOffsetFraction }
+                val candidates = listOf(0.20f, 0.32f, 0.44f, 0.56f, 0.68f, 0.80f, 0.14f, 0.26f, 0.38f, 0.50f, 0.62f, 0.74f, 0.86f)
+                val offset = candidates.firstOrNull { cand ->
+                    occupied.none { kotlin.math.abs(it - cand) < 0.06f }
+                } ?: (0.18f + (cur.triggers.size % 6) * 0.11f).coerceIn(0.12f, 0.86f)
                 val trigger = com.forgemind.app.data.model.EdgeTriggerConfig(
-                    id = "pinned_tab_${tabName.lowercase()}",
-                    title = title.take(32),
+                    id = pinnedId,
+                    title = cleanTitle,
                     iconId = "settings",
+                    shape = com.forgemind.app.data.model.TriggerShape.EDGE_TAB,
+                    widthDp = 24,
+                    heightDp = 56,
                     enabled = true,
                     showEdgeButton = true,
                     edgeOffsetFraction = offset,
                     modules = listOf(com.forgemind.app.data.model.EdgeModuleType.APP_SCREEN_PORTAL),
                     portalSection = tabName
                 )
-                cur.copy(triggers = cur.triggers + trigger)
+                cur.copy(buttonsCollapsed = false, triggers = cur.triggers + trigger)
             }
         }
         val isClassic = edgeWorkspaceConfig.value.interfaceMode == com.forgemind.app.data.model.AppInterfaceMode.CLASSIC
         _toastMessage.value = str(
             if (isClassic) R.string.settings_pinned_to_edge_classic_fmt else R.string.settings_pinned_to_edge_fmt,
-            title
+            cleanTitle
         )
     }
 

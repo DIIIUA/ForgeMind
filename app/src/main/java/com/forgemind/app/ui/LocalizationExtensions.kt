@@ -91,16 +91,18 @@ fun WorkspaceEnvType.localizedLabel(context: Context): String = when (this) {
 }
 
 fun SttProviderType.localizedLabel(context: Context): String = when (this) {
+    SttProviderType.GROQ_WHISPER -> context.getString(R.string.stt_groq_whisper)
+    SttProviderType.OPENAI_WHISPER -> context.getString(R.string.stt_openai_whisper)
+    SttProviderType.CUSTOM_WHISPER -> context.getString(R.string.stt_custom_whisper)
     SttProviderType.ANDROID_SPEECH -> context.getString(R.string.stt_android)
-    else -> label
 }
 
 fun TtsProviderType.localizedLabel(context: Context): String = when (this) {
     TtsProviderType.MICROSOFT_EDGE -> context.getString(R.string.tts_microsoft_edge)
     TtsProviderType.XTTS_V2 -> context.getString(R.string.tts_xtts_local)
     TtsProviderType.XTTS_EXTERNAL -> context.getString(R.string.tts_xtts_external)
+    TtsProviderType.OPENAI_TTS -> context.getString(R.string.tts_openai_compat)
     TtsProviderType.ANDROID_TTS -> context.getString(R.string.tts_android)
-    else -> label
 }
 
 fun SearchEngineType.localizedLabel(context: Context): String = when (this) {
@@ -138,5 +140,7 @@ fun formatByteCount(bytes: Long): String {
     val kb = bytes / 1024.0
     if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1024.0
-    return String.format(Locale.US, "%.2f MB", mb)
+    if (mb < 1024) return String.format(Locale.US, "%.2f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
 }

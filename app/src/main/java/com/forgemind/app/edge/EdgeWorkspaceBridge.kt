@@ -30,6 +30,13 @@ object EdgeWorkspaceBridge {
     private val _isStageVisible = MutableStateFlow(false)
     val isStageVisible: StateFlow<Boolean> = _isStageVisible.asStateFlow()
 
+    @Volatile
+    private var classicForeground: Boolean = false
+    val isClassicForeground: Boolean get() = classicForeground
+    fun setClassicForeground(visible: Boolean) {
+        classicForeground = visible
+    }
+
     private val _pendingEditTriggerId = MutableStateFlow<String?>(null)
     val pendingEditTriggerId: StateFlow<String?> = _pendingEditTriggerId.asStateFlow()
 
@@ -188,7 +195,9 @@ object EdgeWorkspaceBridge {
             listOf(triggerId)
         }
         _openTriggerIds.value = next
-        launchStage(context)
+        if (!launchStage(context)) {
+            _openTriggerIds.value = current
+        }
     }
 
     fun openTriggerWindow(
@@ -204,8 +213,8 @@ object EdgeWorkspaceBridge {
             listOf(triggerId)
         }
         _openTriggerIds.value = next
-        if (!_isStageVisible.value) {
-            launchStage(context)
+        if (!_isStageVisible.value && !launchStage(context)) {
+            _openTriggerIds.value = current
         }
     }
 
@@ -270,7 +279,7 @@ object EdgeWorkspaceBridge {
         }
     }
 
-    private fun launchStage(context: Context) {
+    private fun launchStage(context: Context): Boolean =
         runCatching {
             val intent = Intent(context, EdgeWorkspaceActivity::class.java).apply {
                 addFlags(
@@ -282,8 +291,7 @@ object EdgeWorkspaceBridge {
                 )
             }
             context.startActivity(intent)
-        }
-    }
+        }.isSuccess
 }
 
 /**
@@ -305,6 +313,16 @@ class EdgeArcDrawable(
         color = strokeColor
     }
     private val path = Path()
+    private var cachedGradientHeight = -1
+
+    override fun onBoundsChange(bounds: android.graphics.Rect) {
+        super.onBoundsChange(bounds)
+        val h = bounds.height()
+        if (h > 0 && h != cachedGradientHeight) {
+            cachedGradientHeight = h
+            fillPaint.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), topColor, bottomColor, Shader.TileMode.CLAMP)
+        }
+    }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -312,7 +330,10 @@ class EdgeArcDrawable(
         val h = b.height().toFloat()
         if (w <= 0f || h <= 0f) return
 
-        fillPaint.shader = LinearGradient(0f, 0f, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP)
+        if (cachedGradientHeight != b.height()) {
+            cachedGradientHeight = b.height()
+            fillPaint.shader = LinearGradient(0f, 0f, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP)
+        }
         path.reset()
         when (anchor) {
             EdgeAnchor.LEFT -> {

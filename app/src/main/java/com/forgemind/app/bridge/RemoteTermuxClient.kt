@@ -36,25 +36,28 @@ class RemoteTermuxClient private constructor(private val context: Context) {
     private val mutex = Mutex()
     @Volatile private var api: ITermuxBridge? = null
     private var binding: ServiceConnection? = null
-    private val _status = MutableStateFlow("Мост не подключён")
+    private fun l10n(): Context = com.forgemind.app.i18n.LocaleHelper.wrapContext(context)
+    private val _connected = MutableStateFlow(false)
+    val connected = _connected.asStateFlow()
+    private val _status = MutableStateFlow(l10n().getString(R.string.remote_bridge_disconnected))
     val status = _status.asStateFlow()
 
     fun installationStatus(): String = runCatching {
         if (TermuxDaemonApi.configured(context)) return "available"
         // Demo must configure its own helper namespace; never attach a full edition's legacy APK bridge.
-        if (BuildConfig.DEMO_BUILD) return context.getString(R.string.conn_termux_shared_setup)
+        if (BuildConfig.DEMO_BUILD) return l10n().getString(R.string.conn_termux_shared_setup)
         val pm = context.packageManager
         val termux = pm.getApplicationInfo("com.termux", 0)
         val cert = TERMUX_CERT.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         if (!pm.hasSigningCertificate("com.termux", cert, PackageManager.CERT_INPUT_SHA256))
-            return "У этой сборки Termux другая подпись; доступны SSH и RUN_COMMAND"
+            return l10n().getString(R.string.remote_bridge_different_sig)
         val bridge = runCatching { pm.getApplicationInfo(PACKAGE, 0) }.getOrNull()
-            ?: return "Мост не установлен"
+            ?: return l10n().getString(R.string.remote_bridge_not_installed)
         if (bridge.uid != termux.uid || !pm.hasSigningCertificate(PACKAGE, cert, PackageManager.CERT_INPUT_SHA256))
-            return "Подпись или UID моста не совпадает с GitHub Termux"
-        if (bridge.uid == context.applicationInfo.uid) return "Основное приложение должно иметь отдельный UID"
+            return l10n().getString(R.string.remote_bridge_sig_mismatch)
+        if (bridge.uid == context.applicationInfo.uid) return l10n().getString(R.string.remote_bridge_separate_uid)
         "available"
-    }.getOrElse { "Termux не установлен" }
+    }.getOrElse { l10n().getString(R.string.remote_bridge_termux_not_installed) }
     fun installed(): Boolean = installationStatus() == "available"
 
     suspend fun connect(): ITermuxBridge = withContext(Dispatchers.IO) { mutex.withLock {
@@ -63,15 +66,20 @@ class RemoteTermuxClient private constructor(private val context: Context) {
             try {
                 val info = daemon.info()
                 check(info.getInt("protocol") == 1 && info.getBoolean("termuxReady"))
+                _connected.value = true
                 _status.value = "Termux " + info.getString("version")
                 return@withLock daemon
             } catch (failure: Exception) {
-                _status.value = "Помощник Termux не подключён. Откройте мастер настройки."
+                _connected.value = false
+                _status.value = l10n().getString(R.string.remote_bridge_helper_disconnected)
                 throw failure
             }
         }
-        check(!BuildConfig.DEMO_BUILD) { context.getString(R.string.conn_termux_shared_setup) }
-        api?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
+        check(!BuildConfig.DEMO_BUILD) { l10n().getString(R.string.conn_termux_shared_setup) }
+        api?.takeIf { it.asBinder().isBinderAlive }?.let {
+            _connected.value = true
+            return@withLock it
+        }
         val state = installationStatus()
         check(state == "available") { state }
         binding?.let { runCatching { context.unbindService(it) } }
@@ -80,8 +88,16 @@ class RemoteTermuxClient private constructor(private val context: Context) {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 ready.complete(ITermuxBridge.Stub.asInterface(binder))
             }
-            override fun onServiceDisconnected(name: ComponentName) { api = null; _status.value = "Связь с мостом потеряна" }
-            override fun onBindingDied(name: ComponentName) { api = null; _status.value = "Мост обновлён; требуется подключение" }
+            override fun onServiceDisconnected(name: ComponentName) {
+                api = null
+                _connected.value = false
+                _status.value = l10n().getString(R.string.remote_bridge_connection_lost)
+            }
+            override fun onBindingDied(name: ComponentName) {
+                api = null
+                _connected.value = false
+                _status.value = l10n().getString(R.string.remote_bridge_updated_reconnect)
+            }
             override fun onNullBinding(name: ComponentName) { ready.completeExceptionally(IllegalStateException("Bridge rejected binding")) }
         }
         binding = connection
@@ -91,14 +107,20 @@ class RemoteTermuxClient private constructor(private val context: Context) {
             val info = service.info()
             check(info.getInt("protocol") == 1 && info.getBoolean("termuxReady")) { "Open Termux and complete shell setup" }
             check(BuildConfig.DEBUG || !info.getBoolean("debug")) { "Release ForgeMind requires a release bridge" }
-            service.asBinder().linkToDeath({ api = null; _status.value = "Связь с мостом потеряна" }, 0)
+            service.asBinder().linkToDeath({
+                api = null
+                _connected.value = false
+                _status.value = l10n().getString(R.string.remote_bridge_connection_lost)
+            }, 0)
             api = service
-            _status.value = "Мост Termux " + info.getString("version") +
-                if (info.getBoolean("tmuxReady")) "" else "; для команд и терминала: pkg install tmux"
+            _connected.value = true
+            _status.value = "Termux " + info.getString("version") +
+                if (info.getBoolean("tmuxReady")) "" else l10n().getString(R.string.remote_bridge_tmux_missing_suffix)
             service
         } catch (failure: Exception) {
             runCatching { context.unbindService(connection) }; binding = null
-            _status.value = failure.message ?: "Мост недоступен"
+            _connected.value = false
+            _status.value = failure.message ?: l10n().getString(R.string.remote_bridge_unavailable)
             throw failure
         }
     } }
@@ -129,7 +151,7 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         }
         catch (failure: android.os.RemoteException) {
             // Persist this handle in CommandTaskStore even if the start response was lost.
-            _status.value = "Ответ о запуске потерян; проверьте задачу $id"
+            _status.value = l10n().getString(R.string.remote_bridge_launch_lost_fmt, id)
         }
         catch (failure: Exception) {
             throw AsyncCommandLaunchUncertain("Bridge task $id was submitted. Inspect its status before retrying. " + failure.message)
@@ -206,6 +228,14 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         else ParcelFileDescriptor.AutoCloseOutputStream(service.openFile(path, "wt")).use { it.write(bytes) }
     }
 
+    suspend fun writeStream(path: String, input: java.io.InputStream): Long = withContext(Dispatchers.IO) {
+        val service = connect()
+        if (service is TermuxDaemonApi) service.writeFileStream(path, input)
+        else ParcelFileDescriptor.AutoCloseOutputStream(service.openFile(path, "wt")).use { out ->
+            input.copyTo(out, 64 * 1024)
+        }
+    }
+
     suspend fun openPty(name: String, env: Map<String,String> = emptyMap()): RemotePty = withContext(Dispatchers.IO) {
         require(name.matches(Regex("(forgemind-|fm-agent-)[a-f0-9-]{36}")))
         val service = connect()
@@ -230,8 +260,19 @@ class RemoteTermuxClient private constructor(private val context: Context) {
                 if (!closed.get()) sizes.trySend(columns to rows)
             }
             override fun waitForExit(): Int {
+                var consecutiveErrors = 0
                 while (!closed.get()) {
-                    val state = runCatching { service.waitForPty(id, 1000) }.getOrElse { close(); return -1 }
+                    val result = runCatching { service.waitForPty(id, 1000) }
+                    if (result.isFailure) {
+                        if (++consecutiveErrors >= 3) {
+                            close()
+                            return -1
+                        }
+                        try { Thread.sleep(250L * consecutiveErrors) } catch (_: InterruptedException) { break }
+                        continue
+                    }
+                    consecutiveErrors = 0
+                    val state = result.getOrThrow()
                     if (!state.getBoolean("running")) return state.getInt("exitCode", -1)
                 }
                 return -1

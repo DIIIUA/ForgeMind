@@ -357,10 +357,11 @@ object CodeModeSandboxJs {
       let invokedAsFn = false;
       if (looksLikeFunctionExpr) {
         let candidate;
+        const exprCandidate = userCode.replace(/;+\s*${'$'}/, "");
         try {
           const factory = new Function(
             "tools", "mcp", "call", "search", "console",
-            "return (" + userCode + ");"
+            "return (" + exprCandidate + ");"
           );
           candidate = factory(toolsProxy, mcpProxy, callFn, searchFn, sandboxConsole);
         } catch (_) { /* Only expression parsing can fall back to a script body. */ }
@@ -385,12 +386,21 @@ object CodeModeSandboxJs {
           result: returned && returned.ok ? smartParseText(returned.text) : { error: returned && returned.text }
         };
       }
+      const seenRefs = new WeakSet();
+      const safeReplacer = function (_k, v) {
+        if (typeof v === "bigint") return v.toString();
+        if (v && typeof v === "object") {
+          if (seenRefs.has(v)) return "[Circular]";
+          seenRefs.add(v);
+        }
+        return v;
+      };
       const payload = JSON.stringify({
         ok: true,
         value: result === undefined ? null : result,
         hasValue: result !== undefined,
         logs: logs
-      });
+      }, safeReplacer);
       window.__fmHost.finish(String(runId), true, utf8ToB64(payload));
     } catch (err) {
       const msg = (err && err.stack) ? String(err.stack) : String(err);

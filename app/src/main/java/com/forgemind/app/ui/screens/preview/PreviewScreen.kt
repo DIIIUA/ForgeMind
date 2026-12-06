@@ -2,9 +2,12 @@ package com.forgemind.app.ui.screens.preview
 
 import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -82,7 +85,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +156,7 @@ fun PreviewScreen(vm: MainViewModel) {
     val consoleLogs = if (watchAgent) agentConsole else userConsole
 
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     var urlInput by remember { mutableStateOf("") }
     var isUrlFocused by remember { mutableStateOf(false) }
     var showTurboInfoDialog by remember { mutableStateOf(false) }
@@ -164,6 +171,12 @@ fun PreviewScreen(vm: MainViewModel) {
 
     BackHandler(enabled = showTabsGrid) {
         showTabsGrid = false
+    }
+    BackHandler(enabled = !showTabsGrid && activeDrawer != "none") {
+        activeDrawer = "none"
+    }
+    BackHandler(enabled = !showTabsGrid && activeDrawer == "none" && canGoBack) {
+        scope.launch { vm.browserController.goBack(forAgent = watchAgent) }
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "agentBrowserPulse")
@@ -190,6 +203,7 @@ fun PreviewScreen(vm: MainViewModel) {
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return
+        focusManager.clearFocus()
         showTabsGrid = false
         vm.openBrowserUrl(trimmed, forAgent = watchAgent)
     }
@@ -197,7 +211,7 @@ fun PreviewScreen(vm: MainViewModel) {
     fun openNewTabForCurrentMode() {
         vm.browserController.captureTabThumbnail(forAgent = watchAgent, tabId = activeTabId)
         if (watchAgent) {
-            vm.createNewAgentBrowserTab()
+            if (!vm.createNewAgentBrowserTab()) return
         } else {
             try { vm.browserController.createOrSelectUserTab() }
             catch (_: com.forgemind.app.license.EditionLimitException) { return }
@@ -341,6 +355,7 @@ fun PreviewScreen(vm: MainViewModel) {
                     )
 
                     // Compact Chrome-style square tab-count button (opens preview tile grid on tap; never auto-opens)
+                    val tabsSwitcherDesc = stringResource(R.string.browser_tabs_switcher_desc)
                     Surface(
                         color = if (showTabsGrid) modeAccent.copy(alpha = 0.24f) else ForgeColors.SurfaceCard,
                         shape = ForgeRadius.ShapeS,
@@ -351,6 +366,7 @@ fun PreviewScreen(vm: MainViewModel) {
                         modifier = Modifier
                             .size(33.dp)
                             .clip(ForgeRadius.ShapeS)
+                            .semantics { contentDescription = tabsSwitcherDesc }
                             .clickable { toggleTabsGrid() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -513,7 +529,7 @@ fun PreviewScreen(vm: MainViewModel) {
                                 ) {
                                     Icon(
                                         FmIcons.Turbo,
-                                        contentDescription = null,
+                                        contentDescription = stringResource(R.string.browser_turbo_toggle_desc),
                                         tint = if (agentTurbo) ForgeColors.AccentAmber else ForgeColors.TextSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -586,7 +602,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             }
                         }
 
-                        // Compact Local Preview Server pill
+                        // Compact Local Preview Server pill (with Stop control when running)
                         val serverRunning = previewPort > 0
                         Surface(
                             color = if (serverRunning) ForgeColors.AccentCyan.copy(alpha = 0.20f) else ForgeColors.SurfaceCard,
@@ -595,34 +611,57 @@ fun PreviewScreen(vm: MainViewModel) {
                                 1.dp,
                                 if (serverRunning) ForgeColors.AccentCyan.copy(alpha = 0.55f) else ForgeColors.BorderSubtle
                             ),
-                            modifier = Modifier
-                                .height(28.dp)
-                                .clip(ForgeRadius.ShapeS)
-                                .clickable {
-                                    showTabsGrid = false
-                                    vm.startStaticPreviewServer(openInBrowser = true)
-                                }
+                            modifier = Modifier.height(28.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    FmIcons.FolderOpen,
-                                    contentDescription = null,
-                                    tint = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextSecondary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = if (serverRunning) ":$previewPort" else stringResource(R.string.browser_local_server),
-                                    fontFamily = if (serverRunning) FontFamily.Monospace else FontFamily.SansSerif,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = ForgeType.Caption,
-                                    color = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clickable {
+                                            showTabsGrid = false
+                                            vm.startStaticPreviewServer(openInBrowser = true)
+                                        }
+                                        .padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        FmIcons.FolderOpen,
+                                        contentDescription = stringResource(R.string.browser_local_server),
+                                        tint = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (serverRunning) ":$previewPort" else stringResource(R.string.browser_local_server),
+                                        fontFamily = if (serverRunning) FontFamily.Monospace else FontFamily.SansSerif,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = ForgeType.Caption,
+                                        color = if (serverRunning) ForgeColors.AccentCyan else ForgeColors.TextPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                if (serverRunning) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .height(14.dp)
+                                            .background(ForgeColors.AccentCyan.copy(alpha = 0.4f))
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 24.dp, height = 28.dp)
+                                            .clickable { vm.stopStaticPreviewServer() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            FmIcons.Close,
+                                            contentDescription = stringResource(R.string.browser_stop_local_server),
+                                            tint = ForgeColors.AccentCyan,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1240,16 +1279,16 @@ private fun TabSquarePreviewCard(
 
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .clickable { onClose() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         FmIcons.Close,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.browser_close_tab_desc),
                         tint = ForgeColors.TextSecondary,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
@@ -1357,13 +1396,15 @@ private fun BrowserCookiesDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var targetUrl by remember(activeUrl) { mutableStateOf(activeUrl) }
+    var targetUrl by remember(tabId) { mutableStateOf(activeUrl) }
     var selectedFormat by remember { mutableStateOf("json") }
     var cookieText by remember { mutableStateOf("") }
+    var userEditedCookies by remember { mutableStateOf(false) }
     var reloadAfterImport by remember { mutableStateOf(true) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var confirmClearCookies by remember { mutableStateOf(false) }
 
     fun runExport(fmt: String) {
         scope.launch {
@@ -1377,24 +1418,25 @@ private fun BrowserCookiesDialog(
             ).fold(
                 onSuccess = { res ->
                     cookieText = res.data
+                    userEditedCookies = false
                     statusIsError = false
                     statusText = if (res.count == 0) {
-                        "${res.domain}: 0 cookies"
+                        context.getString(R.string.browser_cookies_empty_domain_fmt, res.domain)
                     } else {
-                        "${res.domain}: ${res.count} cookies (${res.format.uppercase()})"
+                        context.getString(R.string.browser_cookies_count_fmt, res.domain, res.count, res.format.uppercase())
                     }
                 },
                 onFailure = { err ->
                     statusIsError = true
-                    statusText = err.message ?: "Export error"
+                    statusText = err.message ?: context.getString(R.string.browser_cookies_export_err)
                 }
             )
             busy = false
         }
     }
 
-    LaunchedEffect(tabId, activeUrl) {
-        if (activeUrl.isNotBlank()) {
+    LaunchedEffect(tabId) {
+        if (activeUrl.isNotBlank() && !userEditedCookies) {
             runExport(selectedFormat)
         }
     }
@@ -1467,7 +1509,7 @@ private fun BrowserCookiesDialog(
                                 .clip(ForgeRadius.ShapeXS)
                                 .clickable {
                                     selectedFormat = fmt
-                                    if (targetUrl.isNotBlank()) runExport(fmt)
+                                    if (targetUrl.isNotBlank() && !userEditedCookies) runExport(fmt)
                                 }
                         ) {
                             Text(
@@ -1506,7 +1548,14 @@ private fun BrowserCookiesDialog(
                             .clip(ForgeRadius.ShapeXS)
                             .clickable(enabled = cookieText.isNotBlank()) {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Cookies", cookieText))
+                                val clip = ClipData.newPlainText("Cookies", cookieText).apply {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        description.extras = PersistableBundle().apply {
+                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                        }
+                                    }
+                                }
+                                cm?.setPrimaryClip(clip)
                                 Toast.makeText(context, R.string.toast_copied_clipboard, Toast.LENGTH_SHORT).show()
                             }
                     ) {
@@ -1543,7 +1592,10 @@ private fun BrowserCookiesDialog(
                         }
                         BasicTextField(
                             value = cookieText,
-                            onValueChange = { cookieText = it },
+                            onValueChange = {
+                                cookieText = it
+                                userEditedCookies = true
+                            },
                             textStyle = TextStyle(
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -1591,28 +1643,7 @@ private fun BrowserCookiesDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(
                     enabled = !busy && targetUrl.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            controller.clearCookies(
-                                forAgent = forAgent,
-                                tabId = tabId,
-                                urlOverride = targetUrl.trim().takeIf { it.isNotEmpty() },
-                                clearAllDomains = false
-                            ).fold(
-                                onSuccess = { msg ->
-                                    cookieText = ""
-                                    statusIsError = false
-                                    statusText = msg
-                                },
-                                onFailure = { err ->
-                                    statusIsError = true
-                                    statusText = err.message ?: "Clear error"
-                                }
-                            )
-                            busy = false
-                        }
-                    }
+                    onClick = { confirmClearCookies = true }
                 ) {
                     Text(
                         stringResource(R.string.browser_cookies_clear),
@@ -1636,11 +1667,16 @@ private fun BrowserCookiesDialog(
                             ).fold(
                                 onSuccess = { res ->
                                     statusIsError = false
-                                    statusText = "OK: ${res.importedCount} cookies (${res.domains.joinToString(", ")})"
+                                    userEditedCookies = false
+                                    statusText = context.getString(
+                                        R.string.browser_cookies_import_ok_fmt,
+                                        res.importedCount,
+                                        res.domains.joinToString(", ")
+                                    )
                                 },
                                 onFailure = { err ->
                                     statusIsError = true
-                                    statusText = err.message ?: "Import error"
+                                    statusText = err.message ?: context.getString(R.string.browser_cookies_import_err)
                                 }
                             )
                             busy = false
@@ -1662,6 +1698,47 @@ private fun BrowserCookiesDialog(
             }
         }
     )
+
+    if (confirmClearCookies) {
+        AlertDialog(
+            onDismissRequest = { confirmClearCookies = false },
+            title = { Text(stringResource(R.string.browser_cookies_clear_confirm_title)) },
+            text = { Text(stringResource(R.string.browser_cookies_clear_confirm_body_fmt, targetUrl.ifBlank { tabId })) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearCookies = false
+                    scope.launch {
+                        busy = true
+                        controller.clearCookies(
+                            forAgent = forAgent,
+                            tabId = tabId,
+                            urlOverride = targetUrl.trim().takeIf { it.isNotEmpty() },
+                            clearAllDomains = false
+                        ).fold(
+                            onSuccess = { msg ->
+                                cookieText = ""
+                                userEditedCookies = false
+                                statusIsError = false
+                                statusText = msg
+                            },
+                            onFailure = { err ->
+                                statusIsError = true
+                                statusText = err.message ?: context.getString(R.string.browser_cookies_clear_err)
+                            }
+                        )
+                        busy = false
+                    }
+                }) {
+                    Text(stringResource(R.string.browser_cookies_clear), color = ForgeColors.DangerRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearCookies = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 private fun formatTabDomainPreview(rawUrl: String): String {

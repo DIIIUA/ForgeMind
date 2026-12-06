@@ -32,17 +32,36 @@ fun ApiJournalDialog(vm: MainViewModel) {
     var confirmClear by remember { mutableStateOf(false) }
     val activeRecords = active.associate { it.record.id to it.record }
     val filtered = remember(rows, active, query, onlyChat, session, outcome) {
-        rows.map { activeRecords[it.id] ?: it }.filter {
+        val persistedIds = rows.mapTo(HashSet()) { it.id }
+        val merged = buildList(rows.size + active.size) {
+            active.asReversed().forEach { live ->
+                if (live.record.id !in persistedIds) add(live.record)
+            }
+            rows.forEach { add(activeRecords[it.id] ?: it) }
+        }
+        merged.filter {
             (!onlyChat || it.sessionId == session) && (outcome == null || it.outcome == outcome) &&
                 listOf(it.provider, it.model, it.origin, it.purpose, it.httpCode?.toString().orEmpty(), it.id)
                     .any { value -> value.contains(query, ignoreCase = true) }
         }
     }
+    val hasRunning = filtered.any { it.outcome == "RUNNING" }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasRunning) {
+        if (!hasRunning) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(250)
+        }
+    }
     CompactFeatureDialog(stringResource(R.string.api_journal_title), vm::closeApiJournal,scrollable=false) {
                 Text(stringResource(R.string.api_journal_privacy), style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
                     Switch(checked = enabled, onCheckedChange = vm::setApiJournalEnabled)
-                    Text(stringResource(R.string.api_journal_enabled), modifier = Modifier.padding(top = 12.dp))
+                    Text(stringResource(R.string.api_journal_enabled))
                 }
                 if (failed) Text(stringResource(R.string.api_journal_storage_error), color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.api_journal_search)) },
@@ -56,7 +75,7 @@ fun ApiJournalDialog(vm: MainViewModel) {
                 Text(stringResource(R.string.api_journal_count, filtered.size), style = MaterialTheme.typography.labelSmall)
                 LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (filtered.isEmpty()) item { Text(stringResource(R.string.api_journal_empty)) }
-                    items(filtered, key = { it.id }) { row -> ApiJournalRow(row) }
+                    items(filtered, key = { it.id }) { row -> ApiJournalRow(row, nowMs) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { confirmClear = true }) { Text(stringResource(R.string.api_journal_clear)) }
@@ -70,7 +89,7 @@ fun ApiJournalDialog(vm: MainViewModel) {
 }
 
 @Composable
-private fun ApiJournalRow(row: ApiRequestRecord) {
+private fun ApiJournalRow(row: ApiRequestRecord, nowMs: Long) {
     val state = when (row.outcome) {
         "RUNNING" -> R.string.api_journal_running
         "SUCCEEDED" -> R.string.api_journal_success
@@ -79,11 +98,14 @@ private fun ApiJournalRow(row: ApiRequestRecord) {
         "UNTRACKED" -> R.string.api_journal_untracked
         else -> R.string.api_journal_failed
     }
+    val shownDurationMs = if (row.outcome == "RUNNING") {
+        (nowMs - row.startedAt).coerceAtLeast(row.durationMs).coerceAtLeast(0L)
+    } else row.durationMs
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text("${row.provider} · ${row.model}", style = MaterialTheme.typography.titleSmall)
         Text("${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(row.startedAt))} · ${row.purpose}",
             style = MaterialTheme.typography.bodySmall)
-        Text("${stringResource(state)} · HTTP ${row.httpCode ?: "—"} · ${row.durationMs} ms · ${row.bytesRead} B · ${row.exchanges}",
+        Text("${stringResource(state)} · HTTP ${row.httpCode ?: "—"} · ${shownDurationMs} ms · ${row.bytesRead} B · ${row.exchanges}",
             style = MaterialTheme.typography.bodySmall)
         if (row.failure.isNotBlank()) Text(stringResource(apiFailureLabel(row.failure)), color = MaterialTheme.colorScheme.error)
         row.firstByteMs?.let { Text(stringResource(R.string.api_journal_first_byte, it), style = MaterialTheme.typography.bodySmall) }
@@ -95,6 +117,7 @@ private fun ApiJournalRow(row: ApiRequestRecord) {
 
 private fun apiFailureLabel(failure: String): Int = when (failure) {
     "auth" -> R.string.api_failure_auth
+    "proxy_auth" -> R.string.proxy_auth
     "rate_limit" -> R.string.api_failure_rate_limit
     "server" -> R.string.api_failure_server
     "request" -> R.string.api_failure_request

@@ -57,12 +57,19 @@ object InAppDocumentParser {
         ParsedDocumentResult(text = "PDF parse error: ${e.message}", pageCount = 0)
     }
 
-    fun parseOfficeOrStructuredDocument(fileName: String, bytes: ByteArray): ParsedDocumentResult {
+    private const val MAX_OFFICE_EXPANDED_BYTES = 32L * 1024 * 1024
+    private const val MAX_OFFICE_ENTRIES = 2000
+
+    fun parseOfficeOrStructuredDocument(
+        fileName: String,
+        bytes: ByteArray,
+        checkCancelled: () -> Unit = {}
+    ): ParsedDocumentResult {
         return when (extensionOf(fileName)) {
-            "docx" -> ParsedDocumentResult(text = extractDocxText(bytes))
-            "xlsx" -> ParsedDocumentResult(text = extractXlsxText(bytes))
-            "pptx" -> ParsedDocumentResult(text = extractPptxText(bytes))
-            "odt", "ods", "odp" -> ParsedDocumentResult(text = extractOdfText(bytes))
+            "docx" -> ParsedDocumentResult(text = extractDocxText(bytes, checkCancelled))
+            "xlsx" -> ParsedDocumentResult(text = extractXlsxText(bytes, checkCancelled))
+            "pptx" -> ParsedDocumentResult(text = extractPptxText(bytes, checkCancelled))
+            "odt", "ods", "odp" -> ParsedDocumentResult(text = extractOdfText(bytes, checkCancelled))
             "rtf" -> ParsedDocumentResult(text = stripRtf(bytes.toString(Charsets.UTF_8)))
             "doc", "xls", "ppt" -> ParsedDocumentResult(text = extractLegacyBinaryText(bytes))
             else -> ParsedDocumentResult(text = bytes.toString(Charsets.UTF_8))
@@ -93,14 +100,33 @@ object InAppDocumentParser {
         )
     }
 
-    private fun readZipEntriesMap(bytes: ByteArray): Map<String, ByteArray> {
+    private fun readZipEntriesMap(
+        bytes: ByteArray,
+        checkCancelled: () -> Unit = {}
+    ): Map<String, ByteArray> {
         val map = linkedMapOf<String, ByteArray>()
+        var expandedBytes = 0L
+        var entryCount = 0
+        val buffer = ByteArray(65536)
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                checkCancelled()
+                entryCount++
+                require(entryCount <= MAX_OFFICE_ENTRIES) { "Document archive has too many entries" }
                 if (!entry.isDirectory) {
-                    map[entry.name] = zis.readBytes()
+                    val out = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        checkCancelled()
+                        val n = zis.read(buffer)
+                        if (n < 0) break
+                        expandedBytes += n
+                        require(expandedBytes <= MAX_OFFICE_EXPANDED_BYTES) { "Expanded document archive exceeds 32 MiB" }
+                        out.write(buffer, 0, n)
+                    }
+                    map[entry.name] = out.toByteArray()
                 }
+                zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
@@ -110,18 +136,23 @@ object InAppDocumentParser {
     private fun parseXmlRoot(xmlBytes: ByteArray): Element? = runCatching {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
+            isExpandEntityReferences = false
+            runCatching { setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
         factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes)).documentElement
     }.getOrNull()
 
-    internal fun extractDocxText(bytes: ByteArray): String {
-        val entries = readZipEntriesMap(bytes)
+    internal fun extractDocxText(bytes: ByteArray, checkCancelled: () -> Unit = {}): String {
+        val entries = readZipEntriesMap(bytes, checkCancelled)
         val docXml = entries["word/document.xml"] ?: return ""
         val root = parseXmlRoot(docXml) ?: return ""
         val paragraphs = mutableListOf<String>()
         val bodyChildren = root.getElementsByTagName("w:p")
         for (i in 0 until bodyChildren.length) {
+            checkCancelled()
             val p = bodyChildren.item(i) as? Element ?: continue
             val sb = StringBuilder()
             collectTextFromWordRuns(p, sb)
@@ -147,13 +178,14 @@ object InAppDocumentParser {
         }
     }
 
-    internal fun extractXlsxText(bytes: ByteArray): String {
-        val entries = readZipEntriesMap(bytes)
+    internal fun extractXlsxText(bytes: ByteArray, checkCancelled: () -> Unit = {}): String {
+        val entries = readZipEntriesMap(bytes, checkCancelled)
         val sharedStrings = mutableListOf<String>()
         entries["xl/sharedStrings.xml"]?.let { ssBytes ->
             parseXmlRoot(ssBytes)?.let { root ->
                 val siList = root.getElementsByTagName("si")
                 for (i in 0 until siList.length) {
+                    checkCancelled()
                     val el = siList.item(i) as? Element ?: continue
                     val sb = StringBuilder()
                     val ts = el.getElementsByTagName("t")
@@ -164,17 +196,20 @@ object InAppDocumentParser {
                 }
             }
         }
+        val sheetRegex = Regex("""xl/worksheets/sheet(\d+)\.xml""")
         val sheets = entries.keys
             .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
-            .sorted()
+            .sortedWith(compareBy<String> { sheetRegex.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it })
         if (sheets.isEmpty()) return ""
         val out = StringBuilder()
         sheets.forEachIndexed { idx, name ->
+            checkCancelled()
             val root = parseXmlRoot(entries.getValue(name)) ?: return@forEachIndexed
             if (idx > 0) out.append("\n\n")
             out.append("=== ${name.substringAfterLast('/').removeSuffix(".xml")} ===\n")
             val rows = root.getElementsByTagName("row")
             for (r in 0 until rows.length) {
+                checkCancelled()
                 val rowEl = rows.item(r) as? Element ?: continue
                 val cells = rowEl.getElementsByTagName("c")
                 val rowValues = mutableListOf<String>()
@@ -182,9 +217,19 @@ object InAppDocumentParser {
                     val cellEl = cells.item(c) as? Element ?: continue
                     val cellType = cellEl.getAttribute("t")
                     val vNodes = cellEl.getElementsByTagName("v")
-                    val rawVal = if (vNodes.length > 0) vNodes.item(0).textContent.orEmpty() else {
+                    val rawVal = if (vNodes.length > 0 && cellType != "inlineStr") {
+                        vNodes.item(0).textContent.orEmpty()
+                    } else {
                         val isNodes = cellEl.getElementsByTagName("t")
-                        if (isNodes.length > 0) isNodes.item(0).textContent.orEmpty() else ""
+                        if (isNodes.length > 0) {
+                            buildString {
+                                for (k in 0 until isNodes.length) {
+                                    append(isNodes.item(k).textContent.orEmpty())
+                                }
+                            }
+                        } else if (vNodes.length > 0) {
+                            vNodes.item(0).textContent.orEmpty()
+                        } else ""
                     }
                     val resolved = if (cellType == "s") {
                         rawVal.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: rawVal
@@ -201,8 +246,8 @@ object InAppDocumentParser {
         return out.toString().trim()
     }
 
-    internal fun extractPptxText(bytes: ByteArray): String {
-        val entries = readZipEntriesMap(bytes)
+    internal fun extractPptxText(bytes: ByteArray, checkCancelled: () -> Unit = {}): String {
+        val entries = readZipEntriesMap(bytes, checkCancelled)
         val slidePattern = Regex("""ppt/slides/slide(\d+)\.xml""")
         val slides = entries.keys
             .mapNotNull { key -> slidePattern.matchEntire(key)?.groupValues?.get(1)?.toIntOrNull()?.let { it to key } }
@@ -210,6 +255,7 @@ object InAppDocumentParser {
         if (slides.isEmpty()) return ""
         val out = StringBuilder()
         for ((num, path) in slides) {
+            checkCancelled()
             val root = parseXmlRoot(entries.getValue(path)) ?: continue
             val texts = mutableListOf<String>()
             val aTexts = root.getElementsByTagName("a:t")
@@ -226,20 +272,17 @@ object InAppDocumentParser {
         return out.toString().trim()
     }
 
-    internal fun extractOdfText(bytes: ByteArray): String {
-        val entries = readZipEntriesMap(bytes)
+    internal fun extractOdfText(bytes: ByteArray, checkCancelled: () -> Unit = {}): String {
+        val entries = readZipEntriesMap(bytes, checkCancelled)
         val contentXml = entries["content.xml"] ?: return ""
         val root = parseXmlRoot(contentXml) ?: return ""
         val out = mutableListOf<String>()
-        val paras = root.getElementsByTagName("text:p")
-        for (i in 0 until paras.length) {
-            val t = paras.item(i).textContent?.trim().orEmpty()
-            if (t.isNotEmpty()) out += t
-        }
-        val headings = root.getElementsByTagName("text:h")
-        if (out.isEmpty()) {
-            for (i in 0 until headings.length) {
-                val t = headings.item(i).textContent?.trim().orEmpty()
+        val elements = root.getElementsByTagName("*")
+        for (i in 0 until elements.length) {
+            checkCancelled()
+            val el = elements.item(i)
+            if (el.nodeName == "text:h" || el.nodeName == "text:p") {
+                val t = el.textContent?.trim().orEmpty()
                 if (t.isNotEmpty()) out += t
             }
         }

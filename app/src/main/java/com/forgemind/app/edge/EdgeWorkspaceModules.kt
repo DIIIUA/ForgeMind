@@ -196,6 +196,10 @@ fun EdgeModuleSurface(
 ) {
     var inlineSettingsTab by remember(trigger.id, module) { mutableStateOf<String?>(null) }
 
+    androidx.activity.compose.BackHandler(enabled = inlineSettingsTab != null) {
+        inlineSettingsTab = null
+    }
+
     if (inlineSettingsTab != null) {
         AdaptiveFitViewport(designMinWidthDp = 335f, designMinHeightDp = 300f, modifier = modifier) {
             Column(modifier = Modifier.fillMaxSize().background(ForgeColors.BgDeep)) {
@@ -840,14 +844,12 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         MemoryManagerDialog(vm) { showMemoryEditor = false }
     }
 
-    val skillBlocks = remember {
-        listOf(
-            "Инженер" to "Отвечай точно, проверяй факты и код инструментами, не выдумывай результаты.",
-            "Кратко" to "Отвечай максимально сжато и структурно, без воды и лишних вступлений.",
-            "Аналитик" to "Разбирай задачу по шагам: причины, риски, варианты решения и итоговая рекомендация.",
-            "Редактор" to "Улучшай стиль, ясность и структуру текста, сохраняя смысл автора."
-        )
-    }
+    val skillBlocks = listOf(
+        stringResource(R.string.edge_skills_preset_engineer_label) to stringResource(R.string.edge_skills_preset_engineer_prompt),
+        stringResource(R.string.edge_skills_preset_concise_label) to stringResource(R.string.edge_skills_preset_concise_prompt),
+        stringResource(R.string.edge_skills_preset_analyst_label) to stringResource(R.string.edge_skills_preset_analyst_prompt),
+        stringResource(R.string.edge_skills_preset_editor_label) to stringResource(R.string.edge_skills_preset_editor_prompt)
+    )
 
     Column(
         modifier = Modifier
@@ -864,14 +866,14 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Rounded.AutoFixHigh, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
-                Text("Скиллы и инструкции", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.edge_skills_title), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
             }
             OutlinedButton(
                 onClick = { showMemoryEditor = true },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
-                Text("Правила (${notes.count { it.enabled }})", fontSize = ForgeType.Caption)
+                Text(stringResource(R.string.edge_skills_rules_btn_fmt, notes.count { it.enabled }), fontSize = ForgeType.Caption)
             }
         }
 
@@ -899,7 +901,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         OutlinedTextField(
             value = promptDraft,
             onValueChange = { promptDraft = it },
-            label = { Text("Инструкция / скилл активного чата", fontSize = ForgeType.Caption) },
+            label = { Text(stringResource(R.string.edge_skills_prompt_label), fontSize = ForgeType.Caption) },
             minLines = 3,
             maxLines = 6,
             modifier = Modifier.fillMaxWidth()
@@ -915,7 +917,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f).height(34.dp)
             ) {
-                Text("Применить", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.edge_skills_apply), fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold)
             }
             OutlinedButton(
                 onClick = {
@@ -925,14 +927,14 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.height(34.dp)
             ) {
-                Text("Очистить", fontSize = ForgeType.Caption)
+                Text(stringResource(R.string.edge_skills_clear), fontSize = ForgeType.Caption)
             }
         }
 
         val activeRuleNotes = notes.filter { it.enabled }.take(8)
         if (activeRuleNotes.isNotEmpty()) {
             HorizontalDivider(color = ForgeColors.BorderSubtle)
-            Text("Активные правила / скиллы памяти", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextSecondary)
+            Text(stringResource(R.string.edge_skills_active_rules_header), fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextSecondary)
             activeRuleNotes.forEach { n ->
                 Surface(
                     color = ForgeColors.SurfaceCard,
@@ -1114,15 +1116,19 @@ private fun EdgeQuickSettingsPane(
                     Switch(checked = edgeCfg.tickerEnabled, onCheckedChange = { vm.toggleAiTicker() })
                 }
                 if (edgeCfg.tickerEnabled) {
+                    var speedDraft by remember(edgeCfg.tickerSpeedDpPerSec) { mutableStateOf(edgeCfg.tickerSpeedDpPerSec) }
                     Text(
-                        text = "${stringResource(R.string.edge_ticker_speed)}: ${edgeCfg.tickerSpeedDpPerSec.roundToInt()} · ${edgeCfg.tickerFontSizeSp.roundToInt()}sp",
+                        text = "${stringResource(R.string.edge_ticker_speed)}: ${speedDraft.roundToInt()} · ${edgeCfg.tickerFontSizeSp.roundToInt()}sp",
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
                     Slider(
-                        value = edgeCfg.tickerSpeedDpPerSec,
-                        onValueChange = { vm.saveEdgeWorkspaceConfig(edgeCfg.copy(tickerSpeedDpPerSec = it)) },
-                        valueRange = 20f..100f
+                        value = speedDraft,
+                        onValueChange = { speedDraft = it },
+                        onValueChangeFinished = {
+                            vm.updateEdgeWorkspaceConfig { it.copy(tickerSpeedDpPerSec = speedDraft) }
+                        },
+                        valueRange = 20f..110f
                     )
                 }
                 HorizontalDivider(color = ForgeColors.Divider)
@@ -1354,10 +1360,10 @@ fun edgeQuickActionLabel(action: EdgeQuickAction): String = when (action) {
     EdgeQuickAction.OPEN_SETTINGS_MCP -> stringResource(R.string.settings_tab_mcp)
     EdgeQuickAction.OPEN_SETTINGS_VOICE -> stringResource(R.string.settings_tab_voice)
     EdgeQuickAction.OPEN_ASSISTANTS -> stringResource(R.string.chat_menu_assistants)
-    EdgeQuickAction.OPEN_SKILLS -> "Скиллы"
+    EdgeQuickAction.OPEN_SKILLS -> stringResource(R.string.edge_act_open_skills)
     EdgeQuickAction.OPEN_MEMORY -> stringResource(R.string.chat_menu_memory)
-    EdgeQuickAction.EXPORT_BACKUP -> "Бэкап ZIP"
-    EdgeQuickAction.EXPORT_MARKDOWN -> "Экспорт MD"
+    EdgeQuickAction.EXPORT_BACKUP -> stringResource(R.string.edge_act_export_backup)
+    EdgeQuickAction.EXPORT_MARKDOWN -> stringResource(R.string.edge_act_export_markdown)
     EdgeQuickAction.OPEN_EDGE_DESIGNER -> stringResource(R.string.edge_action_customize_ui)
     EdgeQuickAction.SWITCH_TO_CLASSIC -> stringResource(R.string.edge_mode_classic_title)
     EdgeQuickAction.CLOSE_ALL_WINDOWS -> stringResource(R.string.edge_action_close_all)
@@ -1393,7 +1399,9 @@ fun InAppAiTickerOverlay(
         val topSafePx = with(density) { 100.dp.roundToPx() }
         val bottomSafePx = with(density) { 230.dp.roundToPx() }
         val bandPx = (maxHpx - stripHpx - topSafePx - bottomSafePx).coerceAtLeast(1)
-        val yPx = topSafePx + (bandPx * edgeCfg.tickerYFraction).roundToInt()
+        var dragFraction by remember { mutableStateOf<Float?>(null) }
+        val activeFraction = dragFraction ?: edgeCfg.tickerYFraction
+        val yPx = topSafePx + (bandPx * activeFraction).roundToInt()
         val currentBandPx by rememberUpdatedState(bandPx)
 
         AndroidView(
@@ -1401,12 +1409,14 @@ fun InAppAiTickerOverlay(
                 AiMarqueeTickerView(ctx).apply {
                     var downY = 0f
                     var startFrac = edgeCfg.tickerYFraction
+                    var latestFrac = startFrac
                     var dragging = false
                     setOnTouchListener { v, ev ->
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 downY = ev.rawY
                                 startFrac = vm.edgeWorkspaceConfig.value.tickerYFraction
+                                latestFrac = startFrac
                                 dragging = false
                                 true
                             }
@@ -1417,12 +1427,16 @@ fun InAppAiTickerOverlay(
                                 }
                                 if (dragging) {
                                     val deltaFrac = dy / currentBandPx.toFloat().coerceAtLeast(1f)
-                                    vm.updateTickerYFraction(startFrac + deltaFrac)
+                                    latestFrac = (startFrac + deltaFrac).coerceIn(0.02f, 0.92f)
+                                    dragFraction = latestFrac
                                 }
                                 true
                             }
-                            MotionEvent.ACTION_UP -> {
-                                if (!dragging) {
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (dragging) {
+                                    dragFraction = null
+                                    vm.updateTickerYFraction(latestFrac)
+                                } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
                                     val nextSp = AiMarqueeTickerView.nextSmallerFontSizeSp(currentFontSizeSp())
                                     animateFontSizeTo(nextSp)
                                     vm.updateTickerFontSize(nextSp)

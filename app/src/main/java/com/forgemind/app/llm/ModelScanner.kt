@@ -7,6 +7,7 @@ import com.forgemind.app.data.model.ProviderCategory
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.WireProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -16,13 +17,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class ModelScanner(
@@ -59,7 +59,7 @@ class ModelScanner(
         }
 
         if (config.rawEndpointUrl || rawBase.endsWith("#")) {
-            return@withContext runCatching {
+            return@withContext try {
                 val exactUrl = rawBase.removeSuffix("#").trim()
                 val reqBuilder = Request.Builder().url(exactUrl).get()
                 val defaultAuth = when (proto) {
@@ -70,14 +70,24 @@ class ModelScanner(
                 val finalUrl = LlmHttpFactory.applyProviderAuth(reqBuilder, exactUrl, config, firstKey, defaultAuth)
                 reqBuilder.url(finalUrl)
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-                fastClient.newCall(reqBuilder.build()).execute().use { r ->
-                    r.code in 200..299 || r.code == 400 || r.code == 405 || r.code == 429
+                val call = fastClient.newCall(reqBuilder.build())
+                val cancelHook = cancelCallWithCoroutine(call)
+                try {
+                    call.execute().use { r ->
+                        r.code in 200..299 || r.code == 400 || r.code == 405 || r.code == 429
+                    }
+                } finally {
+                    cancelHook.dispose()
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
         }
 
         when (proto) {
-            WireProtocol.ANTHROPIC -> runCatching {
+            WireProtocol.ANTHROPIC -> try {
                 val base = LlmHttpFactory.normalizeBaseUrl(rawBase, ProviderType.ANTHROPIC.defaultBaseUrl)
                     .removeSuffix("/v1/messages")
                 val modelsUrl = if (base.endsWith("/v1")) "$base/models" else "$base/v1/models"
@@ -94,8 +104,18 @@ class ModelScanner(
                 )
                 reqBuilder.url(finalUrl)
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-                fastClient.newCall(reqBuilder.build()).execute().use { it.isSuccessful || it.code == 429 }
-            }.getOrDefault(false)
+                val call = fastClient.newCall(reqBuilder.build())
+                val cancelHook = cancelCallWithCoroutine(call)
+                try {
+                    call.execute().use { it.isSuccessful || it.code == 429 }
+                } finally {
+                    cancelHook.dispose()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
 
             WireProtocol.GEMINI -> {
                 val base = LlmHttpFactory.normalizeBaseUrl(rawBase, ProviderType.GEMINI.defaultBaseUrl)
@@ -103,7 +123,7 @@ class ModelScanner(
                 probeAuthedEndpoint(fastClient, "$base/v1beta/models", config, firstKey, ProviderAuthMode.QUERY_KEY)
             }
 
-            WireProtocol.OLLAMA_NATIVE -> runCatching {
+            WireProtocol.OLLAMA_NATIVE -> try {
                 val base = LlmHttpFactory.normalizeBaseUrl(rawBase, ProviderType.OLLAMA.defaultBaseUrl)
                     .removeSuffix("/api/chat")
                     .removeSuffix("/api")
@@ -113,9 +133,13 @@ class ModelScanner(
                 } else {
                     probeOpenAiReachability(fastClient, config, type, firstKey)
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
 
-            WireProtocol.OPENAI_COMPAT, WireProtocol.OPENAI_RESPONSES -> runCatching {
+            WireProtocol.OPENAI_COMPAT, WireProtocol.OPENAI_RESPONSES -> try {
                 if (probeOpenAiReachability(fastClient, config, type, firstKey)) {
                     true
                 } else if (isLocal) {
@@ -123,11 +147,15 @@ class ModelScanner(
                 } else {
                     false
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
-    private fun probeOpenAiReachability(
+    private suspend fun probeOpenAiReachability(
         httpClient: OkHttpClient,
         config: ProviderConfig,
         type: ProviderType,
@@ -157,13 +185,13 @@ class ModelScanner(
             probeAuthedEndpoint(httpClient, baseModelsUrl, config, firstKey, ProviderAuthMode.BEARER)
     }
 
-    private fun probeAuthedEndpoint(
+    private suspend fun probeAuthedEndpoint(
         httpClient: OkHttpClient,
         rawUrl: String,
         config: ProviderConfig,
         firstKey: String,
         defaultAuthMode: ProviderAuthMode
-    ): Boolean = runCatching {
+    ): Boolean = try {
         val reqBuilder = Request.Builder()
             .url(rawUrl)
             .get()
@@ -177,23 +205,52 @@ class ModelScanner(
         reqBuilder.url(finalUrl)
         LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
         // Check status headers only — closing immediately avoids downloading multi-megabyte model lists.
-        httpClient.newCall(reqBuilder.build()).execute().use { r ->
-            r.isSuccessful || r.code == 429
+        val call = httpClient.newCall(reqBuilder.build())
+        val cancelHook = cancelCallWithCoroutine(call)
+        try {
+            call.execute().use { r ->
+                r.isSuccessful || r.code == 429
+            }
+        } finally {
+            cancelHook.dispose()
         }
-    }.getOrDefault(false)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        false
+    }
+
     suspend fun scanModels(config: ProviderConfig): Result<List<ModelInfo>> = try {
-        scanModelsInternal(config).fold(onSuccess={Result.success(it)},onFailure={ failure ->
-            if(failure is kotlinx.coroutines.CancellationException) throw failure
-            Result.failure(IllegalStateException(ProviderProxyPolicy.redact(config.proxy,failure.message ?: "Model discovery failed")))
-        })
-    } catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-    catch(failure: Exception) { Result.failure(IllegalStateException(ProviderProxyPolicy.redact(config.proxy,failure.message ?: "Model discovery failed"))) }
+        scanModelsInternal(config).fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { failure ->
+                if (failure is CancellationException) throw failure
+                Result.failure(
+                    IllegalStateException(
+                        redactSecrets(config, failure.message ?: "Model discovery failed")
+                    )
+                )
+            }
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(
+            IllegalStateException(
+                redactSecrets(config, failure.message ?: "Model discovery failed")
+            )
+        )
+    }
 
     private suspend fun scanModelsInternal(config: ProviderConfig): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
         val type = ProviderType.fromId(config.providerId)
         val proto = config.effectiveWireProtocol()
         val firstKey = config.parsedKeys().firstOrNull().orEmpty()
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
+        val httpClient = LlmHttpFactory.clientForConfig(config, client).newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
+            .build()
 
         // 1) Explicit custom models endpoint override
         if (config.modelsEndpointUrl.isNotBlank()) {
@@ -205,7 +262,7 @@ class ModelScanner(
                     else -> ProviderAuthMode.BEARER
                 }
                 val body = executeAuthedGet(httpClient, rawUrl, config, firstKey, defaultAuth)
-                mergeSavedModels(parseFlexibleModelsPayload(body, type, rawUrl), config)
+                mergeSavedModels(parseFlexibleModelsPayload(body, type, rawUrl.substringBefore('?')), config)
             }
         }
 
@@ -221,10 +278,11 @@ class ModelScanner(
                 if (firstKey.isBlank() && config.isBuiltInProvider()) {
                     return@withContext Result.success(mergeSavedModels(defaultAnthropicPresets, config))
                 }
-                val live = runCatching {
+                return@withContext runCatching {
                     val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.ANTHROPIC.defaultBaseUrl)
                         .removeSuffix("/v1/messages")
-                    val modelsUrl = if (base.endsWith("/v1")) "$base/models" else "$base/v1/models"
+                    val rawModelsUrl = if (base.endsWith("/v1")) "$base/models" else "$base/v1/models"
+                    val modelsUrl = if ("limit=" in rawModelsUrl) rawModelsUrl else "$rawModelsUrl?limit=1000"
                     val reqBuilder = Request.Builder()
                         .url(modelsUrl)
                         .header("anthropic-version", "2023-06-01")
@@ -238,14 +296,26 @@ class ModelScanner(
                     )
                     reqBuilder.url(finalUrl)
                     LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        parseFlexibleModelsPayload(resp.body?.string().orEmpty(), type, finalUrl)
+                    val call = httpClient.newCall(reqBuilder.build())
+                    val cancelHook = cancelCallWithCoroutine(call)
+                    val live = try {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                if (resp.code in setOf(404, 405, 501)) {
+                                    null
+                                } else {
+                                    val detail = LlmHttpFactory.extractReadableError(resp.body?.string().orEmpty(), 300)
+                                    error(if (detail.isNotBlank()) "HTTP ${resp.code}: $detail" else "HTTP ${resp.code}")
+                                }
+                            } else {
+                                parseFlexibleModelsPayload(resp.body?.string().orEmpty(), type, rawModelsUrl)
+                            }
+                        }
+                    } finally {
+                        cancelHook.dispose()
                     }
-                }.getOrNull()
-                return@withContext Result.success(
                     mergeSavedModels(live?.takeIf { it.isNotEmpty() } ?: defaultAnthropicPresets, config)
-                )
+                }
             }
 
             WireProtocol.GEMINI -> {
@@ -255,19 +325,22 @@ class ModelScanner(
                 return@withContext runCatching {
                     val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.GEMINI.defaultBaseUrl)
                         .removeSuffix("/v1beta")
-                    val rawUrl = "$base/v1beta/models"
+                        .removeSuffix("/v1")
+                    val rawUrl = "$base/v1beta/models?pageSize=1000"
                     val body = executeAuthedGet(httpClient, rawUrl, config, firstKey, ProviderAuthMode.QUERY_KEY)
-                    val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-                    val arr = obj["models"]?.jsonArray ?: return@runCatching mergeSavedModels(defaultPresets(type), config)
+                    val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+                        ?: return@runCatching mergeSavedModels(defaultPresets(type), config)
+                    val arr = obj["models"] as? JsonArray ?: return@runCatching mergeSavedModels(defaultPresets(type), config)
                     val models = arr.mapNotNull { el ->
-                        val m = el.jsonObject
-                        val id = m["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/") ?: return@mapNotNull null
-                        val methods = m["supportedGenerationMethods"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        val m = el as? JsonObject ?: return@mapNotNull null
+                        val id = (m["name"] as? JsonPrimitive)?.contentOrNull?.removePrefix("models/") ?: return@mapNotNull null
+                        val methods = (m["supportedGenerationMethods"] as? JsonArray)
+                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                         if (methods != null && methods.isNotEmpty() && "generateContent" !in methods) return@mapNotNull null
                         ModelInfo(
                             id = id,
-                            name = m["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
-                            contextLength = m["inputTokenLimit"]?.jsonPrimitive?.intOrNull
+                            name = (m["displayName"] as? JsonPrimitive)?.contentOrNull ?: id,
+                            contextLength = (m["inputTokenLimit"] as? JsonPrimitive)?.intOrNull
                         )
                     }.sortedBy { it.id }
                     mergeSavedModels(models, config)
@@ -282,19 +355,21 @@ class ModelScanner(
                         .removeSuffix("/v1")
                     val tagsResult = runCatching {
                         val body = executeAuthedGet(httpClient, "$base/api/tags", config, firstKey, ProviderAuthMode.BEARER)
-                        val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-                        val arr = obj["models"]?.jsonArray ?: error("Missing models array")
+                        val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+                            ?: error("Invalid Ollama tags payload")
+                        val arr = obj["models"] as? JsonArray ?: error("Missing models array")
                         arr.mapNotNull { el ->
-                            val m = el.jsonObject
-                            val name = m["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                            val m = el as? JsonObject ?: return@mapNotNull null
+                            val name = (m["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                             val details = m["details"] as? JsonObject
-                            val paramSize = details?.get("parameter_size")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            val quant = details?.get("quantization_level")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            val paramSize = (details?.get("parameter_size") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            val quant = (details?.get("quantization_level") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                             val hint = listOfNotNull(paramSize, quant).joinToString(" · ").takeIf { it.isNotBlank() }
                             ModelInfo(id = name, name = name, pricingHint = hint)
                         }
                     }
-                    val list = tagsResult.getOrElse {
+                    val list = tagsResult.getOrElse { err ->
+                        if (err is CancellationException) throw err
                         scanOpenAiModels(httpClient, config, type, firstKey)
                     }
                     mergeSavedModels(list, config)
@@ -305,6 +380,8 @@ class ModelScanner(
                 return@withContext runCatching {
                     val list = try {
                         scanOpenAiModels(httpClient, config, type, firstKey)
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (primaryErr: Exception) {
                         // LAN fallback for KoboldCpp `/api/v1/model` or Ollama `/api/tags` when user pasted bare host:port
                         if (config.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
@@ -321,7 +398,7 @@ class ModelScanner(
         }
     }
 
-    private fun scanOpenAiModels(
+    private suspend fun scanOpenAiModels(
         httpClient: OkHttpClient,
         config: ProviderConfig,
         type: ProviderType,
@@ -336,19 +413,21 @@ class ModelScanner(
         val primaryResult = runCatching {
             executeAuthedGet(httpClient, targetUrl, config, firstKey, ProviderAuthMode.BEARER)
         }
+        primaryResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         val rawJson = if (primaryResult.isSuccess) {
             primaryResult.getOrThrow()
         } else if (targetUrl != baseModelsUrl) {
             runCatching {
                 executeAuthedGet(httpClient, baseModelsUrl, config, firstKey, ProviderAuthMode.BEARER)
-            }.getOrElse {
+            }.getOrElse { secondaryErr ->
+                if (secondaryErr is CancellationException) throw secondaryErr
                 throw primaryResult.exceptionOrNull()!!
             }
         } else {
             throw primaryResult.exceptionOrNull()!!
         }
 
-        val parsed = parseOpenAiModelsJson(rawJson, type, targetUrl)
+        val parsed = parseOpenAiModelsJson(rawJson, type, targetUrl.substringBefore('?'))
         if ((config.effectiveCategory() == ProviderCategory.LOCAL_LAN || LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) &&
             parsed.size <= 250 &&
             parsed.any { it.contextLength == null || it.contextLength <= 0 }
@@ -381,7 +460,7 @@ class ModelScanner(
             .build()
 
         when (config.effectiveWireProtocol()) {
-            WireProtocol.OLLAMA_NATIVE -> runCatching {
+            WireProtocol.OLLAMA_NATIVE -> try {
                 val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.OLLAMA.defaultBaseUrl)
                     .removeSuffix("/api/chat")
                     .removeSuffix("/api")
@@ -396,11 +475,21 @@ class ModelScanner(
                 val finalUrl = LlmHttpFactory.applyProviderAuth(reqBuilder, "$base/api/show", config, firstKey, ProviderAuthMode.BEARER)
                 reqBuilder.url(finalUrl)
                 LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-                fastClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    parseOllamaShowContextLength(resp.body?.string().orEmpty())
+                val call = fastClient.newCall(reqBuilder.build())
+                val cancelHook = cancelCallWithCoroutine(call)
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        parseOllamaShowContextLength(resp.body?.string().orEmpty())
+                    }
+                } finally {
+                    cancelHook.dispose()
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
 
             WireProtocol.OPENAI_COMPAT, WireProtocol.OPENAI_RESPONSES -> {
                 if (config.effectiveCategory() == ProviderCategory.LOCAL_LAN || LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) {
@@ -415,7 +504,7 @@ class ModelScanner(
         }
     }
 
-    private fun probeLocalExtraContextMap(
+    private suspend fun probeLocalExtraContextMap(
         httpClient: OkHttpClient,
         config: ProviderConfig,
         firstKey: String
@@ -427,49 +516,55 @@ class ModelScanner(
             .removeSuffix("/api/v1")
         val map = LinkedHashMap<String, Int>()
         // 1) LM Studio / Quintessentia `/api/v0/models` (reports loaded_context_length, max_context_length, native_context_length)
-        runCatching {
+        try {
             val body = executeAuthedGet(httpClient, "$root/api/v0/models", config, firstKey, ProviderAuthMode.BEARER)
-            val arr = LlmHttpFactory.json.parseToJsonElement(body).jsonObject["data"]?.jsonArray
+            val arr = (LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject)?.get("data") as? JsonArray
             arr?.forEach { el ->
-                val obj = el.jsonObject
-                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val ctx = obj["loaded_context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["max_context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
+                val obj = el as? JsonObject ?: return@forEach
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val ctx = (obj["loaded_context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["max_context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["native_context_length"] as? JsonPrimitive)?.intOrNull
                 if (id.isNotEmpty() && ctx != null && ctx >= 1024) {
                     map[id] = ctx
                 }
             }
-        }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) { }
         // 2) llama.cpp `/props` (reports default_generation_settings.n_ctx)
         if (map.isEmpty()) {
-            runCatching {
+            try {
                 val body = executeAuthedGet(httpClient, "$root/props", config, firstKey, ProviderAuthMode.BEARER)
-                val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-                val nCtx = obj["default_generation_settings"]?.jsonObject?.get("n_ctx")?.jsonPrimitive?.intOrNull
-                    ?: obj["n_ctx"]?.jsonPrimitive?.intOrNull
-                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
+                val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+                val nCtx = ((obj?.get("default_generation_settings") as? JsonObject)?.get("n_ctx") as? JsonPrimitive)?.intOrNull
+                    ?: (obj?.get("n_ctx") as? JsonPrimitive)?.intOrNull
+                    ?: (obj?.get("native_context_length") as? JsonPrimitive)?.intOrNull
                 if (nCtx != null && nCtx >= 1024) {
                     map["*"] = nCtx
                 }
-            }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) { }
         }
         // 3) KoboldCpp / Quintessentia `/api/extra/true_max_context_length`
         if (map.isEmpty()) {
-            runCatching {
+            try {
                 val body = executeAuthedGet(httpClient, "$root/api/extra/true_max_context_length", config, firstKey, ProviderAuthMode.BEARER)
-                val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-                val v = obj["value"]?.jsonPrimitive?.intOrNull
-                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
+                val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+                val v = (obj?.get("value") as? JsonPrimitive)?.intOrNull
+                    ?: (obj?.get("native_context_length") as? JsonPrimitive)?.intOrNull
                 if (v != null && v >= 1024) {
                     map["*"] = v
                 }
-            }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) { }
         }
         return map
     }
 
-    private fun probeLocalFallbackModels(
+    private suspend fun probeLocalFallbackModels(
         httpClient: OkHttpClient,
         config: ProviderConfig,
         firstKey: String
@@ -478,36 +573,41 @@ class ModelScanner(
             .removeSuffix("/v1")
             .removeSuffix("/api/v1")
         // Try KoboldCpp `/api/v1/model`
-        runCatching {
+        try {
             val body = executeAuthedGet(httpClient, "$root/api/v1/model", config, firstKey, ProviderAuthMode.BEARER)
-            val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-            val modelName = obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "ReadOnly" }
+            val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+            val modelName = (obj?.get("result") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "ReadOnly" }
             if (modelName != null) return listOf(ModelInfo(id = modelName, name = modelName, pricingHint = "KoboldCpp"))
-        }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) { }
         // Try Ollama `/api/tags`
-        runCatching {
+        try {
             val body = executeAuthedGet(httpClient, "$root/api/tags", config, firstKey, ProviderAuthMode.BEARER)
-            val obj = LlmHttpFactory.json.parseToJsonElement(body).jsonObject
-            val arr = obj["models"]?.jsonArray
+            val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+            val arr = obj?.get("models") as? JsonArray
             if (arr != null) {
                 return deduplicateModels(
                     arr.mapNotNull { el ->
-                        val name = el.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val name = ((el as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                         ModelInfo(id = name, name = name, pricingHint = "Ollama")
                     }
                 )
             }
-        }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) { }
         return null
     }
 
-    private fun executeAuthedGet(
+    private suspend fun executeAuthedGet(
         httpClient: OkHttpClient,
         rawUrl: String,
         config: ProviderConfig,
         firstKey: String,
         defaultAuthMode: ProviderAuthMode
     ): String {
+        val safeUrl = rawUrl.substringBefore('?')
         val reqBuilder = Request.Builder()
             .url(rawUrl)
             .get()
@@ -520,13 +620,23 @@ class ModelScanner(
         )
         reqBuilder.url(finalUrl)
         LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+        val call = httpClient.newCall(reqBuilder.build())
+        val cancelHook = cancelCallWithCoroutine(call)
         val resp = try {
-            httpClient.newCall(reqBuilder.build()).execute()
+            call.execute()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
-            error("Network error ($finalUrl): ${e.message ?: e::class.java.simpleName}")
+            if (call.isCanceled()) throw CancellationException("Model discovery cancelled")
+            error("Network error ($safeUrl): ${e.message ?: e::class.java.simpleName}")
+        } finally {
+            cancelHook.dispose()
         }
         return resp.use { r ->
-            if (!r.isSuccessful) error("HTTP ${r.code} ($finalUrl): ${r.body?.string().orEmpty().take(300)}")
+            if (!r.isSuccessful) {
+                val detail = LlmHttpFactory.extractReadableError(r.body?.string().orEmpty(), 300)
+                error(if (detail.isNotBlank()) "HTTP ${r.code} ($safeUrl): $detail" else "HTTP ${r.code} ($safeUrl)")
+            }
             r.body?.string().orEmpty()
         }
     }
@@ -534,10 +644,26 @@ class ModelScanner(
     companion object {
         private val OLLAMA_NUM_CTX_REGEX = Regex("""(?m)^\s*num_ctx\s+(\d+)""")
 
+        fun redactSecrets(config: ProviderConfig, text: String): String {
+            var out = ProviderProxyPolicy.redact(config.proxy, text)
+            val secrets = config.parsedKeys()
+                .filter { it.isNotBlank() }
+                .flatMap { key ->
+                    val encoded = runCatching { URLEncoder.encode(key, "UTF-8") }.getOrDefault(key)
+                    listOf(key, encoded)
+                }
+                .distinct()
+                .sortedByDescending { it.length }
+            for (secret in secrets) {
+                out = out.replace(secret, "[redacted]")
+            }
+            return out
+        }
+
         fun parseOllamaShowContextLength(raw: String): Int? = runCatching {
-            val obj = LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
+            val obj = LlmHttpFactory.json.parseToJsonElement(raw) as? JsonObject ?: return@runCatching null
             // 1) Explicit Modelfile `num_ctx` override in `parameters` string
-            val paramsText = obj["parameters"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val paramsText = (obj["parameters"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val explicitNumCtx = OLLAMA_NUM_CTX_REGEX.find(paramsText)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (explicitNumCtx != null && explicitNumCtx >= 1024) return@runCatching explicitNumCtx
 
@@ -557,10 +683,23 @@ class ModelScanner(
         private const val MAX_MODEL_DISPLAY_NAME_LEN = 180
         private const val MAX_PRICING_HINT_LEN = 64
 
+        private fun mergeCapabilityFlag(first: Boolean?, second: Boolean?): Boolean? = when {
+            first == true || second == true -> true
+            first != null -> first
+            else -> second
+        }
+
+        private fun mergeCapabilities(first: ModelCapabilities, second: ModelCapabilities): ModelCapabilities =
+            ModelCapabilities(
+                vision = mergeCapabilityFlag(first.vision, second.vision),
+                tools = mergeCapabilityFlag(first.tools, second.tools),
+                reasoning = mergeCapabilityFlag(first.reasoning, second.reasoning)
+            )
+
         /**
          * Guarantees strictly unique, non-blank trimmed `id` values across arbitrarily large
          * aggregator catalogs (1,000–15,000+ models) so Compose `LazyColumn` keys never collide,
-         * while merging context lengths, display names, and modality hints from duplicate entries.
+         * while merging context lengths, display names, capabilities, and modality hints from duplicate entries.
          */
         fun deduplicateModels(models: Iterable<ModelInfo>): List<ModelInfo> {
             val map = LinkedHashMap<String, ModelInfo>()
@@ -577,7 +716,8 @@ class ModelScanner(
                         id = cleanId,
                         name = cleanName,
                         contextLength = cleanCtx,
-                        pricingHint = cleanHint
+                        pricingHint = cleanHint,
+                        capabilities = raw.capabilities
                     )
                 } else {
                     val mergedName = if (existing.name != cleanId && existing.name.isNotBlank()) {
@@ -594,7 +734,8 @@ class ModelScanner(
                     map[cleanId] = existing.copy(
                         name = mergedName,
                         contextLength = mergedCtx,
-                        pricingHint = mergedHint
+                        pricingHint = mergedHint,
+                        capabilities = mergeCapabilities(existing.capabilities, raw.capabilities)
                     )
                 }
             }
@@ -657,43 +798,44 @@ class ModelScanner(
                         when (item) {
                             is JsonPrimitive -> item.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { ModelInfo(it, it) }
                             is JsonObject -> {
-                                val id = (item["id"]?.jsonPrimitive?.contentOrNull
-                                    ?: item["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/"))
+                                val id = ((item["id"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (item["name"] as? JsonPrimitive)?.contentOrNull?.removePrefix("models/"))
                                     ?.trim()
                                     ?.takeIf { it.isNotEmpty() }
                                     ?: return@mapNotNull null
-                                val name = item["display_name"]?.jsonPrimitive?.contentOrNull
-                                    ?: item["displayName"]?.jsonPrimitive?.contentOrNull
-                                    ?: item["name"]?.jsonPrimitive?.contentOrNull
+                                val name = (item["display_name"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (item["displayName"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (item["name"] as? JsonPrimitive)?.contentOrNull
                                     ?: id
-                                ModelInfo(id = id, name = name)
+                                ModelInfo(id = id, name = name, capabilities = ModelCapabilities.fromCatalog(item))
                             }
                             else -> null
                         }
                     }
                 )
             }
-            val obj = element.jsonObject
+            val obj = element as? JsonObject ?: return defaultPresets(type)
             if ("data" in obj) return parseOpenAiModelsJson(raw, type, sourceUrl)
             val modelsArr = obj["models"] as? JsonArray
             if (modelsArr != null) {
                 return deduplicateModels(
                     modelsArr.mapNotNull { el ->
                         val m = el as? JsonObject ?: return@mapNotNull null
-                        val id = (m["id"]?.jsonPrimitive?.contentOrNull
-                            ?: m["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/"))
+                        val id = ((m["id"] as? JsonPrimitive)?.contentOrNull
+                            ?: (m["name"] as? JsonPrimitive)?.contentOrNull?.removePrefix("models/"))
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
                             ?: return@mapNotNull null
-                        val name = m["displayName"]?.jsonPrimitive?.contentOrNull
-                            ?: m["display_name"]?.jsonPrimitive?.contentOrNull
+                        val name = (m["displayName"] as? JsonPrimitive)?.contentOrNull
+                            ?: (m["display_name"] as? JsonPrimitive)?.contentOrNull
                             ?: id
                         ModelInfo(
                             id = id,
                             name = name,
-                            contextLength = m["inputTokenLimit"]?.jsonPrimitive?.intOrNull
-                                ?: m["context_length"]?.jsonPrimitive?.intOrNull
-                                ?: m["native_context_length"]?.jsonPrimitive?.intOrNull
+                            contextLength = (m["inputTokenLimit"] as? JsonPrimitive)?.intOrNull
+                                ?: (m["context_length"] as? JsonPrimitive)?.intOrNull
+                                ?: (m["native_context_length"] as? JsonPrimitive)?.intOrNull,
+                            capabilities = ModelCapabilities.fromCatalog(m)
                         )
                     }
                 )
@@ -702,34 +844,35 @@ class ModelScanner(
         }
 
         fun parseOpenAiModelsJson(raw: String, type: ProviderType, sourceUrl: String = "models"): List<ModelInfo> {
-            val root = runCatching { LlmHttpFactory.json.parseToJsonElement(raw).jsonObject }
-                .getOrElse { error("Invalid JSON from $sourceUrl: ${raw.take(200)}") }
-            val data = root["data"]?.jsonArray ?: return defaultPresets(type)
+            val root = runCatching { LlmHttpFactory.json.parseToJsonElement(raw) as? JsonObject }
+                .getOrNull()
+                ?: error("Invalid JSON from $sourceUrl: ${raw.take(200)}")
+            val data = root["data"] as? JsonArray ?: return defaultPresets(type)
             val parsed = ArrayList<Triple<Int, Boolean, ModelInfo>>(data.size)
             for (el in data) {
                 val obj = el as? JsonObject ?: continue
-                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                val spec = runCatching { obj["model_spec"]?.jsonObject }.getOrNull()
-                val ctx = obj["loaded_context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["max_model_len"]?.jsonPrimitive?.intOrNull
-                    ?: obj["max_context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["native_context_length"]?.jsonPrimitive?.intOrNull
-                    ?: obj["n_ctx"]?.jsonPrimitive?.intOrNull
-                    ?: obj["context_window"]?.jsonPrimitive?.intOrNull
-                    ?: obj["num_ctx"]?.jsonPrimitive?.intOrNull
-                    ?: spec?.get("availableContextTokens")?.jsonPrimitive?.intOrNull
-                    ?: spec?.get("maxInputTokens")?.jsonPrimitive?.intOrNull
-                val name = obj["display_name"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["name"]?.jsonPrimitive?.contentOrNull
-                    ?: spec?.get("name")?.jsonPrimitive?.contentOrNull
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val spec = obj["model_spec"] as? JsonObject
+                val ctx = (obj["loaded_context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["max_model_len"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["max_context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["native_context_length"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["n_ctx"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["context_window"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["num_ctx"] as? JsonPrimitive)?.intOrNull
+                    ?: (spec?.get("availableContextTokens") as? JsonPrimitive)?.intOrNull
+                    ?: (spec?.get("maxInputTokens") as? JsonPrimitive)?.intOrNull
+                val name = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
+                    ?: (spec?.get("name") as? JsonPrimitive)?.contentOrNull
                     ?: id
-                val modelType = obj["type"]?.jsonPrimitive?.contentOrNull
+                val modelType = (obj["type"] as? JsonPrimitive)?.contentOrNull
                     ?.trim()
                     ?.lowercase()
                     ?.takeIf { it.length in 1..24 && it != "model" }
-                val isBeta = spec?.get("betaModel")?.jsonPrimitive?.booleanOrNull == true
-                val isOffline = spec?.get("offline")?.jsonPrimitive?.booleanOrNull == true
+                val isBeta = (spec?.get("betaModel") as? JsonPrimitive)?.booleanOrNull == true
+                val isOffline = (spec?.get("offline") as? JsonPrimitive)?.booleanOrNull == true
                 val isFree = id.endsWith(":free")
 
                 val hint = buildList {

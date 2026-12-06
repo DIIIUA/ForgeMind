@@ -5,9 +5,12 @@ import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,7 +62,11 @@ object StorageEntryGate {
             addFlags(original.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
         }
         activity.startActivity(gate); activity.finish()
-        @Suppress("DEPRECATION") activity.overridePendingTransition(0,0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION") activity.overridePendingTransition(0, 0)
+        }
     }
 }
 
@@ -92,6 +99,13 @@ class StorageRecoveryActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) { super.attachBaseContext(LocaleHelper.wrapContext(newBase)) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         lifecycleScope.launch { recovery.awaitReady(); copies = withContext(Dispatchers.IO) { recovery.copies() } }
         setContent {
             ForgeMindTheme {
@@ -102,8 +116,16 @@ class StorageRecoveryActivity : ComponentActivity() {
                 // Healthy cold starts remain transparent; the emergency surface appears only on failure.
                 if (state.phase != StoragePhase.CHECKING && state.phase != StoragePhase.READY) {
                     Surface(Modifier.fillMaxSize()) {
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .systemBarsPadding()
+                                .displayCutoutPadding()
+                                .imePadding()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(stringResource(R.string.storage_recovery_title),style=MaterialTheme.typography.headlineSmall)
                             if (state.phase == StoragePhase.SWITCHED) {
                                 Text(stringResource(R.string.storage_recovery_switched))
@@ -264,13 +286,24 @@ class StorageRecoveryActivity : ComponentActivity() {
             finally{busy=false}
         }
     }
-    @Suppress("DEPRECATION")
     private fun forward() {
-        val requested=intent.getParcelableExtra<Intent>(StorageEntryGate.RETURN_INTENT)
-        val allowed=setOf(MainActivity::class.java.name,EdgeWorkspaceActivity::class.java.name)
-        val next=if(requested?.component?.packageName==packageName && requested.component!!.className in allowed) requested
-            else Intent(this,MainActivity::class.java)
-        startActivity(next.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));finish();overridePendingTransition(0,0)
+        val requested = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(StorageEntryGate.RETURN_INTENT, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(StorageEntryGate.RETURN_INTENT)
+        }
+        val allowed = setOf(MainActivity::class.java.name, EdgeWorkspaceActivity::class.java.name)
+        val next = if (requested?.component?.packageName == packageName && requested.component!!.className in allowed) requested
+            else Intent(this, MainActivity::class.java)
+        startActivity(next.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        finish()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }
 

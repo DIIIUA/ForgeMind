@@ -115,10 +115,11 @@ fun UsageDetailsDialog(vm:MainViewModel,messageId:String?,onDismiss:()->Unit) {
                         Text(stringResource(R.string.usage_token_detail,u.input?.toString() ?: "?",u.cachedInput?.toString() ?: "?",
                             u.output?.toString() ?: "?",u.reasoning?.toString() ?: "?"),style=MaterialTheme.typography.bodySmall)
                         val cost=TokenAccounting.cost(row)
-                        Text(cost?.takeIf {it.complete || it.knownTotal.signum()!=0}?.let { c -> c.components.entries.joinToString(" + ") { it.key+" "+TokenAccounting.money(it.value) }+
+                        val costText=cost?.takeIf {it.complete || it.knownTotal.signum()!=0}?.let { c -> c.components.entries.joinToString(" + ") { it.key+" "+TokenAccounting.money(it.value) }+
                             " ${c.currency}"+if(c.reported) " · "+stringResource(R.string.usage_provider_reported) else " · "+stringResource(R.string.usage_tariff_estimate)
-                        } ?: stringResource(R.string.usage_unknown),style=MaterialTheme.typography.bodySmall)
-                        if(!row.usageReported) Text(stringResource(R.string.usage_unknown),style=MaterialTheme.typography.bodySmall)
+                        }
+                        Text(costText ?: stringResource(R.string.usage_unknown),style=MaterialTheme.typography.bodySmall)
+                        if(!row.usageReported && costText!=null) Text(stringResource(R.string.usage_unknown),style=MaterialTheme.typography.bodySmall)
                         Text(stringResource(R.string.usage_live_estimate)+": "+UsageEstimateText(listOf(row)),style=MaterialTheme.typography.bodySmall)
                         if(TokenAccounting.liveEstimate(row)==null) Text(stringResource(R.string.usage_estimate_no_price),style=MaterialTheme.typography.bodySmall)
                         row.pricing?.let { price -> Text(stringResource(R.string.usage_price_snapshot,

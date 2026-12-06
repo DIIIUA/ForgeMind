@@ -539,7 +539,7 @@
     <string name="turbo_info_title">⚡ Turbo とマルチウィンドウ AI ブラウザ</string>
     <string name="turbo_info_status_on">⚡ Turbo は有効です (AI とユーザーの共通設定)</string>
     <string name="turbo_info_status_off">⚡ Turbo はオフです (フォント・画像・メディアを全読込)</string>
-    <string name="turbo_info_body">• ⚡ Turbo が高速化する仕組み:\n1. ネットワーク負荷フィルタ: 広告ネットワーク、解析スクリプト、トラッキングピクセル、CMP バナー、重い Web フォント (.woff2/.ttf)、バックグラウンド音声/動画をブロックします。バックグラウンドでの画像読込を抑えつつ、「エージェント (Live)」を開いた時や AI がスクリーンショットを撮る時は画像を正常に表示します。\n2. 即時 UI &amp; Early DOM Ready: CSS アニメーションを 0s に強制し、ステップ間の待機時間 (15–35 ms) を短縮し、広告 iframe で 3–4s 止まる代わりに DOM に本文が出た時点で即座に制御を返します。\n\n• 現実的な限界: ⚡ Turbo は軽量ページにおけるサーバー/ネットワーク自体の ping 遅延や、ローカルでの JS Markdown DOM 解析を高速化するものではありません。\n\n• 並列マルチウィンドウ AI ブラウザ: AI は通常ブラウザに影響を与えずに最大 8 つのバックグラウンド Web サイトを同時に開き (open_parallel / tab_id)、一括読み取りや自由なウィンドウ切替を行えます。</string>
+    <string name="turbo_info_body">• ⚡ Turbo が高速化する仕組み:\n1. ネットワーク負荷フィルタ: 広告ネットワーク、解析スクリプト、トラッキングピクセル、CMP バナー、重い Web フォント (.woff2/.ttf)、バックグラウンド音声/動画をブロックします。バックグラウンドでの画像読込を抑えつつ、「エージェント (Live)」を開いた時や AI がスクリーンショットを撮る時は画像を正常に表示します。\n2. 即時 UI &amp; Early DOM Ready: CSS アニメーションを 0s に強制し、ステップ間の待機時間 (15–35 ms) を短縮し、広告 iframe で 3–4s 止まる代わりに DOM に本文が出た時点で即座に制御を返します。\n\n• 現実的な限界: ⚡ Turbo は軽量ページにおけるサーバー/ネットワーク自体の ping 遅延や、ローカルでの JS Markdown DOM 解析を高速化するものではありません。\n\n• 並列マルチウィンドウ AI ブラウザ: AI は通常ブラウザに影響を与えずに最大 20 つのバックグラウンド Web サイトを同時に開き (open_parallel / tab_id)、一括読み取りや自由なウィンドウ切替を行えます。</string>
     <string name="turbo_toggle_turn_on">⚡ Turbo をオンにする</string>
     <string name="turbo_toggle_turn_off">⚡ Turbo をオフにする</string>
     <string name="turbo_open_agent_browser">AI ブラウザを見る</string>

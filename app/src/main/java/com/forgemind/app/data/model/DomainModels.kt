@@ -440,8 +440,10 @@ enum class WorkspaceEnvType(val id: String, val label: String) {
     SAF("saf", "Android Folder (SAF)");
 
     companion object {
-        fun fromId(id: String?): WorkspaceEnvType =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: INTERNAL
+        fun fromId(id: String?): WorkspaceEnvType {
+            val base = id?.substringBefore('@')?.trim()
+            return entries.firstOrNull { it.id.equals(base, ignoreCase = true) } ?: INTERNAL
+        }
     }
 }
 

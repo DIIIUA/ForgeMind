@@ -11,20 +11,31 @@ import com.forgemind.app.data.model.SttProviderType
 import com.forgemind.app.data.model.VoiceSettings
 import com.forgemind.app.data.prefs.SettingsRepository
 import com.forgemind.app.llm.LlmHttpFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Pure decision logic for optional STT fallback ("cloud backup"):
@@ -48,15 +59,58 @@ object SttFallbackPolicy {
         }
 }
 
+internal data class ResolvedSttTarget(
+    val url: String,
+    val apiKey: String,
+    val model: String
+)
+
 class SttManager(
     private val context: Context,
     private val settingsRepo: SettingsRepository
 ) {
-    private val client = com.forgemind.app.llm.LlmHttpFactory.baseClientBuilder()
+    private val focusController = VoiceAudioFocusController(context)
+    private val client = LlmHttpFactory.baseClientBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    private val _isAndroidListening = MutableStateFlow(false)
+    val isAndroidListening: StateFlow<Boolean> = _isAndroidListening.asStateFlow()
+
+    private val _androidRmsAmplitude = MutableStateFlow(0f)
+    val androidRmsAmplitude: StateFlow<Float> = _androidRmsAmplitude.asStateFlow()
+
+    private val recognizerLock = Any()
+    private var activeRecognizer: SpeechRecognizer? = null
+    private var activeDeferred: CompletableDeferred<Result<String>>? = null
+
+    fun stopAndroidSpeech() {
+        val sr = synchronized(recognizerLock) { activeRecognizer }
+        if (sr != null) {
+            runCatching { sr.stopListening() }
+        }
+    }
+
+    fun cancelAndroidSpeech() {
+        val sr: SpeechRecognizer?
+        val def: CompletableDeferred<Result<String>>?
+        synchronized(recognizerLock) {
+            sr = activeRecognizer
+            def = activeDeferred
+            activeRecognizer = null
+            activeDeferred = null
+        }
+        _isAndroidListening.value = false
+        _androidRmsAmplitude.value = 0f
+        def?.cancel()
+        if (sr != null) {
+            runCatching { sr.cancel() }
+            runCatching { sr.destroy() }
+        }
+        focusController.abandonCaptureFocus()
+    }
 
     suspend fun transcribeAudioFile(audioFile: File, voice: VoiceSettings): Result<String> =
         transcribeWithProvider(audioFile, voice, voice.sttProvider)
@@ -70,18 +124,24 @@ class SttManager(
         voice: VoiceSettings,
         provider: SttProviderType
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        val secretsToRedact = mutableListOf(voice.sttApiKey)
+        try {
             if (provider == SttProviderType.ANDROID_SPEECH) {
                 error("Select Groq / OpenAI / Custom Whisper for cloud STT provider")
             }
             if (!audioFile.exists() || audioFile.length() < 512) {
                 error("Recording is too short or empty")
             }
-            val (url, apiKey, model) = resolveEndpointAndKey(voice, provider)
-            if (apiKey.isBlank() && provider != SttProviderType.CUSTOM_WHISPER) {
+            val target = resolveEndpointAndKey(voice, provider)
+            secretsToRedact += target.apiKey
+            if (target.url.isBlank() || (!target.url.startsWith("http://") && !target.url.startsWith("https://"))) {
+                error("Configure a valid HTTP(S) STT endpoint URL in Settings -> Voice.")
+            }
+            if (target.apiKey.isBlank() && provider != SttProviderType.CUSTOM_WHISPER) {
                 error("STT API key not configured (${provider.label}). Set it in Settings -> Voice or in Groq/OpenAI.")
             }
 
+            val whisperLang = normalizeWhisperLanguage(voice.sttLanguage)
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart(
@@ -89,34 +149,65 @@ class SttManager(
                     audioFile.name,
                     audioFile.asRequestBody("audio/wav".toMediaType())
                 )
-                .addFormDataPart("model", model)
+                .addFormDataPart("model", target.model)
                 .apply {
-                    if (voice.sttLanguage.isNotBlank() && voice.sttLanguage != "auto") {
-                        addFormDataPart("language", voice.sttLanguage)
+                    if (whisperLang != null) {
+                        addFormDataPart("language", whisperLang)
                     }
                 }
                 .addFormDataPart("response_format", "json")
                 .build()
 
             val reqBuilder = Request.Builder()
-                .url(url)
+                .url(target.url)
                 .post(multipart)
-            if (apiKey.isNotBlank()) {
-                reqBuilder.header("Authorization", "Bearer $apiKey")
+            if (target.apiKey.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${target.apiKey}")
             }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("STT HTTP ${resp.code}: ${raw.take(400)}")
-                }
-                val obj = LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
-                val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (text.isBlank()) error("Model recognized no speech")
-                text
+            val call = client.newCall(reqBuilder.build())
+            val (code, successful, raw) = executeCancellable(call)
+            if (!successful) {
+                val safeBody = VoiceTempFileCleaner.redactSecrets(raw.take(400), secretsToRedact)
+                error("STT HTTP $code: $safeBody")
             }
+            val obj = LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (text.isBlank()) error("Model recognized no speech")
+            Result.success(text)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            val safeMsg = VoiceTempFileCleaner.redactSecrets(
+                t.message ?: t::class.java.simpleName,
+                secretsToRedact
+            )
+            Result.failure(IllegalStateException(safeMsg, t))
         }
     }
+
+    private suspend fun executeCancellable(call: Call): Triple<Int, Boolean, String> =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            val raw = resp.body?.string().orEmpty()
+                            if (cont.isActive) {
+                                cont.resume(Triple(resp.code, resp.isSuccessful, raw))
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                }
+            })
+        }
 
     /**
      * Cloud fallback chain for cases where the primary engine is the offline Android recognizer:
@@ -134,72 +225,236 @@ class SttManager(
 
     suspend fun recognizeWithAndroidSpeech(languageTag: String = "en-US"): Result<String> =
         withContext(Dispatchers.Main) {
-            runCatching {
-                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                    error("Built-in SpeechRecognizer is unavailable on this device. Use Groq/OpenAI Whisper.")
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Built-in SpeechRecognizer is unavailable on this device. Use Groq/OpenAI Whisper.")
+                )
+            }
+            if (_isAndroidListening.value) {
+                return@withContext Result.failure(
+                    IllegalStateException("Speech recognizer is already listening")
+                )
+            }
+            val destroyed = AtomicBoolean(false)
+            val deferred = CompletableDeferred<Result<String>>()
+            var sr: SpeechRecognizer? = null
+            fun cleanupRecognizer() {
+                if (destroyed.compareAndSet(false, true)) {
+                    synchronized(recognizerLock) {
+                        if (activeRecognizer === sr) activeRecognizer = null
+                        if (activeDeferred === deferred) activeDeferred = null
+                    }
+                    _isAndroidListening.value = false
+                    _androidRmsAmplitude.value = 0f
+                    runCatching { sr?.cancel() }
+                    runCatching { sr?.destroy() }
+                    focusController.abandonCaptureFocus()
                 }
-                val deferred = CompletableDeferred<Result<String>>()
-                val sr = SpeechRecognizer.createSpeechRecognizer(context)
-                sr.setRecognitionListener(object : RecognitionListener {
+            }
+
+            try {
+                focusController.requestCaptureFocus()
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                sr = recognizer
+                synchronized(recognizerLock) {
+                    activeRecognizer = recognizer
+                    activeDeferred = deferred
+                }
+                _isAndroidListening.value = true
+                _androidRmsAmplitude.value = 0.08f
+
+                recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        _androidRmsAmplitude.value = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() = Unit
+                    override fun onEndOfSpeech() {
+                        _androidRmsAmplitude.value = 0f
+                    }
                     override fun onPartialResults(partialResults: Bundle?) = Unit
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                     override fun onError(error: Int) {
-                        sr.destroy()
-                        deferred.complete(Result.failure(IllegalStateException("Android STT error code=$error")))
+                        if (!deferred.isCompleted) {
+                            deferred.complete(Result.failure(IllegalStateException(formatAndroidSpeechError(error))))
+                        }
                     }
                     override fun onResults(results: Bundle?) {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val best = matches?.firstOrNull()?.trim().orEmpty()
-                        sr.destroy()
-                        if (best.isBlank()) deferred.complete(Result.failure(IllegalStateException("No speech recognized")))
-                        else deferred.complete(Result.success(best))
+                        if (!deferred.isCompleted) {
+                            if (best.isBlank()) {
+                                deferred.complete(Result.failure(IllegalStateException("No speech recognized")))
+                            } else {
+                                deferred.complete(Result.success(best))
+                            }
+                        }
                     }
                 })
+
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (languageTag == "ru") "ru-RU" else languageTag)
+                    normalizeAndroidSpeechLocale(languageTag)?.let { localeTag ->
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                    }
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 }
-                sr.startListening(intent)
-                val res = withTimeoutOrNull(25_000) { deferred.await() }
+                recognizer.startListening(intent)
+                val res = withTimeoutOrNull(25_000L) { deferred.await() }
                 if (res == null) {
-                    runCatching { sr.destroy() }
-                    error("Built-in speech recognition timed out")
+                    Result.failure(IllegalStateException("Built-in speech recognition timed out"))
+                } else {
+                    res
                 }
-                res.getOrThrow()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                cleanupRecognizer()
             }
         }
 
-    private fun resolveEndpointAndKey(voice: VoiceSettings, provider: SttProviderType = voice.sttProvider): Triple<String, String, String> {
-        return when (provider) {
-            SttProviderType.GROQ_WHISPER -> {
-                val base = voice.sttBaseUrl.ifBlank { "https://api.groq.com/openai/v1" }.trim().trimEnd('/')
-                val url = if (base.endsWith("/audio/transcriptions")) base else "$base/audio/transcriptions"
-                val key = voice.sttApiKey.ifBlank {
-                    settingsRepo.getProviderConfig(ProviderType.GROQ.id).parsedKeys().firstOrNull().orEmpty()
+    private fun resolveEndpointAndKey(voice: VoiceSettings, provider: SttProviderType = voice.sttProvider): ResolvedSttTarget {
+        val groqKey = runCatching {
+            settingsRepo.getProviderConfig(ProviderType.GROQ.id).parsedKeys().firstOrNull().orEmpty()
+        }.getOrDefault("")
+        val openAiKey = runCatching {
+            settingsRepo.getProviderConfig(ProviderType.OPENAI.id).parsedKeys().firstOrNull().orEmpty()
+        }.getOrDefault("")
+        return resolveSttTarget(
+            voice = voice,
+            provider = provider,
+            groqProviderKey = groqKey,
+            openAiProviderKey = openAiKey
+        )
+    }
+
+    companion object {
+        internal const val DEFAULT_GROQ_STT_URL = "https://api.groq.com/openai/v1"
+        internal const val DEFAULT_OPENAI_STT_URL = "https://api.openai.com/v1"
+        internal const val DEFAULT_GROQ_STT_MODEL = "whisper-large-v3-turbo"
+        internal const val DEFAULT_OPENAI_STT_MODEL = "gpt-4o-mini-transcribe"
+
+        private val ISO639_TO_BCP47 = mapOf(
+            "ru" to "ru-RU",
+            "en" to "en-US",
+            "uk" to "uk-UA",
+            "de" to "de-DE",
+            "es" to "es-ES",
+            "fr" to "fr-FR",
+            "pt" to "pt-BR",
+            "tr" to "tr-TR",
+            "ar" to "ar-SA",
+            "hi" to "hi-IN",
+            "ja" to "ja-JP",
+            "ko" to "ko-KR",
+            "zh" to "zh-CN"
+        )
+
+        /** Whisper API expects 2-letter ISO-639-1 (e.g. "en", "ru"); returns null for auto/blank. */
+        fun normalizeWhisperLanguage(raw: String): String? {
+            val clean = raw.trim().lowercase()
+            if (clean.isEmpty() || clean == "auto") return null
+            val primary = clean.substringBefore('-').substringBefore('_').trim()
+            return primary.takeIf { it.length in 2..3 && it.all { ch -> ch in 'a'..'z' } }
+        }
+
+        /** Android SpeechRecognizer expects BCP-47 (e.g. "ru-RU"); returns null for auto/blank. */
+        fun normalizeAndroidSpeechLocale(raw: String): String? {
+            val clean = raw.trim()
+            if (clean.isEmpty() || clean.equals("auto", ignoreCase = true)) return null
+            val normalized = clean.replace('_', '-')
+            if (normalized.contains('-')) {
+                val parts = normalized.split('-')
+                val lang = parts[0].lowercase()
+                val region = parts.getOrNull(1)?.uppercase().orEmpty()
+                return if (lang.length in 2..3 && region.length in 2..4) "$lang-$region" else normalized
+            }
+            val lower = normalized.lowercase()
+            return ISO639_TO_BCP47[lower] ?: lower.takeIf { it.length in 2..3 }
+        }
+
+        internal fun resolveSttTarget(
+            voice: VoiceSettings,
+            provider: SttProviderType,
+            groqProviderKey: String = "",
+            openAiProviderKey: String = ""
+        ): ResolvedSttTarget {
+            val isPrimary = provider == voice.sttProvider
+            val rawBase = voice.sttBaseUrl.trim().trimEnd('/')
+            val rawModel = voice.sttModel.trim()
+            val directKey = if (isPrimary) voice.sttApiKey.trim() else ""
+
+            return when (provider) {
+                SttProviderType.GROQ_WHISPER -> {
+                    val base = when {
+                        isPrimary && rawBase.isNotEmpty() && !rawBase.contains("api.openai.com", ignoreCase = true) -> rawBase
+                        else -> DEFAULT_GROQ_STT_URL
+                    }
+                    val url = if (base.endsWith("/audio/transcriptions")) base else "$base/audio/transcriptions"
+                    val key = directKey.ifBlank { groqProviderKey.trim() }
+                    val isOpenAiOnlyModel = rawModel.startsWith("gpt-4o", ignoreCase = true) ||
+                        rawModel.equals("whisper-1", ignoreCase = true)
+                    val model = if (isPrimary && rawModel.isNotEmpty() && !isOpenAiOnlyModel) {
+                        rawModel
+                    } else {
+                        DEFAULT_GROQ_STT_MODEL
+                    }
+                    ResolvedSttTarget(url = url, apiKey = key, model = model)
                 }
-                val model = voice.sttModel.ifBlank { "whisper-large-v3-turbo" }
-                Triple(url, key, model)
-            }
-            SttProviderType.OPENAI_WHISPER -> {
-                val url = "https://api.openai.com/v1/audio/transcriptions"
-                val key = voice.sttApiKey.ifBlank {
-                    settingsRepo.getProviderConfig(ProviderType.OPENAI.id).parsedKeys().firstOrNull().orEmpty()
+
+                SttProviderType.OPENAI_WHISPER -> {
+                    val base = when {
+                        isPrimary && rawBase.isNotEmpty() && !rawBase.contains("api.groq.com", ignoreCase = true) -> rawBase
+                        else -> DEFAULT_OPENAI_STT_URL
+                    }
+                    val url = if (base.endsWith("/audio/transcriptions") || base.endsWith("/transcriptions")) {
+                        base
+                    } else {
+                        "$base/audio/transcriptions"
+                    }
+                    val key = directKey.ifBlank { openAiProviderKey.trim() }
+                    val isGroqOnlyModel = rawModel.contains("whisper-large-v3", ignoreCase = true) ||
+                        rawModel.contains("distil-whisper", ignoreCase = true)
+                    val model = if (isPrimary && rawModel.isNotEmpty() && !isGroqOnlyModel) {
+                        rawModel
+                    } else {
+                        DEFAULT_OPENAI_STT_MODEL
+                    }
+                    ResolvedSttTarget(url = url, apiKey = key, model = model)
                 }
-                val model = voice.sttModel.ifBlank { "gpt-4o-mini-transcribe" }
-                Triple(url, key, model)
+
+                SttProviderType.CUSTOM_WHISPER -> {
+                    val url = when {
+                        rawBase.isEmpty() -> ""
+                        rawBase.endsWith("/transcriptions") -> rawBase
+                        else -> "$rawBase/audio/transcriptions"
+                    }
+                    ResolvedSttTarget(
+                        url = url,
+                        apiKey = voice.sttApiKey.trim(),
+                        model = rawModel.ifBlank { "whisper-1" }
+                    )
+                }
+
+                SttProviderType.ANDROID_SPEECH -> ResolvedSttTarget("", "", "")
             }
-            SttProviderType.CUSTOM_WHISPER -> {
-                val base = voice.sttBaseUrl.trim().trimEnd('/')
-                val url = if (base.endsWith("/transcriptions")) base else "$base/audio/transcriptions"
-                Triple(url, voice.sttApiKey, voice.sttModel.ifBlank { "whisper-1" })
-            }
-            SttProviderType.ANDROID_SPEECH -> Triple("", "", "")
+        }
+
+        internal fun formatAndroidSpeechError(code: Int): String = when (code) {
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition network timeout"
+            SpeechRecognizer.ERROR_NETWORK -> "Speech recognition network error"
+            SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error"
+            SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error"
+            SpeechRecognizer.ERROR_CLIENT -> "Speech recognition cancelled"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected (timeout)"
+            SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
+            else -> "Android STT error (code $code)"
         }
     }
 }

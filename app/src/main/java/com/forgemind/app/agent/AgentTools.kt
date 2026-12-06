@@ -106,7 +106,8 @@ class AgentToolRegistry(
     private val teamController: com.forgemind.app.agent.team.AgentTeamController? = null,
     private val credentialVault: com.forgemind.app.data.credentials.CredentialVault? = null,
     private val skillRepository: com.forgemind.app.data.skills.SkillRepository? = null,
-    private val storageAvailable: () -> Boolean = { true }
+    private val storageAvailable: () -> Boolean = { true },
+    private val capabilityAvailabilityOverride: (() -> LiveCapabilityAvailability)? = null
 ) {
     private val dynamicMcpLookup = ConcurrentHashMap<String, Pair<String, String>>() // exposedName -> (serverId, realToolName)
     private val dynamicSchemas = ConcurrentHashMap<String, JsonObject>()
@@ -114,7 +115,9 @@ class AgentToolRegistry(
     private val commandTasks by lazy { CommandTaskService(termuxBridge) }
     private val historySource by lazy { db?.let { com.forgemind.app.data.history.ChatHistorySource(it) } }
     private val historyIndex by lazy { appContext?.let { context -> historySource?.let {
-        com.forgemind.app.data.history.HistoryRecallIndex(context,it,embedder=semanticSearch)
+        com.forgemind.app.data.history.HistoryRecallIndex(context,it,embedder=semanticSearch).also { idx ->
+            semanticSearch?.addOnModelRemovedListener { idx.clearSemanticVectors() }
+        }
     } } }
 
 
@@ -159,9 +162,41 @@ class AgentToolRegistry(
                 codeModeJsRuntime
                     ?: appContext?.let { AndroidWebViewCodeModeRuntime(it) }
                     ?: error("Code Mode JavaScript runtime is unavailable (no Android Context or custom runtime provided).")
-            }
+            },
+            capabilityAvailabilityProvider = { liveCapabilityAvailability() }
         )
     }
+
+    /** Fast, non-blocking live availability lever across Android subsystems (null in headless JVM tests without appContext). */
+    suspend fun liveCapabilityAvailability(): LiveCapabilityAvailability? {
+        capabilityAvailabilityOverride?.let { return it() }
+        if (appContext == null) return null
+        val profiles = runCatching { termuxBridge.getAllProfiles() }.getOrDefault(emptyList())
+        val enabledSsh = profiles.count { it.enabled && it.host.isNotBlank() && it.username.isNotBlank() }
+        val termuxInstalled = runCatching { termuxBridge.isTermuxInstalled() }.getOrDefault(false)
+        val bridgeReady = termuxInstalled &&
+            runCatching { termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true) }.getOrDefault(false)
+        val localState = localAiManager?.state?.value
+        val enabledMcp = runCatching { mcpManager.getAllServers().count { it.enabled } }.getOrDefault(0)
+        return LiveCapabilityAvailability(
+            accessibilityConnected = ForgeAccessibilityService.isConnected.value,
+            termuxBridgeReady = bridgeReady,
+            termuxInstalled = termuxInstalled,
+            enabledSshProfiles = enabledSsh,
+            deviceStorageGranted = runCatching { workspaceManager.hasFullDeviceStorageAccess() }.getOrDefault(false),
+            safConnected = !workspaceManager.safRootUri?.toString().isNullOrBlank(),
+            localAiVisionReady = localState?.visionReady == true,
+            localAiTextReady = localState?.textReady == true,
+            enabledMcpServers = enabledMcp,
+            playStoreBuild = com.forgemind.app.BuildConfig.PLAY_STORE_BUILD
+        )
+    }
+
+    suspend fun unavailableReasonForCall(
+        toolName: String,
+        argsJson: String,
+        defaultEnv: WorkspaceEnvType
+    ): String? = liveCapabilityAvailability()?.unavailableReasonForTool(toolName, argsJson, defaultEnv)
 
     /** "path (обязательный), offset_line?, target_env? = internal|device_storage|termux_ssh|saf" — for error hints. */
     fun paramsHint(toolName: String): String? {
@@ -220,7 +255,14 @@ class AgentToolRegistry(
 
     /** Bounded catalog from current built-in specs only; MCP servers are queried strictly on demand. */
     internal suspend fun capabilitiesCatalog(area: String = "", query: String = "", name: String = ""): String =
-        ToolCatalog.render(builtInSpecs() + appLeverTools.specs(), emptyMap(), area, query, name)
+        ToolCatalog.render(
+            builtIns = builtInSpecs() + appLeverTools.specs(),
+            servers = emptyMap(),
+            area = area,
+            query = query,
+            name = name,
+            availability = liveCapabilityAvailability()
+        )
 
     internal suspend fun searchCapabilities(area: String, query: String, mode: String, limit: Int, name: String = ""): String {
         require(mode in setOf("auto", "semantic", "text")) { "mode: auto, semantic или text" }
@@ -236,8 +278,21 @@ class AgentToolRegistry(
             area.isBlank() || entry.area.equals(area, true)
         }
         val byId = entries.associateBy { it.id }
-        val ranked = engine.rank(query, entries.map { com.forgemind.app.data.memory.SemanticDocument(it.id, it.name + "\n" + it.description) })
-            .take(limit.coerceIn(1, 100))
+        val ranked = try {
+            engine.rank(query, entries.map { com.forgemind.app.data.memory.SemanticDocument(it.id, it.name + "\n" + it.description) })
+                .take(limit.coerceIn(1, 100))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (td: ThreadDeath) {
+            throw td
+        } catch (failure: Throwable) {
+            if (mode == "semantic") throw failure
+            val fallback = LlmHttpFactory.json.parseToJsonElement(capabilitiesCatalog(area, query)).jsonObject
+            return JsonObject(fallback + mapOf(
+                "search_mode" to JsonPrimitive("text"),
+                "search_note" to JsonPrimitive("Локальный поиск по смыслу временно недоступен; использован поиск по словам")
+            )).toString()
+        }
         val result = LlmHttpFactory.json.parseToJsonElement(ToolCatalog.ranked(ranked.map { byId.getValue(it.id) to it.score }, entries.size)).jsonObject
         return JsonObject(result + mapOf(
             "search_mode" to JsonPrimitive("semantic_local"),
@@ -382,9 +437,12 @@ class AgentToolRegistry(
             val browserTurbo = browserController?.turboModeEnabled?.value == true
             val browserStatus = if (browserTurbo) "⚡ Turbo=ВКЛ" else "готов"
             val previewPort = localPreviewServer?.port ?: 0
-            val a11yReady = ForgeAccessibilityService.ensureConnectedOrSelfHeal() != null
+            val a11yReady = ForgeAccessibilityService.isConnected.value
             appendLine("• Window-Tag DOM и управление экраном Android (screen_read_windows / screen_act_tag / screen_act_batch / screen_capture): ${if (a11yReady) "АКТИВЕН — читает окна [W1..Wn] и теги [#1..#k] за миллисекунды, выполняет пакеты шагов без пауз и делает быстрый снимок по запросу" else "выключен в Спецвозможностях Android (пользователь может включить в Настройки -> Агент -> Window-Tag DOM)"}.")
-            append("• Встроенные рычаги (пассивный фон, не мешают UI пользователя): мультиоконный Агентный браузер ($browserStatus), HTTP preview (${if (previewPort > 0) "http://127.0.0.1:$previewPort/" else "выкл"}), буфер редактора кода, фоновый терминал, снэпшоты, история чатов, сжатие контекста и TTS.")
+            appendLine("• Встроенные рычаги (пассивный фон, не мешают UI пользователя): мультиоконный Агентный браузер ($browserStatus), HTTP preview (${if (previewPort > 0) "http://127.0.0.1:$previewPort/" else "выкл"}), буфер редактора кода, фоновый терминал, снэпшоты, история чатов, сжатие контекста и TTS.")
+            liveCapabilityAvailability()?.let { avail ->
+                append(avail.formatPromptSummary())
+            }
         }.trimEnd()
     }
 
@@ -580,7 +638,7 @@ class AgentToolRegistry(
             settings.blockedTools.any { it.equals("browser_agent_eval_js", true) }) return true
         if (name == "knowledge_manage") return true
         val args = runCatching { LlmHttpFactory.json.parseToJsonElement(arguments).jsonObject }.getOrDefault(JsonObject(emptyMap()))
-        if (name == "chat_manage" && (args["action"] as? JsonPrimitive)?.contentOrNull == "plan_enable") return true
+        if (name == "chat_manage" && (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("plan_enable", ignoreCase = true) == true) return true
         if (settings.blockedTools.any { it.equals(name, true) } || isDangerousCommand(name, arguments) ||
             TermuxDeleteApproval.required(name, args, env)) return true
         if (name == "snapshot_restore" && (args["dry_run"] as? JsonPrimitive)?.booleanOrNull != true) {
@@ -596,7 +654,7 @@ class AgentToolRegistry(
         }
         // Generic server names are resolved dynamically; remember the explicit exposed MCP tool instead.
         if (name == "mcp_call_tool") return true
-        return name == "mcp_connect" && (args["transport"] as? JsonPrimitive)?.contentOrNull == "SSH_STDIO"
+        return name == "mcp_connect" && (args["transport"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("SSH_STDIO", ignoreCase = true) == true
     }
 
     fun approvalFingerprint(name: String, arguments: String = "{}"): String {
@@ -615,7 +673,7 @@ class AgentToolRegistry(
 
     fun validateArguments(name: String, arguments: String): String? {
         val schema = dynamicSchemas[name] ?: (builtInSpecs() + appLeverTools.specs() + CodeModeEngine.codeModeSpecs()).firstOrNull { it.name == name }?.parametersSchema
-        val validationArguments = if (name in setOf("screen_act_batch", "web_scrape_site")) runCatching {
+        val validationArguments = if (name in setOf("screen_act_batch", "web_scrape_site", "mcp_call_tool")) runCatching {
             val original = LlmHttpFactory.json.parseToJsonElement(arguments).jsonObject
             val normalized = original.toMutableMap()
             if (name == "screen_act_batch") {
@@ -623,8 +681,13 @@ class AgentToolRegistry(
                 val steps = if (raw is JsonPrimitive && raw.isString)
                     LlmHttpFactory.json.parseToJsonElement(raw.content) else raw
                 if (steps != null) normalized["steps"] = steps
-            } else if (original["start_url"] == null && original["url"] != null) {
+            } else if (name == "web_scrape_site" && original["start_url"] == null && original["url"] != null) {
                 normalized["start_url"] = original.getValue("url")
+            } else if (name == "mcp_call_tool") {
+                val rawArgs = original["arguments_json"]
+                if (rawArgs is JsonObject || rawArgs is JsonArray) {
+                    normalized["arguments_json"] = JsonPrimitive(rawArgs.toString())
+                }
             }
             JsonObject(normalized).toString()
         }.getOrDefault(arguments) else arguments
@@ -673,9 +736,9 @@ class AgentToolRegistry(
                          defaultEnv: WorkspaceEnvType = WorkspaceEnvType.INTERNAL): Boolean {
         val normalized = toolName.trim()
         val arguments = runCatching { LlmHttpFactory.json.parseToJsonElement(argsJson).jsonObject }.getOrDefault(JsonObject(emptyMap()))
-        if (normalized == "chat_manage" && (arguments["action"] as? JsonPrimitive)?.contentOrNull == "plan_enable") return true
+        if (normalized == "chat_manage" && (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("plan_enable", ignoreCase = true) == true) return true
         if (normalized == "mcp_connect" && (arguments["transport"] as? JsonPrimitive)?.contentOrNull
-                ?.equals("SSH_STDIO", ignoreCase = true) == true) return true
+                ?.trim()?.equals("SSH_STDIO", ignoreCase = true) == true) return true
         if (TermuxDeleteApproval.required(normalized, arguments, defaultEnv)) return true
         if (normalized == "knowledge_manage") return true
         if (normalized == "schedule_manage") {
@@ -687,7 +750,7 @@ class AgentToolRegistry(
         if (settings.blockedTools.any { it.equals(normalized, ignoreCase = true) }) {
             return true
         }
-        if (normalized == "browser_agent_batch" && hasBrowserEvalJsStep(argsJson) &&
+        if (normalized.equals("browser_agent_batch", ignoreCase = true) && hasBrowserEvalJsStep(argsJson) &&
             ToolPermissionPolicy.batchJsRequiresApproval(settings)) return true
 
         // Proposals only stage a draft. The memory screen always requires the owner's final decision.
@@ -721,13 +784,17 @@ class AgentToolRegistry(
             normalized=="skill_manage" -> !settings.autoApproveBrowser
             normalized == "agent_team" && (arguments["action"] as? JsonPrimitive)?.contentOrNull == "run" -> !settings.autoApproveChatManage
             normalized == "snapshot_restore" && (arguments["dry_run"] as? JsonPrimitive)?.booleanOrNull == true -> !settings.autoApproveRead
-            normalized == "browser_agent_batch" && hasBrowserEvalJsStep(argsJson) -> false
-            (normalized == "browser_agent_markdown" || normalized == "browser_agent_cookies") && hasNonBlankSavePath(argsJson) ->
+            normalized.equals("browser_agent_batch", ignoreCase = true) && hasBrowserEvalJsStep(argsJson) -> !ToolPermissionPolicy.allowsByGroup(settings, normalized)
+            (normalized.equals("browser_agent_markdown", ignoreCase = true) || normalized.equals("browser_agent_cookies", ignoreCase = true)) && hasNonBlankSavePath(argsJson) ->
                 !(settings.autoApproveBrowser && settings.autoApproveFileWrite)
-            normalized == "web_scrape_site" && hasNonBlankSavePath(argsJson) ->
+            normalized.equals("web_scrape_site", ignoreCase = true) && hasNonBlankSavePath(argsJson) ->
                 !(ToolPermissionPolicy.allowsByGroup(settings,normalized) && settings.autoApproveFileWrite)
+            normalized.equals("chat_export_markdown", ignoreCase = true) ->
+                !(settings.autoApproveChatManage && settings.autoApproveFileWrite)
             normalized == "device_clipboard" && (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("set",true) == true ->
                 !settings.autoApproveChatManage
+            normalized.equals("schedule_manage", ignoreCase = true) ->
+                !(settings.autoApproveRead || settings.autoApproveChatManage)
             normalized in setOf("mcp_connect","mcp_call_tool") || dynamicMcpLookup.containsKey(normalized) -> !settings.autoApproveMcp
             else -> !ToolPermissionPolicy.allowsByGroup(settings,normalized)
         }
@@ -873,11 +940,15 @@ class AgentToolRegistry(
             if (toolName == "agent_team") return teamController?.execute(args,sessionId,messageId)
                 ?: ToolRunOutput("Team runtime is unavailable in this context", isError = true)
 
-            appLeverTools.executeIfHandled(toolName, args, defaultEnv, internalProject, sessionId, userConfirmed)?.let {
-                return it
-            }
-
-            executeBuiltIn(
+            val rawOutput = appLeverTools.executeIfHandled(
+                toolName = toolName,
+                args = args,
+                defaultEnv = defaultEnv,
+                internalProject = internalProject,
+                sessionId = sessionId,
+                userConfirmed = userConfirmed,
+                saveSnapshot = agentSettings.autoSnapshotBeforeEdit
+            ) ?: executeBuiltIn(
                 toolName = toolName,
                 args = args,
                 str = ::str,
@@ -892,6 +963,11 @@ class AgentToolRegistry(
                 searchSettings = searchSettings,
                 userConfirmed = userConfirmed
             )
+            if (toolName.startsWith("browser_") || toolName.startsWith("screen_")) {
+                rawOutput.copy(text = com.forgemind.app.data.credentials.CredentialPrivacy.observationEverywhere(rawOutput.text))
+            } else {
+                rawOutput
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (limit: com.forgemind.app.license.EditionLimitException) {
@@ -986,14 +1062,28 @@ class AgentToolRegistry(
                     if (str("note_id").isNullOrBlank() && query.isNotBlank() && (mode == "semantic" || mode == "auto" && semanticSearch?.ready?.value == true)) {
                         val search = semanticSearch ?: error("Локальный поиск недоступен")
                         check(search.ready.value) { "Скачайте модель: меню чата → Память → Скачать модель поиска" }
-                        val (total, notes) = repository.semanticSearch(context,query,search,int("limit",20),int("offset",0))
-                        ToolRunOutput(buildJsonObject {
-                            put("search_mode","semantic_local");put("total_candidates",total)
-                            put("next_offset", (int("offset",0) + notes.size).takeIf { it < total }?.let(::JsonPrimitive) ?: JsonNull)
-                            put("notes",buildJsonArray { notes.forEach { (note, score) -> add(buildJsonObject {
-                                put("id",note.id);put("scope",note.scopeType);put("title",note.title);put("content",note.content);put("similarity",score)
-                            }) } })
-                        }.toString())
+                        val semanticOutcome = try {
+                            repository.semanticSearch(context,query,search,int("limit",20),int("offset",0))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (td: ThreadDeath) {
+                            throw td
+                        } catch (failure: Throwable) {
+                            if (mode == "semantic") throw failure
+                            null
+                        }
+                        if (semanticOutcome != null) {
+                            val (total, notes) = semanticOutcome
+                            ToolRunOutput(buildJsonObject {
+                                put("search_mode","semantic_local");put("total_candidates",total)
+                                put("next_offset", (int("offset",0) + notes.size).takeIf { it < total }?.let(::JsonPrimitive) ?: JsonNull)
+                                put("notes",buildJsonArray { notes.forEach { (note, score) -> add(buildJsonObject {
+                                    put("id",note.id);put("scope",note.scopeType);put("title",note.title);put("content",note.content);put("similarity",score)
+                                }) } })
+                            }.toString())
+                        } else {
+                            ToolRunOutput("search_mode=text; локальный поиск по смыслу недоступен, использован поиск по словам\n" + repository.search(context,query,str("note_id"),int("limit",20),int("offset",0)))
+                        }
                     } else {
                         val note = if (mode == "auto" && query.isNotBlank()) "search_mode=text; локальная модель не загружена\n" else "search_mode=text\n"
                         ToolRunOutput(note + repository.search(context,query,str("note_id"),int("limit",20),int("offset",0)))
@@ -1202,7 +1292,10 @@ class AgentToolRegistry(
                     text = text,
                     ensureNewline = bool("ensure_newline", true),
                     internalProject = internalProject,
-                    sshServer = str("server")
+                    sshServer = str("server"),
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit
                 ).fold(
                     onSuccess = { ToolRunOutput(it) },
                     onFailure = { ToolRunOutput("Ошибка file_append: ${it.message}", isError = true) }
@@ -1333,15 +1426,18 @@ class AgentToolRegistry(
                             val cleanB64 = if (rawB64.contains("base64,", ignoreCase = true)) {
                                 rawB64.substringAfter("base64,").trim()
                             } else rawB64
-                            java.util.Base64.getDecoder().decode(cleanB64) to null
+                            val decoded = java.util.Base64.getMimeDecoder().decode(cleanB64)
+                            require(decoded.size <= MAX_LOCAL_AI_IMAGE_BYTES) { "Image exceeds ${MAX_LOCAL_AI_IMAGE_BYTES / (1024 * 1024)} MiB limit" }
+                            decoded to null
                         }
                         path.isNotBlank() -> {
-                            val directFile = File(path)
-                            if (path.startsWith("/") && directFile.isFile && directFile.canRead()) {
-                                null to directFile.absolutePath
-                            } else {
-                                workspaceManager.readRawBytes(env, path, internalProject, server).getOrThrow() to null
-                            }
+                            workspaceManager.readRawBytes(
+                                env = env,
+                                path = path,
+                                internalProject = internalProject,
+                                sshServer = server,
+                                maxBytes = MAX_LOCAL_AI_IMAGE_BYTES
+                            ).getOrThrow() to null
                         }
                         localSessionId != null && !resetSession -> null to null
                         else -> error("Укажи path или image_base64 (либо активный session_id для уточняющего вопроса)")
@@ -1416,13 +1512,14 @@ class AgentToolRegistry(
                 val batchInputs = mutableListOf<com.forgemind.app.localai.LocalAiBatchItemInput>()
                 for ((idx, rawPath) in paths.withIndex()) {
                     val p = rawPath.trim()
-                    val directFile = File(p)
                     val loaded = runCatching {
-                        if (p.startsWith("/") && directFile.isFile && directFile.canRead()) {
-                            null to directFile.absolutePath
-                        } else {
-                            workspaceManager.readRawBytes(env, p, internalProject, server).getOrThrow() to null
-                        }
+                        workspaceManager.readRawBytes(
+                            env = env,
+                            path = p,
+                            internalProject = internalProject,
+                            sshServer = server,
+                            maxBytes = MAX_LOCAL_AI_IMAGE_BYTES
+                        ).getOrThrow() to null
                     }
                     val itemPrompt = perImagePrompts.getOrNull(idx)?.takeIf { it.isNotBlank() }
                     if (loaded.isSuccess) {
@@ -1440,7 +1537,7 @@ class AgentToolRegistry(
                         batchInputs += com.forgemind.app.localai.LocalAiBatchItemInput(
                             path = p,
                             imageBytes = null,
-                            imageFilePath = p,
+                            imageFilePath = null,
                             prompt = itemPrompt
                         )
                     }
@@ -1520,13 +1617,16 @@ class AgentToolRegistry(
                     when {
                         directText.isNotBlank() -> directText
                         path.isNotBlank() -> {
-                            val directFile = File(path)
-                            if (path.startsWith("/") && directFile.isFile && directFile.canRead() && !path.endsWith(".pdf", true)) {
-                                directFile.readText(Charsets.UTF_8)
-                            } else if (path.endsWith(".pdf", true)) {
+                            if (path.endsWith(".pdf", true)) {
                                 workspaceManager.readFile(env, path, 1, 1000, internalProject, server).getOrThrow()
                             } else {
-                                workspaceManager.readRawText(env, path, internalProject, server).getOrThrow()
+                                workspaceManager.readRawBytes(
+                                    env = env,
+                                    path = path,
+                                    internalProject = internalProject,
+                                    sshServer = server,
+                                    maxBytes = MAX_LOCAL_AI_TEXT_BYTES
+                                ).getOrThrow().toString(Charsets.UTF_8)
                             }
                         }
                         else -> ""
@@ -2003,8 +2103,6 @@ class AgentToolRegistry(
                 val maxChars = int("max_chars", 24_000).coerceIn(1000, 80_000)
                 webScraper.scrape(url, mode, sel, renderJs, headers, maxChars, searchSettings).fold(
                     onSuccess = { out ->
-                        val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
-                        onOpenBrowserUrl(normalized)
                         ToolRunOutput(out)
                     },
                     onFailure = { ToolRunOutput("Ошибка web_scrape: ${it.message}", isError = true) }
@@ -2040,7 +2138,6 @@ class AgentToolRegistry(
                     settings = searchSettings
                 ).fold(
                     onSuccess = { site ->
-                        onOpenBrowserUrl(site.startUrl)
                         val savedNote = if (saveDirRaw != null) {
                             val env = resolveEnv()
                             val server = str("server")
@@ -2128,10 +2225,18 @@ class AgentToolRegistry(
             }
 
             "browser_open" -> {
-                val raw = str("url")?.trim() ?: return ToolRunOutput("Отсутствует url", isError = true)
-                val clean = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-                onOpenBrowserUrl(clean)
-                ToolRunOutput("Страница открыта в фоновом Агентном браузере: $clean")
+                val raw = str("url")?.trim() ?: return ToolRunOutput("Missing required parameter: url", isError = true)
+                val clean = com.forgemind.app.web.AgentBrowserController.normalizeUrl(raw)
+                val ctrl = browserController
+                if (ctrl != null) {
+                    ctrl.navigate(clean, enableAgentMode = false, waitFinishMs = 6_000L).fold(
+                        onSuccess = { summary -> ToolRunOutput(summary) },
+                        onFailure = { err -> ToolRunOutput("browser_open error: ${err.message}", isError = true) }
+                    )
+                } else {
+                    onOpenBrowserUrl(clean)
+                    ToolRunOutput("Opened in Agent Browser: $clean")
+                }
             }
 
             "credential_manager" -> {
@@ -2280,7 +2385,9 @@ class AgentToolRegistry(
                     val srvFilter = str("server")?.trim().orEmpty()
                     val query = str("query")?.trim().orEmpty()
                     val exactTool = str("tool_name")?.trim().orEmpty()
-                    if (srvFilter.isBlank() && query.isBlank() && exactTool.isBlank()) {
+                    val forceRefresh = bool("refresh", false)
+                    val includeResources = bool("include_resources", false)
+                    if (srvFilter.isBlank() && query.isBlank() && exactTool.isBlank() && !forceRefresh && !includeResources) {
                         val out = buildString {
                             appendLine("Настроенные MCP-серверы (${all.size}):")
                             for (srv in all) {
@@ -2290,7 +2397,7 @@ class AgentToolRegistry(
                                 appendLine("  endpoint: ${srv.endpoint}")
                                 if (!srv.lastError.isNullOrBlank()) appendLine("  lastError: ${srv.lastError}")
                             }
-                            append("Чтобы получить инструкции и инструменты нужного сервера, вызови mcp_list_servers(server='<имя>', query?, tool_name?), а для запуска — mcp_call_tool(server, tool_name, arguments_json).")
+                            append("Чтобы получить инструкции и инструменты нужного сервера, вызови mcp_list_servers(server='<имя>', query?, tool_name?, refresh?, include_resources?), а для запуска — mcp_call_tool(server, tool_name, arguments_json).")
                         }
                         ToolRunOutput(out)
                     } else {
@@ -2311,12 +2418,14 @@ class AgentToolRegistry(
                             for (srv in targets) {
                                 var currentSrv = srv
                                 var tools = mcpManager.decodeTools(currentSrv.cachedToolsJson)
-                                if (tools.isEmpty() && currentSrv.enabled && srvFilter.isNotBlank()) {
-                                    val discovered = mcpManager.connectAndDiscover(currentSrv.id).getOrNull()
+                                val shouldDiscover = currentSrv.enabled && (forceRefresh || (tools.isEmpty() && srvFilter.isNotBlank()))
+                                if (shouldDiscover) {
+                                    val discoveredRes = mcpManager.connectAndDiscover(currentSrv.id)
+                                    val discovered = discoveredRes.getOrNull()
                                     if (discovered != null) {
                                         tools = discovered
-                                        currentSrv = mcpManager.getAllServers().firstOrNull { it.id == currentSrv.id } ?: currentSrv
                                     }
+                                    currentSrv = mcpManager.getAllServers().firstOrNull { it.id == currentSrv.id } ?: currentSrv
                                 }
                                 appendLine("=== MCP: ${currentSrv.name} (id=${currentSrv.id}, enabled=${currentSrv.enabled}, tools=${tools.size}) ===")
                                 if (!currentSrv.lastError.isNullOrBlank()) appendLine("lastError: ${currentSrv.lastError}")
@@ -2370,6 +2479,16 @@ class AgentToolRegistry(
                                 if (hiddenTasker > 0) {
                                     appendLine("... плюс $hiddenTasker однотипных tasker_AG_* задач (используй query='tasker' или конкретное слово)")
                                 }
+                                if (includeResources && currentSrv.enabled) {
+                                    mcpManager.listResources(currentSrv.id).fold(
+                                        onSuccess = { resJson ->
+                                            appendLine("resources: ${resJson.take(4000)}")
+                                        },
+                                        onFailure = { err ->
+                                            appendLine("resources error: ${err.message}")
+                                        }
+                                    )
+                                }
                             }
                             append("Для полной JSON-схемы одного инструмента вызови mcp_list_servers(server='...', tool_name='...'). Для вызова — mcp_call_tool(server, tool_name, arguments_json).")
                         }
@@ -2381,19 +2500,24 @@ class AgentToolRegistry(
             "mcp_connect" -> {
                 val name = str("name") ?: "remote_mcp"
                 val url = str("url") ?: return ToolRunOutput("Отсутствует url/command для mcp_connect", isError = true)
-                val tr = runCatching { McpTransport.valueOf((str("transport") ?: "STREAMABLE_HTTP").uppercase()) }
+                val tr = runCatching { McpTransport.valueOf((str("transport") ?: "STREAMABLE_HTTP").trim().uppercase()) }
                     .getOrDefault(McpTransport.STREAMABLE_HTTP)
                 val hdrs = str("headers_json") ?: "{}"
                 mcpManager.connectDynamicServer(name, url, tr, hdrs).fold(
                     onSuccess = { (srv, tools) ->
+                        val slug = com.forgemind.app.agent.codemode.CodeModeSandboxJs.toJsSlug(srv.name)
+                        val maxPreview = 30
                         ToolRunOutput(
                             text = buildString {
-                                appendLine("Успешно подключён MCP-сервер '${srv.name}' (${srv.endpoint})!")
+                                appendLine("Успешно подключён MCP-сервер '${srv.name}' (id=${srv.id}, ${srv.endpoint})!")
                                 appendLine("Найдено инструментов: ${tools.size}")
-                                tools.forEach { t ->
-                                    val exposed = McpClientManager.buildExposedToolName(srv.name, t.name)
-                                    appendLine("  - $exposed (оригинал: ${t.name}): ${t.description.take(140)}")
+                                tools.take(maxPreview).forEach { t ->
+                                    appendLine("  - ${t.name}: ${t.description.take(140)}")
                                 }
+                                if (tools.size > maxPreview) {
+                                    appendLine("  ... +${tools.size - maxPreview} more (use mcp_list_servers(server=\"${srv.name}\", query=\"...\") to search)")
+                                }
+                                append("Для вызова: mcp_call_tool(server=\"${srv.name}\", tool_name=\"<tool>\", arguments_json=\"{...}\") или в Code Mode: mcp.$slug.<tool>(args).")
                             },
                             mcpServerName = srv.name,
                             refreshToolSchemas = true
@@ -2456,51 +2580,57 @@ class AgentToolRegistry(
                     else -> rawPath
                 }
                 val t0 = System.currentTimeMillis()
-                runCatching {
-                    val tmp = withContext(Dispatchers.IO) {
+                try {
+                    val size = withContext(Dispatchers.IO) {
                         val req = Request.Builder().url(url).header("User-Agent", "ForgeMind-Agent/0.2 (Android)").build()
-                        downloadClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code} для $url")
-                            val body = resp.body ?: error("пустое тело ответа")
-                            if (body.contentLength() > limitBytes) {
-                                error("файл ${body.contentLength() / 1024 / 1024} МБ больше лимита max_mb=$maxMb")
-                            }
-                            val tmpDir = runCatching { termuxBridge.appContext.cacheDir }.getOrNull()
-                                ?: workspaceManager.tempDownloadsDir(internalProject)
-                            val out = File.createTempFile("fm_dl_", ".part", tmpDir)
-                            body.byteStream().use { input ->
-                                out.outputStream().use { o ->
-                                    val buf = ByteArray(64 * 1024)
-                                    var total = 0L
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n < 0) break
-                                        total += n
-                                        if (total > limitBytes) {
-                                            o.close()
-                                            out.delete()
-                                            error("загрузка больше лимита max_mb=$maxMb, прервана")
+                        val call = downloadClient.newCall(req)
+                        val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                            ?.invokeOnCompletion { if (it != null) call.cancel() }
+                        var tmp: File? = null
+                        try {
+                            call.execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code} для $url")
+                                val body = resp.body ?: error("пустое тело ответа")
+                                if (body.contentLength() > limitBytes) {
+                                    error("файл ${body.contentLength() / 1024 / 1024} МБ больше лимита max_mb=$maxMb")
+                                }
+                                val tmpDir = runCatching { termuxBridge.appContext.cacheDir }.getOrNull()
+                                    ?: workspaceManager.tempDownloadsDir(internalProject)
+                                tmpDir.mkdirs()
+                                val out = File.createTempFile("fm_dl_", ".part", tmpDir)
+                                tmp = out
+                                body.byteStream().use { input ->
+                                    out.outputStream().use { o ->
+                                        val buf = ByteArray(64 * 1024)
+                                        var total = 0L
+                                        while (true) {
+                                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                            val n = input.read(buf)
+                                            if (n < 0) break
+                                            total += n
+                                            if (total > limitBytes) {
+                                                error("загрузка больше лимита max_mb=$maxMb, прервана")
+                                            }
+                                            o.write(buf, 0, n)
                                         }
-                                        o.write(buf, 0, n)
                                     }
                                 }
                             }
-                            out
+                            val downloaded = requireNotNull(tmp)
+                            downloaded.inputStream().use { input ->
+                                workspaceManager.writeStreamToEnv(env, path, input, internalProject, server)
+                            }
+                        } finally {
+                            cancelHandle?.dispose()
+                            runCatching { tmp?.delete() }
                         }
                     }
-                    try {
-                        val size = tmp.length()
-                        workspaceManager.writeRawBytes(env, path, tmp.readBytes(), internalProject, server).getOrThrow()
-                        size
-                    } finally {
-                        tmp.delete()
-                    }
-                }.fold(
-                    onSuccess = { size ->
-                        ToolRunOutput("Скачано: $url → ${env.id}:$path ($size байт, ${System.currentTimeMillis() - t0} мс). Дальше: file_read, archive_extract или run_command в той же среде.")
-                    },
-                    onFailure = { ToolRunOutput("Ошибка web_download: ${it.message}", isError = true) }
-                )
+                    ToolRunOutput("Скачано: $url → ${env.id}:$path ($size байт, ${System.currentTimeMillis() - t0} мс). Дальше: file_read, archive_extract или run_command в той же среде.")
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    ToolRunOutput("Ошибка web_download: ${e.message}", isError = true)
+                }
             }
 
             "notify_user" -> {
@@ -2549,9 +2679,6 @@ class AgentToolRegistry(
                     isError = true
                 )
             }
-        }.let { output ->
-            if(toolName.startsWith("browser_") || toolName.startsWith("screen_")) output.copy(
-                text=com.forgemind.app.data.credentials.CredentialPrivacy.observationEverywhere(output.text)) else output
         }
     }
 
@@ -2562,14 +2689,16 @@ class AgentToolRegistry(
                 .directory(workDir)
                 .redirectErrorStream(true)
                 .start()
+            val cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                ?.invokeOnCompletion { if (it != null) runCatching { proc.destroyForcibly() } }
             try {
-                val result = withTimeoutOrNull(timeoutSec.coerceAtLeast(1) * 1000L) {
-                    coroutineScope {
-                        val readJob = async(Dispatchers.IO) {
-                            val maxBytes = 512 * 1024
-                            val outBuf = ByteArrayOutputStream()
-                            val chunk = ByteArray(4096)
-                            var truncated = false
+                coroutineScope {
+                    val readJob = async(Dispatchers.IO) {
+                        val maxBytes = 512 * 1024
+                        val outBuf = ByteArrayOutputStream()
+                        val chunk = ByteArray(4096)
+                        var truncated = false
+                        runCatching {
                             proc.inputStream.use { input ->
                                 while (true) {
                                     val n = input.read(chunk)
@@ -2582,18 +2711,23 @@ class AgentToolRegistry(
                                     }
                                 }
                             }
-                            val text = outBuf.toString(Charsets.UTF_8.name())
-                            if (truncated) "$text\n...[вывод обрезан на 512 КБ]" else text
                         }
-                        val exitCode = proc.waitFor()
-                        exitCode to readJob.await()
+                        val text = outBuf.toString(Charsets.UTF_8.name())
+                        if (truncated) "$text\n...[вывод обрезан на 512 КБ]" else text
                     }
-                }
-                if (result == null) {
-                    proc.destroyForcibly()
-                    -1 to "Команда превысила таймаут ${timeoutSec}s"
-                } else {
-                    result
+                    val safeSec = timeoutSec.coerceAtLeast(1).toLong()
+                    val finished = proc.waitFor(safeSec, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        val partial = withTimeoutOrNull(1500L) { readJob.await() }.orEmpty()
+                        readJob.cancel()
+                        val suffix = if (partial.isNotBlank()) "\n$partial" else ""
+                        -1 to "Команда превысила таймаут ${timeoutSec}s$suffix"
+                    } else {
+                        val exitCode = proc.exitValue()
+                        val output = withTimeoutOrNull(3000L) { readJob.await() } ?: ""
+                        exitCode to output
+                    }
                 }
             } catch (ce: CancellationException) {
                 proc.destroyForcibly()
@@ -2601,6 +2735,8 @@ class AgentToolRegistry(
             } catch (t: Throwable) {
                 proc.destroyForcibly()
                 -1 to "Ошибка запуска shell: ${t.message}"
+            } finally {
+                cancelHandle?.dispose()
             }
         }
 
@@ -3247,12 +3383,14 @@ class AgentToolRegistry(
         ),
         spec(
             "mcp_list_servers",
-            "Показать подключённые MCP-серверы; при указании server — загрузить по запросу его инструкции и список инструментов, с query — найти нужные инструменты, с tool_name — получить полную JSON-схему конкретного инструмента.",
+            "Показать подключённые MCP-серверы; при указании server — загрузить по запросу его инструкции и список инструментов, с query — найти нужные инструменты, с tool_name — получить полную JSON-схему конкретного инструмента, с refresh=true — принудительно обновить список инструментов, с include_resources=true — запросить resources/list.",
             objSchema(
                 mapOf(
                     "server" to strProp("Имя или ID конкретного MCP-сервера для загрузки его инструкций и инструментов (необязательно)"),
                     "query" to strProp("Фильтр/поиск по имени или описанию инструментов MCP (необязательно)"),
-                    "tool_name" to strProp("Точное имя инструмента на сервере для получения его полной JSON-схемы (необязательно)")
+                    "tool_name" to strProp("Точное имя инструмента на сервере для получения его полной JSON-схемы (необязательно)"),
+                    "refresh" to boolProp("Принудительно переподключиться и обновить каталог инструментов с сервера (по умолчанию false)"),
+                    "include_resources" to boolProp("Запросить список доступных MCP-ресурсов через resources/list (по умолчанию false)")
                 )
             )
         ),
@@ -3412,6 +3550,9 @@ class AgentToolRegistry(
             return "есть: $have | нет: $missing" + if (extra.isNotBlank()) " | $extra" else ""
         }
 
+        private const val MAX_LOCAL_AI_IMAGE_BYTES = 24 * 1024 * 1024
+        private const val MAX_LOCAL_AI_TEXT_BYTES = 4 * 1024 * 1024
+
         val SHELL_AND_WRITE_HOST_TOOLS = setOf(
             "skill_manage",
             "credential_manager",
@@ -3434,6 +3575,10 @@ class AgentToolRegistry(
             "snapshot_restore",
             "browser_agent_eval_js",
             "mcp_connect",
+            "mcp_call_tool",
+            "schedule_manage",
+            "chat_export_markdown",
+            "report_tool_issue",
             "web_download",
             "file_patch",
             "file_append"

@@ -31,11 +31,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
@@ -121,6 +124,16 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        com.forgemind.app.edge.EdgeWorkspaceBridge.setClassicForeground(true)
+    }
+
+    override fun onPause() {
+        com.forgemind.app.edge.EdgeWorkspaceBridge.setClassicForeground(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         (application as ForgeMindApp).container.chatDrafts.flushSoon()
@@ -167,7 +180,10 @@ class MainActivity : ComponentActivity() {
     private val pickTypedDocuments = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
+        if (uris.isEmpty()) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
             PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
@@ -183,7 +199,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     ) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
+        if (uris.isEmpty()) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
             PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
@@ -193,7 +212,10 @@ class MainActivity : ComponentActivity() {
     private val pickFolderTreeForImport = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        if (uri == null) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> vm.addAttachmentsFromFolderTreeUri(uri)
             PickTarget.EXPLORER -> vm.uploadFolderTreeToExplorer(uri)
@@ -210,6 +232,8 @@ class MainActivity : ComponentActivity() {
                 PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
                 PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
             }
+        } else if (pendingPickTarget == PickTarget.EXPLORER) {
+            vm.cancelPendingExplorerUpload()
         }
     }
 
@@ -223,6 +247,8 @@ class MainActivity : ComponentActivity() {
                 PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
                 PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
             }
+        } else if (pendingPickTarget == PickTarget.EXPLORER) {
+            vm.cancelPendingExplorerUpload()
         }
     }
 
@@ -288,20 +314,32 @@ class MainActivity : ComponentActivity() {
     private val pickWorkspaceUpload = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { vm.uploadFileToExplorer(it) }
+        if (uri != null) vm.uploadFileToExplorer(uri)
+        else vm.cancelPendingExplorerUpload()
     }
 
     private val pickSafDirectory = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
+            var readOnly = false
+            val rwOk = runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+            }.isSuccess
+            if (!rwOk) {
+                readOnly = runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }.isSuccess
             }
-            vm.setSafFolderUri(uri)
+            vm.setSafFolderUri(uri, readOnly = readOnly)
+        } else {
+            vm.cancelPendingExplorerSafPick()
         }
     }
 
@@ -345,12 +383,6 @@ class MainActivity : ComponentActivity() {
         val ids = pendingBatchSessionIds
         pendingBatchSessionIds = emptySet()
         if (uri != null && ids.isNotEmpty()) {
-            runCatching {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }
             vm.exportSessionsMarkdownToFolder(uri, ids)
         }
     }
@@ -364,8 +396,20 @@ class MainActivity : ComponentActivity() {
     private val requestAudioPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.toggleVoiceRecording(isWindowed = false)
-        else vm.showToast(getString(R.string.perm_mic_required))
+        if (granted) {
+            vm.toggleVoiceRecording(isWindowed = false)
+        } else {
+            vm.showToast(getString(R.string.perm_mic_required))
+            if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", packageName, null)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun isExplicitClassicLaunch(intent: Intent?): Boolean {
@@ -381,8 +425,12 @@ class MainActivity : ComponentActivity() {
 
     private fun finishWithoutAnimation() {
         finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 
     private fun tryZeroFlashEdgeLaunch(intent: Intent?): Boolean {
@@ -542,6 +590,7 @@ class MainActivity : ComponentActivity() {
                 // and the separate nav-bar shrink animation made the composer "creep" at the end.)
                 Scaffold(
                     containerColor = ForgeColors.BgDeep,
+                    contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
                     bottomBar = {
                         if (!showSetup) androidx.compose.foundation.layout.Column {
                             com.forgemind.app.ui.components.BrowserHumanActionBanner(vm)
@@ -642,12 +691,26 @@ class MainActivity : ComponentActivity() {
                                         } else if (isEdgeWorkspaceRunning) {
                                             EdgeWorkspaceService.stop(this@MainActivity)
                                         } else {
+                                            val cfg = vm.edgeWorkspaceConfig.value
+                                            val chatTrig = cfg.triggers.firstOrNull {
+                                                it.enabled && it.quickAction == null && com.forgemind.app.data.model.EdgeModuleType.CHAT in it.modules
+                                            } ?: cfg.triggers.firstOrNull { it.quickAction == null }
                                             EdgeWorkspaceService.start(
                                                 this@MainActivity,
                                                 vm.currentSession.value?.id,
-                                                openChatImmediately = true
+                                                openChatImmediately = chatTrig == null
                                             )
-                                            moveTaskToBack(true)
+                                            if (chatTrig != null) {
+                                                // Launch EdgeWorkspaceActivity while MainActivity is still foreground
+                                                // so Android 15/16 / HyperOS BAL restrictions never suppress the stage.
+                                                com.forgemind.app.edge.EdgeWorkspaceBridge.openTriggerWindow(
+                                                    this@MainActivity,
+                                                    chatTrig.id,
+                                                    cfg.allowMultiWindow
+                                                )
+                                            } else {
+                                                moveTaskToBack(true)
+                                            }
                                         }
                                     },
                                     isFloatingChatActive = isEdgeWorkspaceRunning
@@ -683,6 +746,9 @@ class MainActivity : ComponentActivity() {
 
                         // Translucent AI streaming marquee ticker inside Classic mode as well
                         InAppAiTickerOverlay(vm = vm)
+
+                        // Global RAG / Knowledge manager mount so Settings & Memory shortcuts always work
+                        com.forgemind.app.ui.screens.chat.KnowledgeManagerDialog(vm)
 
                         // Swipe-to-dismiss top notification bar (never blocks bottom input or navigation)
                         ForgeTopDismissibleSnackbarHost(
@@ -747,16 +813,13 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!sharedText.isNullOrBlank()) {
-            vm.updateComposerText(sharedText)
-        }
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
-        streamUri?.let { vm.addAttachmentFromUri(it) }
+        vm.receiveIncomingShare(sharedText, streamUri)
     }
 
     companion object {

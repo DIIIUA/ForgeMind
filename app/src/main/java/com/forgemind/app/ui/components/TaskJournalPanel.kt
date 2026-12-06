@@ -22,29 +22,52 @@ import kotlinx.coroutines.isActive
 import java.text.DateFormat
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ColumnScope.TaskJournalPanel(vm:MainViewModel,sessionId:String,checkpoint:Long) {
     var onlyErrors by remember(sessionId) { mutableStateOf(false) }
-    var cursors by remember(sessionId,onlyErrors) { mutableStateOf(listOf<String?>(null)) }
+    var category by remember(sessionId) { mutableStateOf("all") }
+    var cursors by remember(sessionId,onlyErrors,category) { mutableStateOf(listOf<String?>(null)) }
     val before=cursors.last()
     var refresh by remember(sessionId) { mutableLongStateOf(0) }
-    var page by remember(sessionId,before,onlyErrors) { mutableStateOf<ActionJournalPage?>(null) }
-    var loading by remember(sessionId,before,onlyErrors) { mutableStateOf(false) }
-    var error by remember(sessionId,before,onlyErrors) { mutableStateOf<String?>(null) }
+    var page by remember(sessionId,before,onlyErrors,category) { mutableStateOf<ActionJournalPage?>(null) }
+    var loading by remember(sessionId,before,onlyErrors,category) { mutableStateOf(false) }
+    var error by remember(sessionId,before,onlyErrors,category) { mutableStateOf<String?>(null) }
     var selected by remember(sessionId) { mutableStateOf<ActionJournalRow?>(null) }
-    LaunchedEffect(sessionId,before,onlyErrors,refresh,if(before==null) checkpoint else 0L) {
+    LaunchedEffect(sessionId,before,onlyErrors,category,refresh,if(before==null) checkpoint else 0L) {
         loading=true;error=null
         try {
-            val loaded=vm.taskJournalPage(sessionId,before,onlyErrors)
+            val loaded=vm.taskJournalPage(sessionId,before,onlyErrors,category)
             currentCoroutineContext().ensureActive();page=loaded
         } catch(cancelled:CancellationException) {throw cancelled}
         catch(failure:Exception) {error=failure.message.orEmpty()}
         finally {if(currentCoroutineContext().isActive) loading=false}
     }
     Text(stringResource(R.string.task_journal_scope),style=MaterialTheme.typography.bodySmall)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
         FilterChip(onlyErrors,{onlyErrors=!onlyErrors},{Text(stringResource(R.string.task_journal_errors))})
-        TextButton(onClick={refresh++},enabled=!loading) {Text(stringResource(R.string.task_journal_refresh))}
+        TextButton(onClick={cursors = listOf(null); refresh++},enabled=!loading) {Text(stringResource(R.string.task_journal_refresh))}
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            "all" to R.string.task_journal_cat_all,
+            "files" to R.string.task_journal_cat_files,
+            "commands" to R.string.task_journal_cat_commands,
+            "browser" to R.string.task_journal_cat_browser,
+            "codemode" to R.string.task_journal_cat_codemode,
+            "local_ai" to R.string.task_journal_cat_local_ai,
+            "other" to R.string.task_journal_cat_other
+        ).forEach { (catId, labelRes) ->
+            FilterChip(
+                selected = category == catId,
+                onClick = { category = catId },
+                label = { Text(stringResource(labelRes)) }
+            )
+        }
     }
     if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let {Text(stringResource(R.string.task_journal_load_error)+"\n"+it,color=MaterialTheme.colorScheme.error)}
@@ -55,10 +78,14 @@ fun ColumnScope.TaskJournalPanel(vm:MainViewModel,sessionId:String,checkpoint:Lo
             Column(verticalArrangement=Arrangement.spacedBy(2.dp)) {
                 Text(row.tool,style=MaterialTheme.typography.titleSmall)
                 Text(DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(row.createdAt)),style=MaterialTheme.typography.labelSmall)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
                     Text(stringResource(if(row.isError) R.string.task_journal_failed else R.string.task_journal_ok),
                         color=if(row.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                        modifier=Modifier.padding(top=10.dp),style=MaterialTheme.typography.labelMedium)
+                        style=MaterialTheme.typography.labelMedium)
                     TextButton(onClick={selected=row}) {Text(stringResource(R.string.task_journal_result))}
                 }
                 HorizontalDivider()

@@ -136,18 +136,32 @@ def session_action(req):
         if action=='select-shell': tmux('select-window','-t','='+old['name']+':^'); return {}
         fail('Unsupported session action')
 
+def _check_protected_write(resolved):
+    if resolved==ROOT or ROOT in resolved.parents: fail('Helper private state is protected')
+    if resolved in (pathlib.Path('/'),HOME,PREFIX) or resolved in ROOT.parents: fail('Protected directory')
+    for item in ('bin','lib','libexec','etc'):
+        protected=PREFIX/item
+        if resolved==protected or protected in resolved.parents or resolved in protected.parents: fail('Protected Termux installation')
+
 def path(value,write=False):
     if not isinstance(value,str) or '\0' in value: fail('Invalid path')
     candidate=pathlib.Path(os.path.expanduser(value))
     if not candidate.is_absolute(): candidate=HOME/candidate
     resolved=candidate.resolve()
     if resolved==ROOT or ROOT in resolved.parents: fail('Helper private state is protected')
-    if write:
-        if resolved in (pathlib.Path('/'),HOME,PREFIX) or resolved in ROOT.parents: fail('Protected directory')
-        for item in ('bin','lib','libexec','etc'):
-            protected=PREFIX/item
-            if resolved==protected or protected in resolved.parents or resolved in protected.parents: fail('Protected Termux installation')
+    if write: _check_protected_write(resolved)
     return resolved
+
+def lexical_delete_path(value):
+    if not isinstance(value,str) or '\0' in value: fail('Invalid path')
+    candidate=pathlib.Path(os.path.expanduser(value))
+    if not candidate.is_absolute(): candidate=HOME/candidate
+    if candidate.is_symlink():
+        parent_resolved=candidate.parent.resolve()
+        link_path=parent_resolved/candidate.name
+        _check_protected_write(link_path)
+        return link_path, True
+    return path(value, True), False
 
 def stat(p):
     exists=p.exists()
@@ -155,21 +169,34 @@ def stat(p):
     return dict(name=p.name,path=str(p),exists=exists,directory=p.is_dir(),size=data.st_size if data else 0,modified=int(data.st_mtime*1000) if data else 0)
 
 def files(req):
-    action=req['action']; p=path(req['path'],action in ('mkdir','delete','move','write'))
-    if action=='stat': return stat(p)
-    if action=='list':
-        items=sorted(p.iterdir(),key=lambda x:(not x.is_dir(),x.name.lower()))
-        start=max(0,int(req.get('offset',0))); end=start+200
-        return dict(entries=[stat(i) for i in items[start:end] if i.resolve()!=ROOT],nextOffset=end if end<len(items) else -1)
-    if action=='mkdir': p.mkdir(parents=True,exist_ok=True); return {}
+    action=req['action']
     if action=='delete':
         if not req.get('userConfirmed'): fail('Deletion requires explicit user confirmation')
-        # Never recursively follow symlinks into protected directories.
-        if p.is_dir():
+        p, is_link = lexical_delete_path(req['path'])
+        # Never recursively follow symlinks into protected or external target directories.
+        if is_link or not p.is_dir():
+            p.unlink()
+        else:
             import shutil
             shutil.rmtree(p)
-        else: p.unlink()
         return {}
+    p=path(req['path'],action in ('mkdir','move','write'))
+    if action=='stat': return stat(p)
+    if action=='list':
+        def _safe_is_dir(entry):
+            try: return entry.is_dir()
+            except OSError: return False
+        def _safe_resolved_is_root(entry):
+            try: return entry.resolve()==ROOT
+            except OSError: return False
+        def _safe_stat(entry):
+            try: return stat(entry)
+            except OSError:
+                return dict(name=entry.name,path=str(entry),exists=False,directory=False,size=0,modified=0)
+        items=sorted(p.iterdir(),key=lambda x:(not _safe_is_dir(x),x.name.lower()))
+        start=max(0,int(req.get('offset',0))); end=start+200
+        return dict(entries=[_safe_stat(i) for i in items[start:end] if not _safe_resolved_is_root(i)],nextOffset=end if end<len(items) else -1)
+    if action=='mkdir': p.mkdir(parents=True,exist_ok=True); return {}
     if action=='move':
         target=path(req['destination'],True)
         if target.exists() or p in target.parents: fail('Destination exists or is inside source')
@@ -199,9 +226,13 @@ def snapshot(identifier):
     folder=task_dir(identifier)
     if not (folder/'request.json').exists(): return dict(id=identifier,state='UNKNOWN',error='No task record; never replay automatically')
     record=json.loads((folder/'request.json').read_text())
-    status=folder/'status'; owned_pane=pane_owned(folder,identifier)
-    # Sample exit again after the pane probe to avoid racing task completion.
+    status=folder/'status'
     code=int(status.read_text()) if status.exists() else None
+    owned_pane=None
+    if code is None:
+        owned_pane=pane_owned(folder,identifier)
+        # Sample exit again after the pane probe to avoid racing task completion.
+        if status.exists(): code=int(status.read_text())
     cancelled=(folder/'cancelled').exists()
     state=('CANCELLED' if cancelled else 'COMPLETED') if code is not None else ('RUNNING' if owned_pane and owned_pane[1] else 'LOST')
     result=dict(id=identifier,state=state,cwd=record['cwd'],outputTruncated=False)
@@ -214,6 +245,25 @@ def snapshot(identifier):
                 stream.seek(max(0,capture.stat().st_size-32768)); result[kind]=stream.read().decode(errors='replace')
         else: result[kind]=''
     return result
+
+def prune_finished_tasks(max_completed=64):
+    # Clean up dead remain-on-exit task panes in AGENT and prune oldest completed task folders.
+    rc,text=tmux('list-panes','-s','-t','='+AGENT,'-F','#{pane_id}\t#{@forgemind-task}\t#{pane_dead}',check=False)
+    if rc==0 and text:
+        for line in text.splitlines():
+            parts=line.split('\t')
+            if len(parts)==3 and parts[1] and parts[2]=='1':
+                tmux('kill-pane','-t',parts[0],check=False)
+    completed=[]
+    for p in (ROOT/'tasks').iterdir():
+        if p.is_dir() and (p/'status').exists():
+            try: completed.append((p.stat().st_mtime, p))
+            except OSError: pass
+    if len(completed)>max_completed:
+        import shutil
+        completed.sort(key=lambda item: item[0], reverse=True)
+        for _, old_dir in completed[max_completed:]:
+            shutil.rmtree(old_dir, ignore_errors=True)
 
 def tasks(req):
     identifier=req['id']; folder=task_dir(identifier)
@@ -241,8 +291,14 @@ def tasks(req):
         if (folder/'request.json').exists():
             if json.loads((folder/'request.json').read_text())['fingerprint']!=fingerprint: fail('Task ID already used')
             return snapshot(identifier)
-        if sum(snapshot(p.name)['state']=='RUNNING' for p in (ROOT/'tasks').iterdir() if p.is_dir())>=16: fail('Too many active tasks')
-        agent(); folder.mkdir(mode=0o700)
+        running_count=0
+        for p in (ROOT/'tasks').iterdir():
+            if p.is_dir() and not (p/'status').exists() and (p/'request.json').exists():
+                if snapshot(p.name)['state']=='RUNNING': running_count+=1
+        if running_count>=16: fail('Too many active tasks')
+        agent()
+        prune_finished_tasks()
+        folder.mkdir(mode=0o700)
         q=lambda item:shlex.quote(str(folder/item))
         (folder/'command.sh').write_text(command+'\n')
         exports='\n'.join('export '+k+'='+shlex.quote(v) for k,v in environment.items())
@@ -299,6 +355,7 @@ def close_pty(identifier):
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        self.replied=False
         self.request.settimeout(12)
         try:
             line=self.rfile.readline(1500000)
@@ -316,14 +373,19 @@ class Handler(socketserver.StreamRequestHandler):
             elif method=='tasks': result=tasks(req)
             elif method=='openPty': result=open_pty(req)
             elif method=='resizePty':
-                entry=PTYS[req['id']]
-                fcntl.ioctl(entry['fd'],termios.TIOCSWINSZ,struct.pack('HHHH',max(1,min(500,int(req['rows']))),max(1,min(1000,int(req['columns']))),0,0))
-                # Popen deliberately avoids preexec_fn in this threaded server. The
-                # client has no controlling tty, so notify this owned client explicitly.
-                if entry['process'].poll() is None: entry['process'].send_signal(signal.SIGWINCH)
+                with LOCK:
+                    entry=PTYS.get(req['id'])
+                    if not entry or entry['fd']<0: fail('PTY closed')
+                    fcntl.ioctl(entry['fd'],termios.TIOCSWINSZ,struct.pack('HHHH',max(1,min(500,int(req['rows']))),max(1,min(1000,int(req['columns']))),0,0))
+                    # Popen deliberately avoids preexec_fn in this threaded server. The
+                    # client has no controlling tty, so notify this owned client explicitly.
+                    if entry['process'].poll() is None: entry['process'].send_signal(signal.SIGWINCH)
                 result={}
             elif method=='waitForPty':
-                process=PTYS[req['id']]['process']
+                with LOCK:
+                    entry=PTYS.get(req['id'])
+                    if not entry: fail('PTY closed')
+                    process=entry['process']
                 try: process.wait(min(1,max(0,req.get('timeoutMs',1000)/1000)))
                 except subprocess.TimeoutExpired: pass
                 result=dict(running=process.poll() is None,exitCode=process.returncode if process.returncode is not None else -1)
@@ -337,35 +399,49 @@ class Handler(socketserver.StreamRequestHandler):
                         self.wfile.write(chunk)
                 return
             elif method=='ptyStream':
-                entry=PTYS[req['id']]
                 with LOCK:
+                    entry=PTYS.get(req['id'])
+                    if not entry or entry['fd']<0: fail('PTY closed')
                     if entry['streamed']: fail('PTY already attached')
                     entry['streamed']=True
+                    pty_fd=entry['fd']
                 self.reply({}); self.request.settimeout(None)
                 try:
                     while entry['process'].poll() is None:
-                        readable,_,_=select.select([self.request,entry['fd']],[],[],1)
+                        with LOCK:
+                            if entry['fd']<0: break
+                        readable,_,_=select.select([self.request,pty_fd],[],[],1)
                         for channel in readable:
-                            data=self.request.recv(16384) if channel is self.request else os.read(channel,16384)
+                            try:
+                                data=self.request.recv(16384) if channel is self.request else os.read(channel,16384)
+                            except OSError:
+                                return
                             if not data: return
                             if channel is self.request:
                                 while data:
-                                    written=os.write(entry['fd'],data); data=data[written:]
+                                    try: written=os.write(pty_fd,data)
+                                    except OSError: return
+                                    data=data[written:]
                             else: self.request.sendall(data)
+                except OSError:
+                    pass
                 finally: close_pty(req['id'])
                 return
             else: fail('Unsupported method')
             self.reply(result)
         except (BrokenPipeError,ConnectionResetError): pass
         except Exception as error:
-            try: self.wfile.write((json.dumps({'ok':False,'error':str(error)[:500]})+'\n').encode())
-            except OSError: pass
-    def reply(self,result): self.wfile.write((json.dumps({'ok':True,'result':result},separators=(',',':'))+'\n').encode())
+            if not self.replied:
+                try: self.wfile.write((json.dumps({'ok':False,'error':str(error)[:500]})+'\n').encode())
+                except OSError: pass
+    def reply(self,result):
+        self.replied=True
+        self.wfile.write((json.dumps({'ok':True,'result':result},separators=(',',':'))+'\n').encode())
 
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
-    slots=threading.BoundedSemaphore(32)
+    slots=threading.BoundedSemaphore(96)
     def process_request(self,request,address):
         if not self.slots.acquire(False): request.close(); return
         try: super().process_request(request,address)

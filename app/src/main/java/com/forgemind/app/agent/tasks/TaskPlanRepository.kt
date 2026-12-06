@@ -92,7 +92,7 @@ class TaskPlanRepository(private val storage: TaskPlanStorage, val processId: St
         fun text(key: String) = (args[key] as? JsonPrimitive)?.contentOrNull
         fun revision() = (args["expected_revision"] as? JsonPrimitive)?.longOrNull
             ?: error("Read plan_get first; expected_revision is required for plan changes")
-        val state = when (text("action")) {
+        val state = when (text("action")?.trim()?.lowercase()) {
             "plan_get" -> get(sessionId)
             "plan_enable" -> {
                 check(ownerConfirmed) { "Enabling task mode needs fresh owner approval" }

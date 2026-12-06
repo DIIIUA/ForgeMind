@@ -4,10 +4,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -47,7 +50,14 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.action_close)) }
                 }
                 error?.let { Text(it, color = ForgeColors.DangerRed) }
-                OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.assistant_search_label)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    label = { Text(stringResource(R.string.assistant_search_label)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(useModel, { useModel = it })
                     Text(stringResource(R.string.assistant_use_model))
@@ -69,7 +79,7 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                             }
                             Row {
                                 TextButton(onClick={vm.memoryError.value=null;editing=profile},enabled=!busy) { Text(stringResource(R.string.action_edit)) }
-                                TextButton(onClick={deleting=profile},enabled=!busy) { Text(stringResource(R.string.action_delete)) }
+                                TextButton(onClick={vm.memoryError.value=null;deleting=profile},enabled=!busy) { Text(stringResource(R.string.action_delete)) }
                             }
                         } }
                     }
@@ -98,8 +108,8 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             title={Text(stringResource(if(original==null) R.string.assistant_new_title else R.string.assistant_edit_title))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
-                OutlinedTextField(draft.name,{draft=draft.copy(name=it)},label={Text(stringResource(R.string.assistant_name_label))},modifier=Modifier.fillMaxWidth())
-                OutlinedTextField(draft.category,{draft=draft.copy(category=it)},label={Text(stringResource(R.string.assistant_category_label))},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(draft.name,{draft=draft.copy(name=it)},singleLine=true,label={Text(stringResource(R.string.assistant_name_label))},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(draft.category,{draft=draft.copy(category=it)},singleLine=true,label={Text(stringResource(R.string.assistant_category_label))},modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(draft.instructions,{draft=draft.copy(instructions=it)},label={Text(stringResource(R.string.assistant_instructions_label))},minLines=3,modifier=Modifier.fillMaxWidth())
                 Box {
                     val chatModelLabel = stringResource(R.string.assistant_chat_model)
@@ -109,23 +119,27 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                         providers.values.forEach { provider -> DropdownMenuItem(text={Text(provider.customDisplayName.ifBlank {provider.providerId})},onClick={draft=draft.copy(defaultProviderId=provider.providerId,defaultModelId=provider.modelId);providerMenu=false}) }
                     }
                 }
-                if(draft.defaultProviderId.isNotBlank()) OutlinedTextField(draft.defaultModelId,{draft=draft.copy(defaultModelId=it)},label={Text(stringResource(R.string.assistant_default_model_label))},modifier=Modifier.fillMaxWidth())
-                OutlinedTextField(limit,{limit=it},label={Text(stringResource(R.string.assistant_history_limit_label))},supportingText={Text(stringResource(R.string.assistant_history_limit_hint))},modifier=Modifier.fillMaxWidth())
-                Slider(value=(limit.toIntOrNull() ?: 0).coerceIn(0,10000).toFloat(),
-                    onValueChange={limit=it.toInt().toString()},valueRange=0f..10000f,
-                    modifier=Modifier.fillMaxWidth())
+                if(draft.defaultProviderId.isNotBlank()) OutlinedTextField(draft.defaultModelId,{draft=draft.copy(defaultModelId=it)},singleLine=true,label={Text(stringResource(R.string.assistant_default_model_label))},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(limit,{limit=it},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),label={Text(stringResource(R.string.assistant_history_limit_label))},supportingText={Text(stringResource(R.string.assistant_history_limit_hint))},modifier=Modifier.fillMaxWidth())
+                Slider(
+                    value = (limit.toIntOrNull() ?: 0).coerceIn(0, 200).toFloat(),
+                    onValueChange = { limit = it.toInt().toString() },
+                    valueRange = 0f..200f,
+                    steps = 39,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 TextButton(onClick={limit="-1"}) { Text(stringResource(R.string.assistant_history_inherit)) }
                 Text(stringResource(R.string.assistant_preset_hint))
-                OutlinedTextField(temperature, { temperature = it }, label = { Text(stringResource(R.string.assistant_temperature_label)) })
-                OutlinedTextField(outputTokens, { outputTokens = it }, label = { Text(stringResource(R.string.assistant_max_tokens_label)) })
-                OutlinedTextField(reasoning, { reasoning = it.trim().lowercase() }, label = { Text(stringResource(R.string.assistant_reasoning_label)) })
+                OutlinedTextField(temperature, { temperature = it }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), label = { Text(stringResource(R.string.assistant_temperature_label)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(outputTokens, { outputTokens = it }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), label = { Text(stringResource(R.string.assistant_max_tokens_label)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(reasoning, { reasoning = it.trim().lowercase() }, singleLine = true, label = { Text(stringResource(R.string.assistant_reasoning_label)) }, modifier = Modifier.fillMaxWidth())
                 if (generation == null) Text(stringResource(R.string.assistant_invalid_params), color = MaterialTheme.colorScheme.error)
             }},
             confirmButton={TextButton(enabled=!busy && generation != null && limit.toIntOrNull()?.let { it in -1..10000 } == true && draft.name.isNotBlank(),onClick={vm.memoryAction({vm.assistantRepository.save(draft.copy(historyMessageLimit=limit.toInt(),generationConfigJson=Json.encodeToString(generation!!)),original?.revision)},{creating=false;editing=null})}) {Text(stringResource(R.string.action_save))}},
             dismissButton={TextButton(onClick={creating=false;editing=null},enabled=!busy){Text(stringResource(R.string.action_cancel))}})
     }
     deleting?.let { profile -> AlertDialog(
-        onDismissRequest={deleting=null},
+        onDismissRequest={if(!busy) deleting=null},
         containerColor = ForgeColors.SurfaceCard,
         titleContentColor = ForgeColors.TextPrimary,
         textContentColor = ForgeColors.TextPrimary,

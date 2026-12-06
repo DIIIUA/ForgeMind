@@ -58,16 +58,36 @@ object ContextBudgetRecovery {
         "data_collection"
     )
 
+    private val MAX_OUTPUT_CAP_PATTERNS = listOf(
+        // Anthropic: "max_tokens: 8192 > 4096, which is the maximum allowed number of output tokens"
+        Regex("max_tokens\\s*:\\s*\\d+\\s*>\\s*(\\d+)", RegexOption.IGNORE_CASE),
+        // OpenAI / proxies: "supports at most 4096 completion tokens" / "maximum allowed ... output tokens ... (4096)"
+        Regex("(?:at\\s+most|max(?:imum)?(?:\\s+allowed)?(?:\\s+number\\s+of)?\\s+(?:completion|output)\\s+tokens?(?:\\s+(?:for\\s+this\\s+model|is))?)[\\s:=()]*?(\\d+)", RegexOption.IGNORE_CASE),
+        // OpenAI: "max_completion_tokens must be <= 16384" / "max_tokens must be less than or equal to 4096"
+        Regex("(?:max_tokens|max_completion_tokens|max_output_tokens|maxOutputTokens)[^\\d]*(?:<=|less\\s+than\\s+or\\s+equal\\s+to|cannot\\s+exceed|must\\s+not\\s+exceed|exceeds(?:\\s+the\\s+maximum\\s+of)?)[\\s:=()]*?(\\d+)", RegexOption.IGNORE_CASE)
+    )
+
     fun outputLimit(error: String, requested: Int): Int? {
-        if (CONTEXT_KEYWORDS.none { error.contains(it, ignoreCase = true) }) return null
+        if (CONTEXT_KEYWORDS.none { error.contains(it, ignoreCase = true) } &&
+            !error.contains("output tokens", ignoreCase = true) &&
+            !error.contains("completion tokens", ignoreCase = true) &&
+            !error.contains("maxOutputTokens", ignoreCase = true)
+        ) return null
         val prompt = PROMPT_PATTERNS.firstNotNullOfOrNull { regex ->
             regex.find(error)?.groupValues?.get(1)?.toLongOrNull()
-        } ?: return null
+        }
         val window = WINDOW_PATTERNS.firstNotNullOfOrNull { regex ->
             regex.find(error)?.groupValues?.get(1)?.toLongOrNull()
-        } ?: return null
-        val remaining = window - prompt - 32
-        return remaining.takeIf { it in 1 until requested.toLong() }?.toInt()
+        }
+        if (prompt != null && window != null) {
+            val remaining = window - prompt - 32
+            return remaining.takeIf { it in 1 until requested.toLong() }?.toInt()
+        }
+        // Direct output-token ceiling (e.g. Claude 3 Haiku max_tokens: 8192 > 4096)
+        val cap = MAX_OUTPUT_CAP_PATTERNS.firstNotNullOfOrNull { regex ->
+            regex.find(error)?.groupValues?.get(1)?.toLongOrNull()
+        }
+        return cap?.takeIf { it in 64 until requested.toLong() }?.toInt()
     }
 
     fun isImageInputUnsupportedError(code: Int, error: String): Boolean {

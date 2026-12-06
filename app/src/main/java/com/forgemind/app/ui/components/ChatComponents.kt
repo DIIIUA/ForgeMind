@@ -79,12 +79,14 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Psychology
@@ -112,7 +114,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -174,9 +178,15 @@ fun decodeAttachments(raw: String): List<ChatAttachment> =
 
 fun formatBytes(bytes: Long): String = formatByteCount(bytes)
 
-fun copyToClipboard(context: Context, label: String, text: String) {
+fun copyToClipboard(context: Context, label: String, text: String, sensitive: Boolean = false) {
     val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cb.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    if (sensitive && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cb.setPrimaryClip(clip)
 }
 
 fun openAttachmentExternally(context: Context, att: ChatAttachment, onError: (String) -> Unit) {
@@ -334,7 +344,10 @@ fun PendingApprovalBanner(
     onDeny: () -> Unit,
     modifier: Modifier = Modifier,
     onEditArguments: ((String) -> Unit)? = null,
-    onRemember: (() -> Unit)? = null
+    onRemember: (() -> Unit)? = null,
+    queueSize: Int = 1,
+    inOtherChat: Boolean = false,
+    onOpenChat: (() -> Unit)? = null
 ) {
     val shape = ForgeRadius.ShapeL
     Column(
@@ -371,26 +384,44 @@ fun PendingApprovalBanner(
                     fontFamily = MonoFont,
                     fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (queueSize > 1) {
+                ForgeBadge(
+                    text = stringResource(R.string.agent_approval_queue_fmt, queueSize),
+                    color = ForgeColors.AccentAmber
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 132.dp)
-                .clip(ForgeRadius.ShapeS)
-                .background(ForgeColors.BgDeep)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
+        if (inOtherChat) {
             Text(
-                text = approval.details,
-                fontFamily = MonoFont,
-                fontSize = ForgeType.Meta,
-                lineHeight = 19.sp,
-                color = ForgeColors.TextPrimary
+                text = stringResource(R.string.agent_approval_other_chat),
+                color = ForgeColors.AccentAmber,
+                fontSize = ForgeType.Caption
             )
+        }
+        val showStaticDetails = approval.details.isNotBlank() &&
+            (onEditArguments == null || approval.details.trim() != approval.argumentsJson.trim())
+        if (showStaticDetails) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 132.dp)
+                    .clip(ForgeRadius.ShapeS)
+                    .background(ForgeColors.BgDeep)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = approval.details,
+                    fontFamily = MonoFont,
+                    fontSize = ForgeType.Meta,
+                    lineHeight = 19.sp,
+                    color = ForgeColors.TextPrimary
+                )
+            }
         }
         if (onEditArguments != null) {
             OutlinedTextField(approval.editedArguments, onEditArguments, enabled = approval.countdown == null,
@@ -406,6 +437,15 @@ fun PendingApprovalBanner(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (inOtherChat && onOpenChat != null) {
+                ForgeActionPill(
+                    text = stringResource(R.string.fallback_open_chat),
+                    onClick = onOpenChat,
+                    fontSize = ForgeType.Meta,
+                    minHeight = 44.dp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             ForgeActionPill(
                 text = stringResource(R.string.action_deny),
                 onClick = onDeny,
@@ -416,6 +456,7 @@ fun PendingApprovalBanner(
             ForgeFilledButton(
                 text = stringResource(R.string.action_allow),
                 onClick = onAllow,
+                enabled = approval.countdown == null,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -505,7 +546,9 @@ fun ChatMessageBubble(
     onCopyText: (String) -> Unit,
     onSaveAttachment: (ChatAttachment) -> Unit,
     onRestoreSnapshot: (String) -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    onOpenSourceSession: ((String) -> Unit)? = null,
+    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val searchFocus = com.forgemind.app.ui.screens.chat.LocalChatSearchFocus.current
@@ -521,6 +564,12 @@ fun ChatMessageBubble(
             )
             DropdownMenu(expanded = showMessageMenu, onDismissRequest = { showMessageMenu = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.chat_msg_quote_ask)) }, onClick = { showMessageMenu = false; onQuoteText(message.content) })
+                if (message.content.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.frag_branch_from_msg)) },
+                        onClick = { showMessageMenu = false; onBranchText(message.content) }
+                    )
+                }
                 DropdownMenuItem(text = { Text(stringResource(if (message.excludedFromContext) R.string.chat_msg_restore_context else R.string.chat_msg_exclude_context)) },
                     onClick = { showMessageMenu = false; onExcludeContext() })
             }
@@ -543,7 +592,7 @@ fun ChatMessageBubble(
     val attachments = remember(message.attachmentsJson) {
         decodeAttachments(message.attachmentsJson).filterNot { it.hiddenFromChatUi }
     }
-    var previewAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var previewAttachment by remember(message.sessionId, message.id) { mutableStateOf<ChatAttachment?>(null) }
     var showThinking by remember(message.sessionId, message.id) { mutableStateOf(false) }
     var justCopied by remember(message.id) { mutableStateOf(false) }
 
@@ -554,12 +603,32 @@ fun ChatMessageBubble(
         }
     }
     val copyMessage: () -> Unit = {
-        copyToClipboard(context, "ForgeMind", message.content)
-        justCopied = true
-        onCopyText(context.getString(R.string.copied_to_clipboard))
+        runCatching { copyToClipboard(context, "ForgeMind", message.content) }
+            .onSuccess {
+                justCopied = true
+                onCopyText(context.getString(R.string.copied_to_clipboard))
+            }
+            .onFailure { onError(context.getString(R.string.chat_msg_copy_failed)) }
     }
     val hasBranch = branchSwitch != null && branchSwitch.totalCount > 1
     val copyDesc = stringResource(if (justCopied) R.string.action_copied else R.string.action_copy)
+
+    val handoffMeta = remember(message.id, message.toolName, message.toolCallId, message.content) {
+        com.forgemind.app.data.history.ChatLineagePolicy.parseHandoffCard(message)
+    }
+    if (handoffMeta != null) {
+        HandoffContextCard(
+            meta = handoffMeta,
+            onOpenSource = handoffMeta.sourceSessionId?.let { srcId ->
+                onOpenSourceSession?.let { opener -> { opener(srcId) } }
+            },
+            onCopy = copyMessage,
+            justCopied = justCopied,
+            contextAction = contextAction,
+            showActions = showActions
+        )
+        return
+    }
 
     if (isUser) {
         Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -684,7 +753,7 @@ fun ChatMessageBubble(
             }
 
             if (cards.isNotEmpty()) {
-                ToolCardsGroup(cards = cards, onRestoreSnapshot = onRestoreSnapshot)
+                ToolCardsGroup(cards = cards, onRestoreSnapshot = onRestoreSnapshot, onToolQuickJump = onToolQuickJump)
             }
 
             if (message.isError && searchFocus == null) {
@@ -701,8 +770,9 @@ fun ChatMessageBubble(
                     else RichMarkdownText(
                         markdown = message.content,
                         onCopyCode = { code ->
-                            copyToClipboard(context, "Code", code)
-                            onCopyText(context.getString(R.string.code_copied))
+                            runCatching { copyToClipboard(context, "Code", code) }
+                                .onSuccess { onCopyText(context.getString(R.string.code_copied)) }
+                                .onFailure { onError(context.getString(R.string.chat_msg_copy_failed)) }
                         },
                         onFeedback = onCopyText
                     )
@@ -731,44 +801,48 @@ fun ChatMessageBubble(
             if (showActions && (message.content.isNotBlank() || message.thinking.isNotBlank() || hasBranch || (canRetry && !message.isError) || hasTokens)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (message.content.isNotBlank() && !message.isError) {
-                        MessageActionIcon(
-                            icon = if (justCopied) FmIcons.Check else FmIcons.Copy,
-                            description = copyDesc,
-                            onClick = copyMessage,
-                            tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
-                        )
-                        MessageActionIcon(
-                            icon = if (isSpeakingThis) FmIcons.Stop else FmIcons.Speaker,
-                            description = stringResource(if (isSpeakingThis) R.string.tts_stop_speaking else R.string.tts_speak),
-                            onClick = onSpeakClick,
-                            active = isSpeakingThis
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        if (message.content.isNotBlank() && !message.isError) {
+                            MessageActionIcon(
+                                icon = if (justCopied) FmIcons.Check else FmIcons.Copy,
+                                description = copyDesc,
+                                onClick = copyMessage,
+                                tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
+                            )
+                            MessageActionIcon(
+                                icon = if (isSpeakingThis) FmIcons.Stop else FmIcons.Speaker,
+                                description = stringResource(if (isSpeakingThis) R.string.tts_stop_speaking else R.string.tts_speak),
+                                onClick = onSpeakClick,
+                                active = isSpeakingThis
+                            )
+                        }
+                        contextAction()
+                        if (canEdit) MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
+                        if (message.thinking.isNotBlank()) TextButton(onClick = {
+                            if (onOpenThinking != null) onOpenThinking() else showThinking = true
+                        }) {
+                            Text(stringResource(R.string.chat_msg_thoughts))
+                        }
+                        if (message.content.isNotBlank()) TextButton(onClick = { onBranchText(message.content) }) { Text(stringResource(R.string.selection_branch)) }
+                        if (canRetry && !message.isError) {
+                            MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
+                        }
+                        if (hasBranch && branchSwitch != null) BranchSwitcher(branchSwitch, onSelectBranch)
                     }
-                    contextAction()
-                    if (canEdit) MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
-                    if (message.thinking.isNotBlank()) TextButton(onClick = {
-                        if (onOpenThinking != null) onOpenThinking() else showThinking = true
-                    }) {
-                        Text(stringResource(R.string.chat_msg_thoughts))
-                    }
-                    if (message.content.isNotBlank()) TextButton(onClick = { onBranchText(message.content) }) { Text(stringResource(R.string.selection_branch)) }
-                    if (canRetry && !message.isError) {
-                        MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
-                    }
-                    if (hasBranch && branchSwitch != null) BranchSwitcher(branchSwitch, onSelectBranch)
-                    Spacer(modifier = Modifier.weight(1f))
                     if (hasTokens) {
                         Text(
                             text = "${formatCompactCount(message.promptTokens)} → ${formatCompactCount(message.completionTokens)}",
                             fontFamily = MonoFont,
                             fontSize = ForgeType.Caption,
                             color = ForgeColors.TextTertiary,
-                            modifier = Modifier.padding(end = 10.dp)
+                            modifier = Modifier.padding(start = 8.dp, end = 10.dp)
                         )
                     }
                 }
@@ -913,7 +987,11 @@ private fun ThinkingAccordion(thinkingText: String) {
 
 /** All tool calls of one answer in a single block: "Actions: N · time", each row expands. */
 @Composable
-private fun ToolCardsGroup(cards: List<ToolExecutionCard>, onRestoreSnapshot: (String) -> Unit) {
+private fun ToolCardsGroup(
+    cards: List<ToolExecutionCard>,
+    onRestoreSnapshot: (String) -> Unit,
+    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
+) {
     var groupOpen by remember { mutableStateOf(true) }
     val totalMs = remember(cards) { cards.sumOf { it.durationMs } }
     Column(
@@ -949,7 +1027,14 @@ private fun ToolCardsGroup(cards: List<ToolExecutionCard>, onRestoreSnapshot: (S
         }
         if (groupOpen || cards.size == 1) {
             cards.forEach { card ->
-                ToolExecutionCardView(card = card, onRestoreSnapshot = onRestoreSnapshot, inGroup = true)
+                key(card.callId) {
+                    ToolExecutionCardView(
+                        card = card,
+                        onRestoreSnapshot = onRestoreSnapshot,
+                        onToolQuickJump = onToolQuickJump,
+                        inGroup = true
+                    )
+                }
             }
         }
     }
@@ -959,21 +1044,18 @@ private fun ToolCardsGroup(cards: List<ToolExecutionCard>, onRestoreSnapshot: (S
 fun ToolExecutionCardView(
     card: ToolExecutionCard,
     onRestoreSnapshot: (String) -> Unit,
-    inGroup: Boolean = false
+    inGroup: Boolean = false,
+    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val presentation = remember(card.toolName, card.argumentsJson, card.resultPreview, card.status, card.mcpServerName) {
+        ToolCardPresentationFormatter.format(card)
+    }
     val statusColor = when (card.status) {
         ToolExecutionStatus.RUNNING -> ForgeColors.AccentText
         ToolExecutionStatus.SUCCESS -> ForgeColors.AccentEmerald
         ToolExecutionStatus.ERROR, ToolExecutionStatus.DENIED -> ForgeColors.DangerRed
         ToolExecutionStatus.NEEDS_APPROVAL -> ForgeColors.AccentAmber
-    }
-    val argsSummary = remember(card.argumentsJson) {
-        card.argumentsJson
-            .replace(Regex("[{}\"\\n]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(80)
     }
     Column(
         modifier = Modifier
@@ -988,9 +1070,9 @@ fun ToolExecutionCardView(
                 .fillMaxWidth()
                 .heightIn(min = 40.dp)
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             when (card.status) {
                 ToolExecutionStatus.RUNNING -> CircularProgressIndicator(
@@ -998,31 +1080,62 @@ fun ToolExecutionCardView(
                     strokeWidth = 1.6.dp,
                     color = statusColor
                 )
-                ToolExecutionStatus.SUCCESS -> Icon(FmIcons.CheckCircle, null, tint = statusColor, modifier = Modifier.size(16.dp))
-                ToolExecutionStatus.ERROR, ToolExecutionStatus.DENIED -> Icon(FmIcons.Error, null, tint = statusColor, modifier = Modifier.size(16.dp))
-                ToolExecutionStatus.NEEDS_APPROVAL -> Icon(FmIcons.Hourglass, null, tint = statusColor, modifier = Modifier.size(16.dp))
+                ToolExecutionStatus.SUCCESS -> Icon(FmIcons.CheckCircle, null, tint = statusColor, modifier = Modifier.size(15.dp))
+                ToolExecutionStatus.ERROR, ToolExecutionStatus.DENIED -> Icon(FmIcons.Error, null, tint = statusColor, modifier = Modifier.size(15.dp))
+                ToolExecutionStatus.NEEDS_APPROVAL -> Icon(FmIcons.Hourglass, null, tint = statusColor, modifier = Modifier.size(15.dp))
             }
-            Text(
-                text = card.toolName,
-                fontFamily = MonoFont,
-                fontSize = ForgeType.Meta,
-                fontWeight = FontWeight.Medium,
-                color = ForgeColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = card.mcpServerName?.takeIf { it.isNotBlank() }?.let { "MCP:$it" } ?: argsSummary,
-                fontFamily = MonoFont,
-                fontSize = ForgeType.Caption,
-                color = ForgeColors.TextTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Surface(
+                color = presentation.accentColor.copy(alpha = 0.14f),
+                shape = ForgeRadius.ShapeXS
+            ) {
+                Text(
+                    text = presentation.areaLabel,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = presentation.accentColor,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = card.toolName,
+                    fontFamily = MonoFont,
+                    fontSize = ForgeType.Caption,
+                    fontWeight = FontWeight.Medium,
+                    color = ForgeColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (presentation.targetSummary.isNotBlank()) {
+                    Text(
+                        text = presentation.targetSummary,
+                        fontFamily = MonoFont,
+                        fontSize = 11.sp,
+                        color = ForgeColors.TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (presentation.outcomeBadge.isNotBlank() && presentation.outcomeBadge != "…") {
+                Surface(
+                    color = statusColor.copy(alpha = 0.12f),
+                    shape = ForgeRadius.ShapeXS
+                ) {
+                    Text(
+                        text = presentation.outcomeBadge,
+                        fontFamily = MonoFont,
+                        fontSize = 10.sp,
+                        color = statusColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
             val duration = if (card.status == ToolExecutionStatus.NEEDS_APPROVAL) "" else formatToolDuration(card.durationMs)
             if (duration.isNotEmpty()) {
-                Text(duration, fontSize = ForgeType.Caption, color = ForgeColors.TextTertiary)
+                Text(duration, fontSize = 11.sp, color = ForgeColors.TextTertiary)
             }
             Icon(
                 imageVector = if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
@@ -1072,8 +1185,21 @@ fun ToolExecutionCardView(
                 if (!card.diffText.isNullOrBlank()) {
                     UnifiedDiffView(diffText = card.diffText)
                 }
-                if (!card.snapshotId.isNullOrBlank()) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (presentation.quickJump != ToolQuickJump.NONE && onToolQuickJump != null) {
+                        ForgeActionPill(
+                            text = stringResource(R.string.chat_tool_jump_open),
+                            onClick = { onToolQuickJump(presentation.quickJump) },
+                            icon = FmIcons.OpenExternal,
+                            accentColor = presentation.accentColor,
+                            minHeight = 36.dp
+                        )
+                    }
+                    if (!card.snapshotId.isNullOrBlank()) {
                         ForgeActionPill(
                             text = stringResource(R.string.action_revert_change),
                             onClick = { onRestoreSnapshot(card.snapshotId) },
@@ -1081,10 +1207,137 @@ fun ToolExecutionCardView(
                             containerColor = Color.Transparent,
                             contentColor = ForgeColors.AccentText,
                             accentColor = ForgeColors.AccentText,
-                            fontSize = ForgeType.Body,
-                            minHeight = 44.dp
+                            fontSize = ForgeType.Meta,
+                            minHeight = 36.dp
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HandoffContextCard(
+    meta: com.forgemind.app.data.history.HandoffCardMeta,
+    onOpenSource: (() -> Unit)?,
+    onCopy: () -> Unit,
+    justCopied: Boolean,
+    contextAction: @Composable () -> Unit,
+    showActions: Boolean
+) {
+    var expanded by remember(meta.sourceSessionId, meta.body.length) { mutableStateOf(false) }
+    val accent = if (meta.isContinue) ForgeColors.AccentEmerald else Color(0xFFA78BFA)
+    Surface(
+        color = ForgeColors.SurfaceCard,
+        shape = ForgeRadius.ShapeM,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = if (meta.isContinue) FmIcons.Forward else FmIcons.Layers,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(if (meta.isContinue) R.string.handoff_card_continue_title else R.string.handoff_card_merge_title),
+                        fontSize = ForgeType.Meta,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ForgeColors.TextPrimary
+                    )
+                    if (meta.sourceTitle.isNotBlank()) {
+                        Text(
+                            text = meta.sourceTitle,
+                            fontSize = ForgeType.Caption,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(color = accent.copy(alpha = 0.14f), shape = ForgeRadius.ShapeXS) {
+                    Text(
+                        text = stringResource(if (meta.modeLabel == "summary") R.string.handoff_card_mode_summary else R.string.handoff_card_mode_full),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (expanded) {
+                SelectionContainer {
+                    Text(
+                        text = meta.body,
+                        fontSize = ForgeType.Caption,
+                        lineHeight = 18.sp,
+                        color = ForgeColors.TextSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ForgeRadius.ShapeS)
+                            .background(ForgeColors.BgDeep)
+                            .padding(10.dp)
+                    )
+                }
+            } else {
+                val preview = remember(meta.body) {
+                    meta.body.lines().filter { it.isNotBlank() }.take(3).joinToString(" · ").take(180)
+                }
+                if (preview.isNotBlank()) {
+                    Text(
+                        text = preview,
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(if (expanded) R.string.handoff_card_collapse else R.string.handoff_card_expand),
+                        fontSize = ForgeType.Caption,
+                        color = accent
+                    )
+                }
+                if (onOpenSource != null) {
+                    TextButton(
+                        onClick = onOpenSource,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.handoff_card_open_source),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.AccentBlue
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (showActions) {
+                    MessageActionIcon(
+                        icon = if (justCopied) FmIcons.Check else FmIcons.Copy,
+                        description = stringResource(if (justCopied) R.string.action_copied else R.string.action_copy),
+                        onClick = onCopy
+                    )
+                    contextAction()
                 }
             }
         }
@@ -1148,8 +1401,10 @@ fun ChatAttachmentCard(
         border = androidx.compose.foundation.BorderStroke(1.dp, ForgeColors.BorderSubtle),
         modifier = Modifier.widthIn(min = 160.dp, max = 280.dp)
     ) {
-        val hasExistingImageFile = remember(attachment.localPath, attachment.kind) {
-            attachment.kind == AttachmentKind.IMAGE && File(attachment.localPath).exists()
+        val hasExistingImageFile by produceState(initialValue = false, attachment.localPath, attachment.kind) {
+            value = attachment.kind == AttachmentKind.IMAGE && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                File(attachment.localPath).exists()
+            }
         }
         Column(modifier = Modifier.padding(8.dp)) {
             if (hasExistingImageFile) {
@@ -1265,7 +1520,7 @@ fun ChatAttachmentCard(
     }
 }
 
-private sealed interface MdSegment {
+internal sealed interface MdSegment {
     data class TextBlock(val text: String) : MdSegment
     data class CodeBlock(val lang: String, val code: String) : MdSegment
 }
@@ -1291,7 +1546,8 @@ fun RichMarkdownText(
     var activeFullscreenImage by remember { mutableStateOf<MdRenderBlock.Image?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { blockIdx, block ->
+            key("$blockIdx:${block::class.simpleName}") {
             when (block) {
                 is MdRenderBlock.CodeBlock -> CodeSnippetCard(
                     lang = block.lang,
@@ -1337,6 +1593,7 @@ fun RichMarkdownText(
                     style = MaterialTheme.typography.bodyMedium,
                     color = ForgeColors.TextPrimary
                 )
+            }
             }
         }
     }
@@ -1465,7 +1722,7 @@ private fun MarkdownTableView(
             ) {
                 for (c in 0 until colCount) {
                     Text(
-                        text = headers.getOrNull(c) ?: AnnotatedString(""),
+                        text = com.forgemind.app.ui.screens.chat.highlightChatText(headers.getOrNull(c) ?: AnnotatedString("")),
                         fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Bold,
                         color = ForgeColors.AccentBlue,
@@ -1486,7 +1743,7 @@ private fun MarkdownTableView(
                 ) {
                     for (c in 0 until colCount) {
                         Text(
-                            text = row.getOrNull(c) ?: AnnotatedString(""),
+                            text = com.forgemind.app.ui.screens.chat.highlightChatText(row.getOrNull(c) ?: AnnotatedString("")),
                             fontSize = ForgeType.Caption,
                             color = ForgeColors.TextPrimary,
                             modifier = Modifier
@@ -1539,6 +1796,7 @@ private fun CodeSnippetCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1552,7 +1810,9 @@ private fun CodeSnippetCard(
                         text = lang.ifBlank { "code" },
                         fontFamily = MonoFont,
                         fontSize = ForgeType.Caption,
-                        color = ForgeColors.AccentBlue
+                        color = ForgeColors.AccentBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -1566,7 +1826,7 @@ private fun CodeSnippetCard(
                                 .background(ForgeColors.AccentEmerald.copy(alpha = 0.16f))
                                 .border(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f), ForgeRadius.ShapeXS)
                                 .clickable { showLivePreview = true }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -1580,7 +1840,8 @@ private fun CodeSnippetCard(
                                 text = stringResource(R.string.action_live_preview),
                                 fontSize = ForgeType.Caption,
                                 fontWeight = FontWeight.SemiBold,
-                                color = ForgeColors.AccentEmerald
+                                color = ForgeColors.AccentEmerald,
+                                maxLines = 1
                             )
                         }
                     }
@@ -1593,7 +1854,7 @@ private fun CodeSnippetCard(
                                 onCopy()
                                 justCopied = true
                             }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -1607,7 +1868,8 @@ private fun CodeSnippetCard(
                             text = if (justCopied) stringResource(R.string.action_copied) else stringResource(R.string.action_copy),
                             fontSize = ForgeType.Caption,
                             fontWeight = FontWeight.Medium,
-                            color = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary
+                            color = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1619,7 +1881,7 @@ private fun CodeSnippetCard(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = code,
+                    text = com.forgemind.app.ui.screens.chat.highlightChatText(AnnotatedString(code)),
                     fontFamily = MonoFont,
                     fontSize = ForgeType.Caption,
                     lineHeight = 16.sp,
@@ -1646,8 +1908,10 @@ private fun HtmlLivePreviewDialog(
     onDismiss: () -> Unit
 ) {
     var lightBg by remember { mutableStateOf(false) }
-    val htmlPayload = remember(lang, code, lightBg) {
-        val isFullDoc = code.contains("<html", ignoreCase = true) || code.contains("<!doctype", ignoreCase = true)
+    val isFullDoc = remember(code) {
+        code.contains("<html", ignoreCase = true) || code.contains("<!doctype", ignoreCase = true)
+    }
+    val htmlPayload = remember(lang, code, lightBg, isFullDoc) {
         if (isFullDoc) {
             code
         } else {
@@ -1699,17 +1963,20 @@ private fun HtmlLivePreviewDialog(
                         color = ForgeColors.TextPrimary
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = { lightBg = !lightBg },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (lightBg) "Dark" else "Light",
-                                fontSize = ForgeType.Caption,
-                                color = ForgeColors.AccentBlue
-                            )
+                        if (!isFullDoc) {
+                            IconButton(
+                                onClick = { lightBg = !lightBg },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (lightBg) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                    contentDescription = stringResource(R.string.settings_tab_theme),
+                                    tint = ForgeColors.AccentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                             Icon(FmIcons.Close, stringResource(R.string.action_close), tint = ForgeColors.TextSecondary)
                         }
                     }
@@ -1724,7 +1991,15 @@ private fun HtmlLivePreviewDialog(
                         }
                     },
                     update = { webView ->
-                        webView.loadDataWithBaseURL("https://preview.local/", htmlPayload, "text/html", "UTF-8", null)
+                        if (webView.tag != htmlPayload) {
+                            webView.tag = htmlPayload
+                            webView.loadDataWithBaseURL("https://preview.local/", htmlPayload, "text/html", "UTF-8", null)
+                        }
+                    },
+                    onRelease = { webView ->
+                        webView.stopLoading()
+                        webView.loadUrl("about:blank")
+                        webView.destroy()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1735,27 +2010,31 @@ private fun HtmlLivePreviewDialog(
     }
 }
 
-private fun splitMarkdownSegments(raw: String): List<MdSegment> {
+internal fun splitMarkdownSegments(raw: String): List<MdSegment> {
     val result = mutableListOf<MdSegment>()
     val lines = raw.lines()
     val textBuf = StringBuilder()
     var inCode = false
+    var fenceLen = 0
     var codeLang = ""
     val codeBuf = StringBuilder()
 
     for (line in lines) {
         val trimmed = line.trimStart()
-        if (!inCode && trimmed.startsWith("```")) {
+        val backtickCount = trimmed.takeWhile { it == '`' }.length
+        if (!inCode && backtickCount >= 3) {
             if (textBuf.isNotEmpty()) {
                 result += MdSegment.TextBlock(textBuf.toString().trimEnd())
                 textBuf.clear()
             }
             inCode = true
-            codeLang = trimmed.removePrefix("```").trim()
+            fenceLen = backtickCount
+            codeLang = trimmed.drop(backtickCount).trim()
             codeBuf.clear()
-        } else if (inCode && trimmed.startsWith("```")) {
+        } else if (inCode && backtickCount >= fenceLen && trimmed.drop(backtickCount).isBlank()) {
             result += MdSegment.CodeBlock(codeLang, codeBuf.toString().trimEnd())
             inCode = false
+            fenceLen = 0
             codeLang = ""
             codeBuf.clear()
         } else if (inCode) {
@@ -1982,9 +2261,7 @@ private fun appendInlineMarkdown(builder: AnnotatedString.Builder, line: String)
                             fontSize = ForgeType.Meta
                         )
                     ) {
-                        append(' ')
                         append(cleanLine, i + 1, end)
-                        append(' ')
                     }
                     i = end + 1
                 } else {

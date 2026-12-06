@@ -41,7 +41,14 @@ class AnthropicClient(
             return@flow
         }
 
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
+        val httpClient = try {
+            LlmHttpFactory.clientForConfig(config, client)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitTracked(LlmStreamEvent.Error("Ошибка конфигурации Anthropic: ${e.message ?: e::class.java.simpleName}", retryable = false))
+            return@flow
+        }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         val rawUrl = LlmHttpFactory.resolveEndpointUrl(config, "https://api.anthropic.com") { base ->
             when {
@@ -50,6 +57,12 @@ class AnthropicClient(
                 else -> "$base/v1/messages"
             }
         }
+        var includeThinking = config.enableThinking &&
+            config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF
+        var includeTools = tools.isNotEmpty()
+        var includeTemperature = true
+        var recoveredOutput: Int? = null
+        var contextRecoveryAttempts = 0
         var lastError: LlmStreamEvent.Error? = null
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
@@ -64,24 +77,46 @@ class AnthropicClient(
                 var rotateKey = false
                 var retrySame = false
 
-                val body = buildRequestBody(config, messages, tools)
-                val reqBuilder = Request.Builder()
-                    .url(rawUrl)
-                    .header("anthropic-version", "2023-06-01")
-                    .header("Accept", "text/event-stream")
-                    .header("Content-Type", "application/json")
-                    .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                val finalUrl = LlmHttpFactory.applyProviderAuth(
-                    reqBuilder = reqBuilder,
-                    endpointUrl = rawUrl,
-                    config = config,
-                    apiKey = apiKey,
-                    defaultMode = ProviderAuthMode.X_API_KEY
+                val effectiveMessages = if (!includeTools && tools.isNotEmpty()) {
+                    LlmHttpFactory.downgradeWireMessagesForTextTools(messages, tools)
+                } else {
+                    messages
+                }
+                val effectiveConfig = if (recoveredOutput != null) {
+                    config.copy(maxTokens = recoveredOutput)
+                } else {
+                    config
+                }
+                val body = buildRequestBodyInternal(
+                    config = effectiveConfig,
+                    messages = effectiveMessages,
+                    tools = if (includeTools) tools else emptyList(),
+                    includeThinking = includeThinking,
+                    includeTemperature = includeTemperature
                 )
-                reqBuilder.url(finalUrl)
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-
-                val call = httpClient.newCall(reqBuilder.build())
+                val call = try {
+                    val reqBuilder = Request.Builder()
+                        .url(rawUrl)
+                        .header("anthropic-version", "2023-06-01")
+                        .header("Accept", "text/event-stream")
+                        .header("Content-Type", "application/json")
+                        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    val finalUrl = LlmHttpFactory.applyProviderAuth(
+                        reqBuilder = reqBuilder,
+                        endpointUrl = rawUrl,
+                        config = config,
+                        apiKey = apiKey,
+                        defaultMode = ProviderAuthMode.X_API_KEY
+                    )
+                    reqBuilder.url(finalUrl)
+                    LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+                    httpClient.newCall(reqBuilder.build())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    emitTracked(LlmStreamEvent.Error("Ошибка URL/запроса Anthropic: ${e.message ?: e::class.java.simpleName}", retryable = false))
+                    return@flow
+                }
                 val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
@@ -90,6 +125,40 @@ class AnthropicClient(
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
+                            if (code in listOf(400, 413, 422) && contextRecoveryAttempts < 2) {
+                                val requested = (body["max_tokens"] as? JsonPrimitive)?.intOrNull ?: effectiveConfig.maxTokens.coerceAtLeast(1)
+                                val limit = ContextBudgetRecovery.outputLimit(errText, requested)
+                                if (limit != null) {
+                                    contextRecoveryAttempts++
+                                    recoveredOutput = limit
+                                    emitTracked(LlmStreamEvent.StatusNote("Anthropic сообщил предел токенов; лимит ответа уменьшен до $limit токенов."))
+                                    attempts = (attempts - 1).coerceAtLeast(0)
+                                    retrySame = true
+                                    return@use
+                                }
+                            }
+                            if (code == 400 && includeThinking &&
+                                (errText.contains("thinking", ignoreCase = true) || errText.contains("signature", ignoreCase = true))
+                            ) {
+                                includeThinking = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
+                            if (code == 400 && includeTemperature && errText.contains("temperature", ignoreCase = true)) {
+                                includeTemperature = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
+                            if (includeTools && config.toolCallingMode != com.forgemind.app.data.model.ToolCallingMode.NATIVE &&
+                                LlmHttpFactory.isToolUnsupportedHttpError(code, errText)
+                            ) {
+                                includeTools = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
                                 lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 rotateKey = true
@@ -100,7 +169,8 @@ class AnthropicClient(
                                 retrySame = true
                                 return@use
                             }
-                            emitTracked(LlmStreamEvent.Error("Anthropic HTTP $code: $errText", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
+                            val readable = LlmHttpFactory.extractReadableError(errText).ifBlank { errText }
+                            emitTracked(LlmStreamEvent.Error("Anthropic HTTP $code: $readable", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                             return@flow
                         }
 
@@ -111,8 +181,12 @@ class AnthropicClient(
                         }
 
                         val activeToolBlocks = mutableMapOf<Int, Triple<String, String, StringBuilder>>()
+                        val activeThinkingBlocks = mutableMapOf<Int, Pair<StringBuilder, StringBuilder>>()
+                        var latestThinkingSignature: String? = null
                         var stopReason = "end_turn"
                         var terminalUsage = false
+                        var messageStopped = false
+                        var emittedFinalUsage = false
                         var cumulativeUsage = JsonObject(emptyMap())
                         var inputTokens = 0
                         var outputTokens = 0
@@ -126,55 +200,76 @@ class AnthropicClient(
                             if (raw.isEmpty()) return
 
                             val root = runCatching {
-                                LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
+                                LlmHttpFactory.json.parseToJsonElement(raw) as? JsonObject
                             }.getOrNull() ?: return
 
-                            when (root["type"]?.jsonPrimitive?.contentOrNull) {
+                            when ((root["type"] as? JsonPrimitive)?.contentOrNull) {
                                 "message_start" -> {
-                                    val usage = root["message"]?.jsonObject?.get("usage")?.jsonObject
-                                    inputTokens = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: inputTokens
+                                    val usage = (root["message"] as? JsonObject)?.get("usage") as? JsonObject
+                                    inputTokens = (usage?.get("input_tokens") as? JsonPrimitive)?.intOrNull ?: inputTokens
                                     if(usage!=null) { cumulativeUsage=JsonObject(cumulativeUsage+usage)
                                         ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=false)) } }
                                 }
                                 "content_block_start" -> {
-                                    val idx = root["index"]?.jsonPrimitive?.intOrNull ?: 0
-                                    val cb = root["content_block"]?.jsonObject ?: return
-                                    if (cb["type"]?.jsonPrimitive?.contentOrNull == "tool_use") {
-                                        val id = cb["id"]?.jsonPrimitive?.contentOrNull ?: "toolu_$idx"
-                                        val name = cb["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                                        val initial=cb["input"]?.takeIf {it is JsonObject && it.isNotEmpty()}?.toString().orEmpty()
-                                        activeToolBlocks[idx] = Triple(id, name, StringBuilder(initial))
-                                        emittedAny=true
-                                        emitTracked(LlmStreamEvent.ToolCallDraft("anthropic:$idx",id,name,initial))
+                                    val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: 0
+                                    val cb = root["content_block"] as? JsonObject ?: return
+                                    when ((cb["type"] as? JsonPrimitive)?.contentOrNull) {
+                                        "tool_use" -> {
+                                            val id = (cb["id"] as? JsonPrimitive)?.contentOrNull ?: "toolu_$idx"
+                                            val name = (cb["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            val initial = cb["input"]?.takeIf { it is JsonObject && it.isNotEmpty() }?.toString().orEmpty()
+                                            activeToolBlocks[idx] = Triple(id, name, StringBuilder(initial))
+                                            emittedAny = true
+                                            emitTracked(LlmStreamEvent.ToolCallDraft("anthropic:$idx", id, name, initial))
+                                        }
+                                        "thinking" -> {
+                                            val initialThink = (cb["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            val initialSig = (cb["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            activeThinkingBlocks[idx] = StringBuilder(initialThink) to StringBuilder(initialSig)
+                                            if (initialSig.isNotBlank()) latestThinkingSignature = initialSig
+                                        }
                                     }
                                 }
                                 "content_block_delta" -> {
-                                    val idx = root["index"]?.jsonPrimitive?.intOrNull ?: 0
-                                    val delta = root["delta"]?.jsonObject ?: return
-                                    when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                                    val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: 0
+                                    val delta = root["delta"] as? JsonObject ?: return
+                                    when ((delta["type"] as? JsonPrimitive)?.contentOrNull) {
                                         "text_delta" -> {
-                                            val t = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                            val t = (delta["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                             if (t.isNotEmpty()) {
                                                 emittedAny = true
                                                 emitTracked(LlmStreamEvent.TextDelta(t))
                                             }
                                         }
                                         "thinking_delta" -> {
-                                            val t = delta["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                            val t = (delta["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                             if (t.isNotEmpty()) {
+                                                activeThinkingBlocks[idx]?.first?.append(t)
                                                 emittedAny = true
                                                 emitTracked(LlmStreamEvent.ThinkingDelta(t))
                                             }
                                         }
+                                        "signature_delta" -> {
+                                            val sig = (delta["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                            if (sig.isNotEmpty()) {
+                                                val pair = activeThinkingBlocks.getOrPut(idx) { StringBuilder() to StringBuilder() }
+                                                pair.second.append(sig)
+                                                latestThinkingSignature = pair.second.toString()
+                                            }
+                                        }
                                         "input_json_delta" -> {
-                                            val part = delta["partial_json"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                            val part = (delta["partial_json"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                             activeToolBlocks[idx]?.third?.append(part)
                                             emitTracked(LlmStreamEvent.ToolCallDraft("anthropic:$idx",argumentsDelta=part))
                                         }
                                     }
                                 }
                                 "content_block_stop" -> {
-                                    val idx = root["index"]?.jsonPrimitive?.intOrNull ?: 0
+                                    val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: 0
+                                    activeThinkingBlocks.remove(idx)?.let { (_, sigBuf) ->
+                                        val sig = sigBuf.toString().trim()
+                                        if (sig.isNotEmpty()) latestThinkingSignature = sig
+                                    }
                                     activeToolBlocks.remove(idx)?.let { (id, name, buf) ->
                                         if (name.isNotBlank()) {
                                             emittedAny = true
@@ -183,7 +278,8 @@ class AnthropicClient(
                                                     ToolCallInfo(
                                                         id = id,
                                                         name = name,
-                                                        argumentsJson = buf.toString().ifBlank { "{}" }
+                                                        argumentsJson = buf.toString().ifBlank { "{}" },
+                                                        thoughtSignature = latestThinkingSignature
                                                     ),draftKey="anthropic:$idx"
                                                 )
                                             )
@@ -191,25 +287,29 @@ class AnthropicClient(
                                     }
                                 }
                                 "message_delta" -> {
-                                    val delta = root["delta"]?.jsonObject
-                                    delta?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { stopReason = it;terminalUsage=true }
-                                    val usage = root["usage"]?.jsonObject
-                                    outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull ?: outputTokens
+                                    val delta = root["delta"] as? JsonObject
+                                    (delta?.get("stop_reason") as? JsonPrimitive)?.contentOrNull?.let { stopReason = it;terminalUsage=true }
+                                    val usage = root["usage"] as? JsonObject
+                                    outputTokens = (usage?.get("output_tokens") as? JsonPrimitive)?.intOrNull ?: outputTokens
                                     if(usage!=null) { cumulativeUsage=JsonObject(cumulativeUsage+usage)
-                                        ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=terminalUsage)) } }
+                                        ProviderUsageParser.anthropic(cumulativeUsage)?.let {
+                                            emitTracked(it.copy(finalSnapshot=terminalUsage))
+                                            if (terminalUsage) emittedFinalUsage = true
+                                        } }
                                 }
-                                "message_stop" -> terminalUsage=true
+                                "message_stop" -> { terminalUsage = true; messageStopped = true }
                                 "error" -> {
-                                    val msg = root["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                                    val errObj = root["error"] as? JsonObject
+                                    val msg = (errObj?.get("message") as? JsonPrimitive)?.contentOrNull
                                         ?: root.toString()
-                                    val code=TransportRecoveryPolicy.providerCode(null,root["error"]?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull)
+                                    val code=TransportRecoveryPolicy.providerCode(null,(errObj?.get("type") as? JsonPrimitive)?.contentOrNull)
                                     emitTracked(LlmStreamEvent.Error("Anthropic error: $msg",code,TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                                     streamFailed = true
                                 }
                             }
                         }
 
-                        while (!terminalUsage && !source.exhausted() && !streamFailed) {
+                        while (!messageStopped && !source.exhausted() && !streamFailed) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
                                 processEvent()
@@ -221,7 +321,7 @@ class AnthropicClient(
                         if (streamFailed) return@flow
 
                         if(!terminalUsage) throw IncompleteStreamException()
-                        if (inputTokens > 0 || outputTokens > 0) {
+                        if (!emittedFinalUsage && (inputTokens > 0 || outputTokens > 0)) {
                             ProviderUsageParser.anthropic(cumulativeUsage)?.let { emitTracked(it.copy(finalSnapshot=terminalUsage)) }
                         }
                         emitTracked(LlmStreamEvent.Done(if(terminalUsage) stopReason else "incomplete"))
@@ -259,126 +359,177 @@ class AnthropicClient(
         emitTracked(lastError ?: LlmStreamEvent.Error("Все ключи Anthropic недоступны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
-    private fun buildRequestBody(
+    @JvmName("buildRequestBody")
+    internal fun buildRequestBody(
         config: ProviderConfig,
         messages: List<LlmWireMessage>,
         tools: List<LlmToolSpec>
+    ): JsonObject = buildRequestBodyInternal(
+        config = config,
+        messages = messages,
+        tools = tools
+    )
+
+    internal fun buildRequestBodyInternal(
+        config: ProviderConfig,
+        messages: List<LlmWireMessage>,
+        tools: List<LlmToolSpec>,
+        includeThinking: Boolean = config.enableThinking,
+        includeTemperature: Boolean = true
     ): JsonObject {
         val effMaxTokens = if (config.maxTokens > 0) config.maxTokens else 8192
-        val core = buildJsonObject {
-            put("model", JsonPrimitive(config.modelId.trim()))
-        put("stream", JsonPrimitive(true))
-        put("max_tokens", JsonPrimitive(effMaxTokens))
-
-        val systemTexts = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
-            .joinToString("\n\n") { it.content }
-        if (systemTexts.isNotBlank()) {
-            put("system", JsonPrimitive(systemTexts))
-        }
-
+        val chatMessages = messages.filter { it.role != LlmRole.SYSTEM }
+        val lastUserIdx = chatMessages.indexOfLast { it.role == LlmRole.USER }
+        val hasUnsignedActiveToolChain = lastUserIdx >= 0 && chatMessages
+            .drop(lastUserIdx + 1)
+            .any { m ->
+                m.role == LlmRole.ASSISTANT && m.toolCalls.isNotEmpty() && (
+                    m.reasoningContent.isNullOrBlank() ||
+                        m.toolCalls.none { !it.thoughtSignature.isNullOrBlank() }
+                    )
+            }
         val lowerModel = config.modelId.lowercase()
         val supportsThinking = lowerModel.contains("3-7") || lowerModel.contains("3.7") ||
             lowerModel.contains("-4-") || lowerModel.contains("claude-4") ||
+            lowerModel.contains("4.5") || lowerModel.contains("4.6") || lowerModel.contains("4.7") ||
+            lowerModel.contains("claude-5") ||
             lowerModel.contains("sonnet-4") || lowerModel.contains("opus-4") || lowerModel.contains("haiku-4")
-        if (config.enableThinking && supportsThinking && effMaxTokens >= 1280) {
-            val budget = config.thinkingBudget.coerceIn(1024, effMaxTokens - 256)
-            put("thinking", buildJsonObject {
-                put("type", JsonPrimitive("enabled"))
-                put("budget_tokens", JsonPrimitive(budget))
-            })
-        } else {
-            put("temperature", JsonPrimitive(config.temperature))
-        }
+        val thinkingEnabled = includeThinking &&
+            config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF &&
+            supportsThinking && effMaxTokens >= 1280 && !hasUnsignedActiveToolChain
 
-        val chatMessages = messages.filter { it.role != LlmRole.SYSTEM }
-        val builtMessages = mutableListOf<Pair<String, MutableList<JsonElement>>>()
-        fun pushAnthropicMsg(roleName: String, blocks: List<JsonElement>) {
-            val safeBlocks = if (blocks.isEmpty()) {
-                listOf(buildJsonObject {
-                    put("type", JsonPrimitive("text"))
-                    put("text", JsonPrimitive(" "))
+        val core = buildJsonObject {
+            put("model", JsonPrimitive(config.modelId.trim()))
+            put("stream", JsonPrimitive(true))
+            put("max_tokens", JsonPrimitive(effMaxTokens))
+
+            val systemTexts = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
+                .joinToString("\n\n") { it.content }
+            if (systemTexts.isNotBlank()) {
+                put("system", JsonPrimitive(systemTexts))
+            }
+
+            if (thinkingEnabled) {
+                val budget = config.thinkingBudget.coerceIn(1024, effMaxTokens - 256)
+                put("thinking", buildJsonObject {
+                    put("type", JsonPrimitive("enabled"))
+                    put("budget_tokens", JsonPrimitive(budget))
                 })
-            } else {
-                blocks
+            } else if (includeTemperature) {
+                put("temperature", JsonPrimitive(config.temperature))
             }
-            val last = builtMessages.lastOrNull()
-            if (last != null && last.first == roleName) {
-                last.second.addAll(safeBlocks)
-            } else {
-                builtMessages += roleName to safeBlocks.toMutableList()
-            }
-        }
 
-        var i = 0
-        while (i < chatMessages.size) {
-            val msg = chatMessages[i]
-            when (msg.role) {
-                LlmRole.USER -> {
-                    pushAnthropicMsg("user", buildUserContentBlocks(msg).toList())
-                    i++
+            val builtMessages = mutableListOf<Pair<String, MutableList<JsonElement>>>()
+            fun pushAnthropicMsg(roleName: String, blocks: List<JsonElement>) {
+                val safeBlocks = if (blocks.isEmpty()) {
+                    listOf(buildJsonObject {
+                        put("type", JsonPrimitive("text"))
+                        put("text", JsonPrimitive(" "))
+                    })
+                } else {
+                    blocks
                 }
-                LlmRole.ASSISTANT -> {
-                    val blocks = buildList {
-                        if (msg.content.isNotBlank()) {
-                            add(buildJsonObject {
-                                put("type", JsonPrimitive("text"))
-                                put("text", JsonPrimitive(msg.content))
-                            })
-                        }
-                        for (tc in msg.toolCalls) {
-                            val inputObj: JsonElement = runCatching {
-                                LlmHttpFactory.json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" })
-                            }.getOrElse { buildJsonObject {} }
-                            add(buildJsonObject {
-                                put("type", JsonPrimitive("tool_use"))
-                                put("id", JsonPrimitive(tc.id))
-                                put("name", JsonPrimitive(tc.name))
-                                put("input", inputObj)
-                            })
-                        }
-                    }
-                    pushAnthropicMsg("assistant", blocks)
-                    i++
+                val last = builtMessages.lastOrNull()
+                if (last != null && last.first == roleName) {
+                    last.second.addAll(safeBlocks)
+                } else {
+                    builtMessages += roleName to safeBlocks.toMutableList()
                 }
-                LlmRole.TOOL -> {
-                    // Group contiguous tool responses into one Anthropic user message
-                    val grouped = mutableListOf<LlmWireMessage>()
-                    while (i < chatMessages.size && chatMessages[i].role == LlmRole.TOOL) {
-                        grouped += chatMessages[i]
+            }
+
+            var i = 0
+            while (i < chatMessages.size) {
+                val msg = chatMessages[i]
+                when (msg.role) {
+                    LlmRole.USER -> {
+                        pushAnthropicMsg("user", buildUserContentBlocks(msg).toList())
                         i++
                     }
-                    val blocks = grouped.map { tm ->
-                        buildJsonObject {
-                            put("type", JsonPrimitive("tool_result"))
-                            put("tool_use_id", JsonPrimitive(tm.toolCallId ?: "unknown"))
-                            put("content", JsonPrimitive(tm.content))
+                    LlmRole.ASSISTANT -> {
+                        val blocks = buildList {
+                            if (thinkingEnabled && msg.toolCalls.isNotEmpty()) {
+                                val sig = msg.toolCalls.firstNotNullOfOrNull { it.thoughtSignature?.takeIf { s -> s.isNotBlank() } }
+                                val think = msg.reasoningContent?.takeIf { it.isNotBlank() }
+                                if (sig != null && think != null) {
+                                    add(buildJsonObject {
+                                        put("type", JsonPrimitive("thinking"))
+                                        put("thinking", JsonPrimitive(think))
+                                        put("signature", JsonPrimitive(sig))
+                                    })
+                                }
+                            }
+                            if (msg.content.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("type", JsonPrimitive("text"))
+                                    put("text", JsonPrimitive(msg.content))
+                                })
+                            }
+                            for (tc in msg.toolCalls) {
+                                val inputObj: JsonElement = runCatching {
+                                    LlmHttpFactory.json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" })
+                                }.getOrElse { buildJsonObject {} }
+                                add(buildJsonObject {
+                                    put("type", JsonPrimitive("tool_use"))
+                                    put("id", JsonPrimitive(tc.id))
+                                    put("name", JsonPrimitive(tc.name))
+                                    put("input", inputObj)
+                                })
+                            }
                         }
+                        pushAnthropicMsg("assistant", blocks)
+                        i++
                     }
-                    pushAnthropicMsg("user", blocks)
+                    LlmRole.TOOL -> {
+                        // Group contiguous tool responses into one Anthropic user message
+                        val grouped = mutableListOf<LlmWireMessage>()
+                        while (i < chatMessages.size && chatMessages[i].role == LlmRole.TOOL) {
+                            grouped += chatMessages[i]
+                            i++
+                        }
+                        val blocks = grouped.map { tm ->
+                            buildJsonObject {
+                                put("type", JsonPrimitive("tool_result"))
+                                put("tool_use_id", JsonPrimitive(tm.toolCallId ?: "unknown"))
+                                put("content", JsonPrimitive(tm.content))
+                            }
+                        }
+                        pushAnthropicMsg("user", blocks)
+                    }
+                    LlmRole.SYSTEM -> i++
                 }
-                LlmRole.SYSTEM -> i++
             }
-        }
-        put("messages", buildJsonArray {
-            for ((roleName, blocks) in builtMessages) {
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(roleName))
-                    put("content", buildJsonArray { blocks.forEach { add(it) } })
-                })
+            // Anthropic Messages API requires the first turn to be role="user".
+            if (builtMessages.firstOrNull()?.first == "assistant") {
+                builtMessages.add(
+                    0,
+                    "user" to mutableListOf(
+                        buildJsonObject {
+                            put("type", JsonPrimitive("text"))
+                            put("text", JsonPrimitive("(continued)"))
+                        }
+                    )
+                )
             }
-        })
-
-        if (tools.isNotEmpty()) {
-            put("tools", buildJsonArray {
-                for (t in tools) {
+            put("messages", buildJsonArray {
+                for ((roleName, blocks) in builtMessages) {
                     add(buildJsonObject {
-                        put("name", JsonPrimitive(t.name))
-                        put("description", JsonPrimitive(t.description))
-                        put("input_schema", t.parametersSchema)
+                        put("role", JsonPrimitive(roleName))
+                        put("content", buildJsonArray { blocks.forEach { add(it) } })
                     })
                 }
             })
-        }
+
+            if (tools.isNotEmpty()) {
+                put("tools", buildJsonArray {
+                    for (t in tools) {
+                        add(buildJsonObject {
+                            put("name", JsonPrimitive(t.name))
+                            put("description", JsonPrimitive(t.description))
+                            put("input_schema", t.parametersSchema)
+                        })
+                    }
+                })
+            }
         }
         return LlmHttpFactory.mergeExtraBody(core, config.extraBodyJson)
     }
@@ -386,7 +537,11 @@ class AnthropicClient(
     private fun buildUserContentBlocks(msg: LlmWireMessage) = buildJsonArray {
         val text = (msg.content + LlmHttpFactory.formatNonImageAttachments(msg.attachments)).trim()
         for (att in msg.attachments.filter { it.kind == AttachmentKind.IMAGE }) {
-            val encoded = LlmHttpFactory.readImageAsBase64WithMime(att) ?: continue
+            val initial = LlmHttpFactory.readImageAsBase64WithMime(att, targetMaxBytes = 3_500_000) ?: continue
+            val encoded = if (initial.base64.length > 4_800_000) {
+                LlmHttpFactory.readImageAsBase64WithMime(att, compactForBudget = true) ?: continue
+            } else initial
+            if (encoded.base64.length > 5_000_000) continue
             add(buildJsonObject {
                 put("type", JsonPrimitive("image"))
                 put("source", buildJsonObject {

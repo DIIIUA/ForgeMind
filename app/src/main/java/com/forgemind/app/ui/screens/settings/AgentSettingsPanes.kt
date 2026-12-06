@@ -102,6 +102,7 @@ internal fun ScreenControlSettingsPane(vm: MainViewModel) {
         com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
             onAccept = {
                 showDisclosure = false
+                vm.recordAccessibilityDisclosureAccepted()
                 com.forgemind.app.accessibility.ForgeAccessibilityService.openAccessibilitySettings(context)
             },
             onDecline = { showDisclosure = false }
@@ -188,14 +189,17 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
             exit = shrinkVertically(ForgeMotion.exit()) + fadeOut(ForgeMotion.exit())
         ) {
             Column {
-                ForgeSwitchRow(stringResource(R.string.settings_perm_read), a.autoApproveRead && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.READ), "file_read, search_files, web_search, chat_read_session") { vm.applyPermissionGroup(ToolPermissionGroup.READ, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_write), a.autoApproveFileWrite && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.WRITE), "file_write, file_edit, file_move, archive_*") { vm.applyPermissionGroup(ToolPermissionGroup.WRITE, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_delete), a.autoApproveFileDelete && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.DELETE), stringResource(R.string.settings_perm_delete_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.DELETE, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_shell), a.autoApproveShell && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.TERMINAL), stringResource(R.string.settings_perm_shell_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.TERMINAL, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_browser), a.autoApproveBrowser && a.autoApproveBrowserJs && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER), "browser_agent_*, web_*, screen_act_tag, screen_act_batch, screen_capture") { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_browser_js), a.autoApproveBrowserJs && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER_JS), stringResource(R.string.settings_perm_browser_js_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER_JS, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_mcp), a.autoApproveMcp && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.MCP), stringResource(R.string.settings_perm_mcp_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.MCP, it) }
-                ForgeSwitchRow(stringResource(R.string.settings_perm_chat), a.autoApproveChatManage && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.CHAT), "chat_*, context_compact, voice_speak, preview_server, editor_*") { vm.applyPermissionGroup(ToolPermissionGroup.CHAT, it) }
+                val browserJsAskNote = if (!a.autoApproveAll && a.autoApproveBrowser && !a.autoApproveBrowserJs) {
+                    " · ${stringResource(R.string.settings_perm_browser_js_asks_note)}"
+                } else ""
+                ForgeSwitchRow(stringResource(R.string.settings_perm_read), (a.autoApproveAll || a.autoApproveRead) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.READ), "file_read, search_files, web_search, chat_read_session") { vm.applyPermissionGroup(ToolPermissionGroup.READ, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_write), (a.autoApproveAll || a.autoApproveFileWrite) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.WRITE), "file_write, file_edit, file_move, archive_*") { vm.applyPermissionGroup(ToolPermissionGroup.WRITE, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_delete), (a.autoApproveAll || a.autoApproveFileDelete) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.DELETE), stringResource(R.string.settings_perm_delete_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.DELETE, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_shell), (a.autoApproveAll || a.autoApproveShell) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.TERMINAL), stringResource(R.string.settings_perm_shell_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.TERMINAL, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_browser), (a.autoApproveAll || a.autoApproveBrowser) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER), "browser_agent_*, web_*, screen_act_tag, screen_act_batch, screen_capture$browserJsAskNote") { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_browser_js), (a.autoApproveAll || a.autoApproveBrowserJs) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.BROWSER_JS), stringResource(R.string.settings_perm_browser_js_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.BROWSER_JS, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_mcp), (a.autoApproveAll || a.autoApproveMcp) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.MCP), stringResource(R.string.settings_perm_mcp_sub)) { vm.applyPermissionGroup(ToolPermissionGroup.MCP, it) }
+                ForgeSwitchRow(stringResource(R.string.settings_perm_chat), (a.autoApproveAll || a.autoApproveChatManage) && !ToolPermissionPolicy.hasAskExceptions(a, ToolPermissionGroup.CHAT), "chat_*, context_compact, voice_speak, preview_server, editor_*") { vm.applyPermissionGroup(ToolPermissionGroup.CHAT, it) }
             }
         }
     }

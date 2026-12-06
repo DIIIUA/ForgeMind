@@ -104,7 +104,7 @@ object FileBrowserFilterEngine {
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif", "ico", "tiff", "tif", "avif", "dng", "raw"
     )
     private val VIDEO_EXT = setOf(
-        "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "wmv", "flv", "ts", "m2ts", "mpeg", "mpg"
+        "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v", "wmv", "flv", "m2ts", "mpeg", "mpg"
     )
     private val AUDIO_EXT = setOf(
         "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "wma", "amr", "aiff", "mid", "midi"
@@ -128,13 +128,19 @@ object FileBrowserFilterEngine {
 
     fun classifyType(item: WorkspaceFileItem): FileTypeFilter {
         if (item.isDirectory) return FileTypeFilter.FOLDERS
+        val lowerName = item.name.trim().lowercase(Locale.ROOT)
+        if (lowerName == "dockerfile" || lowerName.startsWith("dockerfile.") ||
+            lowerName == ".env" || lowerName.startsWith(".env.")
+        ) {
+            return FileTypeFilter.CODE
+        }
         val ext = extensionOf(item.name)
         return when {
+            ext in CODE_EXT -> FileTypeFilter.CODE
             ext in IMAGE_EXT -> FileTypeFilter.IMAGES
             ext in VIDEO_EXT -> FileTypeFilter.VIDEO
             ext in AUDIO_EXT -> FileTypeFilter.AUDIO
             ext in ARCHIVE_EXT -> FileTypeFilter.ARCHIVES
-            ext in CODE_EXT -> FileTypeFilter.CODE
             ext in DOCUMENT_EXT -> FileTypeFilter.DOCUMENTS
             else -> FileTypeFilter.ALL
         }

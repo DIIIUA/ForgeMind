@@ -46,6 +46,9 @@ class KnowledgeRepository(
             try {
                 db.withTransaction {
                     checkContext(context)
+                    if (scope == MemoryScope.ASSISTANT) {
+                        check(db.assistantDao().get(context.key(scope)) != null) { "Assistant no longer exists" }
+                    }
                     val old = dao.document(docId)
                     oldHash = old?.sourceHash
                     if (old != null) {
@@ -85,7 +88,23 @@ class KnowledgeRepository(
                 check(allowed(context, doc) && doc.revision == revision) { "Document changed; refresh the list" }
                 dao.delete(id); doc.sourceHash
             }
-            if (hash != null && dao.sourceReferences(hash) == 0) sources.file(hash).delete()
+            withContext(NonCancellable) {
+                if (hash != null && dao.sourceReferences(hash) == 0) sources.file(hash).delete()
+            }
+        }
+    }
+    /** Removes app-owned source copies whose owning chats/folders/assistants were deleted via cascade. */
+    suspend fun pruneUnreferencedSources(): Int = withContext(Dispatchers.IO) {
+        KnowledgeSourceStore.mutationLock.withLock {
+            val files = sources.directory.listFiles()?.filter { it.isFile && it.name.matches(Regex("[a-f0-9]{64}")) }.orEmpty()
+            var removed = 0
+            for (file in files) {
+                currentCoroutineContext().ensureActive()
+                if (dao.sourceReferences(file.name) == 0) {
+                    if (file.delete()) removed++
+                }
+            }
+            removed
         }
     }
     suspend fun read(context: MemoryContext, citation: String, includeDisabled: Boolean = false,

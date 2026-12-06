@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 interface KnowledgeDao {
     @Query("SELECT * FROM knowledge_documents WHERE " + KnowledgeSql.VISIBLE + " AND (enabled = 1 OR :includeDisabled) ORDER BY updatedAt DESC, id LIMIT :limit OFFSET :offset")
     suspend fun visible(chat: String, folder: String?, assistant: String?, model: String, limit: Int = 100, offset: Int = 0, includeDisabled: Boolean = false): List<KnowledgeDocumentEntity>
-    @Query("SELECT COUNT(*) FROM knowledge_documents WHERE " + KnowledgeSql.VISIBLE)
+    @Query("SELECT COUNT(*) FROM knowledge_documents WHERE enabled = 1 AND " + KnowledgeSql.VISIBLE)
     suspend fun countVisible(chat: String, folder: String?, assistant: String?, model: String): Int
     @Query("SELECT * FROM knowledge_documents WHERE id = :id")
     suspend fun document(id: String): KnowledgeDocumentEntity?

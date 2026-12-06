@@ -87,6 +87,20 @@ class AgentEngine(
     private val teamController: AgentTeamController? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionWorkModes = ConcurrentHashMap<String, com.forgemind.app.ui.components.ChatWorkMode>()
+
+    fun setSessionWorkMode(sessionId: String, mode: com.forgemind.app.ui.components.ChatWorkMode) {
+        if (mode == com.forgemind.app.ui.components.ChatWorkMode.DEFAULT) sessionWorkModes.remove(sessionId)
+        else sessionWorkModes[sessionId] = mode
+    }
+
+    fun getSessionWorkMode(sessionId: String): com.forgemind.app.ui.components.ChatWorkMode =
+        sessionWorkModes[sessionId] ?: com.forgemind.app.ui.components.ChatWorkMode.DEFAULT
+    private fun uiStr(@androidx.annotation.StringRes resId: Int, vararg args: Any, fallback: String): String =
+        runCatching {
+            com.forgemind.app.i18n.LocaleHelper.wrapContext(context).getString(resId, *args)
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+
     private fun effectivePermissions(owner: String, base: AgentSettings = settingsRepo.agentSettings.value): AgentSettings =
         conversationFeatures?.permissionPolicies?.effective(owner,base) ?: base
     fun onModelSelectionChanged(sessionId: String, providerId: String, modelId: String) {
@@ -137,6 +151,7 @@ class AgentEngine(
     private val compactionMutex = Mutex()
     val compactionFailures by lazy {com.forgemind.app.llm.AndroidCompactionFailures.create(context)}
     private var activeJob: Job? = null
+    private var cancellingJob: Job? = null
     private var storageRecoveryJob: Job? = null
     private var storageRecoveryMessage: ChatMessageEntity? = null
     private var activePauseGate: TaskPauseGate? = null
@@ -180,11 +195,15 @@ class AgentEngine(
     }
 
     suspend fun <T> withMaintenance(block: suspend () -> T): T {
-        synchronized(runStateLock) {
+        val pendingCancel = synchronized(runStateLock) {
             if(_isRunning.value || maintenance || immediateHandoff)throw AgentMaintenanceBusy()
             maintenance = true
+            cancellingJob
         }
-        return try { block() } finally {
+        return try {
+            pendingCancel?.join()
+            block()
+        } finally {
             synchronized(runStateLock) { maintenance = storageRecoveryFrozen }
             drainQueueAfterRun()
         }
@@ -237,15 +256,24 @@ class AgentEngine(
     }
 
     /** "Send now" on a queued item: hand it to the running agent, or start a turn if the agent is idle. */
-    fun sendQueuedNow(id: String) {
-        val item = _queuedInputs.value.firstOrNull { it.id == id } ?: return
-        if (_isRunning.value && _runningSessionId.value == item.sessionId) {
+    fun sendQueuedNow(id: String): Boolean {
+        val item = _queuedInputs.value.firstOrNull { it.id == id } ?: return false
+        return if (_isRunning.value && _runningSessionId.value == item.sessionId) {
             _queuedInputs.update { list -> list.map { if (it.id == id) it.copy(mode = QueuedInputMode.NEXT_STEP) else it } }
             _pendingApprovals.value.toList().forEach { resolveApproval(it.id,false) }
             pendingModelFallback.value?.let { fallbackApproval.resolve(it.id,false) }
+            true
         } else if (!_isRunning.value) {
-            _queuedInputs.update { list -> list.filterNot { it.id == id } }
-            sendUserTurn(item.sessionId, item.text, item.attachments, queuedReplyCallback)
+            var removed: QueuedUserInput? = null
+            _queuedInputs.update { list ->
+                removed = list.firstOrNull { it.id == id }
+                list.filterNot { it.id == id }
+            }
+            val target = removed ?: return false
+            sendUserTurn(target.sessionId, target.text, target.attachments, queuedReplyCallback)
+            true
+        } else {
+            false
         }
     }
 
@@ -253,11 +281,19 @@ class AgentEngine(
         _queuedInputs.update { list -> list.filterNot { it.id == id } }
     }
 
-    /** Remove a queued item and return it, so the UI can put it back into the composer. */
+    fun clearQueuedForSessions(sessionIds: Set<String>) {
+        if (sessionIds.isEmpty()) return
+        _queuedInputs.update { list -> list.filterNot { it.sessionId in sessionIds } }
+    }
+
+    /** Remove a queued item atomically and return it, so the UI can put it back into the composer. */
     fun takeQueuedForEdit(id: String): QueuedUserInput? {
-        val item = _queuedInputs.value.firstOrNull { it.id == id } ?: return null
-        removeQueued(id)
-        return item
+        var taken: QueuedUserInput? = null
+        _queuedInputs.update { list ->
+            taken = list.firstOrNull { it.id == id }
+            if (taken != null) list.filterNot { it.id == id } else list
+        }
+        return taken
     }
 
     private fun takeQueued(sessionId: String, predicate: (QueuedUserInput) -> Boolean): List<QueuedUserInput> {
@@ -322,7 +358,12 @@ class AgentEngine(
 
     fun updateApprovalArguments(id: String, arguments: String) = synchronized(runStateLock) {
         _pendingApprovals.update { list -> list.map { if (it.id == id && it.countdown == null)
-            it.copy(editedArguments = arguments, error = null, fingerprint = it.fingerprint.substringBeforeLast("\n") + "\n" + toolRegistry.approvalFingerprint(it.toolName, arguments)) else it } }
+            it.copy(
+                editedArguments = arguments,
+                error = null,
+                delaySeconds = if (toolRegistry.isDestructive(it.toolName, arguments)) 3 else 0,
+                fingerprint = it.fingerprint.substringBeforeLast("\n") + "\n" + toolRegistry.approvalFingerprint(it.toolName, arguments)
+            ) else it } }
     }
 
     fun resolveApproval(approvalId: String, allow: Boolean, remember: Boolean = false) = synchronized(runStateLock) {
@@ -340,22 +381,33 @@ class AgentEngine(
             return
         }
         // Freeze the reviewed arguments. Editing after Allow cannot change the invocation.
-        _pendingApprovals.update { list -> list.map { if (it.id == approvalId) it.copy(countdown = pending.delaySeconds) else it } }
+        val secondsToWait = if (toolRegistry.isDestructive(pending.toolName, pending.editedArguments)) 3 else pending.delaySeconds
+        _pendingApprovals.update { list -> list.map { if (it.id == approvalId) it.copy(countdown = secondsToWait) else it } }
         approvalJobs[approvalId] = scope.launch {
-            val secondsToWait = if (toolRegistry.isDestructive(pending.toolName, pending.editedArguments)) 3 else pending.delaySeconds
             for (seconds in secondsToWait downTo 1) {
                 _pendingApprovals.update { list -> list.map { if (it.id == approvalId) it.copy(countdown = seconds) else it } }
                 delay(1000)
             }
+            val envFromFp = WorkspaceEnvType.fromId(pending.fingerprint.substringBefore('\n'))
+            val stillUnrememberable = toolRegistry.requiresUnrememberedApproval(
+                pending.toolName,
+                pending.editedArguments,
+                effectivePermissions(pending.sessionId),
+                envFromFp
+            )
             synchronized(runStateLock) {
             val waiter = approvalWaiters.remove(approvalId) ?: return@synchronized
             try {
-                if (remember && pending.canRemember) conversationFeatures?.grant(
+                if (remember && pending.canRemember && !stillUnrememberable) conversationFeatures?.grant(
                     com.forgemind.app.data.prefs.ToolGrant(pending.sessionId, pending.toolName, pending.fingerprint))
                 waiter.complete(ToolDecision(pending.editedArguments, true, true))
             } catch (failure: Exception) {
                 waiter.complete(ToolDecision(pending.editedArguments, false, false))
-                _statusBanner.value = "Разрешение не сохранено: ${failure.message}"
+                _statusBanner.value = uiStr(
+                    R.string.agent_approval_grant_failed_fmt,
+                    failure.message.orEmpty(),
+                    fallback = "Permission was not saved: ${failure.message}"
+                )
             }
             _pendingApprovals.update { it.filterNot { p -> p.id == approvalId } }
             approvalJobs.remove(approvalId)
@@ -411,6 +463,7 @@ class AgentEngine(
                 effectivePermissions(sessionId,settings)
             }.collect { settings ->
                 val pending = _pendingApprovals.value.firstOrNull { it.id == id } ?: return@collect
+                if (pending.countdown != null || pending.editedArguments != pending.argumentsJson) return@collect
                 val args = pending.editedArguments
                 // Recovery describes a past outcome. It must never revoke current permissions.
                 if (!toolRegistry.requiresExecutionApproval(pending.toolName, args, settings, env) &&
@@ -457,10 +510,13 @@ class AgentEngine(
         }.toString()
 
     fun cancelRun() {
-        streamingSpeech?.stop()
         synchronized(runStateLock) {
             stopEpoch++
-            activeJob?.cancel()
+            val prev = activeJob
+            if (prev != null) {
+                cancellingJob = prev
+                prev.cancel()
+            }
             fallbackApproval.cancel()
             activeJob = null
             activePauseGate = null
@@ -468,12 +524,14 @@ class AgentEngine(
             _isRunning.value = false
             _runningSessionId.value = null
             _statusBanner.value = null
-        approvalJobs.values.forEach { it.cancel() }
-        approvalJobs.clear()
-        approvalWaiters.values.forEach { it.cancel() }
-        approvalWaiters.clear()
-        _pendingApprovals.value = emptyList()
+            _liveStreamingMessage.value = null
+            approvalJobs.values.forEach { it.cancel() }
+            approvalJobs.clear()
+            approvalWaiters.values.forEach { it.cancel() }
+            approvalWaiters.clear()
+            _pendingApprovals.value = emptyList()
         }
+        streamingSpeech?.stop()
         _queuedInputs.update { list -> list.map { it.copy(mode = QueuedInputMode.AFTER_RUN) } }
         if(!immediateHandoff)AgentForegroundService.stop(context)
     }
@@ -513,8 +571,10 @@ class AgentEngine(
                 sessionDao.updateBranchSelections(session.id, updatedSelections)
             }
 
-            val isDefaultTitle = session.title.equals("Новый чат", ignoreCase = true) ||
-                session.title.equals("New chat", ignoreCase = true)
+            val isDefaultTitle = com.forgemind.app.data.model.DefaultChatTitles.isDefault(
+                session.title,
+                runCatching { context.getString(com.forgemind.app.R.string.floating_new_chat) }.getOrNull()
+            )
             val autoTitle = if (isDefaultTitle && userText.isNotBlank()) {
                 userText.replace('\n', ' ').trim().take(42)
             } else session.title
@@ -621,6 +681,7 @@ class AgentEngine(
             val anchorOrder = prefixMsgs.lastOrNull()?.orderIndex ?: -1
             if (anchorOrder < session.compactedUpToOrder && session.compactedUpToOrder > 0) {
                 sessionDao.updateCompaction(sessionId, "", 0, 0)
+                sessionDao.invalidateCompactions(sessionId)
                 session = sessionDao.getById(sessionId) ?: session.copy(compactedSummary = "", compactedUpToOrder = 0)
             }
             sessionDao.touchUpdatedAt(sessionId)
@@ -640,8 +701,17 @@ class AgentEngine(
         if (clean.isEmpty() && !hasAttachments) return
         if (!resend) {
             scope.launch {
-                messageDao.upsert(userMessage.copy(content = clean))
-                sessionDao.touchUpdatedAt(sessionId)
+                runCatching {
+                    withMaintenance {
+                        val session = sessionDao.getById(sessionId) ?: return@withMaintenance
+                        messageDao.upsert(userMessage.copy(content = clean))
+                        if (userMessage.orderIndex <= session.compactedUpToOrder && session.compactedUpToOrder > 0) {
+                            sessionDao.updateCompaction(sessionId, "", 0, 0)
+                            sessionDao.invalidateCompactions(sessionId)
+                        }
+                        sessionDao.touchUpdatedAt(sessionId)
+                    }
+                }
             }
             return
         }
@@ -672,6 +742,7 @@ class AgentEngine(
 
             if (userMessage.orderIndex <= session.compactedUpToOrder && session.compactedUpToOrder > 0) {
                 sessionDao.updateCompaction(sessionId, "", 0, 0)
+                sessionDao.invalidateCompactions(sessionId)
                 session = sessionDao.getById(sessionId) ?: session.copy(
                     compactedSummary = "",
                     compactedUpToOrder = 0,
@@ -701,15 +772,19 @@ class AgentEngine(
             } }
             activePauseGate = pauseGate
             _taskPauseState.value = TaskPauseState.IDLE
+            val pendingCancel = cancellingJob
             lateinit var launched: Job
             launched = scope.launch {
+                pendingCancel?.join()
                 val thisJob = kotlinx.coroutines.currentCoroutineContext()[Job]
                 var finishedNormally = false
                 var taskResult = TaskRunStatus.STOPPED
                 val speechSettings = settingsRepo.voiceSettings.value
                 val streaming = speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
+                var streamToken = 0L
                 try {
-                    if(streaming)streamingSpeech?.startStreaming(speechSettings)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (streaming) streamToken = streamingSpeech?.startStreaming(speechSettings) ?: 0L
                     val finalAssistantText = kotlinx.coroutines.withContext(com.forgemind.app.llm.RequestSessionContext(sessionId) +
                         com.forgemind.app.llm.UsageOwnerContext(sessionId,runToken) + TaskRunContext(pauseGate, streaming)) { block() }
                     val latestSession = sessionDao.getById(sessionId)
@@ -735,7 +810,11 @@ class AgentEngine(
                             sessionId = sessionId,
                             orderIndex = nextOrder,
                             role = LlmRole.ASSISTANT.name,
-                            content = "Неожиданная ошибка агента: ${t.message ?: t::class.java.simpleName}",
+                            content = uiStr(
+                                R.string.agent_unexpected_error_fmt,
+                                t.message ?: t::class.java.simpleName,
+                                fallback = "Unexpected agent error: ${t.message ?: t::class.java.simpleName}"
+                            ),
                             isError = true,
                             parentMessageId = activeLeaf
                         )
@@ -758,10 +837,16 @@ class AgentEngine(
                     }
                     if (isCurrent) {
                         if (streaming) {
-                            if (finishedNormally) streamingSpeech?.finishStreaming() else streamingSpeech?.stop()
+                            if (finishedNormally && taskResult == TaskRunStatus.COMPLETED) {
+                                streamingSpeech?.finishStreaming()
+                            } else {
+                                streamingSpeech?.stopIfToken(streamToken)
+                            }
                         }
                         AgentForegroundService.stop(context)
                         if (finishedNormally) drainQueueAfterRun(preferredSessionId = sessionId)
+                    } else if (streaming && streamToken > 0L) {
+                        streamingSpeech?.stopIfToken(streamToken)
                     }
                     onFinished?.invoke(finishedNormally)
                 }
@@ -1093,8 +1178,8 @@ class AgentEngine(
         var tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, agentSettings)
         val recentSignatures = ArrayDeque<String>(6)
         var lastVisibleText = ""
-        val maxTurns = normalizeMaxTurns(agentSettings.maxTurns)
-        val thinkEvery = normalizeThinkInterval(agentSettings.thinkEveryToolCalls)
+        var maxTurns = normalizeMaxTurns(agentSettings.maxTurns)
+        var thinkEvery = normalizeThinkInterval(agentSettings.thinkEveryToolCalls)
         var toolCallsSinceThink = 0
         var forceThinkTurn = false
         var didNudgePlainShellOnce = false
@@ -1115,6 +1200,10 @@ class AgentEngine(
         var turn = 0
         while (turn < maxTurns) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val turnSettings = settingsRepo.agentSettings.value
+            maxTurns = normalizeMaxTurns(turnSettings.maxTurns)
+            thinkEvery = normalizeThinkInterval(turnSettings.thinkEveryToolCalls)
+            if (turn >= maxTurns) break
             turn++
             session = sessionDao.getById(session.id) ?: break
             if (kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.gate?.state?.value == TaskPauseState.REQUESTED) recentSignatures.clear()
@@ -1123,7 +1212,8 @@ class AgentEngine(
             val injected = takeQueued(session.id) { it.mode == QueuedInputMode.NEXT_STEP }
             if (injected.isNotEmpty()) {
                 for (item in injected) nextParentId = insertUserMessage(session.id, nextParentId, item.text, item.attachments)
-                _statusBanner.value = "Новое сообщение передано модели..."
+                recentSignatures.clear()
+                _statusBanner.value = uiStr(R.string.agent_status_next_step_sent, fallback = "New message delivered to model…")
                 session = sessionDao.getById(session.id) ?: break
             }
             // A UI selection is applied only after the preceding response/tool batch was persisted.
@@ -1391,7 +1481,7 @@ class AgentEngine(
             if (effectiveToolCalls.isEmpty() && toolsForTurn.isNotEmpty() && outcome.streamErr == null &&
                 providerCfg.toolCallingMode != com.forgemind.app.data.model.ToolCallingMode.NATIVE &&
                 mayContainInlineToolMarkup(effectiveCleanedText)) {
-                val knownNames = allTools.mapTo(HashSet(allTools.size)) { it.name }
+                val knownNames = toolsForTurn.mapTo(HashSet(toolsForTurn.size)) { it.name }
                 val fallback = TextToolProtocol.parse(effectiveCleanedText, knownNames,
                     allowLegacy = providerCfg.toolCallingMode == com.forgemind.app.data.model.ToolCallingMode.AUTO)
                 if (fallback.toolCalls.isNotEmpty() || fallback.cleanedText != effectiveCleanedText) {
@@ -1513,7 +1603,7 @@ class AgentEngine(
                 finalThink = outcome.finalThink,
                 toolCalls = effectiveToolCalls,
                 defaultEnv = defaultEnv,
-                agentSettings = agentSettings,
+                agentSettings = turnSettings,
                 isLooping = isLooping
             )
             nextParentId = lastToolMsgId
@@ -1535,7 +1625,12 @@ class AgentEngine(
             sessionId = session.id,
             orderIndex = maxOrder,
             role = LlmRole.ASSISTANT.name,
-            content = "⚠️ Достигнут максимальный лимит ходов агента ($maxTurns). Можете попросить продолжить или увеличить лимит в Настройках.",
+            content = "⚠️ " + uiStr(
+                R.string.agent_max_turns_reached_fmt,
+                maxTurns,
+                fallback = "Maximum agent turns reached ($maxTurns). Ask to continue or raise the limit in Settings."
+            ),
+            isError = true,
             parentMessageId = nextParentId
         )
         messageDao.upsert(limitMsg)
@@ -1581,7 +1676,10 @@ class AgentEngine(
         }
         val split = usableCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(0, 100))
         if (split <= 0) return@withLock fresh.copy(estimatedContextTokens = estimate)
-        _statusBanner.value = "Сжатие контекста с сохранением точки отмены..."
+        _statusBanner.value = uiStr(
+            R.string.agent_status_compacting,
+            fallback = "Compacting context with rollback checkpoint…"
+        )
         // Failure propagates without changing the saved summary/order; no lossy silent fallback.
         val database=if(view.archive.databaseMode) prepareDatabaseCompaction(fresh.copy(estimatedContextTokens=estimate),active.take(split),upToParentId) else null
         val compactedOriginals=if(database==null) hydrateHistory(branch,active.take(split)) else emptyList()
@@ -1637,9 +1735,18 @@ class AgentEngine(
         }
 
         _statusBanner.value = if (isReflectionStep) {
-            "Пауза на размышление после $toolCallsSinceThink вызовов (${providerCfg.modelId})..."
+            uiStr(
+                R.string.agent_status_reflecting_fmt,
+                toolCallsSinceThink,
+                providerCfg.modelId,
+                fallback = "Reflecting after $toolCallsSinceThink calls (${providerCfg.modelId})…"
+            )
         } else {
-            "Модель отвечает (${providerCfg.modelId})..."
+            uiStr(
+                R.string.agent_status_responding_fmt,
+                providerCfg.modelId,
+                fallback = "Model responding (${providerCfg.modelId})…"
+            )
         }
         val textBuf = StringBuilder()
         val thinkBuf = StringBuilder()
@@ -1691,7 +1798,9 @@ class AgentEngine(
                             _liveStreamingMessage.value = assistantMsg
                             if (now - lastDbCheckpointMs >= dbCheckpointIntervalMs) {
                                 lastDbCheckpointMs = now
-                                messageDao.upsert(assistantMsg)
+                                if (sessionDao.getById(session.id) != null) {
+                                    messageDao.upsert(assistantMsg)
+                                }
                             }
                         }
                     }
@@ -1705,7 +1814,9 @@ class AgentEngine(
                             _liveStreamingMessage.value = assistantMsg
                             if (now - lastDbCheckpointMs >= dbCheckpointIntervalMs) {
                                 lastDbCheckpointMs = now
-                                messageDao.upsert(assistantMsg)
+                                if (sessionDao.getById(session.id) != null) {
+                                    messageDao.upsert(assistantMsg)
+                                }
                             }
                         }
                     }
@@ -1721,12 +1832,16 @@ class AgentEngine(
                         }
                     }
                     is LlmStreamEvent.ToolCallDraft -> {
+                        markProviderOnline()
                         toolDrafts.accept(ev)
                         val now=System.currentTimeMillis()
                         if(now-lastDbCheckpointMs>=dbCheckpointIntervalMs) {
                             lastDbCheckpointMs=now
                             assistantMsg=assistantMsg.copy(toolCardsJson=toolDrafts.cardsJson(toolCalls,interrupted=false))
-                            messageDao.upsert(assistantMsg)
+                            _liveStreamingMessage.value = assistantMsg
+                            if (sessionDao.getById(session.id) != null) {
+                                messageDao.upsert(assistantMsg)
+                            }
                         }
                     }
                     is LlmStreamEvent.ImageGenerated -> {
@@ -1748,7 +1863,9 @@ class AgentEngine(
                                 attachmentsJson = LlmHttpFactory.json.encodeToString(generatedAttachments)
                             )
                             _liveStreamingMessage.value = assistantMsg
-                            messageDao.upsert(assistantMsg)
+                            if (sessionDao.getById(session.id) != null) {
+                                messageDao.upsert(assistantMsg)
+                            }
                         } else {streamErr="Изображение получено, но локальное сохранение не удалось";streamErrRetryable=false}
                     }
                     is LlmStreamEvent.Usage -> {
@@ -1796,14 +1913,16 @@ class AgentEngine(
                 STOPPED_BEFORE_ANSWER
             }
             withContext(NonCancellable) {
-                messageDao.upsert(
-                    assistantMsg.copy(
-                        content = stoppedContent,
-                        thinking = stoppedThink,
-                        toolCardsJson=toolDrafts.cardsJson(toolCalls),
-                        isStreaming = false
+                if (sessionDao.getById(session.id) != null) {
+                    messageDao.upsert(
+                        assistantMsg.copy(
+                            content = stoppedContent,
+                            thinking = stoppedThink,
+                            toolCardsJson=toolDrafts.cardsJson(toolCalls),
+                            isStreaming = false
+                        )
                     )
-                )
+                }
                 if (_liveStreamingMessage.value?.id == assistantMsg.id) {
                     _liveStreamingMessage.value = null
                 }
@@ -1854,16 +1973,19 @@ class AgentEngine(
                 )
             }
         }
-        // Flush final in-memory state to SQLite before clearing live overlay so UI never flickers backwards.
+        // Flush final in-memory state to SQLite before clearing live overlay so UI never flickers backwards
+        // and pausing at TaskPhase.TOOLS never leaves isStreaming=true or unpersisted tool calls.
         assistantMsg = assistantMsg.copy(
             content = finalContent,
             thinking = finalThink,
-            toolCardsJson=if(streamErr!=null) toolDrafts.cardsJson(toolCalls) else "[]",
+            toolCallsJson = if (toolCalls.isNotEmpty()) LlmHttpFactory.json.encodeToString(toolCalls) else "[]",
+            toolCardsJson = if (streamErr != null) toolDrafts.cardsJson(toolCalls) else "[]",
             attachmentsJson = if (generatedAttachments.isNotEmpty()) {
                 LlmHttpFactory.json.encodeToString(generatedAttachments)
             } else {
                 assistantMsg.attachmentsJson
-            }
+            },
+            isStreaming = false
         )
         messageDao.upsert(assistantMsg)
         if (_liveStreamingMessage.value?.id == assistantMsg.id) {
@@ -1941,7 +2063,11 @@ class AgentEngine(
         )
         messageDao.upsert(assistantMsg)
 
-        _statusBanner.value = "Выполнение инструментов (${toolCalls.size})..."
+        _statusBanner.value = uiStr(
+            R.string.agent_status_running_tools_fmt,
+            toolCalls.size,
+            fallback = "Running tools (${toolCalls.size})…"
+        )
         val canRunParallel = agentSettings.parallelToolCalls &&
             toolCalls.size > 1 &&
             toolCalls.none {
@@ -1949,97 +2075,130 @@ class AgentEngine(
                     toolRegistry.requiresExecutionApproval(it.name, it.argumentsJson, effectivePermissions(session.id), defaultEnv)
             }
 
-        val results: List<Pair<ToolCallInfo, ToolRunOutput>> = if (canRunParallel) {
-            val indexedResults = coroutineScope {
-                toolCalls.mapIndexed { idx, tc ->
-                    async {
-                        val t0 = System.currentTimeMillis()
-                        val out = toolRegistry.execute(
-                            toolName = tc.name,
-                            argsJson = tc.argumentsJson,
-                            defaultEnv = defaultEnv,
-                            internalProject = session.workspacePath,
-                            sessionId = session.id,
-                            messageId = assistantMsg.id,
-                            agentSettings = settingsRepo.agentSettings.value,
-                            searchSettings = settingsRepo.searchSettings.value
-                        )
-                        val dur = System.currentTimeMillis() - t0
-                        Triple(idx, tc, out to dur)
+        val completedByIndex = ConcurrentHashMap<Int, Pair<ToolCallInfo, ToolRunOutput>>()
+        val cardsLock = Any()
+        var persistedBatch = false
+
+        suspend fun persistCompletedBatch(interrupted: Boolean): Pair<Boolean, String> {
+            val orderedResults = (0 until toolCalls.size).mapNotNull { idx -> completedByIndex[idx] }
+            val finalCards = synchronized(cardsLock) {
+                if (interrupted) {
+                    val interruptedText = uiStr(R.string.agent_tool_interrupted, fallback = "Interrupted before completion")
+                    for (i in cards.indices) {
+                        if (cards[i].status == ToolExecutionStatus.RUNNING || cards[i].status == ToolExecutionStatus.NEEDS_APPROVAL) {
+                            cards[i] = cards[i].copy(
+                                status = ToolExecutionStatus.ERROR,
+                                resultPreview = cards[i].resultPreview.ifBlank { interruptedText }
+                            )
+                        }
                     }
-                }.awaitAll()
+                }
+                cards.toList()
             }
-            indexedResults.map { (idx, tc, outAndDur) ->
-                val (out, dur) = outAndDur
-                cards[idx] = cards[idx].copy(
-                    status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
-                    resultPreview = out.text.take(800),
-                    diffText = out.diffText,
-                    snapshotId = out.snapshotId,
-                    mcpServerName = out.mcpServerName,
-                    durationMs = dur
-                )
-                tc to out
+            val outgoingAtts = runCatching {
+                LlmHttpFactory.json.decodeFromString<List<ChatAttachment>>(assistantMsg.attachmentsJson)
+            }.getOrDefault(emptyList()).toMutableList()
+            val executedCalls = toolCalls.mapIndexed { idx, original -> completedByIndex[idx]?.first ?: original }
+            var needSchemaRefresh = false
+            for ((_, out) in orderedResults) {
+                outgoingAtts += out.outgoingAttachments
+                if (out.refreshToolSchemas) needSchemaRefresh = true
             }
-        } else {
-            toolCalls.mapIndexed { idx, tc ->
-                executeSequentialToolCall(
-                    idx = idx,
-                    tc = tc,
-                    cards = cards,
-                    assistantMsg = assistantMsg,
-                    session = session,
-                    defaultEnv = defaultEnv,
-                    agentSettings = agentSettings
-                )
-            }
-        }
-
-        val outgoingAtts = runCatching {
-            LlmHttpFactory.json.decodeFromString<List<ChatAttachment>>(assistantMsg.attachmentsJson)
-        }.getOrDefault(emptyList()).toMutableList()
-        assistantMsg = assistantMsg.copy(toolCallsJson = LlmHttpFactory.json.encodeToString(results.map { it.first }))
-        var needSchemaRefresh = false
-        for ((_, out) in results) {
-            outgoingAtts += out.outgoingAttachments
-            if (out.refreshToolSchemas) needSchemaRefresh = true
-        }
-
-        assistantMsg = assistantMsg.copy(
-            toolCardsJson = LlmHttpFactory.json.encodeToString(cards),
-            attachmentsJson = LlmHttpFactory.json.encodeToString(outgoingAtts)
-        )
-        messageDao.upsert(assistantMsg)
-
-        var toolOrder = messageDao.getMaxOrderIndex(session.id) + 1
-        var chainParentId = assistantMsg.id
-        var curSelections = (sessionDao.getById(session.id) ?: session).branchSelectionsJson
-        for ((tc, out) in results) {
-            val loopNote = if (isLooping) "\n\n[СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ: Обнаружен повтор вызовов инструментов. Не повторяй те же вызовы — измени подход или дай финальный ответ пользователю.]" else ""
-            val toolMsgId = UUID.randomUUID().toString()
-            messageDao.upsert(
-                ChatMessageEntity(
-                    id = toolMsgId,
-                    sessionId = session.id,
-                    orderIndex = toolOrder++,
-                    role = LlmRole.TOOL.name,
-                    content = ToolResultFormatter.forHistory(
-                        toolName = tc.name,
-                        out = out,
-                        paramsHint = if (out.isError) toolRegistry.paramsHint(tc.name) else null,
-                        loopNote = loopNote
-                    ),
-                    toolCallId = tc.id,
-                    toolName = tc.name,
-                    isError = out.isError,
-                    parentMessageId = chainParentId
-                )
+            assistantMsg = assistantMsg.copy(
+                toolCallsJson = LlmHttpFactory.json.encodeToString(executedCalls),
+                toolCardsJson = LlmHttpFactory.json.encodeToString(finalCards),
+                attachmentsJson = LlmHttpFactory.json.encodeToString(outgoingAtts),
+                isStreaming = false
             )
-            curSelections = ConversationBranching.withSelection(curSelections, chainParentId, toolMsgId)
-            chainParentId = toolMsgId
+            if (sessionDao.getById(session.id) != null) {
+                messageDao.upsert(assistantMsg)
+                var toolOrder = messageDao.getMaxOrderIndex(session.id) + 1
+                var chainParentId = assistantMsg.id
+                var curSelections = (sessionDao.getById(session.id) ?: session).branchSelectionsJson
+                for ((tc, out) in orderedResults) {
+                    val loopNote = if (isLooping && !interrupted) "\n\n[СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ: Обнаружен повтор вызовов инструментов. Не повторяй те же вызовы — измени подход или дай финальный ответ пользователю.]" else ""
+                    val toolMsgId = UUID.randomUUID().toString()
+                    messageDao.upsert(
+                        ChatMessageEntity(
+                            id = toolMsgId,
+                            sessionId = session.id,
+                            orderIndex = toolOrder++,
+                            role = LlmRole.TOOL.name,
+                            content = ToolResultFormatter.forHistory(
+                                toolName = tc.name,
+                                out = out,
+                                paramsHint = if (out.isError) toolRegistry.paramsHint(tc.name) else null,
+                                loopNote = loopNote
+                            ),
+                            toolCallId = tc.id,
+                            toolName = tc.name,
+                            isError = out.isError,
+                            parentMessageId = chainParentId
+                        )
+                    )
+                    curSelections = ConversationBranching.withSelection(curSelections, chainParentId, toolMsgId)
+                    chainParentId = toolMsgId
+                }
+                sessionDao.updateBranchSelections(session.id, curSelections)
+                return needSchemaRefresh to chainParentId
+            }
+            return needSchemaRefresh to assistantMsg.id
         }
-        sessionDao.updateBranchSelections(session.id, curSelections)
-        return needSchemaRefresh to chainParentId
+
+        return try {
+            if (canRunParallel) {
+                coroutineScope {
+                    toolCalls.mapIndexed { idx, tc ->
+                        async {
+                            val t0 = System.currentTimeMillis()
+                            val out = toolRegistry.execute(
+                                toolName = tc.name,
+                                argsJson = tc.argumentsJson,
+                                defaultEnv = defaultEnv,
+                                internalProject = session.workspacePath,
+                                sessionId = session.id,
+                                messageId = assistantMsg.id,
+                                agentSettings = settingsRepo.agentSettings.value,
+                                searchSettings = settingsRepo.searchSettings.value
+                            )
+                            val dur = System.currentTimeMillis() - t0
+                            synchronized(cardsLock) {
+                                cards[idx] = cards[idx].copy(
+                                    status = if (out.isError) ToolExecutionStatus.ERROR else ToolExecutionStatus.SUCCESS,
+                                    resultPreview = out.text.take(800),
+                                    diffText = out.diffText,
+                                    snapshotId = out.snapshotId,
+                                    mcpServerName = out.mcpServerName,
+                                    durationMs = dur
+                                )
+                            }
+                            completedByIndex[idx] = tc to out
+                        }
+                    }.awaitAll()
+                }
+            } else {
+                toolCalls.forEachIndexed { idx, tc ->
+                    val pair = executeSequentialToolCall(
+                        idx = idx,
+                        tc = tc,
+                        cards = cards,
+                        assistantMsg = assistantMsg,
+                        session = session,
+                        defaultEnv = defaultEnv,
+                        agentSettings = agentSettings
+                    )
+                    completedByIndex[idx] = pair
+                }
+            }
+            persistedBatch = true
+            persistCompletedBatch(interrupted = false)
+        } finally {
+            if (!persistedBatch) {
+                kotlinx.coroutines.withContext(NonCancellable) {
+                    runCatching { persistCompletedBatch(interrupted = true) }
+                }
+            }
+        }
     }
 
     private suspend fun executeSequentialToolCall(
@@ -2057,6 +2216,17 @@ class AgentEngine(
             val text = context.getString(R.string.task_tool_skipped)
             cards[idx] = cards[idx].copy(status = ToolExecutionStatus.DENIED, resultPreview = text)
             return tc to ToolRunOutput(text, isError = true)
+        }
+        if (idx > 0 && hasNextStepInput(session.id)) {
+            val text = uiStr(R.string.agent_tool_skipped_next_step, fallback = "Skipped: user sent a new steering message")
+            cards[idx] = cards[idx].copy(status = ToolExecutionStatus.DENIED, resultPreview = text)
+            messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+            return tc to ToolRunOutput(text, isError = true)
+        }
+        toolRegistry.unavailableReasonForCall(tc.name, tc.argumentsJson, defaultEnv)?.let { reason ->
+            cards[idx] = cards[idx].copy(status = ToolExecutionStatus.ERROR, resultPreview = reason.take(800))
+            messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+            return tc to ToolRunOutput(reason, isError = true)
         }
         val livePermissions = effectivePermissions(session.id)
         val mandatory = toolRegistry.requiresUnrememberedApproval(tc.name, tc.argumentsJson, livePermissions, defaultEnv)
@@ -2091,7 +2261,7 @@ class AgentEngine(
             _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
                 id = appId,
                 toolName = tc.name,
-                title = "Разрешить ${tc.name}?",
+                title = uiStr(R.string.agent_approval_title_fmt, tc.name, fallback = "Allow ${tc.name}?"),
                 details = tc.argumentsJson,
                 sessionId = session.id,
                 argumentsJson = tc.argumentsJson,
@@ -2111,7 +2281,8 @@ class AgentEngine(
         if (!decision.approved) {
             cards[idx] = cards[idx].copy(
                 status = ToolExecutionStatus.DENIED,
-                resultPreview = if (decision.skippedForPause) context.getString(R.string.task_tool_skipped) else "Отклонено пользователем"
+                resultPreview = if (decision.skippedForPause) context.getString(R.string.task_tool_skipped)
+                    else uiStr(R.string.agent_tool_denied_user, fallback = "Denied by user")
             )
             messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
             return tc to ToolRunOutput(if (decision.skippedForPause) context.getString(R.string.task_tool_skipped) else ToolResultFormatter.denied(tc.name), isError = true)
@@ -2188,6 +2359,9 @@ class AgentEngine(
             catch(_: Exception) { return ToolRunOutput("Skill capability or revision rejected this call",isError=true) }
         }
         if (pendingToolSkippedForPause()) return ToolRunOutput(context.getString(R.string.task_tool_skipped), isError = true)
+        toolRegistry.unavailableReasonForCall(innerToolName, rawInnerArgs, defaultEnv)?.let { reason ->
+            return ToolRunOutput(reason, isError = true)
+        }
         val features = conversationFeatures
         val fingerprint = session.workspaceEnv + "\n" + session.workspacePath + "\n" +
             toolRegistry.approvalFingerprint(innerToolName, rawInnerArgs)
@@ -2208,6 +2382,19 @@ class AgentEngine(
 
         val decision = if (needsApprove) {
             approvalMutex.withLock {
+                // Re-check permissions & remembered grants inside the lock so parallel Promise.all
+                // calls honor a freshly approved "Allow & Remember" from the preceding call.
+                val freshPermissions = effectivePermissions(session.id)
+                val freshMandatory = toolRegistry.requiresUnrememberedApproval(innerToolName, rawInnerArgs, freshPermissions, defaultEnv)
+                val freshRemembered = !freshMandatory && features?.allowed(session.id, innerToolName, fingerprint) == true
+                val stillNeedsApprove = !freshRemembered &&
+                    toolRegistry.requiresExecutionApproval(innerToolName, rawInnerArgs, freshPermissions, defaultEnv)
+                if (!stillNeedsApprove) {
+                    return@withLock ToolDecision(rawInnerArgs, true, freshRemembered)
+                }
+                if (pendingToolSkippedForPause()) {
+                    return@withLock ToolDecision(rawInnerArgs, false, false, skippedForPause = true)
+                }
                 taskCheckpoint(session.id, TaskPhase.APPROVAL, actualAssistant.id)
                 val appId = UUID.randomUUID().toString()
                 cards[idx] = cards[idx].copy(status = ToolExecutionStatus.NEEDS_APPROVAL)
@@ -2221,11 +2408,15 @@ class AgentEngine(
                     _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
                         id = appId,
                         toolName = innerToolName,
-                        title = "Разрешить $innerToolName? (Code Mode)",
-                                details = rawInnerArgs,
+                        title = uiStr(
+                            R.string.agent_approval_codemode_title_fmt,
+                            innerToolName,
+                            fallback = "Allow $innerToolName? (Code Mode)"
+                        ),
+                        details = rawInnerArgs,
                         sessionId = session.id,
                         argumentsJson = rawInnerArgs,
-                        canRemember = !mandatory,
+                        canRemember = !freshMandatory,
                         fingerprint = fingerprint,
                         delaySeconds = if (toolRegistry.isDestructive(innerToolName, rawInnerArgs)) 3 else 0
                     )
@@ -2237,8 +2428,10 @@ class AgentEngine(
                     approvalJobs.remove(appId)?.cancel()
                     _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
                     cards[idx] = cards[idx].copy(status = ToolExecutionStatus.RUNNING)
-                    runCatching {
-                        messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+                    kotlinx.coroutines.withContext(NonCancellable) {
+                        runCatching {
+                            messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
+                        }
                     }
                 }
             }
@@ -3476,7 +3669,8 @@ class AgentEngine(
                             toolCalls = tcs,
                             toolCallId = m.toolCallId,
                             toolName = m.toolName,
-                            attachments = wireAttachments
+                            attachments = wireAttachments,
+                            reasoningContent = m.thinking.takeIf { it.isNotBlank() }
                         )
                     }
                 }
@@ -3697,7 +3891,9 @@ class AgentEngine(
                 appendLine("   • `await tools.<toolName>(args)` — вызов любого встроенного инструмента (JSON-ответ автоматически парсится; `tools.raw.<name>(args)` возвращает `{ ok, text, isError, diff, snapshotId }` без исключения).")
                 appendLine("   • `await mcp.connect({ name, url, transport?, headers_json? })` — подключить новый HTTP/SSE или Termux `SSH_STDIO` MCP-сервер и сразу обращаться к нему.")
                 appendLine("   • `await mcp.<serverSlug>.<toolName>(args)` или `await mcp.call(server, tool, args)` — вызов инструментов любого MCP-сервера; `await mcp.servers()` / `await mcp.tools(server)` / `await mcp.readResource(server, uri)`.")
-                appendLine("   • `await search(opts)`, `await call(name, args)`, `console.log(...)`. Объединяй несколько шагов, циклы и фильтрацию данных в ОДИН вызов `codemode_execute` и возвращай только нужный итог через `return ...`.")
+                appendLine("   • `await search(opts)`, `await call(name, args)`, `console.log(...)`. Объединяй несколько шагов, циклы и параллельные независимые чтения через `await Promise.all([...])` / `Promise.allSettled([...])` в ОДИН вызов `codemode_execute` и возвращай только нужный итог через `return ...`.")
+                appendLine("   • Точки быстрого обзора за 1 вызов: `tools.capabilities_catalog({})` (все 81 инструмент и живая доступность), `tools.agent_workspace_status({})` (открытые терминалы, 20 табов браузера, редактор, preview, MCP, снэпшоты), `tools.check_environment_status({})` (среды). Память разделена: `memory_*` — заметки профиля/чата; `knowledge_*` — индексированные файлы RAG.")
+                appendLine("   • Если контур помечен как UNAVAILABLE NOW в карте окружения внизу — не пытайся вызывать его инструменты, пока пользователь не включит его.")
                 appendLine("   • `return` и console.log явно передают результат наружу. Если их нет, возвращается automatic_output последнего вызванного инструмента; это не признак пустых данных. Не считай undefined доказательством отсутствия истории/памяти. chat_list_sessions возвращает объект с sessions[], chat_read_session({}) — объект с messages[] текущего вызывающего чата. Для другого чата укажи session_id. У остальных инструментов результат может быть текстом: сначала проверь его тип, не выдумывай поля JSON.")
                 appendLine("   • Свежий список установленных пакетов Termux (apt/pip/npm/bin) автоматически лежит в `internal/_temp/termux_packages.txt` — читай его через `await tools.file_read({ path: '_temp/termux_packages.txt' })`.")
                 appendLine("   • Бюджет одного скрипта: до ${CodeModeEngine.MAX_CALLS_PER_SCRIPT} внутренних вызовов; timeout_seconds=5..${CodeModeEngine.MAX_TIMEOUT_MS / 1000} (по умолчанию ${CodeModeEngine.DEFAULT_TIMEOUT_MS / 1000}). Бóльшую задачу разбивай на несколько скриптов.")
@@ -3746,11 +3942,15 @@ class AgentEngine(
         }.trim()
         // Read editable settings for every request, including steps of an already running agent.
         // The active fallback provider can differ from the original chat provider.
+        val modeLens = getSessionWorkMode(session.id).promptLensInstruction()
+        val combinedChatInstructions = listOf(session.customSystemPrompt.trim(), modeLens)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
         return SystemPromptComposer.compose(
             application = applicationInstructions,
             modelInstructions = settingsRepo.getProviderConfig(providerCfg.providerId).systemPrompt,
             globalInstructions = settingsRepo.agentSettings.value.globalSystemPrompt,
-            chatInstructions = session.customSystemPrompt,
+            chatInstructions = combinedChatInstructions,
             assistantInstructions = toolRegistry.assistantProfile(session.assistantId)?.instructions.orEmpty(),
             // Dynamic status remains last to preserve the cacheable application prefix.
             environmentReference = toolRegistry.describeConnectedEnvironments(session.workspacePath, defaultEnv)

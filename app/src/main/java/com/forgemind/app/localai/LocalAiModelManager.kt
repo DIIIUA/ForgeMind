@@ -14,6 +14,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.forgemind.app.data.prefs.SettingsRepository
+import com.forgemind.app.llm.cancelCallWithCoroutine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +113,7 @@ class LocalAiModelManager(
         val turnCount: Int
     )
 
+    @Volatile
     private var loadedEngine: LoadedEngine? = null
     private val activeSessions = LinkedHashMap<String, ActiveLocalSession>(8, 0.75f, true)
     @Volatile
@@ -205,7 +207,9 @@ class LocalAiModelManager(
             val file = modelFileFor(spec)
             val installed = isInstalled(spec)
             val bytes = if (installed) file.length() else 0L
-            totalBytes += bytes
+            val partFile = File(modelsDir, "${spec.fileName}.part")
+            val partial = if (!installed && partFile.isFile) partFile.length().coerceAtLeast(0L) else 0L
+            totalBytes += bytes + partial
             LocalAiModelEntryState(
                 spec = spec,
                 installed = installed,
@@ -214,7 +218,8 @@ class LocalAiModelManager(
                 isActiveForText = installed && spec.id == activeText && spec.supportsText,
                 isLoadedInRam = loadedEngine?.modelId == spec.id,
                 isDownloading = cur.downloadingModelId == spec.id,
-                downloadPercent = if (cur.downloadingModelId == spec.id) cur.downloadPercent else 0
+                downloadPercent = if (cur.downloadingModelId == spec.id) cur.downloadPercent else 0,
+                partialBytes = partial
             )
         }
         val (totalRam, availRam) = readDeviceMemoryInfo()
@@ -266,9 +271,21 @@ class LocalAiModelManager(
         val cur = settingsRepo.localAiSettings.value
         if (cur.backendPref != pref) {
             settingsRepo.saveLocalAiSettings(cur.copy(backendPref = pref))
-            releaseRuntime()
+            releaseRuntimeAndWait()
         }
         refreshState(errorOverride = null)
+    }
+
+    suspend fun discardPartialDownload(modelId: String) = withContext(Dispatchers.IO) {
+        downloadMutex.withLock {
+            if (_state.value.downloadingModelId == modelId) return@withLock
+            val spec = allSpecs().firstOrNull { it.id == modelId } ?: return@withLock
+            val part = File(modelsDir, "${spec.fileName}.part")
+            if (part.isFile) {
+                part.delete()
+                refreshState(statusOverride = "Cleared partial download for ${spec.title}", errorOverride = null)
+            }
+        }
     }
 
     fun startDownload(modelId: String) {
@@ -309,74 +326,93 @@ class LocalAiModelManager(
                 refreshState()
 
                 var existingBytes = if (part.isFile) part.length() else 0L
-                if (existingBytes > spec.sizeBytes) {
+                if (spec.sizeBytes > 0L && existingBytes > spec.sizeBytes) {
                     part.delete()
                     existingBytes = 0L
                 }
-                val remainingNeeded = (spec.sizeBytes - existingBytes).coerceAtLeast(0L)
-                val usableBytes = modelsDir.usableSpace
-                val safetyMargin = 256L * 1024L * 1024L
-                if (remainingNeeded > 0L && usableBytes > 0L && usableBytes < remainingNeeded + safetyMargin) {
-                    error(
-                        "Not enough free storage for ${spec.title}: need ${formatSizeMb(remainingNeeded + safetyMargin)}, available ${formatSizeMb(usableBytes)}"
-                    )
-                }
-
-                val reqBuilder = Request.Builder()
-                    .url(spec.downloadUrl)
-                    .header("User-Agent", "ForgeMind-Android/1.0")
-                if (existingBytes > 0L) {
-                    reqBuilder.header("Range", "bytes=$existingBytes-")
-                }
-
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful && resp.code != 206) {
-                        error("HTTP ${resp.code} while downloading ${spec.title}")
-                    }
-                    val appendMode = resp.code == 206 && existingBytes > 0L
-                    if (!appendMode && existingBytes > 0L) {
-                        part.delete()
-                        existingBytes = 0L
-                    }
-                    val body = resp.body ?: error("Empty HTTP body")
-                    val expectedTotal = if (spec.sizeBytes > 0L) {
-                        spec.sizeBytes
-                    } else {
-                        val contentLen = body.contentLength()
-                        if (contentLen > 0L) existingBytes + contentLen else 0L
+                val alreadyFullPart = spec.sizeBytes > 0L && existingBytes == spec.sizeBytes
+                if (!alreadyFullPart) {
+                    val remainingNeeded = (spec.sizeBytes - existingBytes).coerceAtLeast(0L)
+                    val usableBytes = modelsDir.usableSpace
+                    val safetyMargin = 256L * 1024L * 1024L
+                    if (remainingNeeded > 0L && usableBytes > 0L && usableBytes < remainingNeeded + safetyMargin) {
+                        error(
+                            "Not enough free storage for ${spec.title}: need ${formatSizeMb(remainingNeeded + safetyMargin)}, available ${formatSizeMb(usableBytes)}"
+                        )
                     }
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(part, appendMode).use { output ->
-                            val buf = ByteArray(512 * 1024)
-                            var written = existingBytes
-                            var lastUiEmitMs = 0L
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                written += n
-                                if (spec.sizeBytes > 0L && written > spec.sizeBytes + 4096L) {
-                                    error("Downloaded file exceeded expected model size")
-                                }
-                                output.write(buf, 0, n)
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiEmitMs >= 250L || (expectedTotal > 0L && written >= expectedTotal)) {
-                                    lastUiEmitMs = now
-                                    val pct = if (expectedTotal > 0L) {
-                                        ((written * 100L) / expectedTotal).toInt().coerceIn(0, 99)
-                                    } else 0
-                                    _state.value = _state.value.copy(
-                                        downloadingModelId = spec.id,
-                                        downloadPercent = pct,
-                                        downloadedBytes = written,
-                                        totalDownloadBytes = expectedTotal,
-                                        statusText = "${spec.title}: $pct% (${formatSizeMb(written)} / ${formatSizeMb(expectedTotal)})"
-                                    )
+                    val reqBuilder = Request.Builder()
+                        .url(spec.downloadUrl)
+                        .header("User-Agent", "ForgeMind-Android/1.0")
+                    if (existingBytes > 0L) {
+                        reqBuilder.header("Range", "bytes=$existingBytes-")
+                    }
+
+                    val call = httpClient.newCall(reqBuilder.build())
+                    val cancelHook = cancelCallWithCoroutine(call)
+                    try {
+                        call.execute().use { resp ->
+                            if (resp.code == 416) {
+                                part.delete()
+                                error("HTTP 416 (invalid resume range) for ${spec.title}; partial file cleared, retry download")
+                            }
+                            if (!resp.isSuccessful && resp.code != 206) {
+                                error("HTTP ${resp.code} while downloading ${spec.title}")
+                            }
+                            val appendMode = resp.code == 206 && existingBytes > 0L
+                            if (!appendMode && existingBytes > 0L) {
+                                part.delete()
+                                existingBytes = 0L
+                            }
+                            val body = resp.body ?: error("Empty HTTP body")
+                            val expectedTotal = if (spec.sizeBytes > 0L) {
+                                spec.sizeBytes
+                            } else {
+                                val contentLen = body.contentLength()
+                                if (contentLen > 0L) existingBytes + contentLen else 0L
+                            }
+
+                            var exceededSize = false
+                            body.byteStream().use { input ->
+                                FileOutputStream(part, appendMode).use { output ->
+                                    val buf = ByteArray(512 * 1024)
+                                    var written = existingBytes
+                                    var lastUiEmitMs = 0L
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        written += n
+                                        if (spec.sizeBytes > 0L && written > spec.sizeBytes + 4096L) {
+                                            exceededSize = true
+                                            break
+                                        }
+                                        output.write(buf, 0, n)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastUiEmitMs >= 250L || (expectedTotal > 0L && written >= expectedTotal)) {
+                                            lastUiEmitMs = now
+                                            val pct = if (expectedTotal > 0L) {
+                                                ((written * 100L) / expectedTotal).toInt().coerceIn(0, 99)
+                                            } else 0
+                                            _state.value = _state.value.copy(
+                                                downloadingModelId = spec.id,
+                                                downloadPercent = pct,
+                                                downloadedBytes = written,
+                                                totalDownloadBytes = expectedTotal,
+                                                statusText = "${spec.title}: $pct% (${formatSizeMb(written)} / ${formatSizeMb(expectedTotal)})"
+                                            )
+                                        }
+                                    }
+                                    output.flush()
                                 }
                             }
-                            output.flush()
+                            if (exceededSize) {
+                                part.delete()
+                                error("Downloaded file exceeded expected model size; partial file cleared")
+                            }
                         }
+                    } finally {
+                        cancelHook.dispose()
                     }
                 }
 
@@ -449,6 +485,13 @@ class LocalAiModelManager(
 
                 val resolver = context.contentResolver
                 val expectedSize = resolveFileSize(uri)
+                val usableBytes = modelsDir.usableSpace
+                val safetyMargin = 128L * 1024L * 1024L
+                if (expectedSize > 0L && usableBytes > 0L && usableBytes < expectedSize + safetyMargin) {
+                    error(
+                        "Not enough free storage to import $displayName: need ${formatSizeMb(expectedSize + safetyMargin)}, available ${formatSizeMb(usableBytes)}"
+                    )
+                }
                 var totalWritten = 0L
                 try {
                     resolver.openInputStream(uri)?.use { input ->
@@ -499,8 +542,9 @@ class LocalAiModelManager(
                 refreshState(statusOverride = "Imported ${spec.title}", errorOverride = null)
             }.onFailure { err ->
                 _state.value = _state.value.copy(downloadingModelId = null, downloadPercent = 0, busy = false)
-                val msg = err.message ?: err::class.java.simpleName
-                refreshState(statusOverride = msg, errorOverride = msg)
+                val msg = if (err is CancellationException) "Import cancelled" else (err.message ?: err::class.java.simpleName)
+                refreshState(statusOverride = msg, errorOverride = if (err is CancellationException) null else msg)
+                if (err is CancellationException) throw err
             }
         }
     }
@@ -532,15 +576,30 @@ class LocalAiModelManager(
 
     fun releaseRuntime() {
         scope.launch {
-            inferenceMutex.withLock {
-                closeLoadedEngineLocked()
-            }
-            refreshState(statusOverride = "Local AI unloaded from RAM", errorOverride = null)
+            releaseRuntimeAndWait()
         }
+    }
+
+    suspend fun releaseRuntimeAndWait() {
+        inferenceMutex.withLock {
+            closeLoadedEngineLocked()
+        }
+        refreshState(statusOverride = "Local AI unloaded from RAM", errorOverride = null)
     }
 
     fun cancelActiveInference() {
         loadedEngine?.handle?.cancelActive()
+    }
+
+    private suspend fun <T> runCancellableNative(engine: LoadedEngine, block: () -> T): T {
+        val hook = coroutineContext[Job]?.invokeOnCompletion {
+            engine.handle.cancelActive()
+        }
+        return try {
+            block()
+        } finally {
+            hook?.dispose()
+        }
     }
 
     suspend fun analyzeImage(
@@ -616,7 +675,7 @@ class LocalAiModelManager(
 
         val res = runInferenceWithEngine(
             spec = spec,
-            enableVision = hasImageInput || spec.supportsVision,
+            enableVision = hasImageInput || (loadedEngine?.modelId == spec.id && loadedEngine?.visionEnabled == true),
             systemPrompt = sys,
             userPrompt = cleanPrompt,
             imageBytes = prepared?.encodedBytes,
@@ -800,6 +859,8 @@ class LocalAiModelManager(
 
         // mode == "per_image": keep the engine loaded hot in RAM across all items, fresh Conversation per image
         inferenceMutex.withLock {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
             _state.value = _state.value.copy(busy = true, lastError = null, statusText = "Batch vision (0/${items.size})...")
             val results = mutableListOf<LocalAiBatchItemResult>()
             var activeBackend = "NONE"
@@ -847,29 +908,28 @@ class LocalAiModelManager(
                     }
                     val itemPrompt = item.prompt?.trim()?.takeIf { it.isNotEmpty() } ?: cleanSharedPrompt
                     try {
-                        val reply = try {
-                            active.handle.runPrompt(
-                                sys,
-                                itemPrompt,
-                                prepared.encodedBytes,
-                                null,
-                                effectiveMaxTokens,
-                                temperature.coerceIn(0.0, 1.5)
-                            )
-                        } catch (gpuRunErr: Throwable) {
-                            if (gpuRunErr is CancellationException || !active.handle.actualBackend.startsWith("GPU")) {
-                                throw gpuRunErr
+                        var reply: String
+                        while (true) {
+                            try {
+                                reply = runCancellableNative(active) {
+                                    active.handle.runPrompt(
+                                        sys,
+                                        itemPrompt,
+                                        prepared.encodedBytes,
+                                        null,
+                                        effectiveMaxTokens,
+                                        temperature.coerceIn(0.0, 1.5)
+                                    )
+                                }
+                                break
+                            } catch (gpuRunErr: Throwable) {
+                                coroutineContext.ensureActive()
+                                if (gpuRunErr is CancellationException || !active.handle.actualBackend.startsWith("GPU")) {
+                                    throw gpuRunErr
+                                }
+                                active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = true, previousBackend = active.handle.actualBackend)
+                                activeBackend = active.handle.actualBackend
                             }
-                            active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = true, previousBackend = active.handle.actualBackend)
-                            activeBackend = active.handle.actualBackend
-                            active.handle.runPrompt(
-                                sys,
-                                itemPrompt,
-                                prepared.encodedBytes,
-                                null,
-                                effectiveMaxTokens,
-                                temperature.coerceIn(0.0, 1.5)
-                            )
                         }
                         results += LocalAiBatchItemResult(
                             index = index,
@@ -1060,7 +1120,7 @@ class LocalAiModelManager(
                                 }.orEmpty().trim()
                                 if (rawUrl.startsWith("data:", ignoreCase = true) && rawUrl.contains("base64,", ignoreCase = true)) {
                                     val b64 = rawUrl.substringAfter("base64,").trim()
-                                    extractedImageBytes = runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+                                    extractedImageBytes = runCatching { Base64.getMimeDecoder().decode(b64) }.getOrNull()
                                 } else if (rawUrl.startsWith("file://")) {
                                     extractedImagePath = rawUrl.removePrefix("file://")
                                 }
@@ -1184,7 +1244,7 @@ class LocalAiModelManager(
             (enableVision && loadedEngine?.visionEnabled != true)
 
         val (totalRam, availRam) = readDeviceMemoryInfo()
-        val visionRequested = enableVision || spec.supportsVision
+        val visionRequested = enableVision && spec.supportsVision
         val maxEngineTokens = resolveSafeMaxTokens(
             specDefaultMaxTokens = spec.defaultMaxTokens,
             cfgMaxTokens = cfg.maxTokens,
@@ -1250,7 +1310,7 @@ class LocalAiModelManager(
         val cfg = settingsRepo.localAiSettings.value
         val modelFile = modelFileFor(spec)
         val (totalRam, _) = readDeviceMemoryInfo()
-        val visionRequested = enableVision || spec.supportsVision
+        val visionRequested = enableVision && spec.supportsVision
         val maxEngineTokens = resolveSafeMaxTokens(
             specDefaultMaxTokens = spec.defaultMaxTokens,
             cfgMaxTokens = cfg.maxTokens,
@@ -1336,6 +1396,8 @@ class LocalAiModelManager(
         sessionId: String? = null,
         resetSession: Boolean = false
     ): LocalAiInferenceResult = inferenceMutex.withLock {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         _state.value = _state.value.copy(busy = true, lastError = null, statusText = "Running ${spec.title}...")
         try {
             val (loaded, blockedErr) = ensureEngineLocked(spec = spec, enableVision = enableVision, startedMs = startedMs)
@@ -1368,79 +1430,80 @@ class LocalAiModelManager(
                     temperature = temperature
                 )
                 val wasFreshTurn = session.turnCount == 0
-                try {
-                    val text = session.handle.sendMessage(userPrompt, imageBytes, null)
-                    session.turnCount += 1
-                    session.lastUsedAtMs = System.currentTimeMillis()
-                    resultingTurnCount = session.turnCount
-                    publishSessionsSnapshotLocked()
-                    text
-                } catch (gpuRunErr: Throwable) {
-                    if (gpuRunErr is CancellationException) throw gpuRunErr
-                    if (wasFreshTurn && active.handle.actualBackend.startsWith("GPU")) {
-                        active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = enableVision, previousBackend = active.handle.actualBackend)
-                        session = getOrCreateSessionLocked(
-                            active = active,
-                            sessionId = sessionId,
-                            resetSession = true,
-                            systemPrompt = systemPrompt,
-                            maxOutputTokens = maxOutputTokens,
-                            temperature = temperature
-                        )
-                        val text = session.handle.sendMessage(userPrompt, imageBytes, null)
+                var textOut: String
+                while (true) {
+                    try {
+                        textOut = runCancellableNative(active) {
+                            session.handle.sendMessage(userPrompt, imageBytes, null)
+                        }
                         session.turnCount += 1
                         session.lastUsedAtMs = System.currentTimeMillis()
                         resultingTurnCount = session.turnCount
                         publishSessionsSnapshotLocked()
-                        text
-                    } else {
-                        // Drop broken/full session cleanly without tearing down the healthy engine
-                        activeSessions.remove(sessionId)?.let { runCatching { it.handle.close() } }
-                        publishSessionsSnapshotLocked()
-                        val elapsed = System.currentTimeMillis() - startedMs
-                        val msg = "Session '$sessionId' failed (${gpuRunErr.message ?: gpuRunErr::class.java.simpleName}). " +
-                            "If context limit was reached, retry with reset_session=true or a new session_id."
-                        _state.value = _state.value.copy(busy = false)
-                        refreshState(statusOverride = "Session error: ${gpuRunErr.message}", errorOverride = msg)
-                        return@withLock LocalAiInferenceResult(
-                            ok = false,
-                            text = "",
-                            modelId = spec.id,
-                            modelTitle = spec.title,
-                            backend = active.handle.actualBackend,
-                            durationMs = elapsed,
-                            error = msg,
-                            sessionId = sessionId,
-                            turnCount = 0
-                        )
+                        break
+                    } catch (gpuRunErr: Throwable) {
+                        coroutineContext.ensureActive()
+                        if (gpuRunErr is CancellationException) throw gpuRunErr
+                        if (wasFreshTurn && active.handle.actualBackend.startsWith("GPU")) {
+                            active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = enableVision, previousBackend = active.handle.actualBackend)
+                            session = getOrCreateSessionLocked(
+                                active = active,
+                                sessionId = sessionId,
+                                resetSession = true,
+                                systemPrompt = systemPrompt,
+                                maxOutputTokens = maxOutputTokens,
+                                temperature = temperature
+                            )
+                        } else {
+                            // Drop broken/full session cleanly without tearing down the healthy engine
+                            activeSessions.remove(sessionId)?.let { runCatching { it.handle.close() } }
+                            publishSessionsSnapshotLocked()
+                            val elapsed = System.currentTimeMillis() - startedMs
+                            val msg = "Session '$sessionId' failed (${gpuRunErr.message ?: gpuRunErr::class.java.simpleName}). " +
+                                "If context limit was reached, retry with reset_session=true or a new session_id."
+                            _state.value = _state.value.copy(busy = false)
+                            refreshState(statusOverride = "Session error: ${gpuRunErr.message}", errorOverride = msg)
+                            return@withLock LocalAiInferenceResult(
+                                ok = false,
+                                text = "",
+                                modelId = spec.id,
+                                modelTitle = spec.title,
+                                backend = active.handle.actualBackend,
+                                durationMs = elapsed,
+                                error = msg,
+                                sessionId = sessionId,
+                                turnCount = 0
+                            )
+                        }
                     }
                 }
+                textOut
             } else {
-                try {
-                    active.handle.runPrompt(
-                        systemPrompt,
-                        userPrompt,
-                        imageBytes,
-                        null,
-                        maxOutputTokens.coerceIn(64, 2048),
-                        temperature.coerceIn(0.0, 1.5)
-                    )
-                } catch (gpuRunErr: Throwable) {
-                    if (gpuRunErr is CancellationException || !active.handle.actualBackend.startsWith("GPU")) {
-                        throw gpuRunErr
+                var textOut: String
+                while (true) {
+                    try {
+                        textOut = runCancellableNative(active) {
+                            active.handle.runPrompt(
+                                systemPrompt,
+                                userPrompt,
+                                imageBytes,
+                                null,
+                                maxOutputTokens.coerceIn(64, 2048),
+                                temperature.coerceIn(0.0, 1.5)
+                            )
+                        }
+                        break
+                    } catch (gpuRunErr: Throwable) {
+                        coroutineContext.ensureActive()
+                        if (gpuRunErr is CancellationException || !active.handle.actualBackend.startsWith("GPU")) {
+                            throw gpuRunErr
+                        }
+                        // LiteRT-LM initializes GPU delegates lazily on some devices and throws OpenCL/GPU errors
+                        // only inside nativeSendMessage. Retry transparently: GPU -> GPU+CPU_VIS -> CPU XNNPACK.
+                        active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = enableVision, previousBackend = active.handle.actualBackend)
                     }
-                    // LiteRT-LM initializes GPU delegates lazily on some devices and throws OpenCL/GPU errors
-                    // only inside nativeSendMessage. Retry transparently on hybrid GPU+CPU_VIS or CPU XNNPACK.
-                    active = fallbackEngineAfterGpuErrorLocked(spec, enableVision = enableVision, previousBackend = active.handle.actualBackend)
-                    active.handle.runPrompt(
-                        systemPrompt,
-                        userPrompt,
-                        imageBytes,
-                        null,
-                        maxOutputTokens.coerceIn(64, 2048),
-                        temperature.coerceIn(0.0, 1.5)
-                    )
                 }
+                textOut
             }
             scheduleIdleUnloadLocked()
             val elapsed = System.currentTimeMillis() - startedMs

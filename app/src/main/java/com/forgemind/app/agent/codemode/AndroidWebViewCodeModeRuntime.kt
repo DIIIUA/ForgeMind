@@ -145,12 +145,13 @@ class AndroidWebViewCodeModeRuntime(
         val bridgeScope = CodeModeBridgeLifecycle.create(kotlinx.coroutines.currentCoroutineContext())
         val pageReady = CompletableDeferred<Unit>()
         val resultDeferred = CompletableDeferred<Pair<Boolean, String>>()
-        var webView: WebView? = null
+        val webViewRef = java.util.concurrent.atomic.AtomicReference<WebView?>(null)
 
         try {
             return withTimeout(timeoutMs) {
                 val createdView = withContext(Dispatchers.Main) {
                     WebView(context.applicationContext).apply {
+                        webViewRef.set(this)
                         settings.apply {
                             javaScriptEnabled = true
                             allowFileAccess = false
@@ -262,7 +263,6 @@ class AndroidWebViewCodeModeRuntime(
                         )
                     }
                 }
-                webView = createdView
                 pageReady.await()
 
                 val codeB64 = CodeModeSandboxJs.toBase64Utf8(code)
@@ -291,7 +291,7 @@ class AndroidWebViewCodeModeRuntime(
             )
         } finally {
             CodeModeBridgeLifecycle.close(bridgeScope)
-            val toDestroy = webView
+            val toDestroy = webViewRef.getAndSet(null)
             if (toDestroy != null) {
                 withContext(NonCancellable + Dispatchers.Main) {
                     runCatching {

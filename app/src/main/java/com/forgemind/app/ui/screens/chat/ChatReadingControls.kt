@@ -1,6 +1,7 @@
 package com.forgemind.app.ui.screens.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,30 +47,65 @@ fun rememberChatReadingState(
     running: Boolean,
     autoFollow: Boolean,
     pinStart: Boolean,
-    leadingItems:Int=0,
-    latestWindow:Boolean=true,
-    hasNewer:Boolean=false
+    leadingItems: Int = 0,
+    latestWindow: Boolean = true,
+    hasNewer: Boolean = false,
+    suppressInitialBottom: Boolean = false
 ): ChatReadingState {
     val state = remember(sessionId) { ChatReadingState(LazyListState()) }
-    state.leadingItems=leadingItems
-    state.count = messages.size+leadingItems+if(hasNewer) 1 else 0
+    state.leadingItems = leadingItems
+    state.count = messages.size + leadingItems + if (hasNewer) 1 else 0
     val last = messages.lastOrNull()
     LaunchedEffect(state, last?.id) {
         if (last == null) return@LaunchedEffect
-        if (!state.initialized) { state.initialized = true;if(latestWindow) state.bottom() }
-        else if (latestWindow && last.role == "USER") state.bottom()
-        else if (latestWindow && running && pinStart && last.role == "ASSISTANT") {
+        if (!state.initialized) {
+            state.initialized = true
+            if (latestWindow && !suppressInitialBottom) state.bottom()
+        } else if (latestWindow && last.role == "USER") {
+            state.bottom()
+        } else if (latestWindow && running && pinStart && last.role == "ASSISTANT") {
             state.follow = false
             state.jumpMessage(messages.lastIndex)
-        } else if (latestWindow && autoFollow && state.follow) state.bottom()
+        } else if (latestWindow && autoFollow && state.follow) {
+            state.bottom()
+        }
     }
     LaunchedEffect(state, last?.content?.length, last?.thinking?.length, last?.toolCardsJson?.length) {
-        if (latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized) state.bottom()
+        if (latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized) {
+            state.bottom()
+        }
     }
+    // Any user drag immediately disengages auto-follow even if it starts mid-programmatic scroll.
     LaunchedEffect(state) {
-        snapshotFlow { state.listState.isScrollInProgress to state.listState.canScrollForward }
-            .distinctUntilChanged().collect { (scrolling, canDown) ->
-                if (scrolling && !state.programmatic) state.follow = !canDown
+        state.listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                state.follow = false
+            }
+        }
+    }
+    // Re-engage auto-follow only when the user manually settles back at the bottom.
+    LaunchedEffect(state) {
+        snapshotFlow { Triple(state.listState.isScrollInProgress, state.listState.canScrollForward, state.programmatic) }
+            .distinctUntilChanged()
+            .collect { (scrolling, canDown, prog) ->
+                if (!prog) {
+                    if (scrolling && canDown) state.follow = false
+                    else if (!scrolling && !canDown) state.follow = true
+                }
+            }
+    }
+    // Keep the latest message visible when the IME keyboard shrinks the list viewport.
+    LaunchedEffect(state, latestWindow, autoFollow) {
+        var previousHeight = 0
+        snapshotFlow { state.listState.layoutInfo.viewportSize.height }
+            .distinctUntilChanged()
+            .collect { height ->
+                if (previousHeight > 0 && height in 1 until previousHeight &&
+                    latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized
+                ) {
+                    state.bottom()
+                }
+                if (height > 0) previousHeight = height
             }
     }
     return state
@@ -110,28 +146,28 @@ fun ChatReadingControls(
         border = BorderStroke(1.dp, ForgeColors.BorderSubtle)
     ) {
         Row(
-            modifier = Modifier.height(32.dp).padding(horizontal = 4.dp),
+            modifier = Modifier.height(38.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
                 onClick = {state.follow=false;if(onJumpToStart!=null) onJumpToStart() else scope.launch {state.jump(0)}},
                 contentPadding = compactPadding,
-                modifier = Modifier.height(30.dp)
-            ) { androidx.compose.material3.Icon(FmIcons.JumpTop, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
+                modifier = Modifier.height(36.dp)
+            ) { androidx.compose.material3.Icon(FmIcons.JumpTop, contentDescription = stringResource(R.string.action_up), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = {state.follow=false;if(state.listState.firstVisibleItemIndex<=state.leadingItems && onPreviousPage!=null) onPreviousPage() else scope.launch {state.jump(state.listState.firstVisibleItemIndex-1)}},
                 contentPadding = compactPadding,
-                modifier = Modifier.height(30.dp)
-            ) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
+                modifier = Modifier.height(36.dp)
+            ) { androidx.compose.material3.Icon(FmIcons.ArrowUp, contentDescription = stringResource(R.string.team_previous), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = {state.follow=false;if(!state.listState.canScrollForward && onNextPage!=null) onNextPage() else scope.launch {state.jump(state.listState.firstVisibleItemIndex+1)}},
                 contentPadding = compactPadding,
-                modifier = Modifier.height(30.dp)
-            ) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
+                modifier = Modifier.height(36.dp)
+            ) { androidx.compose.material3.Icon(FmIcons.ArrowDown, contentDescription = stringResource(R.string.team_next), tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp)) }
             TextButton(
                 onClick = { settings = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.height(30.dp)
+                modifier = Modifier.height(36.dp)
             ) { Text(stringResource(R.string.chat_reading_btn), color = ForgeColors.AccentText, fontSize = ForgeType.Caption, fontWeight = FontWeight.Medium) }
         }
     }

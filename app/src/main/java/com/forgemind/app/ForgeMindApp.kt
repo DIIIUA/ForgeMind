@@ -197,9 +197,20 @@ class AppContainer(app: Application) {
     val editorTabs = kotlinx.coroutines.flow.MutableStateFlow<List<OpenEditorTab>>(emptyList())
     val activeEditorTabId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     /** Both manual UI and agent callbacks commit through this admission boundary. */
-    fun addEditorTab(tab: OpenEditorTab) = synchronized(editorTabs) {
+    fun addOrGetEditorTab(tab: OpenEditorTab): OpenEditorTab = synchronized(editorTabs) {
+        if (tab.path.isNotBlank()) {
+            val existing = editorTabs.value.firstOrNull {
+                it.path == tab.path && it.env == tab.env && it.sshServerId == tab.sshServerId
+            }
+            if (existing != null) return@synchronized existing
+        }
         editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.EDITOR_TABS, editorTabs.value.size)
         editorTabs.value = editorTabs.value + tab
+        tab
+    }
+
+    fun addEditorTab(tab: OpenEditorTab) {
+        addOrGetEditorTab(tab)
     }
     val previewPort = kotlinx.coroutines.flow.MutableStateFlow(0)
     /** Shared ViewModelStore so MainActivity (classic) and EdgeWorkspaceActivity (frameless) share the exact same live state. */
@@ -211,7 +222,7 @@ class AppContainer(app: Application) {
     val modelScanner: ModelScanner by lazy { ModelScanner() }
     val lanAiScanner: LanAiScanner by lazy { LanAiScanner() }
     val compactor: ContextCompactor by lazy { ContextCompactor(llmRouter) }
-    val audioRecorder: AudioRecorder by lazy { AudioRecorder() }
+    val audioRecorder: AudioRecorder by lazy { AudioRecorder(app) }
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
 
@@ -260,28 +271,32 @@ class AppContainer(app: Application) {
             },
             onOpenEditorTab = { env, path, content, sshId ->
                 val cleanName = path.substringAfterLast('/').ifBlank { path }
-                val existing = editorTabs.value.firstOrNull {
-                    it.path == path && it.env == env && it.sshServerId == sshId
-                }
-                if (existing != null) {
-                    val updated = existing.copy(
-                        content = content,
-                        isDirty = false,
-                        version = existing.version + 1
-                    )
-                    editorTabs.value = editorTabs.value.map { if (it.id == existing.id) updated else it }
-                    // Keep user's current active tab untouched when updating files in the background
-                } else {
-                    val tab = OpenEditorTab(
-                        id = java.util.UUID.randomUUID().toString(),
-                        title = cleanName,
-                        path = path,
-                        env = env,
-                        content = content,
-                        sshServerId = sshId
-                    )
-                    addEditorTab(tab)
-                    // Never steal or hijack user's active view/tab when agent opens a file in the background
+                synchronized(editorTabs) {
+                    val existing = editorTabs.value.firstOrNull {
+                        it.path == path && it.env == env && it.sshServerId == sshId
+                    }
+                    if (existing != null) {
+                        if (!existing.isDirty) {
+                            val updated = existing.copy(
+                                content = content,
+                                isDirty = false,
+                                version = existing.version + 1
+                            )
+                            editorTabs.value = editorTabs.value.map { if (it.id == existing.id) updated else it }
+                        }
+                        // Keep user's current active tab and unsaved edits untouched when updating files in the background
+                    } else {
+                        val tab = OpenEditorTab(
+                            id = java.util.UUID.randomUUID().toString(),
+                            title = cleanName,
+                            path = path,
+                            env = env,
+                            content = content,
+                            sshServerId = sshId
+                        )
+                        addOrGetEditorTab(tab)
+                        // Never steal or hijack user's active view/tab when agent opens a file in the background
+                    }
                 }
                 cleanName
             },
@@ -369,6 +384,14 @@ class ForgeMindApp : Application() {
             if (!container.databaseRecovery.awaitReady()) return@launch
             val settingsAvailable=runCatching{container.settingsRepo.loadAll()}.isSuccess
             if(!settingsAvailable)container.settingsRepo.initialization.first{it}
+            // Keep workspaceManager.safRootUri synchronized immediately after settings load (no startup race)
+            appScope.launch {
+                container.settingsRepo.safTreeUri.collect { uriStr ->
+                    container.workspaceManager.safRootUri = uriStr?.takeIf { it.isNotBlank() }?.let {
+                        runCatching { android.net.Uri.parse(it) }.getOrNull()
+                    }
+                }
+            }
             runCatching { container.credentialVault.refresh() }
             runCatching { container.skillRepository.refresh() }
             runCatching { a11yHealJob.join() }
@@ -452,8 +475,9 @@ class ForgeMindApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (!this::container.isInitialized) return
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             runCatching { container.semanticSearch.releaseRuntime() }
+            runCatching { container.browserController.trimBackgroundWebViews(keepActive = true) }
         }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN

@@ -46,7 +46,14 @@ class OpenAiCompatibleClient(
             return@flow
         }
 
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
+        val httpClient = try {
+            LlmHttpFactory.clientForConfig(config, client)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitTracked(LlmStreamEvent.Error("Ошибка конфигурации $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+            return@flow
+        }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
         var includeStreamOptions = isOpenRouter || (config.isBuiltInProvider() && provider in setOf(
@@ -54,12 +61,19 @@ class OpenAiCompatibleClient(
             ProviderType.XAI_GROK, ProviderType.VENICE
         ))
         var includeTools = tools.isNotEmpty()
-        var includeReasoning = config.enableThinking
+        var includeReasoning = config.enableThinking && config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF
+        var useMaxCompletionTokens = LlmHttpFactory.prefersMaxCompletionTokens(config, provider)
+        var includeTemperature = !(LlmHttpFactory.isOpenAiReasoningModel(config.modelId) && !isOpenRouter) &&
+            !LlmHttpFactory.isDeepSeekReasoningModel(config.modelId)
+        var triedSwapMaxTokensParam = false
+        var triedDropTemperature = false
+        var triedDropReasoning = false
         var relaxProviderRouting = false
         var triedImageWithoutExtras = false
         var savedToolsBeforeImageFallback = includeTools
         var savedReasoningBeforeImageFallback = includeReasoning
         var stripImages = false
+        var fallbackToResponses = false
         var lastError: LlmStreamEvent.Error? = null
         var recoveredOutput: Int? = null
         var contextRecoveryAttempts = 0
@@ -93,7 +107,9 @@ class OpenAiCompatibleClient(
                     tools = if (includeTools) tools else emptyList(),
                     includeStreamOptions = includeStreamOptions,
                     includeReasoning = includeReasoning,
-                    stripImages = stripImages
+                    stripImages = stripImages,
+                    useMaxCompletionTokensOverride = useMaxCompletionTokens,
+                    includeTemperature = includeTemperature
                 )
 
                 var bodyJson = ContextBudgetRecovery.capped(uncappedBody, recoveredOutput, false)
@@ -101,30 +117,36 @@ class OpenAiCompatibleClient(
                     bodyJson = ContextBudgetRecovery.relaxRestrictiveProviderRouting(bodyJson) ?: bodyJson
                 }
 
-                val rawEndpoint = LlmHttpFactory.resolveEndpointUrl(config, provider.defaultBaseUrl) {
-                    normalizeChatEndpoint(config.baseUrl.ifBlank { provider.defaultBaseUrl })
-                }
-                val reqBuilder = Request.Builder()
-                    .url(rawEndpoint)
-                    .header("Accept", "text/event-stream")
-                    .header("Content-Type", "application/json")
-                    .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                val call = try {
+                    val rawEndpoint = LlmHttpFactory.resolveEndpointUrl(config, provider.defaultBaseUrl) { normalized ->
+                        normalizeChatEndpoint(normalized)
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(rawEndpoint)
+                        .header("Accept", "text/event-stream")
+                        .header("Content-Type", "application/json")
+                        .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-                val finalEndpoint = LlmHttpFactory.applyProviderAuth(
-                    reqBuilder = reqBuilder,
-                    endpointUrl = rawEndpoint,
-                    config = config,
-                    apiKey = apiKey,
-                    defaultMode = ProviderAuthMode.BEARER
-                )
-                reqBuilder.url(finalEndpoint)
-                if (isOpenRouter) {
-                    reqBuilder.header("HTTP-Referer", "https://github.com/forgemind-android")
-                    reqBuilder.header("X-Title", "ForgeMind Android IDE")
+                    val finalEndpoint = LlmHttpFactory.applyProviderAuth(
+                        reqBuilder = reqBuilder,
+                        endpointUrl = rawEndpoint,
+                        config = config,
+                        apiKey = apiKey,
+                        defaultMode = ProviderAuthMode.BEARER
+                    )
+                    reqBuilder.url(finalEndpoint)
+                    if (isOpenRouter) {
+                        reqBuilder.header("HTTP-Referer", "https://github.com/forgemind-android")
+                        reqBuilder.header("X-Title", "ForgeMind Android IDE")
+                    }
+                    LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+                    httpClient.newCall(reqBuilder.build())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    emitTracked(LlmStreamEvent.Error("Ошибка URL/запроса $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+                    return@flow
                 }
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-
-                val call = httpClient.newCall(reqBuilder.build())
                 val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
@@ -187,6 +209,62 @@ class OpenAiCompatibleClient(
                                 shouldRetrySameKey = true
                                 return@use
                             }
+                            // Self-healing fallback: OpenAI / Azure / modern proxies rejecting max_tokens in favor of max_completion_tokens (or vice-versa)
+                            if (code in listOf(400, 422) && !triedSwapMaxTokensParam) {
+                                val lowerErr = errText.lowercase()
+                                val wantsCompletionTokens = !useMaxCompletionTokens &&
+                                    lowerErr.contains("max_tokens") &&
+                                    (lowerErr.contains("max_completion_tokens") || lowerErr.contains("unsupported parameter"))
+                                val rejectsCompletionTokens = useMaxCompletionTokens &&
+                                    lowerErr.contains("max_completion_tokens") &&
+                                    (lowerErr.contains("unsupported") || lowerErr.contains("unrecognized") || lowerErr.contains("unknown") || lowerErr.contains("extra_forbidden"))
+                                if (wantsCompletionTokens || rejectsCompletionTokens) {
+                                    triedSwapMaxTokensParam = true
+                                    useMaxCompletionTokens = wantsCompletionTokens
+                                    attempts = (attempts - 1).coerceAtLeast(0)
+                                    shouldRetrySameKey = true
+                                    return@use
+                                }
+                            }
+                            // Self-healing fallback: reasoning models rejecting custom temperature (e.g. o1/o3/o4/gpt-5/kimi/deepseek)
+                            if (code in listOf(400, 422) && includeTemperature && !triedDropTemperature) {
+                                val lowerErr = errText.lowercase()
+                                if (lowerErr.contains("temperature") &&
+                                    (lowerErr.contains("unsupported") || lowerErr.contains("not support") ||
+                                        lowerErr.contains("default (1)") || lowerErr.contains("only the default") ||
+                                        lowerErr.contains("invalid") || lowerErr.contains("not allowed"))
+                                ) {
+                                    triedDropTemperature = true
+                                    includeTemperature = false
+                                    attempts = (attempts - 1).coerceAtLeast(0)
+                                    shouldRetrySameKey = true
+                                    return@use
+                                }
+                            }
+                            // Self-healing fallback: models rejecting reasoning_effort / reasoning parameter (e.g. gpt-5-chat-latest, grok-4)
+                            if (code in listOf(400, 422) && includeReasoning && !triedDropReasoning) {
+                                val lowerErr = errText.lowercase()
+                                if ((lowerErr.contains("reasoning_effort") || lowerErr.contains("'reasoning'") || lowerErr.contains("\"reasoning\"")) &&
+                                    (lowerErr.contains("unsupported") || lowerErr.contains("unrecognized") ||
+                                        lowerErr.contains("not support") || lowerErr.contains("unknown") || lowerErr.contains("invalid"))
+                                ) {
+                                    triedDropReasoning = true
+                                    includeReasoning = false
+                                    attempts = (attempts - 1).coerceAtLeast(0)
+                                    shouldRetrySameKey = true
+                                    return@use
+                                }
+                            }
+                            // Responses-only OpenAI models (e.g. gpt-5-pro, o3-pro, codex) transparently delegate to /v1/responses
+                            if (code in listOf(400, 404) && !config.rawEndpointUrl && !config.baseUrl.trim().endsWith("#")) {
+                                val lowerErr = errText.lowercase()
+                                if (lowerErr.contains("v1/responses") || lowerErr.contains("responses api") ||
+                                    (lowerErr.contains("not a chat model") && LlmHttpFactory.isDirectOpenAiEndpoint(config, provider))
+                                ) {
+                                    fallbackToResponses = true
+                                    return@use
+                                }
+                            }
                             // Graceful fallback if model / local server template does not support native tools
                             if (includeTools && config.toolCallingMode != com.forgemind.app.data.model.ToolCallingMode.NATIVE && LlmHttpFactory.isToolUnsupportedHttpError(code, errText)) {
                                 includeTools = false
@@ -204,12 +282,13 @@ class OpenAiCompatibleClient(
                                 shouldRetrySameKey = true
                                 return@use
                             }
+                            val readableErr = LlmHttpFactory.extractReadableError(errText).ifBlank { errText }
                             val finalErrMessage = if (code == 402 && isOpenRouter) {
                                 val diag = LlmHttpFactory.fetchOpenRouterAccountSummary(httpClient, config, apiKey)
                                 val diagSuffix = if (!diag.isNullOrBlank()) " [$diag]" else ""
-                                "$providerTitle HTTP $code$diagSuffix: $errText"
+                                "$providerTitle HTTP $code$diagSuffix: $readableErr"
                             } else {
-                                "$providerTitle HTTP $code: $errText"
+                                "$providerTitle HTTP $code: $readableErr"
                             }
                             emitTracked(LlmStreamEvent.Error(finalErrMessage, code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
@@ -320,6 +399,7 @@ class OpenAiCompatibleClient(
                         }
 
                         val rawNonSseLines = mutableListOf<String>()
+                        var rawNonSseChars = 0
                         var sawSseData = false
                         while (!stopReading && !source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
@@ -329,9 +409,11 @@ class OpenAiCompatibleClient(
                                 sawSseData = true
                                 eventDataLines += line.removePrefix("data:").trimStart()
                             } else if (!sawSseData && !line.startsWith(":") &&
-                                !line.startsWith("event:") && !line.startsWith("id:") && !line.startsWith("retry:")
+                                !line.startsWith("event:") && !line.startsWith("id:") && !line.startsWith("retry:") &&
+                                rawNonSseChars < 65_536
                             ) {
                                 rawNonSseLines += line
+                                rawNonSseChars += line.length + 1
                             }
                         }
                         flushSseEvent()
@@ -422,6 +504,11 @@ class OpenAiCompatibleClient(
                     usageMeter?.finish(call.isCanceled())
                 }
 
+                if (fallbackToResponses) {
+                    emitTracked(LlmStreamEvent.StatusNote("Модель ${config.modelId} требует OpenAI Responses API (/v1/responses); переключаю протокол..."))
+                    OpenAiResponsesClient(client).streamChat(config, messages, tools).collect { emit(it) }
+                    return@flow
+                }
                 if (shouldRotateKey) {
                     if(lastError?.retryAfterMillis!=null) {
                         if(lastError!!.retryAfterMillis!!>TransportRecoveryPolicy.MAX_AUTO_WAIT_MS) {emitTracked(lastError!!);return@flow}
@@ -453,11 +540,13 @@ class OpenAiCompatibleClient(
     ) : Exception(message)
 
     companion object {
+        private val VERSIONED_SUFFIX_REGEX = Regex(""".*/v\d+$""", RegexOption.IGNORE_CASE)
+
         fun normalizeChatEndpoint(baseUrl: String): String {
             val clean = LlmHttpFactory.normalizeBaseUrl(baseUrl, "https://api.openai.com/v1")
             return when {
                 clean.endsWith("/chat/completions") -> clean
-                clean.endsWith("/v1") || clean.endsWith("/api/v1") || clean.endsWith("/ai/v1") -> "$clean/chat/completions"
+                VERSIONED_SUFFIX_REGEX.matches(clean) || clean.endsWith("/openai", ignoreCase = true) -> "$clean/chat/completions"
                 clean.contains("api.cloudflare.com") && !clean.endsWith("/v1") -> "$clean/v1/chat/completions"
                 else -> "$clean/v1/chat/completions"
             }
@@ -548,9 +637,20 @@ class OpenAiCompatibleClient(
             includeStreamOptions: Boolean,
             includeReasoning: Boolean = config.enableThinking,
             stripImages: Boolean = false,
-            compactImages: Boolean = false
+            compactImages: Boolean = false,
+            useMaxCompletionTokensOverride: Boolean? = null,
+            includeTemperature: Boolean = true
         ): JsonObject {
             val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
+            val isDirectOpenAi = LlmHttpFactory.isDirectOpenAiEndpoint(config, provider)
+            val isMistral = LlmHttpFactory.isMistralEndpoint(config, provider)
+            val isReasoningOpenAi = !isOpenRouter && LlmHttpFactory.isOpenAiReasoningModel(config.modelId)
+            val useMaxCompletionTokens = useMaxCompletionTokensOverride ?: LlmHttpFactory.prefersMaxCompletionTokens(config, provider)
+            val effort = config.reasoningEffort()
+            val effectiveReasoning = includeReasoning && effort != com.forgemind.app.data.model.ReasoningEffort.OFF
+            val sendTemp = includeTemperature && !isReasoningOpenAi && !LlmHttpFactory.isDeepSeekReasoningModel(config.modelId)
+            val replayReasoningContent = !isDirectOpenAi && !isMistral && LlmHttpFactory.isDeepSeekReasoningModel(config.modelId)
+
             val core = buildJsonObject {
                 put("model", JsonPrimitive(config.modelId.trim()))
                 put("stream", JsonPrimitive(true))
@@ -558,38 +658,48 @@ class OpenAiCompatibleClient(
                     put("stream_options", buildJsonObject { put("include_usage", JsonPrimitive(true)) })
                 }
 
-                val isReasoningOpenAi = provider == ProviderType.OPENAI && config.isBuiltInProvider() &&
-                    (config.modelId.startsWith("o1") || config.modelId.startsWith("o3") ||
-                        config.modelId.startsWith("o4") || config.modelId.startsWith("gpt-5"))
-                if (!isReasoningOpenAi) {
+                if (sendTemp) {
                     put("temperature", JsonPrimitive(config.temperature))
                 }
                 val safeMaxOut = config.maxTokens
-                if (isReasoningOpenAi) {
-                    if (safeMaxOut > 0) {
+                if (safeMaxOut > 0) {
+                    if (useMaxCompletionTokens) {
                         put("max_completion_tokens", JsonPrimitive(safeMaxOut))
-                    }
-                    if (includeReasoning) {
-                        put("reasoning_effort", JsonPrimitive(config.reasoningEffort().id))
-                    }
-                } else {
-                    if (safeMaxOut > 0) {
+                    } else {
                         put("max_tokens", JsonPrimitive(safeMaxOut))
                     }
-                    if (isOpenRouter && includeReasoning &&
-                        (config.modelId.contains("o1") || config.modelId.contains("o3") ||
-                            config.modelId.contains("o4") || config.modelId.contains("r1") ||
-                            config.modelId.contains("thinking") || config.modelId.contains("qwq"))
+                }
+                if (isReasoningOpenAi) {
+                    if (effectiveReasoning) {
+                        put("reasoning_effort", JsonPrimitive(effort.id))
+                    }
+                } else if (isOpenRouter && effectiveReasoning) {
+                    val lower = config.modelId.lowercase()
+                    if (lower.contains("o1") || lower.contains("o3") || lower.contains("o4") ||
+                        lower.contains("gpt-5") || lower.contains("r1") || lower.contains("thinking") ||
+                        lower.contains("qwq") || lower.contains("qwen3") || lower.contains("gemini-2.5") ||
+                        lower.contains("gemini-3") || lower.contains("claude-3.7") || lower.contains("sonnet-4") ||
+                        lower.contains("opus-4")
                     ) {
                         put("reasoning", buildJsonObject {
-                            put("effort", JsonPrimitive(config.reasoningEffort().id))
+                            put("effort", JsonPrimitive(effort.id))
                         })
                     }
                 }
 
                 put("messages", buildJsonArray {
                     for (msg in messages) {
-                        add(buildWireMessage(msg, stripImages = stripImages, compactImages = compactImages))
+                        if (msg.role == LlmRole.SYSTEM && msg.content.isBlank()) continue
+                        add(
+                            buildWireMessage(
+                                msg = msg,
+                                stripImages = stripImages,
+                                compactImages = compactImages,
+                                normalizeMistralIds = isMistral,
+                                nonNullAssistantToolContent = isMistral || provider == ProviderType.CLOUDFLARE || provider == ProviderType.HUGGINGFACE,
+                                replayReasoningContent = replayReasoningContent
+                            )
+                        )
                     }
                 })
 
@@ -615,7 +725,10 @@ class OpenAiCompatibleClient(
         private fun buildWireMessage(
             msg: LlmWireMessage,
             stripImages: Boolean = false,
-            compactImages: Boolean = false
+            compactImages: Boolean = false,
+            normalizeMistralIds: Boolean = false,
+            nonNullAssistantToolContent: Boolean = false,
+            replayReasoningContent: Boolean = false
         ): JsonObject = buildJsonObject {
             val roleStr = when (msg.role) {
                 LlmRole.SYSTEM -> "system"
@@ -630,7 +743,7 @@ class OpenAiCompatibleClient(
             val images = if (stripImages) emptyList() else msg.attachments.filter { it.kind == AttachmentKind.IMAGE }
 
             if (msg.role == LlmRole.USER && images.isNotEmpty()) {
-                put("content", buildJsonArray {
+                val contentParts = buildJsonArray {
                     if (fullText.isNotEmpty()) {
                         add(buildJsonObject {
                             put("type", JsonPrimitive("text"))
@@ -648,18 +761,29 @@ class OpenAiCompatibleClient(
                             })
                         }
                     }
-                })
+                }
+                if (contentParts.isNotEmpty()) {
+                    put("content", contentParts)
+                } else {
+                    put("content", JsonPrimitive(fullText.ifEmpty { " " }))
+                }
             } else {
                 if (msg.role == LlmRole.ASSISTANT && msg.toolCalls.isNotEmpty()) {
                     if (fullText.isNotEmpty()) put("content", JsonPrimitive(fullText))
+                    else if (nonNullAssistantToolContent) put("content", JsonPrimitive(""))
                     else put("content", kotlinx.serialization.json.JsonNull)
                 } else {
                     put("content", JsonPrimitive(fullText))
                 }
             }
 
+            if (msg.role == LlmRole.ASSISTANT && replayReasoningContent && msg.toolCalls.isNotEmpty() && !msg.reasoningContent.isNullOrBlank()) {
+                put("reasoning_content", JsonPrimitive(msg.reasoningContent))
+            }
+
             if (msg.role == LlmRole.TOOL && !msg.toolCallId.isNullOrBlank()) {
-                put("tool_call_id", JsonPrimitive(msg.toolCallId))
+                val mappedId = if (normalizeMistralIds) LlmHttpFactory.normalizeMistralToolCallId(msg.toolCallId) else msg.toolCallId
+                put("tool_call_id", JsonPrimitive(mappedId))
                 if (!msg.toolName.isNullOrBlank()) {
                     put("name", JsonPrimitive(msg.toolName))
                 }
@@ -668,8 +792,9 @@ class OpenAiCompatibleClient(
             if (msg.role == LlmRole.ASSISTANT && msg.toolCalls.isNotEmpty()) {
                 put("tool_calls", buildJsonArray {
                     for (tc in msg.toolCalls) {
+                        val mappedId = if (normalizeMistralIds) LlmHttpFactory.normalizeMistralToolCallId(tc.id) else tc.id
                         add(buildJsonObject {
-                            put("id", JsonPrimitive(tc.id))
+                            put("id", JsonPrimitive(mappedId))
                             put("type", JsonPrimitive("function"))
                             put("function", buildJsonObject {
                                 put("name", JsonPrimitive(tc.name))

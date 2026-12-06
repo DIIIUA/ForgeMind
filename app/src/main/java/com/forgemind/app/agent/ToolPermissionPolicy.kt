@@ -22,6 +22,7 @@ object ToolPermissionPolicy {
             name == "browser_agent_eval_js" -> setOf(ToolPermissionGroup.BROWSER, ToolPermissionGroup.BROWSER_JS)
             name in setOf("screen_read_windows", "web_search", "web_scrape", "web_scrape_site") -> setOf(ToolPermissionGroup.READ, ToolPermissionGroup.BROWSER)
             name=="credential_manager" || name.startsWith("browser_") || name.startsWith("web_") || name.startsWith("screen_") -> setOf(ToolPermissionGroup.BROWSER)
+            name == "mcp_list_servers" -> setOf(ToolPermissionGroup.READ, ToolPermissionGroup.MCP)
             name.startsWith("mcp_") || name.startsWith("mcp:") -> setOf(ToolPermissionGroup.MCP)
             name == "skill_manage" -> setOf(ToolPermissionGroup.READ, ToolPermissionGroup.BROWSER)
             name == "agent_team" -> setOf(ToolPermissionGroup.READ, ToolPermissionGroup.CHAT)
@@ -48,7 +49,7 @@ object ToolPermissionPolicy {
     }
 
     fun allowsByGroup(settings: AgentSettings, name: String): Boolean =
-        if (name == "browser_agent_eval_js") settings.autoApproveBrowserJs
+        if (name.trim().equals("browser_agent_eval_js", ignoreCase = true)) settings.autoApproveBrowserJs
         else groups(name).any { enabled(settings,it) }
 
     fun setGroup(settings: AgentSettings, group: ToolPermissionGroup, enabled: Boolean): AgentSettings {
@@ -109,7 +110,7 @@ object ToolPermissionPolicy {
             old.allowedTools.any { it.equals(name,true) } != next.allowedTools.any { it.equals(name,true) } ||
             old.blockedTools.any { it.equals(name,true) } != next.blockedTools.any { it.equals(name,true) } ||
             groups(name).any { enabled(old,it) != enabled(next,it) } ||
-            (name == "browser_agent_batch" && (
+            (name.trim().equals("browser_agent_batch", ignoreCase = true) && (
                 old.autoApproveBrowserJs != next.autoApproveBrowserJs ||
                     old.allowedTools.any { it.equals("browser_agent_eval_js",true) } != next.allowedTools.any { it.equals("browser_agent_eval_js",true) } ||
                     old.blockedTools.any { it.equals("browser_agent_eval_js",true) } != next.blockedTools.any { it.equals("browser_agent_eval_js",true) }))

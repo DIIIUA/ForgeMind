@@ -116,7 +116,10 @@ class FloatingChatService : Service() {
 
     private var isAgentRunning = false
     private var isRecording = false
+    private var isTranscribingVoice = false
+    private var activeVoiceUsesAndroidSpeech = false
     private var recordingStartedInTicker = false
+    private var tickerMicPulseAnimator: ObjectAnimator? = null
     private var isCardInputFocusable = false
 
     override fun attachBaseContext(newBase: Context) {
@@ -150,31 +153,35 @@ class FloatingChatService : Service() {
             if (storageReady) { activeSessionId = targetSession; startObservingMessages(targetSession) }
             else pendingStorageSession = targetSession
         }
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val primaryType = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
             runCatching {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    buildNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
-            }.isSuccess || runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), primaryType)
+            }.isSuccess || (hasMic && runCatching {
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
                     buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
-            }.isSuccess
+            }.isSuccess)
         } else {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else 0
             runCatching {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
-            }.isSuccess
+            }.isSuccess || (fgsType != 0 && runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0)
+            }.isSuccess)
         }
         if (!inForeground) {
             stopSelf()
@@ -187,17 +194,34 @@ class FloatingChatService : Service() {
         stopSelf(startId)
     }
 
+    private var isServiceDestroyed = false
+
     override fun onDestroy() {
+        isServiceDestroyed = true
         super.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
         }
-        (application as? ForgeMindApp)?.container?.ttsManager?.onUserMicFinished()
+        val app = application as? ForgeMindApp
+        if (isRecording && app != null) {
+            isRecording = false
+            if (activeVoiceUsesAndroidSpeech) {
+                activeVoiceUsesAndroidSpeech = false
+                runCatching { app.container.sttManager.cancelAndroidSpeech() }
+            } else {
+                runCatching { app.container.audioRecorder.cancelRecording() }
+            }
+            runCatching { app.container.ttsManager.onUserMicFinished() }
+        }
         _isRunning.value = false
+        bubbleView?.animate()?.cancel()
+        cardView?.animate()?.cancel()
+        tickerView?.animate()?.cancel()
         bubbleSnapAnimator?.cancel()
         dotPulseAnimator?.cancel()
         tickerDotPulseAnimator?.cancel()
         micPulseAnimator?.cancel()
+        tickerMicPulseAnimator?.cancel()
         tickerScrollAnimator?.cancel()
         serviceScope.cancel()
         removeViews()
@@ -207,6 +231,10 @@ class FloatingChatService : Service() {
 
     private fun createViews() {
         val wm = windowManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -526,8 +554,11 @@ class FloatingChatService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - hTouchX).toInt()
                     val dy = (event.rawY - hTouchY).toInt()
-                    cp.x = hInitialX + dx
-                    cp.y = hInitialY + dy
+                    val dm = resources.displayMetrics
+                    val maxOffsetX = (dm.widthPixels / 2).coerceAtLeast(100)
+                    val maxOffsetY = (dm.heightPixels / 2).coerceAtLeast(100)
+                    cp.x = (hInitialX + dx).coerceIn(-maxOffsetX, maxOffsetX)
+                    cp.y = (hInitialY + dy).coerceIn(-maxOffsetY, maxOffsetY)
                     try {
                         wm.updateViewLayout(rootFrame, cp)
                     } catch (_: Throwable) {}
@@ -1320,6 +1351,8 @@ class FloatingChatService : Service() {
         }
         isCardInputFocusable = false
         cp.flags = cp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        cp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
         if (overlayMode == OverlayMode.CARD && wasFocusable) {
             runCatching { wm.updateViewLayout(card, cp) }
         }
@@ -1426,6 +1459,7 @@ class FloatingChatService : Service() {
                 runCatching { wm.removeView(ticker) }
                 ticker.alpha = 1f
                 ticker.translationY = 0f
+                if (isServiceDestroyed || overlayMode != OverlayMode.BUBBLE) return@withEndAction
                 bubble.alpha = 0f
                 bubble.scaleX = 0.78f
                 bubble.scaleY = 0.78f
@@ -1468,6 +1502,7 @@ class FloatingChatService : Service() {
                 card.alpha = 1f
                 card.scaleX = 1f
                 card.scaleY = 1f
+                if (isServiceDestroyed || overlayMode != OverlayMode.BUBBLE) return@withEndAction
                 bubble.alpha = 0f
                 bubble.scaleX = 0.78f
                 bubble.scaleY = 0.78f
@@ -1560,49 +1595,47 @@ class FloatingChatService : Service() {
         }
     }
 
-    private fun toggleVoiceRecording() {
-        val app = application as? ForgeMindApp ?: return
-        val recorder = app.container.audioRecorder
-        val stt = app.container.sttManager
-        val voiceSettings = app.container.settingsRepo.voiceSettings.value
+    private fun promoteMicrophoneForeground(active: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val fgsType = if (active && hasMic) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+        }
+    }
 
-        if (!isRecording) {
-            // Barge-in: immediately silence AI speech before opening microphone in floating card/ticker.
-            app.container.ttsManager.onUserMicStarted()
-            val wavFile = File(cacheDir, "floating_voice_${System.currentTimeMillis()}.wav")
-            val started = recorder.startRecording(wavFile).isSuccess
-            if (started) {
-                isRecording = true
-                recordingStartedInTicker = overlayMode == OverlayMode.TICKER
-                micButton.setImageResource(R.drawable.ic_fm_stop)
-                micButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
-                micButton.background = GradientDrawable().apply {
+    private fun setVoiceUiRecording(recording: Boolean) {
+        if (recording) {
+            micButton.setImageResource(R.drawable.ic_fm_stop)
+            micButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
+            micButton.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FF6B6B"))
+                setStroke(dpToPx(2), Color.parseColor("#FFB3B3"))
+            }
+            if (this::tickerMicButton.isInitialized) {
+                tickerMicButton.setImageResource(R.drawable.ic_fm_stop)
+                tickerMicButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
+                tickerMicButton.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.parseColor("#FF6B6B"))
-                    setStroke(dpToPx(2), Color.parseColor("#FFB3B3"))
                 }
-                if (this::tickerMicButton.isInitialized) {
-                    tickerMicButton.setImageResource(R.drawable.ic_fm_stop)
-                    tickerMicButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
-                    tickerMicButton.background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor("#FF6B6B"))
-                    }
-                }
-                startMicPulseAnimation()
-                updateStatusDots(isAgentRunning)
-                statusTextView.text = getString(R.string.floating_listening)
-                if (this::tickerBadgeView.isInitialized) {
-                    tickerBadgeView.text = "🎤"
-                    tickerBadgeView.visibility = View.VISIBLE
-                }
-            } else {
-                app.container.ttsManager.onUserMicFinished()
-                statusTextView.text = getString(R.string.floating_mic_err)
+            }
+            startMicPulseAnimation()
+            updateStatusDots(isAgentRunning)
+            statusTextView.text = getString(R.string.floating_listening)
+            if (this::tickerBadgeView.isInitialized) {
+                tickerBadgeView.text = "🎤"
+                tickerBadgeView.visibility = View.VISIBLE
             }
         } else {
-            isRecording = false
-            val startedInTicker=recordingStartedInTicker
             stopMicPulseAnimation()
             micButton.setImageResource(R.drawable.ic_fm_mic)
             micButton.imageTintList = ColorStateList.valueOf(Color.parseColor("#A3AAB8"))
@@ -1621,73 +1654,168 @@ class FloatingChatService : Service() {
                 }
             }
             updateStatusDots(isAgentRunning)
+        }
+    }
+
+    private fun handleRecognizedOverlayText(
+        app: ForgeMindApp,
+        text: String,
+        startedInTicker: Boolean
+    ) {
+        if (text.isBlank()) {
+            statusTextView.text = getString(R.string.toast_recording_empty)
+            if (this::tickerBadgeView.isInitialized) tickerBadgeView.visibility = View.GONE
+            return
+        }
+        val latestVoice = app.container.settingsRepo.voiceSettings.value
+        val interruptNow = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
+        val shouldSend = interruptNow || startedInTicker || overlayMode == OverlayMode.TICKER || latestVoice.autoSendAfterVoice
+        if (shouldSend) {
+            statusTextView.text = getString(R.string.floating_ready)
+            sendTextDirectly(text, immediate = interruptNow)
+        } else {
+            val current = inputEditText.text.toString()
+            inputEditText.setText(if (current.isBlank()) text else "$current $text")
+            inputEditText.setSelection(inputEditText.text.length)
+            statusTextView.text = getString(R.string.floating_ready)
+        }
+        if (this::tickerBadgeView.isInitialized) tickerBadgeView.visibility = View.GONE
+    }
+
+    private fun toggleVoiceRecording() {
+        val app = application as? ForgeMindApp ?: return
+        if (isTranscribingVoice) return
+        val recorder = app.container.audioRecorder
+        val stt = app.container.sttManager
+        val voiceSettings = app.container.settingsRepo.voiceSettings.value
+
+        if (!isRecording) {
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                statusTextView.text = getString(R.string.perm_mic_required)
+                android.widget.Toast.makeText(this, getString(R.string.perm_mic_required), android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            promoteMicrophoneForeground(true)
+            // Barge-in: immediately silence AI speech before opening microphone in floating card/ticker.
+            app.container.ttsManager.onUserMicStarted()
+            val startedInTicker = overlayMode == OverlayMode.TICKER
+
+            if (voiceSettings.sttProvider == SttProviderType.ANDROID_SPEECH) {
+                isRecording = true
+                activeVoiceUsesAndroidSpeech = true
+                recordingStartedInTicker = startedInTicker
+                setVoiceUiRecording(true)
+                serviceScope.launch {
+                    var micReleased = false
+                    try {
+                        val res = stt.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
+                            .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                        app.container.ttsManager.onUserMicFinished()
+                        micReleased = true
+                        withContext(Dispatchers.Main) {
+                            isRecording = false
+                            activeVoiceUsesAndroidSpeech = false
+                            setVoiceUiRecording(false)
+                            res.fold(
+                                onSuccess = { text -> handleRecognizedOverlayText(app, text, startedInTicker) },
+                                onFailure = { err ->
+                                    statusTextView.text = getString(R.string.floating_stt_err, err.message?.take(48) ?: "")
+                                    if (this@FloatingChatService::tickerBadgeView.isInitialized) {
+                                        tickerBadgeView.visibility = View.GONE
+                                    }
+                                }
+                            )
+                        }
+                    } finally {
+                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
+                        withContext(Dispatchers.Main) {
+                            if (activeVoiceUsesAndroidSpeech) {
+                                isRecording = false
+                                activeVoiceUsesAndroidSpeech = false
+                                setVoiceUiRecording(false)
+                            }
+                            promoteMicrophoneForeground(false)
+                        }
+                    }
+                }
+                return
+            }
+
+            val wavFile = File(cacheDir, "floating_voice_${System.currentTimeMillis()}.wav")
+            val startRes = recorder.startRecording(wavFile)
+            if (startRes.isSuccess) {
+                isRecording = true
+                activeVoiceUsesAndroidSpeech = false
+                recordingStartedInTicker = startedInTicker
+                setVoiceUiRecording(true)
+            } else {
+                app.container.ttsManager.onUserMicFinished()
+                promoteMicrophoneForeground(false)
+                statusTextView.text = getString(R.string.floating_mic_err)
+            }
+        } else {
+            if (activeVoiceUsesAndroidSpeech) {
+                stt.stopAndroidSpeech()
+                return
+            }
+            isRecording = false
+            isTranscribingVoice = true
+            val startedInTicker = recordingStartedInTicker
+            setVoiceUiRecording(false)
             statusTextView.text = getString(R.string.floating_transcribing)
             if (this::tickerBadgeView.isInitialized) {
                 tickerBadgeView.text = "…"
                 tickerBadgeView.visibility = View.VISIBLE
             }
             serviceScope.launch(Dispatchers.IO) {
-                val recordedFile = try {
-                    recorder.stopRecording()
-                } finally {
-                    app.container.ttsManager.onUserMicFinished()
-                }
-                if (recordedFile != null && recordedFile.exists() && recordedFile.length() > 512) {
-                    val result = if (voiceSettings.sttProvider == SttProviderType.ANDROID_SPEECH) {
-                        val primary = stt.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
-                        if (primary.isFailure && SttFallbackPolicy.shouldTryCloudFallback(voiceSettings.sttProvider, voiceSettings.sttAutoFallback)) {
-                            stt.transcribeCloudFallback(recordedFile, voiceSettings)
-                        } else {
-                            primary
-                        }
-                    } else {
-                        val primary = stt.transcribeAudioFile(recordedFile, voiceSettings)
-                        if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voiceSettings.sttProvider, voiceSettings.sttAutoFallback)) {
+                var recordedFile: File? = null
+                var micReleased = false
+                try {
+                    recordedFile = recorder.stopRecording()
+                    val file = recordedFile
+                    if (file != null && file.exists() && file.length() > 512) {
+                        val primary = stt.transcribeAudioFile(file, voiceSettings)
+                        val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voiceSettings.sttProvider, voiceSettings.sttAutoFallback)) {
+                            withContext(Dispatchers.Main) {
+                                statusTextView.text = getString(R.string.floating_listening)
+                            }
                             stt.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
                         } else {
                             primary
                         }
-                    }
-                    runCatching { recordedFile.delete() }
-                    result.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }.onSuccess { text ->
-                        withContext(Dispatchers.Main) {
-                            if (text.isBlank()) {
-                                statusTextView.text = getString(R.string.floating_ready)
+                        val cleaned = result.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                        app.container.ttsManager.onUserMicFinished()
+                        micReleased = true
+                        cleaned.onSuccess { text ->
+                            withContext(Dispatchers.Main) {
+                                handleRecognizedOverlayText(app, text, startedInTicker)
+                            }
+                        }.onFailure { err ->
+                            withContext(Dispatchers.Main) {
+                                statusTextView.text = getString(R.string.floating_stt_err, err.message?.take(48) ?: "")
                                 if (this@FloatingChatService::tickerBadgeView.isInitialized) {
                                     tickerBadgeView.visibility = View.GONE
                                 }
-                                return@withContext
-                            }
-                            val latestVoice = app.container.settingsRepo.voiceSettings.value
-                            val interruptNow = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
-                            val shouldSend = interruptNow || startedInTicker || overlayMode == OverlayMode.TICKER || latestVoice.autoSendAfterVoice
-                            if (shouldSend) {
-                                statusTextView.text = getString(R.string.floating_ready)
-                                sendTextDirectly(text, immediate = interruptNow)
-                            } else {
-                                val current = inputEditText.text.toString()
-                                inputEditText.setText(if (current.isBlank()) text else "$current $text")
-                                inputEditText.setSelection(inputEditText.text.length)
-                                statusTextView.text = getString(R.string.floating_ready)
-                            }
-                            if (this@FloatingChatService::tickerBadgeView.isInitialized) {
-                                tickerBadgeView.visibility = View.GONE
                             }
                         }
-                    }.onFailure { err ->
+                    } else {
                         withContext(Dispatchers.Main) {
-                            statusTextView.text = getString(R.string.floating_stt_err, err.message?.take(25) ?: "")
+                            statusTextView.text = getString(R.string.toast_recording_empty)
                             if (this@FloatingChatService::tickerBadgeView.isInitialized) {
                                 tickerBadgeView.visibility = View.GONE
                             }
                         }
                     }
-                } else {
+                } finally {
+                    runCatching { recordedFile?.delete() }
+                    if (!micReleased) app.container.ttsManager.onUserMicFinished()
                     withContext(Dispatchers.Main) {
-                        statusTextView.text = getString(R.string.floating_ready)
-                        if (this@FloatingChatService::tickerBadgeView.isInitialized) {
-                            tickerBadgeView.visibility = View.GONE
-                        }
+                        isTranscribingVoice = false
+                        promoteMicrophoneForeground(false)
                     }
                 }
             }
@@ -1905,6 +2033,31 @@ class FloatingChatService : Service() {
             }
         }
 
+        serviceScope.launch {
+            app.container.ttsManager.lastError.collectLatest { err ->
+                if (!err.isNullOrBlank()) {
+                    statusTextView.text = err.take(64)
+                    android.widget.Toast.makeText(this@FloatingChatService, err, android.widget.Toast.LENGTH_SHORT).show()
+                    app.container.ttsManager.clearError()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            app.container.ttsManager.isSpeaking.collectLatest { speaking ->
+                if (this@FloatingChatService::tickerBadgeView.isInitialized && !isRecording && !isTranscribingVoice) {
+                    if (speaking) {
+                        tickerBadgeView.text = "🔊"
+                        tickerBadgeView.visibility = View.VISIBLE
+                        tickerBadgeView.setOnClickListener { app.container.ttsManager.stop() }
+                    } else {
+                        tickerBadgeView.visibility = View.GONE
+                        tickerBadgeView.setOnClickListener(null)
+                    }
+                }
+            }
+        }
+
         // Observe pending approvals and render approval dialog directly in the floating card!
         serviceScope.launch {
             engine.pendingApprovals.collectLatest { approvals ->
@@ -1957,7 +2110,10 @@ class FloatingChatService : Service() {
             }
         }
         val titleView = TextView(this).apply {
-            text = if (fallback != null) first.title else getString(R.string.floating_approval_title, first.toolName)
+            val baseTitle = if (fallback != null) first.title else getString(R.string.floating_approval_title, first.toolName)
+            text = if (fallback == null && approvals.size > 1) {
+                "$baseTitle (${getString(R.string.agent_approval_queue_fmt, approvals.size)})"
+            } else baseTitle
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F2B33D"))
@@ -1974,6 +2130,25 @@ class FloatingChatService : Service() {
         }
         approvalsContainer.addView(detailView)
 
+        if (fallback == null && !first.error.isNullOrBlank()) {
+            approvalsContainer.addView(TextView(this).apply {
+                text = first.error
+                textSize = 10.5f
+                setTextColor(Color.parseColor("#FF6B6B"))
+                setPadding(0, dpToPx(3), 0, 0)
+            })
+        }
+        val activeCountdown = if (fallback == null) first.countdown else null
+        if (activeCountdown != null) {
+            approvalsContainer.addView(TextView(this).apply {
+                text = getString(R.string.chat_approval_countdown_fmt, activeCountdown)
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#F2B33D"))
+                setPadding(0, dpToPx(3), 0, 0)
+            })
+        }
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dpToPx(6), 0, 0)
@@ -1986,8 +2161,15 @@ class FloatingChatService : Service() {
             bgColor = Color.parseColor("#43D18C"),
             fgColor = Color.parseColor("#06120E")
         ) {
+            if (activeCountdown != null) return@createApprovalPillButton
             if (fallback != null) engine.resolveModelFallback(first.id, true)
             else engine.resolveApproval(first.id, true)
+        }.apply {
+            if (activeCountdown != null) {
+                isEnabled = false
+                isClickable = false
+                alpha = 0.45f
+            }
         }
 
         val btnDeny = createApprovalPillButton(
@@ -2045,9 +2227,10 @@ class FloatingChatService : Service() {
     private fun openFullApp() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
             activeSessionId?.let { putExtra("EXTRA_SESSION_ID", it) }
         }
-        startActivity(intent)
+        runCatching { startActivity(intent) }
         collapseToBubble()
     }
 
@@ -2177,6 +2360,7 @@ class FloatingChatService : Service() {
 
     private fun startMicPulseAnimation() {
         micPulseAnimator?.cancel()
+        tickerMicPulseAnimator?.cancel()
         micPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
             micButton,
             PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.08f, 1f),
@@ -2186,13 +2370,30 @@ class FloatingChatService : Service() {
             repeatCount = ValueAnimator.INFINITE
             start()
         }
+        if (this::tickerMicButton.isInitialized) {
+            tickerMicPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                tickerMicButton,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.12f, 1f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.12f, 1f)
+            ).apply {
+                duration = 800L
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
     }
 
     private fun stopMicPulseAnimation() {
         micPulseAnimator?.cancel()
         micPulseAnimator = null
+        tickerMicPulseAnimator?.cancel()
+        tickerMicPulseAnimator = null
         micButton.scaleX = 1f
         micButton.scaleY = 1f
+        if (this::tickerMicButton.isInitialized) {
+            tickerMicButton.scaleX = 1f
+            tickerMicButton.scaleY = 1f
+        }
     }
 
     private fun dpToPx(dp: Int): Int {

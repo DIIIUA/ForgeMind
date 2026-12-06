@@ -336,18 +336,35 @@ data class EdgeWorkspaceConfig(
     val tickerAlpha: Float = 0.52f,
     /** When true, only the mandatory master dock button stays on screen; all other edge buttons are hidden inside it. */
     val buttonsCollapsed: Boolean = false,
+    /** One-time migration flag so legacy default triggers stop force-opening over Chat on approval. */
+    val approvalAutoOpenMigrated: Boolean = false,
     val triggers: List<EdgeTriggerConfig> = defaultTriggers()
 ) {
-    fun normalized(): EdgeWorkspaceConfig = copy(
-        tickerYFraction = tickerYFraction.coerceIn(0.02f, 0.92f),
-        tickerSpeedDpPerSec = tickerSpeedDpPerSec.coerceIn(20f, 110f),
-        tickerFontSizeSp = tickerFontSizeSp.coerceIn(9f, 24f),
-        tickerAlpha = tickerAlpha.coerceIn(0.15f, 0.88f),
-        triggers = ensureMasterDock(triggers.map { it.normalized() })
-    )
+    fun normalized(): EdgeWorkspaceConfig {
+        val migratedTriggers = triggers.map { raw ->
+            val clean = raw.normalized()
+            if (!approvalAutoOpenMigrated &&
+                clean.autoShowCondition == TriggerCondition.ON_APPROVAL &&
+                clean.id in LEGACY_APPROVAL_AUTO_OPEN_IDS
+            ) {
+                clean.copy(autoShowCondition = TriggerCondition.MANUAL)
+            } else {
+                clean
+            }
+        }
+        return copy(
+            tickerYFraction = tickerYFraction.coerceIn(0.02f, 0.92f),
+            tickerSpeedDpPerSec = tickerSpeedDpPerSec.coerceIn(20f, 110f),
+            tickerFontSizeSp = tickerFontSizeSp.coerceIn(9f, 24f),
+            tickerAlpha = tickerAlpha.coerceIn(0.15f, 0.88f),
+            approvalAutoOpenMigrated = true,
+            triggers = ensureMasterDock(migratedTriggers)
+        )
+    }
 
     companion object {
         const val MASTER_DOCK_ID = "edge_master_dock"
+        private val LEGACY_APPROVAL_AUTO_OPEN_IDS = setOf("edge_agent_control", "edge_min_hub")
 
         /**
          * Mandatory always-on master dock button: tapping hides all other edge buttons into it,
@@ -489,7 +506,7 @@ data class EdgeWorkspaceConfig(
                 windowHeightPercent = 60,
                 windowXFraction = 0.05f,
                 windowYFraction = 0.18f,
-                autoShowCondition = TriggerCondition.ON_APPROVAL,
+                autoShowCondition = TriggerCondition.MANUAL,
                 modules = listOf(
                     EdgeModuleType.CUSTOM_BUTTONS,
                     EdgeModuleType.AGENT_CONTROL
@@ -590,7 +607,7 @@ data class EdgeWorkspaceConfig(
                         presentation = WindowPresentation.FLOATING_WINDOW,
                         windowWidthPercent = 90,
                         windowHeightPercent = 66,
-                        autoShowCondition = TriggerCondition.ON_APPROVAL,
+                        autoShowCondition = TriggerCondition.MANUAL,
                         modules = listOf(
                             EdgeModuleType.AGENT_CONTROL,
                             EdgeModuleType.MODEL_SWITCHER,

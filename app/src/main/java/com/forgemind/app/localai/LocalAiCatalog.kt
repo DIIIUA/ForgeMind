@@ -59,7 +59,8 @@ data class LocalAiModelEntryState(
     val isActiveForText: Boolean,
     val isLoadedInRam: Boolean,
     val isDownloading: Boolean,
-    val downloadPercent: Int
+    val downloadPercent: Int,
+    val partialBytes: Long = 0L
 )
 
 data class LocalAiRuntimeState(

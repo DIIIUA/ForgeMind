@@ -1,8 +1,12 @@
 package com.forgemind.app.web
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Environment
 import com.forgemind.app.data.credentials.CredentialPrivacy
 import com.forgemind.app.data.credentials.CredentialPolicy
 import android.graphics.Bitmap
@@ -15,8 +19,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -157,6 +164,14 @@ class AgentBrowserController(
         @Volatile
         var loadWaiter: CompletableDeferred<String>? = null
 
+        val navGeneration = AtomicLong(0L)
+
+        @Volatile
+        var navStartedForGen: Long = -1L
+
+        @Volatile
+        var pendingLoadUrl: String? = null
+
         @Volatile
         var loadedWithBlockedImages: Boolean = false
 
@@ -282,6 +297,10 @@ class AgentBrowserController(
     // Compact preview thumbnails keyed by "agent:<tabId>" / "user:<tabId>" for the tab grid switcher
     private val _tabThumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val tabThumbnails: StateFlow<Map<String, Bitmap>> = _tabThumbnails.asStateFlow()
+
+    // Incremented whenever Android recycles/kills a WebView renderer so BrowserPage re-attaches cleanly
+    private val _rendererGeneration = MutableStateFlow(0L)
+    val rendererGeneration: StateFlow<Long> = _rendererGeneration.asStateFlow()
 
     // Metadata cache for imported/managed cookies so JSON/Netscape exports preserve attributes
     private val cookieMetaLock = Any()
@@ -451,7 +470,7 @@ class AgentBrowserController(
                     )
                 }
             }.toString()
-            val cleanActiveUrl = if (activeUrl == "about:blank") "" else activeUrl.trim()
+            val cleanActiveUrl = if (activeUrl == "about:blank") "" else CredentialPrivacy.persistedUrl(activeUrl.trim())
             p.edit()
                 .putString(KEY_AGENT_TABS_JSON, jsonStr)
                 .putString(KEY_ACTIVE_AGENT_TAB, activeId)
@@ -614,20 +633,24 @@ class AgentBrowserController(
     fun resetToHome() = resetUserToHome()
 
     fun resetUserToHome(tabId: String? = null) {
-        val targetSession = synchronized(userTabsLock) {
+        val targetWebView = synchronized(userTabsLock) {
             syncActiveUserTabAndListLocked(persist = false)
             val resolvedId = sanitizeTabId(tabId)?.takeIf { userTabSessions.containsKey(it) } ?: _activeUserTabId.value
             val s = userTabSessions[resolvedId] ?: return
+            s.loadWaiter?.cancel()
+            s.loadWaiter = null
+            s.pendingLoadUrl = null
             s.url.value = ""
             s.title.value = ""
             s.isLoading.value = false
             s.progress.value = 0
             s.canGoBack.value = false
             s.canGoForward.value = false
+            removeTabThumbnail(forAgent = false, tabId = resolvedId)
             syncActiveUserTabAndListLocked(persist = true)
-            s
+            s.webView
         }
-        pauseAndBlankOnMain(targetSession.webView, pauseJs = true)
+        pauseAndBlankOnMain(targetWebView, pauseJs = true, clearHistory = true)
     }
 
     // ---- User Browser Multi-Tab Management API ----
@@ -649,7 +672,8 @@ class AgentBrowserController(
             if (userTabSessions.size >= MAX_USER_TABS) {
                 val activeId = _activeUserTabId.value
                 val victimKey = userTabSessions.keys.firstOrNull { it != activeId } ?: userTabSessions.keys.first()
-                evictedWebView = userTabSessions.remove(victimKey)?.webView
+                evictedWebView = userTabSessions.remove(victimKey)?.also { it.loadWaiter?.cancel(); it.loadWaiter = null }?.webView
+                removeTabThumbnail(forAgent = false, tabId = victimKey)
             }
             val newId = cleanReq ?: allocateFreshUserTabIdLocked()
             bumpUserTabSequenceFromId(newId)
@@ -678,8 +702,12 @@ class AgentBrowserController(
     fun closeUserTab(tabId: String) {
         val clean = sanitizeTabId(tabId) ?: return
         var toDestroy: WebView? = null
+        var toBlank: WebView? = null
         synchronized(userTabsLock) {
             val existing = userTabSessions[clean] ?: return
+            existing.loadWaiter?.cancel()
+            existing.loadWaiter = null
+            existing.pendingLoadUrl = null
             if (userTabSessions.size == 1) {
                 existing.url.value = ""
                 existing.title.value = ""
@@ -690,17 +718,18 @@ class AgentBrowserController(
                 existing.consoleLogs.value = emptyList()
                 removeTabThumbnail(forAgent = false, tabId = clean)
                 syncActiveUserTabAndListLocked(persist = true)
-                pauseAndBlankOnMain(existing.webView, pauseJs = true)
-                return
+                toBlank = existing.webView
+            } else {
+                userTabSessions.remove(clean)
+                removeTabThumbnail(forAgent = false, tabId = clean)
+                toDestroy = existing.webView
+                if (_activeUserTabId.value == clean) {
+                    _activeUserTabId.value = userTabSessions.keys.last()
+                }
+                syncActiveUserTabAndListLocked(persist = true)
             }
-            userTabSessions.remove(clean)
-            removeTabThumbnail(forAgent = false, tabId = clean)
-            toDestroy = existing.webView
-            if (_activeUserTabId.value == clean) {
-                _activeUserTabId.value = userTabSessions.keys.last()
-            }
-            syncActiveUserTabAndListLocked(persist = true)
         }
+        if (toBlank != null) pauseAndBlankOnMain(toBlank, pauseJs = true, clearHistory = true)
         destroyWebViewOnMain(toDestroy)
     }
 
@@ -710,7 +739,10 @@ class AgentBrowserController(
             val keep = sanitizeTabId(keepTabId)?.takeIf { userTabSessions.containsKey(it) } ?: _activeUserTabId.value
             val dropKeys = userTabSessions.keys.filter { it != keep }
             for (k in dropKeys) {
-                toDestroy += userTabSessions.remove(k)?.webView
+                val dropped = userTabSessions.remove(k)
+                dropped?.loadWaiter?.cancel()
+                dropped?.loadWaiter = null
+                toDestroy += dropped?.webView
                 removeTabThumbnail(forAgent = false, tabId = k)
             }
             _activeUserTabId.value = keep
@@ -720,9 +752,12 @@ class AgentBrowserController(
     }
 
     fun resetAgentBrowser(tabId: String? = null) {
-        val targetSession = synchronized(tabsLock) {
+        val target = synchronized(tabsLock) {
             val resolvedId = sanitizeTabId(tabId) ?: _activeAgentTabId.value
             val s = tabSessions[resolvedId] ?: return
+            s.loadWaiter?.cancel()
+            s.loadWaiter = null
+            s.pendingLoadUrl = null
             s.url.value = ""
             s.title.value = ""
             s.isLoading.value = false
@@ -733,10 +768,11 @@ class AgentBrowserController(
             s.lastLoadError = null
             removeTabThumbnail(forAgent = true, tabId = resolvedId)
             syncActiveAndTabListLocked(persist = true)
-            s
+            s.id to s.webView
         }
-        appendAction("[${targetSession.id}] Reset to start page")
-        pauseAndBlankOnMain(targetSession.webView, pauseJs = false)
+        clearHumanActionNeeded(target.first)
+        appendAction("[${target.first}] Reset to start page")
+        pauseAndBlankOnMain(target.second, pauseJs = false, clearHistory = true)
     }
 
     // ---- Multi-Tab Management API ----
@@ -756,7 +792,11 @@ class AgentBrowserController(
             }
             editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.BROWSER_TABS, tabSessions.size)
             check(tabSessions.size < MAX_AGENT_TABS) {
-                "Не более $MAX_AGENT_TABS вкладок агента. Закройте ненужную вкладку или используйте открытую."
+                runCatching {
+                    com.forgemind.app.i18n.LocaleHelper.wrapContext(appContext)
+                        .getString(com.forgemind.app.R.string.browser_max_agent_tabs_fmt, MAX_AGENT_TABS)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "Maximum $MAX_AGENT_TABS agent tabs reached. Close an unused tab or reuse an existing one."
             }
             val newId = cleanReq ?: allocateFreshTabIdLocked()
             bumpTabSequenceFromId(newId)
@@ -791,8 +831,12 @@ class AgentBrowserController(
     fun closeAgentTab(tabId: String): Result<String> = runCatching {
         val clean = sanitizeTabId(tabId) ?: error("Invalid tab_id '$tabId'")
         var toDestroy: WebView? = null
+        var toBlank: WebView? = null
         val summary = synchronized(tabsLock) {
             val existing = tabSessions[clean] ?: error("Tab '$clean' not found")
+            existing.loadWaiter?.cancel()
+            existing.loadWaiter = null
+            existing.pendingLoadUrl = null
             if (tabSessions.size == 1) {
                 // Keep one clean tab ready
                 existing.url.value = ""
@@ -806,7 +850,7 @@ class AgentBrowserController(
                 existing.lastLoadError = null
                 removeTabThumbnail(forAgent = true, tabId = clean)
                 syncActiveAndTabListLocked(persist = true)
-                pauseAndBlankOnMain(existing.webView, pauseJs = false)
+                toBlank = existing.webView
                 return@synchronized "Reset last remaining tab [$clean] to blank."
             }
             tabSessions.remove(clean)
@@ -818,6 +862,8 @@ class AgentBrowserController(
             syncActiveAndTabListLocked(persist = true)
             "Closed tab [$clean] (active is now [${_activeAgentTabId.value}], ${tabSessions.size} open)."
         }
+        clearHumanActionNeeded(clean)
+        if (toBlank != null) pauseAndBlankOnMain(toBlank, pauseJs = false, clearHistory = true)
         destroyWebViewOnMain(toDestroy)
         appendAction(summary)
         summary
@@ -825,17 +871,23 @@ class AgentBrowserController(
 
     fun closeOtherAgentTabs(keepTabId: String? = null): String {
         val toDestroy = mutableListOf<WebView?>()
+        val droppedIds = mutableListOf<String>()
         val msg = synchronized(tabsLock) {
             val keep = sanitizeTabId(keepTabId)?.takeIf { tabSessions.containsKey(it) } ?: _activeAgentTabId.value
             val dropKeys = tabSessions.keys.filter { it != keep }
             for (k in dropKeys) {
-                toDestroy += tabSessions.remove(k)?.webView
+                val dropped = tabSessions.remove(k)
+                dropped?.loadWaiter?.cancel()
+                dropped?.loadWaiter = null
+                toDestroy += dropped?.webView
+                droppedIds += k
                 removeTabThumbnail(forAgent = true, tabId = k)
             }
             _activeAgentTabId.value = keep
             syncActiveAndTabListLocked(persist = true)
             "Closed ${dropKeys.size} background tab(s); kept [$keep]."
         }
+        droppedIds.forEach { clearHumanActionNeeded(it) }
         toDestroy.forEach { destroyWebViewOnMain(it) }
         appendAction(msg)
         return msg
@@ -845,6 +897,8 @@ class AgentBrowserController(
         val toDestroy = mutableListOf<WebView?>()
         synchronized(tabsLock) {
             tabSessions.values.forEach {
+                it.loadWaiter?.cancel()
+                it.loadWaiter = null
                 toDestroy += it.webView
                 removeTabThumbnail(forAgent = true, tabId = it.id)
             }
@@ -855,10 +909,54 @@ class AgentBrowserController(
             _activeAgentTabId.value = fresh
             syncActiveAndTabListLocked(persist = true)
         }
+        clearHumanActionNeeded()
         toDestroy.forEach { destroyWebViewOnMain(it) }
         val msg = "Closed all background tabs and reset to [tab_1]."
         appendAction(msg)
         return msg
+    }
+
+    /**
+     * Dehydrates idle background WebViews under OS memory pressure while keeping tab metadata
+     * and persisted URLs intact so tabs lazily re-hydrate on next selection or agent tool call.
+     */
+    fun trimBackgroundWebViews(keepActive: Boolean = true) {
+        val toDestroy = mutableListOf<WebView>()
+        synchronized(tabsLock) {
+            val activeId = _activeAgentTabId.value
+            for (s in tabSessions.values) {
+                if (keepActive && s.id == activeId) continue
+                if (s.opMutex.tryLock()) {
+                    try {
+                        val wv = s.webView
+                        if (wv != null && wv.parent == null && !s.isLoading.value) {
+                            s.webView = null
+                            s.loadWaiter?.cancel()
+                            s.loadWaiter = null
+                            s.pendingLoadUrl = null
+                            toDestroy += wv
+                        }
+                    } finally {
+                        s.opMutex.unlock()
+                    }
+                }
+            }
+        }
+        synchronized(userTabsLock) {
+            val activeId = _activeUserTabId.value
+            for (s in userTabSessions.values) {
+                if (keepActive && s.id == activeId) continue
+                val wv = s.webView
+                if (wv != null && wv.parent == null && !s.isLoading.value) {
+                    s.webView = null
+                    s.loadWaiter?.cancel()
+                    s.loadWaiter = null
+                    s.pendingLoadUrl = null
+                    toDestroy += wv
+                }
+            }
+        }
+        toDestroy.forEach { destroyWebViewOnMain(it) }
     }
 
     fun totalNetworkLogCount(): Int = synchronized(tabsLock) {
@@ -1120,11 +1218,12 @@ class AgentBrowserController(
         }
     }
 
-    private fun pauseAndBlankOnMain(wv: WebView?, pauseJs: Boolean) {
+    private fun pauseAndBlankOnMain(wv: WebView?, pauseJs: Boolean, clearHistory: Boolean = false) {
         wv ?: return
         runOnMainBestEffort {
             wv.stopLoading()
             wv.loadUrl("about:blank")
+            if (clearHistory) runCatching { wv.clearHistory() }
             if (pauseJs) wv.onPause()
         }
     }
@@ -1135,7 +1234,11 @@ class AgentBrowserController(
             runCatching {
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.stopLoading()
-                wv.loadUrl("about:blank")
+                wv.setDownloadListener(null)
+                wv.webChromeClient = null
+                wv.webViewClient = WebViewClient()
+                wv.onPause()
+                wv.removeAllViews()
                 wv.destroy()
             }
         }
@@ -1165,6 +1268,7 @@ class AgentBrowserController(
         canFwdState: MutableStateFlow<Boolean>,
         consoleState: MutableStateFlow<List<String>>,
         onStateChanged: ((persist: Boolean) -> Unit)? = null,
+        onPageStartedSignal: (() -> Unit)? = null,
         onAgentFinished: ((String?) -> Unit)? = null,
         onAlertBanner: ((String) -> Unit)? = null,
         onPageLoadedMeta: ((url: String?, blockedImages: Boolean, errorMsg: String?) -> Unit)? = null,
@@ -1183,12 +1287,13 @@ class AgentBrowserController(
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                allowFileAccess = true
+                allowFileAccess = false
+                allowContentAccess = false
                 javaScriptCanOpenWindowsAutomatically = true
                 setSupportMultipleWindows(false)
                 mediaPlaybackRequiresUserGesture = false
                 cacheMode = WebSettings.LOAD_DEFAULT
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 setSupportZoom(true)
@@ -1203,6 +1308,39 @@ class AgentBrowserController(
                     loadsImagesAutomatically = false
                 }
             }
+            setDownloadListener { downloadUrl, userAgent, contentDisposition, mimetype, _ ->
+                val cleanUrl = downloadUrl?.trim().orEmpty()
+                if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+                    !cleanUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    val line = "[DOWNLOAD] Blocked non-HTTP download URL"
+                    consoleState.value = (consoleState.value + line).takeLast(150)
+                    onStateChanged?.invoke(false)
+                    return@setDownloadListener
+                }
+                val fileName = runCatching {
+                    URLUtil.guessFileName(cleanUrl, contentDisposition, mimetype)
+                }.getOrDefault("download.bin")
+                val enqueued = runCatching {
+                    val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                        ?: error("DownloadManager unavailable")
+                    val req = DownloadManager.Request(Uri.parse(cleanUrl)).apply {
+                        setMimeType(mimetype)
+                        val cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl) }.getOrNull()
+                        if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
+                        if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                        setTitle(fileName)
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    }
+                    dm.enqueue(req)
+                    true
+                }.getOrDefault(false)
+                val line = if (enqueued) "[DOWNLOAD] Started: $fileName" else "[DOWNLOAD] Failed to start: $fileName"
+                consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
+                onAlertBanner?.invoke(line)
+                onStateChanged?.invoke(false)
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -1210,7 +1348,7 @@ class AgentBrowserController(
                 ): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
-                    if (scheme in setOf("http", "https", "about", "data", "blob", "file", "javascript")) {
+                    if (scheme in setOf("http", "https", "about", "data", "blob", "javascript")) {
                         return false
                     }
                     if (scheme == "intent") {
@@ -1239,7 +1377,8 @@ class AgentBrowserController(
                         val reqUrl = request.url?.toString().orEmpty()
                         val reqMethod = runCatching { request.method }.getOrNull().orEmpty().ifBlank { "GET" }
                         val mainFrame = runCatching { request.isForMainFrame }.getOrDefault(false)
-                        val blocked = _turboModeEnabled.value && shouldBlockInTurboMode(reqUrl, shouldCurrentlyBlockImages())
+                        val blocked = !mainFrame && _turboModeEnabled.value &&
+                            shouldBlockInTurboMode(reqUrl, shouldCurrentlyBlockImages())
                         if (reqUrl.isNotBlank() && !reqUrl.startsWith("data:", ignoreCase = true)) {
                             onNetworkEvent?.invoke(
                                 BrowserNetworkEntry(
@@ -1293,6 +1432,7 @@ class AgentBrowserController(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    onPageStartedSignal?.invoke()
                     loadingState.value = true
                     if (!url.isNullOrBlank() && url != "about:blank") {
                         urlState.value = url
@@ -1303,9 +1443,42 @@ class AgentBrowserController(
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    val urlChanged = !url.isNullOrBlank() && url != "about:blank" && url != urlState.value
+                    if (urlChanged) {
+                        urlState.value = url!!
+                    }
                     canBackState.value = view?.canGoBack() == true
                     canFwdState.value = view?.canGoForward() == true
+                    onStateChanged?.invoke(urlChanged)
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?
+                ) {
+                    handler?.cancel()
+                    val failedUrl = error?.url.orEmpty().ifBlank { view?.url.orEmpty() }
+                    val primaryErr = error?.primaryError ?: -1
+                    val errMsg = "SSL_ERROR ($primaryErr): certificate rejected"
+                    if (isAgentBrowser && failedUrl.isNotBlank()) {
+                        onNetworkEvent?.invoke(
+                            BrowserNetworkEntry(
+                                timestampMs = System.currentTimeMillis(),
+                                tabId = tabIdForLog,
+                                method = "GET",
+                                url = failedUrl,
+                                isMainFrame = true,
+                                error = errMsg
+                            )
+                        )
+                    }
+                    val line = "[SSL_ERROR] $errMsg — $failedUrl"
+                    consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
+                    loadingState.value = false
                     onStateChanged?.invoke(false)
+                    onPageLoadedMeta?.invoke(failedUrl, false, errMsg)
+                    onAgentFinished?.invoke(failedUrl)
                 }
 
                 override fun onReceivedError(
@@ -1355,6 +1528,7 @@ class AgentBrowserController(
                     consoleState.value = (consoleState.value + CredentialPrivacy.redactEverywhere(line)).takeLast(150)
                     loadingState.value = false
                     onRendererGone?.invoke(view)
+                    _rendererGeneration.update { it + 1L }
                     destroyWebViewOnMain(view)
                     onStateChanged?.invoke(false)
                     return true
@@ -1407,6 +1581,29 @@ class AgentBrowserController(
                     result?.confirm()
                     return true
                 }
+
+                override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                    onAlertBanner?.invoke("JS confirm (dismissed): ${message.orEmpty().take(100)}")
+                    result?.cancel()
+                    return true
+                }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult?
+                ): Boolean {
+                    onAlertBanner?.invoke("JS prompt (dismissed): ${message.orEmpty().take(100)}")
+                    result?.cancel()
+                    return true
+                }
+
+                override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                    result?.confirm()
+                    return true
+                }
             }
         }
     }
@@ -1415,7 +1612,8 @@ class AgentBrowserController(
         tabId: String? = null,
         createIfMissing: Boolean = false
     ): AgentTabSession {
-        return synchronized(userTabsLock) {
+        var evictedWebView: WebView? = null
+        val resolved = synchronized(userTabsLock) {
             syncActiveUserTabAndListLocked(persist = false)
             val clean = sanitizeTabId(tabId)
             if (clean != null) {
@@ -1425,8 +1623,11 @@ class AgentBrowserController(
                     if (userTabSessions.size >= MAX_USER_TABS) {
                         val activeId = _activeUserTabId.value
                         val victimKey = userTabSessions.keys.firstOrNull { it != activeId } ?: userTabSessions.keys.first()
-                        val evicted = userTabSessions.remove(victimKey)?.webView
-                        destroyWebViewOnMain(evicted)
+                        val dropped = userTabSessions.remove(victimKey)
+                        dropped?.loadWaiter?.cancel()
+                        dropped?.loadWaiter = null
+                        evictedWebView = dropped?.webView
+                        removeTabThumbnail(forAgent = false, tabId = victimKey)
                     }
                     bumpUserTabSequenceFromId(clean)
                     val created = AgentTabSession(id = clean)
@@ -1437,6 +1638,8 @@ class AgentBrowserController(
             }
             userTabSessions.getValue(_activeUserTabId.value)
         }
+        destroyWebViewOnMain(evictedWebView)
+        return resolved
     }
 
     private fun ensureUserSessionWebViewOnMain(
@@ -1457,6 +1660,10 @@ class AgentBrowserController(
             canFwdState = session.canGoForward,
             consoleState = session.consoleLogs,
             onStateChanged = { persist -> onUserSessionStateMutated(persist) },
+            onPageStartedSignal = {
+                session.navStartedForGen = session.navGeneration.get()
+                session.pendingLoadUrl = null
+            },
             onPageLoadedMeta = { url, _, errMsg ->
                 session.lastLoadError = errMsg
                 if (errMsg == null && !url.isNullOrBlank() && url != "about:blank") {
@@ -1473,6 +1680,9 @@ class AgentBrowserController(
             session.webView = created
             val savedUrl = session.url.value.trim()
             if (autoLoadSavedUrl && savedUrl.isNotBlank() && savedUrl != "about:blank") {
+                session.pendingLoadUrl = savedUrl
+                session.isLoading.value = true
+                session.progress.value = 0
                 created.loadUrl(savedUrl)
             }
         }
@@ -1501,9 +1711,15 @@ class AgentBrowserController(
             canFwdState = session.canGoForward,
             consoleState = session.consoleLogs,
             onStateChanged = { persist -> onSessionStateMutated(persist) },
+            onPageStartedSignal = {
+                session.navStartedForGen = session.navGeneration.get()
+                session.pendingLoadUrl = null
+            },
             onAgentFinished = { url ->
                 val waiter = session.loadWaiter
-                if (waiter != null && url != "about:blank") {
+                val currentGen = session.navGeneration.get()
+                val matchesCurrentNav = session.navStartedForGen == currentGen || session.lastLoadError != null
+                if (waiter != null && url != "about:blank" && matchesCurrentNav) {
                     waiter.complete(url.orEmpty())
                     session.loadWaiter = null
                 }
@@ -1522,6 +1738,7 @@ class AgentBrowserController(
                 }
                 session.loadWaiter?.cancel()
                 session.loadWaiter = null
+                session.pendingLoadUrl = null
                 appendAction("[${session.id}] Renderer recycled by OS; tab will reload on next use")
             },
             tabIdForLog = session.id,
@@ -1531,6 +1748,9 @@ class AgentBrowserController(
             session.webView = created
             val savedUrl = session.url.value.trim()
             if (autoLoadSavedUrl && savedUrl.isNotBlank() && savedUrl != "about:blank") {
+                session.pendingLoadUrl = savedUrl
+                session.isLoading.value = true
+                session.progress.value = 0
                 created.loadUrl(savedUrl)
             }
         }
@@ -1553,6 +1773,11 @@ class AgentBrowserController(
             layoutIfDetached(wv)
             val saved = session.url.value.trim()
             if (saved.isNotBlank() && saved != "about:blank" && (wv.url.isNullOrBlank() || wv.url == "about:blank")) {
+                val gen = session.navGeneration.incrementAndGet()
+                session.navStartedForGen = -1L
+                session.pendingLoadUrl = saved
+                session.isLoading.value = true
+                session.progress.value = 0
                 session.loadWaiter?.cancel()
                 session.loadWaiter = waiter
                 wv.loadUrl(saved)
@@ -1592,7 +1817,15 @@ class AgentBrowserController(
             wv.settings.blockNetworkImage = false
             wv.settings.loadsImagesAutomatically = true
         }
-        if (cur.isNotBlank() && cur != "about:blank" && (wv.url.isNullOrBlank() || wv.url == "about:blank")) {
+        val alreadyLoadingTarget = session.isLoading.value && session.pendingLoadUrl == cur
+        if (cur.isNotBlank() && cur != "about:blank" && !alreadyLoadingTarget &&
+            (wv.url.isNullOrBlank() || wv.url == "about:blank")
+        ) {
+            session.navGeneration.incrementAndGet()
+            session.navStartedForGen = -1L
+            session.pendingLoadUrl = cur
+            session.isLoading.value = true
+            session.progress.value = 0
             wv.loadUrl(cur)
         } else if (forAgent && session.loadedWithBlockedImages && !shouldCurrentlyBlockImages() && cur.isNotBlank()) {
             session.loadedWithBlockedImages = false
@@ -1612,7 +1845,7 @@ class AgentBrowserController(
         tabId: String? = null,
         newTab: Boolean = false,
         switchActiveOnNavigate: Boolean = true
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         if (turbo != null) {
             setTurboMode(turbo)
         }
@@ -1643,7 +1876,7 @@ class AgentBrowserController(
         includeInspect: Boolean = false,
         includeMarkdown: Boolean = false,
         maxChars: Int = 5500
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         val normalized = normalizeUrl(rawUrl)
         if (normalized.isBlank()) error("Empty URL")
         if (enableAgentMode) {
@@ -1651,10 +1884,16 @@ class AgentBrowserController(
         }
         val t0 = System.currentTimeMillis()
         val waiter = CompletableDeferred<String>()
+        val navGen = session.navGeneration.incrementAndGet()
         withContext(Dispatchers.Main) {
             val wv = ensureSessionWebViewOnMain(session, autoLoadSavedUrl = false)
             wv.onResume()
             layoutIfDetached(wv)
+            session.navStartedForGen = -1L
+            session.lastLoadError = null
+            session.pendingLoadUrl = if (normalized == "about:blank") null else normalized
+            session.isLoading.value = normalized != "about:blank"
+            session.progress.value = 0
             session.loadWaiter?.cancel()
             session.loadWaiter = if (normalized == "about:blank") null else waiter
             session.url.value = if (normalized == "about:blank") "" else normalized
@@ -1672,7 +1911,8 @@ class AgentBrowserController(
                         val earlyDomJob = async {
                             delay(420L)
                             while (!waiter.isCompleted) {
-                                if (session.progress.value >= 82 || !session.isLoading.value) {
+                                val navStarted = session.navStartedForGen == navGen
+                                if (navStarted && (session.progress.value >= 82 || !session.isLoading.value)) {
                                     val ready = withContext(Dispatchers.Main) {
                                         val wv = session.webView ?: return@withContext false
                                         val curUrl = wv.url.orEmpty()
@@ -1725,11 +1965,14 @@ class AgentBrowserController(
                 if (t.isNotBlank()) " — \"$t\"" else ""
             Triple(h, u, t)
         }
-        val bodySample = evalJsOnSession(
+        val bodySampleRaw = evalJsOnSession(
             session,
-            "(function(){try{return (document.body&&document.body.innerText||'').trim().slice(0,1200);}catch(_){return '';}})();"
+            "(function(){try{var t=(document.body&&document.body.innerText||'').trim();return t.length+'|'+t.slice(0,2500);}catch(_){return '0|';}})();"
         ).getOrNull().orEmpty()
-        val gateReason = detectHumanVerificationGate(finalUrl, finalTitle, bodySample)
+        val sepIdx = bodySampleRaw.indexOf('|')
+        val bodyLength = if (sepIdx > 0) bodySampleRaw.substring(0, sepIdx).toIntOrNull() ?: bodySampleRaw.length else bodySampleRaw.length
+        val bodySample = if (sepIdx >= 0) bodySampleRaw.substring(sepIdx + 1) else bodySampleRaw
+        val gateReason = detectHumanVerificationGate(finalUrl, finalTitle, bodySample, bodyLength)
         if (gateReason != null) {
             _humanActionNeeded.value = HumanActionNotice(
                 tabId = session.id,
@@ -1779,6 +2022,11 @@ class AgentBrowserController(
         withContext(Dispatchers.Main) {
             val wv = ensureUserSessionWebViewOnMain(session, autoLoadSavedUrl = false)
             wv.onResume()
+            session.navGeneration.incrementAndGet()
+            session.navStartedForGen = -1L
+            session.pendingLoadUrl = if (normalized == "about:blank") null else normalized
+            session.isLoading.value = normalized != "about:blank"
+            session.progress.value = 0
             session.url.value = if (normalized == "about:blank") "" else normalized
             onUserSessionStateMutated(persist = true)
             wv.loadUrl(normalized)
@@ -1786,7 +2034,7 @@ class AgentBrowserController(
     }
 
     suspend fun goBack(forAgent: Boolean = true, waitFinish: Boolean = false, tabId: String? = null): Result<String> =
-        runCatching {
+        BrowserParallelWork.attempt {
             if (forAgent) {
                 val session = resolveSessionForOp(tabId)
                 withSerializedAgentOp(session.opMutex) {
@@ -1802,7 +2050,7 @@ class AgentBrowserController(
         session: AgentTabSession?,
         waitFinish: Boolean,
         userSession: AgentTabSession? = null
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         if (session != null) ensureSessionHydrated(session)
         val resolvedUser = if (session == null) (userSession ?: resolveUserSession()) else null
         val urlState = session?.url ?: resolvedUser!!.url
@@ -1821,7 +2069,7 @@ class AgentBrowserController(
     }
 
     suspend fun goForward(forAgent: Boolean = true, waitFinish: Boolean = false, tabId: String? = null): Result<String> =
-        runCatching {
+        BrowserParallelWork.attempt {
             if (forAgent) {
                 val session = resolveSessionForOp(tabId)
                 withSerializedAgentOp(session.opMutex) {
@@ -1837,7 +2085,7 @@ class AgentBrowserController(
         session: AgentTabSession?,
         waitFinish: Boolean,
         userSession: AgentTabSession? = null
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         if (session != null) ensureSessionHydrated(session)
         val resolvedUser = if (session == null) (userSession ?: resolveUserSession()) else null
         val urlState = session?.url ?: resolvedUser!!.url
@@ -1856,7 +2104,7 @@ class AgentBrowserController(
     }
 
     suspend fun reload(forAgent: Boolean = true, waitFinishMs: Long = 10_000L, tabId: String? = null): Result<String> =
-        runCatching {
+        BrowserParallelWork.attempt {
             if (forAgent) {
                 val session = resolveSessionForOp(tabId)
                 withSerializedAgentOp(session.opMutex) {
@@ -1872,12 +2120,16 @@ class AgentBrowserController(
         session: AgentTabSession?,
         waitFinishMs: Long = 10_000L,
         userSession: AgentTabSession? = null
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         if (session != null) {
             ensureSessionHydrated(session)
             val waiter = CompletableDeferred<String>()
             withContext(Dispatchers.Main) {
                 val wv = ensureSessionWebViewOnMain(session)
+                session.navGeneration.incrementAndGet()
+                session.navStartedForGen = -1L
+                session.isLoading.value = true
+                session.progress.value = 0
                 session.loadWaiter?.cancel()
                 session.loadWaiter = waiter
                 appendAction("[${session.id}] Reload page")
@@ -1902,7 +2154,7 @@ class AgentBrowserController(
         format: String = "default",
         tabId: String? = null,
         recordAction: Boolean = true
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         val session = resolveSessionForOp(tabId)
         withSerializedAgentOp(session.opMutex) {
             inspectSessionUnlocked(session, maxTextChars, format, recordAction = recordAction).getOrThrow()
@@ -1914,7 +2166,7 @@ class AgentBrowserController(
         maxTextChars: Int = 5500,
         format: String = "default",
         recordAction: Boolean = true
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         ensureSessionHydrated(session)
         val isMd = format.trim().equals("markdown", ignoreCase = true) ||
             format.trim().equals("md", ignoreCase = true)
@@ -1953,7 +2205,7 @@ class AgentBrowserController(
         includeInteractive: Boolean = true,
         tabId: String? = null,
         recordAction: Boolean = true
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         val session = resolveSessionForOp(tabId)
         withSerializedAgentOp(session.opMutex) {
             extractMarkdownSessionUnlocked(
@@ -1972,7 +2224,7 @@ class AgentBrowserController(
         selector: String? = null,
         includeInteractive: Boolean = true,
         recordAction: Boolean = true
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         ensureSessionHydrated(session)
         if (recordAction) {
             appendAction("[${session.id}] Extract live page Markdown")
@@ -1993,7 +2245,7 @@ class AgentBrowserController(
         autoInspect: Boolean = false,
         settleMs: Long? = null,
         tabId: String? = null
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         val session = resolveSessionForOp(tabId)
         withSerializedAgentOp(session.opMutex) {
             actSessionUnlocked(
@@ -2025,14 +2277,14 @@ class AgentBrowserController(
             "forward" -> return goForwardInternal(session = session, waitFinish = true)
             "reload" -> return reloadInternal(session = session)
         }
-        return runCatching {
+        return BrowserParallelWork.attempt {
             ensureSessionHydrated(session)
             when (actNorm) {
                 "wait" -> {
                     val ms = (value?.toLongOrNull() ?: 500L).coerceIn(25L, 10_000L)
                     appendAction("[${session.id}] Wait ${ms}ms")
                     delay(ms)
-                    return@runCatching "Wait ${ms}ms complete ([${session.id}] ${session.url.value})"
+                    return@attempt "Wait ${ms}ms complete ([${session.id}] ${session.url.value})"
                 }
                 "scroll" -> {
                     val dir = (value ?: "down").trim().lowercase()
@@ -2049,7 +2301,7 @@ class AgentBrowserController(
                     }
                     val res = evalJsOnSession(session, js).getOrThrow()
                     delay(settleMs ?: if (_turboModeEnabled.value) 20L else 60L)
-                    return@runCatching "$res ([${session.id}] scroll: ${session.url.value})"
+                    return@attempt "$res ([${session.id}] scroll: ${session.url.value})"
                 }
             }
 
@@ -2250,9 +2502,24 @@ class AgentBrowserController(
                                 val fieldsJson = buildJsonObject {
                                     fieldsMap.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
                                 }.toString()
-                                evalJsOnSession(session, buildFillFormScript(fieldsJson)).mapCatching { out ->
+                                val fillRes = evalJsOnSession(session, buildFillFormScript(fieldsJson)).mapCatching { out ->
                                     if (out.startsWith("ERR:")) error(out)
                                     out
+                                }
+                                if (fillRes.isSuccess && step.submit) {
+                                    val submitRes = actSessionUnlocked(
+                                        session = session,
+                                        action = "press_enter",
+                                        selector = step.selector,
+                                        elementIndex = step.index,
+                                        textMatch = step.text,
+                                        autoInspect = false,
+                                        settleMs = if (_turboModeEnabled.value) 35L else 70L
+                                    )
+                                    runCatching { evalJsOnSession(session, buildReindexSummaryScript(maxElements = 80)) }
+                                    submitRes.map { "${fillRes.getOrThrow()} + submit ($it)" }
+                                } else {
+                                    fillRes
                                 }
                             }
                         }
@@ -2464,14 +2731,14 @@ class AgentBrowserController(
         timeoutMs: Long,
         description: String,
         checkJs: String
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         val deadline = System.currentTimeMillis() + timeoutMs
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
             val matched = evalJsOnSession(session, checkJs).getOrNull()
             if (matched != null && matched.startsWith("FOUND:")) {
                 val waited = System.currentTimeMillis() - t0
-                return@runCatching "matched $description in ${waited}ms (${matched.removePrefix("FOUND:")})"
+                return@attempt "matched $description in ${waited}ms (${matched.removePrefix("FOUND:")})"
             }
             delay(50L)
         }
@@ -2506,13 +2773,13 @@ class AgentBrowserController(
         }
     }
 
-    private suspend fun evalAgentJsOnSession(session: AgentTabSession, script: String): Result<String> = runCatching {
+    private suspend fun evalAgentJsOnSession(session: AgentTabSession, script: String): Result<String> = BrowserParallelWork.attempt {
         val protected=evalJsOnSession(session,CredentialBrowserScripts.hasProtectedFields,protectOutput=false).getOrThrow()
         check(protected!="true") { "Arbitrary JavaScript is unavailable while credential fields are present; use normal browser actions" }
         evalJsOnSession(session,script).getOrThrow()
     }
 
-    suspend fun evalJs(script: String, tabId: String? = null): Result<String> = runCatching {
+    suspend fun evalJs(script: String, tabId: String? = null): Result<String> = BrowserParallelWork.attempt {
         val session = resolveSessionForOp(tabId)
         withSerializedAgentOp(session.opMutex) {
             ensureSessionHydrated(session)
@@ -2520,7 +2787,7 @@ class AgentBrowserController(
         }
     }
 
-    private suspend fun evalJsOnSession(session: AgentTabSession, script: String, protectOutput: Boolean = true): Result<String> = runCatching {
+    private suspend fun evalJsOnSession(session: AgentTabSession, script: String, protectOutput: Boolean = true): Result<String> = BrowserParallelWork.attempt {
         withContext(Dispatchers.Main) {
             val wv = ensureSessionWebViewOnMain(session)
             layoutIfDetached(wv)
@@ -2537,7 +2804,7 @@ class AgentBrowserController(
         }
     }
 
-    suspend fun captureScreenshot(outFile: File, tabId: String? = null): Result<File> = runCatching {
+    suspend fun captureScreenshot(outFile: File, tabId: String? = null): Result<File> = BrowserParallelWork.attempt {
         val session = resolveSessionForOp(tabId)
         activeScreenshotCaptures.incrementAndGet()
         applyImageGateToAllAgentWebViews()
@@ -2551,12 +2818,34 @@ class AgentBrowserController(
         }
     }
 
-    private suspend fun captureScreenshotSessionUnlocked(session: AgentTabSession, outFile: File): Result<File> = runCatching {
+    private suspend fun captureScreenshotSessionUnlocked(session: AgentTabSession, outFile: File): Result<File> = BrowserParallelWork.attempt {
         ensureSessionHydrated(session)
+        if (session.loadedWithBlockedImages && session.url.value.isNotBlank() && session.url.value != "about:blank") {
+            val waiter = CompletableDeferred<String>()
+            withContext(Dispatchers.Main) {
+                val wv = ensureSessionWebViewOnMain(session)
+                wv.settings.blockNetworkImage = false
+                wv.settings.loadsImagesAutomatically = true
+                session.loadedWithBlockedImages = false
+                session.navGeneration.incrementAndGet()
+                session.navStartedForGen = -1L
+                session.isLoading.value = true
+                session.progress.value = 0
+                session.loadWaiter?.cancel()
+                session.loadWaiter = waiter
+                wv.reload()
+            }
+            withTimeoutOrNull(8_000L) { waiter.await() }
+            withContext(Dispatchers.Main) {
+                if (session.loadWaiter === waiter) session.loadWaiter = null
+            }
+        }
         appendAction("[${session.id}] Screenshot: ${outFile.name}")
         delay(60)
         withContext(Dispatchers.Main) {
             val wv = ensureSessionWebViewOnMain(session)
+            wv.settings.blockNetworkImage = false
+            wv.settings.loadsImagesAutomatically = true
             layoutIfDetached(wv)
             awaitVisualFrameOnMain(wv)
             val protectedRects=runCatching {
@@ -2574,7 +2863,8 @@ class AgentBrowserController(
                 canvas.restore()
                 val privacyPaint=android.graphics.Paint().apply { color=Color.BLACK }
                 protectedRects.forEach { raw ->
-                    val rect=raw.jsonArray.map { it.jsonPrimitive.content.toFloat() }
+                    val rect=raw.jsonArray.mapNotNull { it.jsonPrimitive.content.toFloatOrNull() }
+                    if (rect.size < 5 || rect[4] <= 0f) return@forEach
                     val scale=w/rect[4]
                     canvas.drawRect(rect[0]*scale,rect[1]*scale,rect[2]*scale,rect[3]*scale,privacyPaint)
                 }
@@ -2659,7 +2949,16 @@ class AgentBrowserController(
                 wv.draw(canvas)
                 canvas.restore()
                 val key = tabThumbnailKey(forAgent, target.id)
-                _tabThumbnails.value = _tabThumbnails.value + (key to bmp)
+                val stillExists = if (forAgent) {
+                    synchronized(tabsLock) { tabSessions.containsKey(target.id) && tabSessions[target.id]?.url?.value?.isNotBlank() == true }
+                } else {
+                    synchronized(userTabsLock) { userTabSessions.containsKey(target.id) && userTabSessions[target.id]?.url?.value?.isNotBlank() == true }
+                }
+                if (stillExists) {
+                    _tabThumbnails.update { it + (key to bmp) }
+                } else {
+                    bmp.recycle()
+                }
             }
         }
     }
@@ -2676,10 +2975,7 @@ class AgentBrowserController(
 
     private fun removeTabThumbnail(forAgent: Boolean, tabId: String) {
         val key = tabThumbnailKey(forAgent, tabId)
-        val cur = _tabThumbnails.value
-        if (cur.containsKey(key)) {
-            _tabThumbnails.value = cur - key
-        }
+        _tabThumbnails.update { cur -> if (cur.containsKey(key)) cur - key else cur }
     }
 
     // ---- Cookie Import / Export / Clear API (JSON & Netscape) ----
@@ -2772,7 +3068,7 @@ class AgentBrowserController(
         tabId: String? = null,
         urlOverride: String? = null,
         format: String = "json"
-    ): Result<CookieExportResult> = runCatching {
+    ): Result<CookieExportResult> = BrowserParallelWork.attempt {
         val (resolvedTabId, targetUrl) = resolveTabUrlForCookies(forAgent, tabId, urlOverride)
         if (targetUrl.isBlank()) {
             error("Tab [${resolvedTabId ?: "?"}] has no active URL. Navigate first or pass explicit 'url'.")
@@ -2821,7 +3117,7 @@ class AgentBrowserController(
         urlOverride: String? = null,
         format: String = "auto",
         reloadTab: Boolean = false
-    ): Result<CookieImportResult> = runCatching {
+    ): Result<CookieImportResult> = BrowserParallelWork.attempt {
         val (resolvedTabId, fallbackUrl) = resolveTabUrlForCookies(forAgent, tabId, urlOverride)
         val parsed = BrowserCookieCodec.parseCookies(
             rawData = rawData,
@@ -2869,7 +3165,7 @@ class AgentBrowserController(
         tabId: String? = null,
         urlOverride: String? = null,
         clearAllDomains: Boolean = false
-    ): Result<String> = runCatching {
+    ): Result<String> = BrowserParallelWork.attempt {
         if (clearAllDomains) {
             withContext(Dispatchers.Main) {
                 val cm = CookieManager.getInstance()
@@ -2883,7 +3179,7 @@ class AgentBrowserController(
             synchronized(cookieMetaLock) { cookieMetaMap.clear() }
             persistCookieMetaBestEffort()
             if (forAgent) appendAction("[cookies] Cleared all browser cookies")
-            return@runCatching "Cleared all cookies across all domains."
+            return@attempt "Cleared all cookies across all domains."
         }
 
         val (resolvedTabId, targetUrl) = resolveTabUrlForCookies(forAgent, tabId, urlOverride)
@@ -2900,18 +3196,29 @@ class AgentBrowserController(
                 .distinct()
             val scheme = BrowserCookieCodec.extractScheme(targetUrl)
             val baseHostUrl = "$scheme://$host/"
-            val parentDomain = host.split('.').let { parts ->
-                if (parts.size >= 2) ".${parts.takeLast(2).joinToString(".")}" else null
-            }
+            val isHttps = scheme.equals("https", ignoreCase = true)
+            val hostParts = host.split('.').filter { it.isNotBlank() }
+            val parentDomains = buildList {
+                if (hostParts.size >= 2) {
+                    for (i in 0..(hostParts.size - 2)) {
+                        add("." + hostParts.drop(i).joinToString("."))
+                    }
+                }
+            }.distinct()
             for (name in names) {
                 val meta = lookupCookieMeta(name, host)
                 val path = meta?.path?.ifBlank { "/" } ?: "/"
-                cm.setCookie(baseHostUrl, "$name=; Path=$path; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-                cm.setCookie(baseHostUrl, "$name=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-                cm.setCookie(baseHostUrl, "$name=; Domain=.$host; Path=$path; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-                if (parentDomain != null) {
-                    cm.setCookie(baseHostUrl, "$name=; Domain=$parentDomain; Path=$path; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-                    cm.setCookie(baseHostUrl, "$name=; Domain=$parentDomain; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+                val needsSecure = isHttps || meta?.secure == true ||
+                    name.startsWith("__Host-") || name.startsWith("__Secure-")
+                val secureSuffix = if (needsSecure) "; Secure" else ""
+                val hostOnly = name.startsWith("__Host-")
+                cm.setCookie(baseHostUrl, "$name=; Path=$path; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT$secureSuffix")
+                cm.setCookie(baseHostUrl, "$name=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT$secureSuffix")
+                if (!hostOnly) {
+                    for (dom in parentDomains) {
+                        cm.setCookie(baseHostUrl, "$name=; Domain=$dom; Path=$path; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT$secureSuffix")
+                        cm.setCookie(baseHostUrl, "$name=; Domain=$dom; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT$secureSuffix")
+                    }
                 }
             }
             cm.flush()
@@ -3016,11 +3323,16 @@ class AgentBrowserController(
          * Detects when a page is gated by a human verification / anti-bot screen so the agent can
          * politely hand off to the user in the visible Agent Live tab instead of stalling or retrying.
          */
-        fun detectHumanVerificationGate(url: String, title: String, bodySample: String): String? {
+        fun detectHumanVerificationGate(
+            url: String,
+            title: String,
+            bodySample: String,
+            bodyLength: Int = bodySample.length
+        ): String? {
             val lowerTitle = title.trim().lowercase(Locale.ROOT)
             val lowerBody = bodySample.trim().lowercase(Locale.ROOT)
             val lowerUrl = url.trim().lowercase(Locale.ROOT)
-            val compactPage = lowerBody.length < 2200
+            val compactPage = bodyLength < 2200
 
             val titleSignals = listOf(
                 "just a moment" to "Cloudflare / browser check",
@@ -3151,8 +3463,28 @@ class AgentBrowserController(
 
         internal fun shouldBlockInTurboMode(url: String, blockImagesAndMedia: Boolean): Boolean {
             if (url.isBlank()) return false
-            val lower = url.lowercase()
-            if (TURBO_BLOCKED_HOST_SNIPPETS.any { lower.contains(it) }) return true
+            val lower = url.trim().lowercase(Locale.ROOT)
+            val parsedUri = runCatching { java.net.URI(lower) }.getOrNull()
+            val host = parsedUri?.host?.lowercase(Locale.ROOT)
+                ?: lower.substringAfter("://", lower).substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+            val path = (parsedUri?.rawPath ?: lower.substringAfter("://", lower).substringAfter('/', "").let { if (it.isEmpty()) "/" else "/$it" })
+                .substringBefore('?')
+                .substringBefore('#')
+                .lowercase(Locale.ROOT)
+            if (host.isNotBlank() && TURBO_BLOCKED_HOST_SNIPPETS.any { snippet ->
+                when {
+                    snippet.contains('/') -> {
+                        val sHost = snippet.substringBefore('/')
+                        val sPath = "/" + snippet.substringAfter('/')
+                        (host == sHost || host.endsWith(".$sHost")) &&
+                            (path == sPath || path.startsWith("$sPath/") || path.startsWith(sPath))
+                    }
+                    snippet.endsWith('.') -> host.startsWith(snippet) || host.contains(".$snippet")
+                    else -> host == snippet || host.endsWith(".$snippet")
+                }
+            }) {
+                return true
+            }
             if (blockImagesAndMedia) {
                 val pathPart = lower.substringBefore('?').substringBefore('#')
                 if (pathPart.endsWith(".woff2") || pathPart.endsWith(".woff") ||
@@ -3195,7 +3527,9 @@ class AgentBrowserController(
                   el.setAttribute('data-fm-agent-idx', String(idx));
                   if (visible.length < ${maxElements.coerceIn(10, 80)}) {
                     var tag = el.tagName.toLowerCase();
-                    var txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+                    var isPriv = ((el.type || '').toLowerCase() === 'password') || (el.hasAttribute && el.hasAttribute('data-fm-private'));
+                    var safeVal = isPriv ? '' : (el.value || '');
+                    var txt = (el.innerText || safeVal || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 50);
                     var id = el.id ? '#' + el.id : '';
                     visible.push('[' + idx + '] <' + tag + id + '> ' + (txt ? '"' + txt + '"' : ''));
                   } else {
@@ -3234,7 +3568,9 @@ class AgentBrowserController(
                   var idx = visible.length;
                   el.setAttribute('data-fm-agent-idx', String(idx));
                   var tag = el.tagName.toLowerCase();
-                  var txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+                  var isPriv = ((el.type || '').toLowerCase() === 'password') || (el.hasAttribute && el.hasAttribute('data-fm-private'));
+                  var safeVal = isPriv ? '' : (el.value || '');
+                  var txt = (el.innerText || safeVal || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 70);
                   var type = el.getAttribute('type') || '';
                   var href = el.getAttribute('href') || '';
                   var id = el.id ? '#' + el.id : '';
@@ -3320,7 +3656,9 @@ class AgentBrowserController(
                     var idx = interactive.length;
                     c.setAttribute('data-fm-agent-idx', String(idx));
                     var tg = c.tagName.toLowerCase();
-                    var lb = (c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 65);
+                    var isPrivC = ((c.type || '').toLowerCase() === 'password') || (c.hasAttribute && c.hasAttribute('data-fm-private'));
+                    var safeValC = isPrivC ? '' : (c.value || '');
+                    var lb = (c.innerText || safeValC || c.getAttribute('aria-label') || c.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 65);
                     var id = c.id ? '#' + c.id : '';
                     interactive.push('[' + idx + '] <' + tg + id + '> ' + (lb ? '"' + lb + '"' : ''));
                   }
@@ -3335,7 +3673,8 @@ class AgentBrowserController(
                   if (t === 'input' || t === 'textarea' || t === 'select') {
                     var ix = node.getAttribute('data-fm-agent-idx');
                     var idStr = node.id ? '#' + node.id : '';
-                    var v = (node.value || node.getAttribute('placeholder') || '').slice(0, 60);
+                    var isPrivN = ((node.type || '').toLowerCase() === 'password') || (node.hasAttribute && node.hasAttribute('data-fm-private'));
+                    var v = ((isPrivN ? '' : (node.value || '')) || node.getAttribute('placeholder') || '').slice(0, 60);
                     return '[' + (ix !== null ? ix + ':' : '') + t + idStr + '="' + v + '"]';
                   }
                   var inner = '';
@@ -3500,7 +3839,7 @@ class AgentBrowserController(
                     try { target = document.querySelector(key); } catch (_) {}
                   }
                   if (!target) {
-                    target = document.querySelector('[name="' + key.replace(/"/g, '\\"') + '"]');
+                    try { target = document.querySelector('[name="' + key.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]'); } catch (_) {}
                   }
                   if (!target) {
                     var q = key.toLowerCase();
@@ -3560,7 +3899,9 @@ class AgentBrowserController(
                   if (!node || !node.tagName) return 'unknown';
                   var tag = node.tagName.toLowerCase();
                   var id = node.id ? '#' + node.id : '';
-                  var label = ((node.innerText || node.value || node.getAttribute('aria-label') || node.getAttribute('placeholder') || '') + '')
+                  var isPriv = ((node.type || '').toLowerCase() === 'password') || (node.hasAttribute && node.hasAttribute('data-fm-private'));
+                  var safeVal = isPriv ? '' : (node.value || '');
+                  var label = ((node.innerText || safeVal || node.getAttribute('aria-label') || node.getAttribute('placeholder') || '') + '')
                     .replace(/\s+/g, ' ').trim().slice(0, 48);
                   return '<' + tag + id + '>' + (label ? ' "' + label + '"' : '');
                 }
@@ -3581,7 +3922,9 @@ class AgentBrowserController(
                   var fallbackMatch = null;
                   for (var i = 0; i < cands.length; i++) {
                     var c = cands[i];
-                    var txt = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('placeholder') || '') + '').toLowerCase();
+                    var isPrivC = ((c.type || '').toLowerCase() === 'password') || (c.hasAttribute && c.hasAttribute('data-fm-private'));
+                    var safeValC = isPrivC ? '' : (c.value || '');
+                    var txt = ((c.innerText || safeValC || c.getAttribute('aria-label') || c.getAttribute('placeholder') || '') + '').toLowerCase();
                     if (txt.indexOf(q) >= 0) {
                       if (isNodeVisible(c)) { el = c; break; }
                       if (!fallbackMatch) fallbackMatch = c;
@@ -3599,8 +3942,12 @@ class AgentBrowserController(
                   try { el.scrollIntoView(true); } catch (_2) {}
                 }
                 if (cfg.action === 'click') {
-                  try { el.focus(); } catch (_) {}
-                  el.click();
+                  try { if (typeof el.focus === 'function') el.focus(); } catch (_) {}
+                  if (typeof el.click === 'function') {
+                    el.click();
+                  } else {
+                    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                  }
                   return 'OK: click -> ' + describeEl(el);
                 }
                 if (cfg.action === 'type') {
@@ -3640,7 +3987,32 @@ class AgentBrowserController(
                   return 'OK: type (' + val.length + ' chars) -> ' + describeEl(el);
                 }
                 if (cfg.action === 'select') {
-                  el.value = cfg.value || '';
+                  var wanted = String(cfg.value == null ? '' : cfg.value);
+                  var targetVal = wanted;
+                  if (el.options && el.options.length) {
+                    var foundOpt = null;
+                    for (var oi = 0; oi < el.options.length; oi++) {
+                      if (el.options[oi].value === wanted) { foundOpt = el.options[oi]; break; }
+                    }
+                    if (!foundOpt) {
+                      var wantedLow = wanted.trim().toLowerCase();
+                      for (var oj = 0; oj < el.options.length; oj++) {
+                        if (((el.options[oj].text || '') + '').trim().toLowerCase() === wantedLow) {
+                          foundOpt = el.options[oj]; break;
+                        }
+                      }
+                    }
+                    if (!foundOpt) return 'ERR: Option not found in select: ' + wanted;
+                    targetVal = foundOpt.value;
+                  }
+                  var appliedSel = false;
+                  try {
+                    var selProto = window.HTMLSelectElement && window.HTMLSelectElement.prototype;
+                    var selDesc = selProto ? Object.getOwnPropertyDescriptor(selProto, 'value') : null;
+                    if (selDesc && typeof selDesc.set === 'function') { selDesc.set.call(el, targetVal); appliedSel = true; }
+                  } catch (_) {}
+                  if (!appliedSel) el.value = targetVal;
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
                   el.dispatchEvent(new Event('change', { bubbles: true }));
                   return 'OK: select -> ' + el.value;
                 }
@@ -3660,6 +4032,11 @@ class AgentBrowserController(
             })($payloadJson);
         """.trimIndent()
 
+        private val LOOPBACK_HOST_REGEX = Regex(
+            """^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?(?:/.*)?$""",
+            RegexOption.IGNORE_CASE
+        )
+
         fun normalizeUrl(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isBlank()) return ""
@@ -3667,6 +4044,7 @@ class AgentBrowserController(
                 trimmed.startsWith("http://", ignoreCase = true) ||
                     trimmed.startsWith("https://", ignoreCase = true) ||
                     trimmed.startsWith("about:", ignoreCase = true) -> trimmed
+                LOOPBACK_HOST_REGEX.matches(trimmed) -> "http://$trimmed"
                 trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
                 else -> "https://duckduckgo.com/?q=${URLEncoder.encode(trimmed, "UTF-8")}"
             }
@@ -3684,6 +4062,8 @@ class AgentBrowserController(
                                 'n' -> { append('\n'); i += 2 }
                                 'r' -> { append('\r'); i += 2 }
                                 't' -> { append('\t'); i += 2 }
+                                'b' -> { append('\b'); i += 2 }
+                                'f' -> { append('\u000C'); i += 2 }
                                 '\\' -> { append('\\'); i += 2 }
                                 '"' -> { append('"'); i += 2 }
                                 'u' -> if (i + 5 < end) {

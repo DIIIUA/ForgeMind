@@ -232,23 +232,28 @@ class WorkspaceManager(
                     termuxBridge.withSftp(sshServer) { sftp, baseDir ->
                         val remoteDir = resolveRemotePath(baseDir, path)
                         @Suppress("UNCHECKED_CAST")
-                        val entries = sftp.ls(remoteDir) as List<ChannelSftp.LsEntry>
+                        val entries = sftp.ls(escapeSftpGlob(remoteDir)) as List<ChannelSftp.LsEntry>
                         entries.filter { it.filename != "." && it.filename != ".." }
-                            .sortedWith(compareByDescending<ChannelSftp.LsEntry> { it.attrs.isDir }
-                                .thenBy { it.filename.lowercase() })
                             .map { e ->
                                 val full = if (remoteDir == "/") "/${e.filename}" else "$remoteDir/${e.filename}"
-                                val mod = e.attrs.mTime * 1000L
+                                val resolvedAttrs = if (e.attrs.isLink) {
+                                    runCatching { sftp.stat(full) }.getOrNull() ?: e.attrs
+                                } else {
+                                    e.attrs
+                                }
+                                val mod = resolvedAttrs.mTime * 1000L
                                 WorkspaceFileItem(
                                     name = e.filename,
                                     path = full,
-                                    isDirectory = e.attrs.isDir,
-                                    sizeBytes = e.attrs.size,
+                                    isDirectory = resolvedAttrs.isDir,
+                                    sizeBytes = resolvedAttrs.size,
                                     lastModified = mod,
                                     envType = env,
                                     createdAt = mod
                                 )
                             }
+                            .sortedWith(compareByDescending<WorkspaceFileItem> { it.isDirectory }
+                                .thenBy { it.name.lowercase() })
                     }
                 }
                 WorkspaceEnvType.SAF -> {
@@ -256,22 +261,7 @@ class WorkspaceManager(
                     val dirDoc = resolveSafDocument(normPath, createDirs = false)
                         ?: error("No SAF folder selected or path not found: $path")
                     if (!dirDoc.isDirectory) error("Path is not a directory: $path")
-                    dirDoc.listFiles()
-                        .sortedWith(compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name.orEmpty().lowercase() })
-                        .map { df ->
-                            val name = df.name ?: "item"
-                            val childPath = if (normPath.isBlank()) name else "${normPath.trimEnd('/')}/$name"
-                            val mod = df.lastModified()
-                            WorkspaceFileItem(
-                                name = name,
-                                path = childPath,
-                                isDirectory = df.isDirectory,
-                                sizeBytes = df.length(),
-                                lastModified = mod,
-                                envType = env,
-                                createdAt = mod
-                            )
-                        }
+                    listSafChildrenFast(dirDoc, normPath, env)
                 }
             }
         }
@@ -478,9 +468,10 @@ class WorkspaceManager(
             val src = resolveSafeInternal(root, sourcePath)
             if (!src.exists()) error("Not found: $sourcePath")
             val defaultName = (if (src.isDirectory) src.name else src.nameWithoutExtension) + ".zip"
-            val dst = resolveSafeInternal(root, archivePath.ifBlank { defaultName })
-            val dstPath = dst.absolutePath.let { if (it.lowercase().endsWith(".zip")) it else "$it.zip" }
-            val dstFile = File(dstPath)
+            val requestedName = archivePath.ifBlank { defaultName }.let {
+                if (it.lowercase().endsWith(".zip")) it else "$it.zip"
+            }
+            val dstFile = resolveSafeInternal(root, requestedName)
             val count = ArchiveUtils.createZip(listOf(src), dstFile).getOrThrow()
             "Created archive '${dstFile.name}' (${dstFile.length()} bytes, files: $count) from '$sourcePath'."
         }
@@ -546,7 +537,7 @@ class WorkspaceManager(
                                 super.write(value)
                             }
                         }
-                        sftp.get(remote, out)
+                        sftp.get(escapeSftpGlob(remote), out)
                         out.toByteArray()
                     }
                 }
@@ -598,7 +589,7 @@ class WorkspaceManager(
                             id = snapId,
                             sessionId = sessionId,
                             messageId = messageId,
-                            envType = env.id,
+                            envType = encodeSnapshotEnv(env, sshServer),
                             filePath = path,
                             fileExistedBefore = existed,
                             previousContent = prevText,
@@ -650,7 +641,7 @@ class WorkspaceManager(
                             id = snapId,
                             sessionId = sessionId,
                             messageId = messageId,
-                            envType = env.id,
+                            envType = encodeSnapshotEnv(env, sshServer),
                             filePath = path,
                             fileExistedBefore = true,
                             previousContent = current,
@@ -714,7 +705,7 @@ class WorkspaceManager(
                             id = snapId,
                             sessionId = sessionId,
                             messageId = messageId,
-                            envType = env.id,
+                            envType = encodeSnapshotEnv(env, sshServer),
                             filePath = path,
                             fileExistedBefore = true,
                             previousContent = current,
@@ -739,15 +730,42 @@ class WorkspaceManager(
         text: String,
         ensureNewline: Boolean = true,
         internalProject: String = "default",
-        sshServer: String? = null
+        sshServer: String? = null,
+        sessionId: String? = null,
+        messageId: String? = null,
+        saveSnapshot: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val prev = readRawBytes(env, path, internalProject, sshServer).getOrNull() ?: ByteArray(0)
+            val prevBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
+            val existed = prevBytes != null
+            val prev = prevBytes ?: ByteArray(0)
             if (prev.isNotEmpty() && looksBinaryBytes(prev)) error("'$path' looks binary; file_append works on text files only.")
             val needsBreak = ensureNewline && prev.isNotEmpty() && prev.last() != '\n'.code.toByte()
-            val add = ((if (needsBreak) "\n" else "") + text).toByteArray(Charsets.UTF_8)
-            writeRawBytes(env, path, prev + add, internalProject, sshServer).getOrThrow()
-            "Appended ${add.size} bytes to '$path'${if (prev.isEmpty()) " (created)" else ""}; size now ${prev.size + add.size} bytes."
+            val addedText = (if (needsBreak) "\n" else "") + text
+            val add = addedText.toByteArray(Charsets.UTF_8)
+            val combined = prev + add
+            writeRawBytes(env, path, combined, internalProject, sshServer).getOrThrow()
+            if (saveSnapshot && sessionId != null && messageId != null) {
+                val prevText = if (existed) prev.toString(Charsets.UTF_8) else null
+                val newText = combined.toString(Charsets.UTF_8)
+                val diff = DiffUtils.generateUnifiedDiff(path, prevText, newText)
+                snapshotDao.upsert(
+                    com.forgemind.app.data.db.SqliteRowBounds.sanitizeSnapshot(
+                        FileSnapshotEntity(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = sessionId,
+                            messageId = messageId,
+                            envType = encodeSnapshotEnv(env, sshServer),
+                            filePath = path,
+                            fileExistedBefore = existed,
+                            previousContent = prevText,
+                            newContent = newText,
+                            diffPreview = diff
+                        )
+                    )
+                )
+            }
+            "Appended ${add.size} bytes to '$path'${if (!existed) " (created)" else ""}; size now ${combined.size} bytes."
         }
     }
 
@@ -757,10 +775,15 @@ class WorkspaceManager(
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) return false
+        val l10n = com.forgemind.app.i18n.LocaleHelper.wrapContext(context)
         val channelId = "forgemind_agent_messages"
         if (android.os.Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(channelId) == null) {
             nm.createNotificationChannel(
-                android.app.NotificationChannel(channelId, "Сообщения агента", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+                android.app.NotificationChannel(
+                    channelId,
+                    l10n.getString(com.forgemind.app.R.string.notif_channel_agent_messages),
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                )
             )
         }
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -768,7 +791,12 @@ class WorkspaceManager(
             android.app.PendingIntent.getActivity(context, 7101, it, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         }
         val heading = title.ifBlank {
-            when (level) { "success" -> "Агент: готово"; "warning" -> "Агент: нужно внимание"; "error" -> "Агент: ошибка"; else -> "Агент" }
+            when (level) {
+                "success" -> l10n.getString(com.forgemind.app.R.string.notif_agent_done)
+                "warning" -> l10n.getString(com.forgemind.app.R.string.notif_agent_attention)
+                "error" -> l10n.getString(com.forgemind.app.R.string.notif_agent_error)
+                else -> l10n.getString(com.forgemind.app.R.string.notif_agent_default)
+            }
         }
         val n = androidx.core.app.NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -784,18 +812,30 @@ class WorkspaceManager(
 
     suspend fun snapshotDeletesTermux(snapshotId: String): Boolean {
         val snapshot = snapshotDao.getById(snapshotId) ?: return false
-        return com.forgemind.app.agent.TermuxDeleteApproval.snapshot(WorkspaceEnvType.fromId(snapshot.envType),
-            snapshot.fileExistedBefore, snapshot.previousContent != null)
+        val (env, _) = decodeSnapshotEnv(snapshot.envType)
+        return com.forgemind.app.agent.TermuxDeleteApproval.snapshot(
+            env,
+            snapshot.fileExistedBefore,
+            snapshot.previousContent != null
+        )
+    }
+
+    suspend fun getSnapshotById(snapshotId: String): FileSnapshotEntity? = withContext(Dispatchers.IO) {
+        snapshotDao.getById(snapshotId)
     }
 
     suspend fun previewSnapshotRestore(
         snapshotId: String,
-        internalProject: String = "default"
+        internalProject: String = "default",
+        requiredSessionId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found: $snapshotId")
-            val env = WorkspaceEnvType.fromId(snap.envType)
-            val currentBytes = readRawBytes(env, snap.filePath, internalProject).getOrNull()
+            if (requiredSessionId != null && snap.sessionId != requiredSessionId) {
+                error("Snapshot '$snapshotId' does not belong to the active chat session")
+            }
+            val (env, sshServer) = decodeSnapshotEnv(snap.envType)
+            val currentBytes = readRawBytes(env, snap.filePath, internalProject, sshServer = sshServer).getOrNull()
             val currentText = currentBytes?.toString(Charsets.UTF_8).orEmpty()
             val targetText = if (snap.fileExistedBefore) snap.previousContent.orEmpty() else ""
             buildString {
@@ -804,7 +844,7 @@ class WorkspaceManager(
                 if (!snap.fileExistedBefore) {
                     appendLine("Action: file did not exist before edit; restore would DELETE '${snap.filePath}' (${currentBytes?.size ?: 0} bytes currently).")
                 } else if (snap.previousContent == null) {
-                    appendLine("Action: CANNOT restore automatically — previous file content exceeded SQLite row limit and was omitted from the snapshot.")
+                    appendLine("Action: CANNOT restore automatically — previous file content was not stored (binary file or exceeded SQLite row limit).")
                 } else if (currentBytes != null && currentText == targetText) {
                     appendLine("Action: current file already matches snapshot content (no diff).")
                 } else {
@@ -820,7 +860,8 @@ class WorkspaceManager(
         snapshotIds: List<String>,
         internalProject: String = "default",
         userConfirmed: Boolean = false,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        requiredSessionId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val ids = snapshotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -830,9 +871,9 @@ class WorkspaceManager(
             var failCount = 0
             for (id in ids) {
                 val r = if (dryRun) {
-                    previewSnapshotRestore(id, internalProject)
+                    previewSnapshotRestore(id, internalProject, requiredSessionId)
                 } else {
-                    restoreSnapshot(id, internalProject, userConfirmed)
+                    restoreSnapshot(id, internalProject, userConfirmed, requiredSessionId)
                 }
                 r.fold(
                     onSuccess = { msg ->
@@ -854,17 +895,25 @@ class WorkspaceManager(
         }
     }
 
-    suspend fun restoreSnapshot(snapshotId: String, internalProject: String = "default", userConfirmed: Boolean = false): Result<String> =
+    suspend fun restoreSnapshot(
+        snapshotId: String,
+        internalProject: String = "default",
+        userConfirmed: Boolean = false,
+        requiredSessionId: String? = null
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found")
-                val env = WorkspaceEnvType.fromId(snap.envType)
+                if (requiredSessionId != null && snap.sessionId != requiredSessionId) {
+                    error("Snapshot '$snapshotId' does not belong to the active chat session")
+                }
+                val (env, sshServer) = decodeSnapshotEnv(snap.envType)
                 if (snap.fileExistedBefore) {
                     val prev = snap.previousContent
-                        ?: error("Snapshot '${snap.filePath}' omitted full previous content (file exceeded SQLite row limit) and cannot be restored automatically.")
-                    writeRawBytes(env, snap.filePath, prev.toByteArray(Charsets.UTF_8), internalProject).getOrThrow()
+                        ?: error("Snapshot '${snap.filePath}' did not retain previous text content (binary file or exceeded SQLite row limit) and cannot be restored automatically.")
+                    writeRawBytes(env, snap.filePath, prev.toByteArray(Charsets.UTF_8), internalProject, sshServer = sshServer).getOrThrow()
                 } else {
-                    deleteFile(env, snap.filePath, internalProject, userConfirmed = userConfirmed).getOrThrow()
+                    deleteFile(env, snap.filePath, internalProject, sshServer = sshServer, userConfirmed = userConfirmed).getOrThrow()
                 }
                 snapshotDao.markRestored(snapshotId)
                 "Reverted: ${snap.filePath}"
@@ -905,7 +954,7 @@ class WorkspaceManager(
                         val remote = resolveRemotePath(baseDir, path)
                         val parent = remote.substringBeforeLast('/', "")
                         if (parent.isNotBlank()) mkdirsSftp(sftp, parent)
-                        sftp.put(ByteArrayInputStream(bytes), remote, ChannelSftp.OVERWRITE)
+                        sftp.put(ByteArrayInputStream(bytes), escapeSftpGlob(remote), ChannelSftp.OVERWRITE)
                     }
                 }
                 WorkspaceEnvType.SAF -> {
@@ -931,6 +980,9 @@ class WorkspaceManager(
         val mime = guessMime(fileName)
         val existing = parent.findFile(fileName)
         if (existing != null) {
+            if (existing.isDirectory) {
+                error("Cannot overwrite existing SAF folder '$fileName' with a file")
+            }
             val wroteExisting = tryWriteUri(existing.uri, bytes, modes = listOf("wt", "rwt"), mimeType = mime)
             if (wroteExisting) return
             if (!existing.delete()) {
@@ -949,6 +1001,285 @@ class WorkspaceManager(
 
         if (!tryWriteUri(created.uri, bytes, modes = listOf("wt", "rwt", "w"), mimeType = mime)) {
             error("Failed to write SAF file $fileName")
+        }
+    }
+
+    private fun writeSafStream(parent: DocumentFile, fileName: String, input: InputStream): Long {
+        val mime = guessMime(fileName)
+        val existing = parent.findFile(fileName)
+        if (existing != null && existing.isDirectory) {
+            error("Cannot overwrite existing SAF folder '$fileName' with a file")
+        }
+        var targetDoc = existing
+        if (targetDoc == null) {
+            var created = parent.createFile(mime, fileName)
+                ?: parent.createFile("application/octet-stream", fileName)
+                ?: error("Failed to create SAF file $fileName")
+            if (created.name != fileName) {
+                runCatching { created.renameTo(fileName) }
+                parent.findFile(fileName)?.let { created = it }
+            }
+            targetDoc = created
+        }
+        val uri = targetDoc.uri
+        var pfd: ParcelFileDescriptor? = null
+        var fallbackOut: OutputStream? = null
+        for (mode in listOf("wt", "rwt", "w")) {
+            pfd = runCatching { context.contentResolver.openFileDescriptor(uri, mode) }.getOrNull()
+            if (pfd != null) break
+            fallbackOut = runCatching { context.contentResolver.openOutputStream(uri, mode) }.getOrNull()
+            if (fallbackOut != null) break
+        }
+        val written = when {
+            pfd != null -> ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                val n = input.copyTo(out, 64 * 1024)
+                out.flush()
+                runCatching { pfd.fileDescriptor.sync() }
+                n
+            }
+            fallbackOut != null -> fallbackOut.use { out ->
+                val n = input.copyTo(out, 64 * 1024)
+                out.flush()
+                n
+            }
+            else -> error("Failed to open SAF output stream for $fileName")
+        }
+        notifySafFileWritten(context, uri, written, mime)
+        return written
+    }
+
+    private fun listSafChildrenFast(dirDoc: DocumentFile, normPath: String, env: WorkspaceEnvType): List<WorkspaceFileItem> {
+        val rootUri = safRootUri
+        val docId = runCatching { DocumentsContract.getDocumentId(dirDoc.uri) }.getOrNull()
+        if (rootUri != null && !docId.isNullOrBlank()) {
+            val fast = runCatching {
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(rootUri, docId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                )
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val out = mutableListOf<WorkspaceFileItem>()
+                    while (c.moveToNext()) {
+                        val name = (if (nameIdx >= 0) c.getString(nameIdx) else null)?.takeIf { it.isNotBlank() } ?: "item"
+                        val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                        val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                        val size = if (!isDir && sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                        val mod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx).coerceAtLeast(0L) else 0L
+                        val childPath = if (normPath.isBlank()) name else "${normPath.trimEnd('/')}/$name"
+                        out += WorkspaceFileItem(
+                            name = name,
+                            path = childPath,
+                            isDirectory = isDir,
+                            sizeBytes = size,
+                            lastModified = mod,
+                            envType = env,
+                            createdAt = mod
+                        )
+                    }
+                    out.sortedWith(compareByDescending<WorkspaceFileItem> { it.isDirectory }.thenBy { it.name.lowercase() })
+                }
+            }.getOrNull()
+            if (fast != null) return fast
+        }
+        return dirDoc.listFiles()
+            .sortedWith(compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name.orEmpty().lowercase() })
+            .map { df ->
+                val name = df.name ?: "item"
+                val childPath = if (normPath.isBlank()) name else "${normPath.trimEnd('/')}/$name"
+                val mod = df.lastModified()
+                WorkspaceFileItem(
+                    name = name,
+                    path = childPath,
+                    isDirectory = df.isDirectory,
+                    sizeBytes = df.length(),
+                    lastModified = mod,
+                    envType = env,
+                    createdAt = mod
+                )
+            }
+    }
+
+    suspend fun existsInEnv(
+        env: WorkspaceEnvType,
+        path: String,
+        internalProject: String = "default",
+        sshServer: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            when (env) {
+                WorkspaceEnvType.INTERNAL -> resolveSafeInternal(getInternalProjectDir(internalProject), path).exists()
+                WorkspaceEnvType.DEVICE_STORAGE -> resolveSafeDeviceStorage(path).exists()
+                WorkspaceEnvType.SAF -> resolveSafDocument(normalizeSafPath(path), createDirs = false) != null
+                WorkspaceEnvType.TERMUX_SSH -> {
+                    if (termuxBridge.usesRemoteBridge(sshServer) && termuxBridge.remote.available()) {
+                        return@runCatching termuxBridge.remote.files("stat", termuxBridge.remotePath(path, sshServer))
+                            .getBoolean("exists")
+                    }
+                    if (termuxBridge.usesSharedTerminal(sshServer)) {
+                        return@runCatching directTermuxFile(path).exists()
+                    }
+                    termuxBridge.withSftp(sshServer) { sftp, baseDir ->
+                        runCatching {
+                            sftp.stat(resolveRemotePath(baseDir, path))
+                            true
+                        }.getOrDefault(false)
+                    }
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun writeStreamToEnv(
+        env: WorkspaceEnvType,
+        path: String,
+        input: InputStream,
+        internalProject: String = "default",
+        sshServer: String? = null
+    ): Long = withContext(Dispatchers.IO) {
+        if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesRemoteBridge(sshServer) && termuxBridge.remote.available()) {
+            return@withContext termuxBridge.remote.writeStream(termuxBridge.remotePath(path, sshServer), input)
+        }
+        if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesSharedTerminal(sshServer)) {
+            val file = directTermuxFile(path)
+            file.parentFile?.mkdirs()
+            return@withContext file.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+        }
+        when (env) {
+            WorkspaceEnvType.INTERNAL -> {
+                val root = getInternalProjectDir(internalProject)
+                val target = resolveSafeInternal(root, path)
+                target.parentFile?.mkdirs()
+                target.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+            }
+            WorkspaceEnvType.DEVICE_STORAGE -> {
+                val target = resolveSafeDeviceStorage(path)
+                target.parentFile?.mkdirs()
+                target.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+            }
+            WorkspaceEnvType.TERMUX_SSH -> {
+                var counted = 0L
+                val countingInput = object : java.io.FilterInputStream(input) {
+                    override fun read(): Int {
+                        val b = super.read()
+                        if (b >= 0) counted++
+                        return b
+                    }
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        val n = super.read(b, off, len)
+                        if (n > 0) counted += n
+                        return n
+                    }
+                }
+                termuxBridge.withSftp(sshServer) { sftp, baseDir ->
+                    val remote = resolveRemotePath(baseDir, path)
+                    val parent = remote.substringBeforeLast('/', "")
+                    if (parent.isNotBlank()) mkdirsSftp(sftp, parent)
+                    sftp.put(countingInput, escapeSftpGlob(remote), ChannelSftp.OVERWRITE)
+                }
+                counted
+            }
+            WorkspaceEnvType.SAF -> {
+                val rootUri = safRootUri ?: error("No SAF folder selected")
+                val rootDoc = DocumentFile.fromTreeUri(context, rootUri)
+                    ?: error("Failed to open SAF root")
+                val normPath = normalizeSafPath(path)
+                val parts = normPath.trim('/').split('/').filter { it.isNotBlank() }
+                if (parts.isEmpty()) error("Invalid SAF path: '$path' points to the SAF root directory")
+                var cur = rootDoc
+                for (dir in parts.dropLast(1)) {
+                    cur = cur.findFile(dir) ?: cur.createDirectory(dir)
+                        ?: error("Failed to create folder $dir")
+                }
+                writeSafStream(cur, parts.last(), input)
+            }
+        }
+    }
+
+    private suspend fun streamTransferSingleFile(
+        sourceEnv: WorkspaceEnvType,
+        sourcePath: String,
+        targetEnv: WorkspaceEnvType,
+        targetPath: String,
+        internalProject: String = "default",
+        sourceSshServer: String? = null,
+        targetSshServer: String? = null
+    ): Long = withContext(Dispatchers.IO) {
+        if (sourceEnv == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesRemoteBridge(sourceSshServer) && termuxBridge.remote.available()) {
+            return@withContext ParcelFileDescriptor.AutoCloseInputStream(
+                termuxBridge.remote.file(termuxBridge.remotePath(sourcePath, sourceSshServer), "r")
+            ).use { input ->
+                writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+            }
+        }
+        if (sourceEnv == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesSharedTerminal(sourceSshServer)) {
+            val src = directTermuxFile(sourcePath)
+            if (!src.exists() || !src.isFile) error("File not found: $sourcePath")
+            return@withContext src.inputStream().use { input ->
+                writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+            }
+        }
+        when (sourceEnv) {
+            WorkspaceEnvType.INTERNAL -> {
+                val target = resolveSafeInternal(getInternalProjectDir(internalProject), sourcePath)
+                if (!target.exists() || !target.isFile) error("File not found: $sourcePath")
+                target.inputStream().use { input ->
+                    writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+                }
+            }
+            WorkspaceEnvType.DEVICE_STORAGE -> {
+                val target = resolveSafeDeviceStorage(sourcePath)
+                if (!target.exists() || !target.isFile) error("File not found in Phone Storage: $sourcePath")
+                target.inputStream().use { input ->
+                    writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+                }
+            }
+            WorkspaceEnvType.SAF -> {
+                val doc = resolveSafDocument(normalizeSafPath(sourcePath), createDirs = false)
+                    ?: error("SAF file not found: $sourcePath")
+                context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                    writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+                } ?: error("Failed to open SAF stream for $sourcePath")
+            }
+            WorkspaceEnvType.TERMUX_SSH -> {
+                if (targetEnv == WorkspaceEnvType.INTERNAL || targetEnv == WorkspaceEnvType.DEVICE_STORAGE) {
+                    val dst = if (targetEnv == WorkspaceEnvType.INTERNAL) {
+                        resolveSafeInternal(getInternalProjectDir(internalProject), targetPath)
+                    } else {
+                        resolveSafeDeviceStorage(targetPath)
+                    }
+                    dst.parentFile?.mkdirs()
+                    termuxBridge.withSftp(sourceSshServer) { sftp, baseDir ->
+                        val remote = resolveRemotePath(baseDir, sourcePath)
+                        dst.outputStream().use { out ->
+                            sftp.get(escapeSftpGlob(remote), out)
+                        }
+                    }
+                    dst.length()
+                } else {
+                    val stageDir = File(context.cacheDir, "transfers").apply { mkdirs() }
+                    val tmp = File.createTempFile("fm_xfer_", ".tmp", stageDir)
+                    try {
+                        termuxBridge.withSftp(sourceSshServer) { sftp, baseDir ->
+                            val remote = resolveRemotePath(baseDir, sourcePath)
+                            tmp.outputStream().use { out ->
+                                sftp.get(escapeSftpGlob(remote), out)
+                            }
+                        }
+                        tmp.inputStream().use { input ->
+                            writeStreamToEnv(targetEnv, targetPath, input, internalProject, targetSshServer)
+                        }
+                    } finally {
+                        runCatching { tmp.delete() }
+                    }
+                }
+            }
         }
     }
 
@@ -1237,10 +1568,13 @@ class WorkspaceManager(
                     val (srcRemote, dstRemote) = termuxBridge.withSftp(sshServer) { _, baseDir ->
                         resolveRemotePath(baseDir, sourcePath) to resolveRemotePath(baseDir, targetPath)
                     }
+                    if (srcRemote == dstRemote) return@runCatching "Moved in Termux/SSH: '$sourcePath' -> '$targetPath'"
                     val dstParent = dstRemote.substringBeforeLast('/', "")
-                    val mkdirPrefix = if (dstParent.isNotBlank()) "mkdir -p ${TermuxBridge.shellSingleQuote(dstParent)} && " else ""
+                    val qSrc = TermuxBridge.shellSingleQuote(srcRemote)
+                    val qDst = TermuxBridge.shellSingleQuote(dstRemote)
+                    val mkdirPrefix = if (dstParent.isNotBlank()) "mkdir -p -- ${TermuxBridge.shellSingleQuote(dstParent)} && " else ""
                     val res = termuxBridge.runCommand(
-                        "${mkdirPrefix}mv ${TermuxBridge.shellSingleQuote(srcRemote)} ${TermuxBridge.shellSingleQuote(dstRemote)}",
+                        "if [ -e $qDst ]; then echo 'Destination already exists' >&2; exit 17; fi && ${mkdirPrefix}mv -- $qSrc $qDst",
                         timeoutSeconds = 15,
                         serverHint = sshServer
                     )
@@ -1255,6 +1589,7 @@ class WorkspaceManager(
                     if (srcClean.isBlank() || dstClean.isBlank()) {
                         error("Cannot move or rename the SAF root directory")
                     }
+                    if (srcClean == dstClean) return@runCatching "Moved in SAF: '$srcClean' -> '$dstClean'"
                     val srcParent = srcClean.substringBeforeLast('/', "")
                     val dstParent = dstClean.substringBeforeLast('/', "")
                     val doc = resolveSafDocument(srcClean, createDirs = false) ?: error("SAF source not found: $sourcePath")
@@ -1264,9 +1599,14 @@ class WorkspaceManager(
                         "Renamed in SAF: '$srcClean' -> '$dstClean'"
                     } else {
                         if (doc.isDirectory) error("Moving folders across SAF directories is not supported — move files individually")
-                        val bytes = readRawBytes(WorkspaceEnvType.SAF, srcClean, internalProject).getOrThrow()
-                        writeRawBytes(WorkspaceEnvType.SAF, dstClean, bytes, internalProject).getOrThrow()
-                        doc.delete()
+                        streamTransferSingleFile(
+                            sourceEnv = WorkspaceEnvType.SAF,
+                            sourcePath = srcClean,
+                            targetEnv = WorkspaceEnvType.SAF,
+                            targetPath = dstClean,
+                            internalProject = internalProject
+                        )
+                        if (!doc.delete()) error("Copied to '$dstClean' but failed to delete source '$srcClean'")
                         "Moved in SAF: '$srcClean' -> '$dstClean'"
                     }
                 }
@@ -1278,6 +1618,38 @@ class WorkspaceManager(
         withContext(Dispatchers.IO) {
             snapshotDao.getRecentForSession(sessionId, limit)
         }
+
+    private fun resolveEffectiveSshProfileId(sshServer: String?): String? {
+        return runCatching { termuxBridge.resolveProfile(sshServer).id }.getOrElse {
+            sshServer?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private suspend fun canonicalComparablePath(
+        env: WorkspaceEnvType,
+        path: String,
+        internalProject: String,
+        sshServer: String?
+    ): String = when (env) {
+        WorkspaceEnvType.INTERNAL -> runCatching {
+            resolveSafeInternal(getInternalProjectDir(internalProject), path).canonicalPath
+        }.getOrElse { path.trim().trimEnd('/') }
+        WorkspaceEnvType.DEVICE_STORAGE -> runCatching {
+            resolveSafeDeviceStorage(path).canonicalPath
+        }.getOrElse { path.trim().trimEnd('/') }
+        WorkspaceEnvType.SAF -> normalizeSafPath(path).trim().trim('/')
+        WorkspaceEnvType.TERMUX_SSH -> runCatching {
+            if (termuxBridge.usesRemoteBridge(sshServer)) {
+                normalizePosixLexicalPath(termuxBridge.remotePath(path, sshServer))
+            } else if (termuxBridge.usesSharedTerminal(sshServer)) {
+                directTermuxFile(path).canonicalPath
+            } else {
+                val baseDir = runCatching { termuxBridge.resolveProfile(sshServer).defaultWorkDir.ifBlank { "/data/data/com.termux/files/home" } }
+                    .getOrDefault("/data/data/com.termux/files/home")
+                resolveRemotePath(baseDir, path)
+            }
+        }.getOrElse { normalizePosixLexicalPath(path.trim()) }
+    }
 
     suspend fun transferFile(
         sourceEnv: WorkspaceEnvType,
@@ -1292,12 +1664,18 @@ class WorkspaceManager(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (move && sourceEnv == WorkspaceEnvType.TERMUX_SSH) require(userConfirmed) { "Moving out of Termux requires explicit confirmation" }
+            val sameEndpoint = sourceEnv == targetEnv && (
+                sourceEnv != WorkspaceEnvType.TERMUX_SSH ||
+                    resolveEffectiveSshProfileId(sourceSshServer) == resolveEffectiveSshProfileId(targetSshServer)
+                )
+            val canonSrc = canonicalComparablePath(sourceEnv, sourcePath, internalProject, sourceSshServer)
+            val canonDst = canonicalComparablePath(targetEnv, targetPath, internalProject, targetSshServer)
             val srcIsDir = isDirectoryItem(sourceEnv, sourcePath, internalProject, sourceSshServer)
             if (srcIsDir) {
-                if (sourceEnv == targetEnv && sourceSshServer == targetSshServer) {
-                    val normSrc = sourcePath.trim().trimEnd('/')
-                    val normDst = targetPath.trim().trimEnd('/')
-                    if (normDst == normSrc || normDst.startsWith("$normSrc/")) {
+                if (sameEndpoint) {
+                    val normSrc = canonSrc.trimEnd('/')
+                    val normDst = canonDst.trimEnd('/')
+                    if (normDst == normSrc || normDst.startsWith("$normSrc/") || normDst.startsWith("$normSrc${File.separator}")) {
                         error("Cannot copy or move a folder into itself: '$targetPath'")
                     }
                 }
@@ -1316,7 +1694,10 @@ class WorkspaceManager(
                 val verb = if (move) "Moved" else "Copied"
                 "$verb folder (${copiedCount} files) from ${sourceEnv.label}:$sourcePath to ${targetEnv.label}:$targetPath"
             } else {
-                if (move && sourceEnv == targetEnv && sourceSshServer == targetSshServer) {
+                if (sameEndpoint && canonSrc == canonDst) {
+                    error("Source and destination refer to the same file: '$targetPath'")
+                }
+                if (move && sameEndpoint) {
                     return@runCatching moveOrRenameFile(
                         env = sourceEnv,
                         sourcePath = sourcePath,
@@ -1325,13 +1706,20 @@ class WorkspaceManager(
                         sshServer = sourceSshServer
                     ).getOrThrow()
                 }
-                val data = readRawBytes(sourceEnv, sourcePath, internalProject, sourceSshServer).getOrThrow()
-                writeRawBytes(targetEnv, targetPath, data, internalProject, targetSshServer).getOrThrow()
-                if (move && !(sourceEnv == targetEnv && sourceSshServer == targetSshServer && sourcePath.trim() == targetPath.trim())) {
+                val transferredBytes = streamTransferSingleFile(
+                    sourceEnv = sourceEnv,
+                    sourcePath = sourcePath,
+                    targetEnv = targetEnv,
+                    targetPath = targetPath,
+                    internalProject = internalProject,
+                    sourceSshServer = sourceSshServer,
+                    targetSshServer = targetSshServer
+                )
+                if (move && !(sameEndpoint && canonSrc == canonDst)) {
                     deleteFile(sourceEnv, sourcePath, internalProject, sourceSshServer, userConfirmed).getOrThrow()
                 }
                 val verb = if (move) "Moved" else "Transferred"
-                "$verb ${data.size} bytes from ${sourceEnv.label}:$sourcePath to ${targetEnv.label}:$targetPath"
+                "$verb $transferredBytes bytes from ${sourceEnv.label}:$sourcePath to ${targetEnv.label}:$targetPath"
             }
         }
     }
@@ -1380,8 +1768,15 @@ class WorkspaceManager(
                     targetSshServer = targetSshServer
                 )
             } else {
-                val bytes = readRawBytes(sourceEnv, child.path, internalProject, sourceSshServer).getOrThrow()
-                writeRawBytes(targetEnv, destChildPath, bytes, internalProject, targetSshServer).getOrThrow()
+                streamTransferSingleFile(
+                    sourceEnv = sourceEnv,
+                    sourcePath = child.path,
+                    targetEnv = targetEnv,
+                    targetPath = destChildPath,
+                    internalProject = internalProject,
+                    sourceSshServer = sourceSshServer,
+                    targetSshServer = targetSshServer
+                )
                 count++
             }
         }
@@ -1413,12 +1808,13 @@ class WorkspaceManager(
         sshServer: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val fileName = queryDisplayName(uri) ?: "uploaded_${System.currentTimeMillis()}"
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("Failed to read selected file")
-            val dest = if (targetDirPath.isBlank()) fileName else "${targetDirPath.trimEnd('/')}/$fileName"
-            writeRawBytes(targetEnv, dest, bytes, internalProject, sshServer).getOrThrow()
-            "Uploaded '$fileName' (${bytes.size} bytes) -> ${targetEnv.label}: $dest"
+            val rawName = queryDisplayName(uri) ?: "uploaded_${System.currentTimeMillis()}"
+            val fileName = sanitizeUploadFileName(rawName, "uploaded_${System.currentTimeMillis()}")
+            val dest = joinEnvPath(targetEnv, targetDirPath, fileName)
+            val written = context.contentResolver.openInputStream(uri)?.use { input ->
+                writeStreamToEnv(targetEnv, dest, input, internalProject, sshServer)
+            } ?: error("Failed to read selected file")
+            "Uploaded '$fileName' ($written bytes) -> ${targetEnv.label}: $dest"
         }
     }
 
@@ -1551,12 +1947,14 @@ class WorkspaceManager(
                             skipped++
                             continue
                         }
-                        val bytes = context.contentResolver.openInputStream(child.uri)?.use { it.readBytes() }
-                        if (bytes == null) {
+                        val stream = context.contentResolver.openInputStream(child.uri)
+                        if (stream == null) {
                             skipped++
                             continue
                         }
-                        writeRawBytes(targetEnv, destChild, bytes, internalProject, sshServer).getOrThrow()
+                        stream.use { input ->
+                            writeStreamToEnv(targetEnv, destChild, input, internalProject, sshServer)
+                        }
                         copied++
                     }
                 }
@@ -1915,23 +2313,32 @@ class WorkspaceManager(
 
     private fun resolveRemotePath(baseDir: String, path: String): String {
         val clean = path.trim()
-        return when {
+        val raw = when {
             clean.isEmpty() || clean == "." -> baseDir
             clean.startsWith("/") -> clean
+            clean == "~" -> baseDir
             clean.startsWith("~/") -> "${baseDir.trimEnd('/')}/${clean.removePrefix("~/")}"
             else -> "${baseDir.trimEnd('/')}/${clean.trimStart('/')}"
         }
+        return normalizePosixLexicalPath(raw)
     }
 
     private fun mkdirsSftp(sftp: ChannelSftp, path: String) {
-        val parts = path.split('/').filter { it.isNotBlank() }
-        var cur = if (path.startsWith("/")) "" else "."
+        val norm = normalizePosixLexicalPath(path)
+        if (norm.isBlank() || norm == "/") return
+        if (runCatching { sftp.stat(norm).isDir }.getOrDefault(false)) return
+        val parts = norm.split('/').filter { it.isNotBlank() }
+        var cur = if (norm.startsWith("/")) "" else "."
         for (p in parts) {
-            cur = "$cur/$p"
+            cur = if (cur == ".") p else "$cur/$p"
             try {
                 sftp.stat(cur)
-            } catch (_: SftpException) {
-                sftp.mkdir(cur)
+            } catch (e: SftpException) {
+                if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+                    sftp.mkdir(cur)
+                } else if (e.id != ChannelSftp.SSH_FX_PERMISSION_DENIED) {
+                    throw e
+                }
             }
         }
     }
@@ -2400,9 +2807,8 @@ class WorkspaceManager(
 
             if (!realPath.isNullOrBlank()) {
                 runCatching {
-                    val latch = CountDownLatch(1)
                     // Pass null mimeTypes so Android's ModernMediaScanner re-stats the real file size
-                    // and updates MediaStore/DocumentsUI cleanly for Chrome's file picker.
+                    // and updates MediaStore/DocumentsUI asynchronously without stalling batch transfers.
                     MediaScannerConnection.scanFile(
                         context.applicationContext,
                         arrayOf(realPath),
@@ -2411,12 +2817,69 @@ class WorkspaceManager(
                         if (scannedUri != null) {
                             runCatching { resolver.notifyChange(scannedUri, null) }
                         }
-                        latch.countDown()
                     }
-                    latch.await(1500, TimeUnit.MILLISECONDS)
                 }
                 runCatching { resolver.notifyChange(targetUri, null) }
             }
+        }
+
+        fun encodeSnapshotEnv(env: WorkspaceEnvType, sshServer: String?): String {
+            val cleanSsh = sshServer?.trim()?.takeIf { it.isNotEmpty() }
+            return if (env == WorkspaceEnvType.TERMUX_SSH && cleanSsh != null) "${env.id}@$cleanSsh" else env.id
+        }
+
+        fun decodeSnapshotEnv(raw: String): Pair<WorkspaceEnvType, String?> {
+            val env = WorkspaceEnvType.fromId(raw)
+            val ssh = if (env == WorkspaceEnvType.TERMUX_SSH && raw.contains('@')) {
+                raw.substringAfter('@').trim().takeIf { it.isNotEmpty() }
+            } else null
+            return env to ssh
+        }
+
+        fun escapeSftpGlob(path: String): String {
+            val sb = StringBuilder(path.length)
+            for (ch in path) {
+                if (ch == '\\' || ch == '*' || ch == '?') sb.append('\\')
+                sb.append(ch)
+            }
+            return sb.toString()
+        }
+
+        fun normalizePosixLexicalPath(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            val absolute = trimmed.startsWith("/")
+            val stack = ArrayDeque<String>()
+            for (seg in trimmed.split('/')) {
+                when {
+                    seg.isEmpty() || seg == "." -> continue
+                    seg == ".." -> {
+                        if (stack.isNotEmpty() && stack.last() != "..") {
+                            stack.removeLast()
+                        } else if (!absolute) {
+                            stack.addLast("..")
+                        }
+                    }
+                    else -> stack.addLast(seg)
+                }
+            }
+            val joined = stack.joinToString("/")
+            return if (absolute) {
+                if (joined.isEmpty()) "/" else "/$joined"
+            } else {
+                joined.ifEmpty { "." }
+            }
+        }
+
+        fun sanitizeUploadFileName(rawName: String?, fallback: String): String {
+            val rawBase = rawName.orEmpty()
+                .replace('\u0000', '_')
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .trim()
+            if (rawBase.isEmpty() || rawBase == "." || rawBase == "..") return fallback
+            val base = rawBase.replace("..", "_").trim()
+            return if (base.isEmpty() || base == ".") fallback else base
         }
 
         const val TEMP_ROOT_REL = "_temp"

@@ -518,7 +518,8 @@ internal class AppLeverTools(
         defaultEnv: WorkspaceEnvType,
         internalProject: String,
         sessionId: String,
-        userConfirmed: Boolean = false
+        userConfirmed: Boolean = false,
+        saveSnapshot: Boolean = false
     ): ToolRunOutput? {
         fun str(key: String): String? = when (val v = args[key]) {
             is JsonPrimitive -> v.contentOrNull
@@ -594,12 +595,12 @@ internal class AppLeverTools(
                 }
                 val result = if (targetIds.size == 1) {
                     if (dryRun) {
-                        workspaceManager.previewSnapshotRestore(targetIds.first(), internalProject)
+                        workspaceManager.previewSnapshotRestore(targetIds.first(), internalProject, requiredSessionId = sessionId)
                     } else {
-                        workspaceManager.restoreSnapshot(targetIds.first(), internalProject, userConfirmed)
+                        workspaceManager.restoreSnapshot(targetIds.first(), internalProject, userConfirmed, requiredSessionId = sessionId)
                     }
                 } else {
-                    workspaceManager.restoreSnapshotsBatch(targetIds, internalProject, userConfirmed, dryRun)
+                    workspaceManager.restoreSnapshotsBatch(targetIds, internalProject, userConfirmed, dryRun, requiredSessionId = sessionId)
                 }
                 result.fold(
                     onSuccess = { ToolRunOutput(it) },
@@ -878,7 +879,7 @@ internal class AppLeverTools(
                     }
 
                     else -> ToolRunOutput(
-                        "Unknown browser_agent_tabs action: '$act'. Valid actions: open_parallel, list, new, switch, inspect_all, markdown_all, close, close_others, close_all, cookies_export, cookies_import, cookies_clear.",
+                        "Unknown browser_agent_tabs action: '$act'. Valid actions: open_parallel, list, new, switch, inspect_all, markdown_all, search_all, close, close_others, close_all, cookies_export, cookies_import, cookies_clear.",
                         isError = true
                     )
                 }
@@ -911,24 +912,30 @@ internal class AppLeverTools(
                             format = fmt
                         ).fold(
                             onSuccess = { res ->
+                                val scrubbedData = com.forgemind.app.data.credentials.CredentialPrivacy.observationEverywhere(res.data)
+                                var saveFailed = false
                                 val savedNote = if (savePath != null) {
                                     workspaceManager.writeFile(
                                         env = resolveEnv(),
                                         path = savePath,
-                                        content = res.data,
+                                        content = scrubbedData,
                                         sessionId = sessionId,
                                         messageId = "browser_cookies",
-                                        saveSnapshot = false,
+                                        saveSnapshot = saveSnapshot,
                                         internalProject = internalProject,
                                         sshServer = str("server")
                                     ).fold(
                                         onSuccess = { "\n[Saved cookies to: $savePath]" },
-                                        onFailure = { "\n[Failed to save cookies to $savePath: ${it.message}]" }
+                                        onFailure = {
+                                            saveFailed = true
+                                            "\n[Failed to save cookies to $savePath: ${it.message}]"
+                                        }
                                     )
                                 } else ""
                                 ToolRunOutput(
                                     "Exported ${res.count} cookie(s) [${res.format}] for tab [${res.tabId ?: "?"}] (${res.url})\n" +
-                                        "Note: ${res.sharedJarNote}$savedNote\n\n${res.data}"
+                                        "Note: ${res.sharedJarNote}$savedNote\n\n$scrubbedData",
+                                    isError = saveFailed
                                 )
                             },
                             onFailure = { ToolRunOutput("browser_agent_cookies export error: ${it.message}", isError = true) }
@@ -1038,22 +1045,27 @@ internal class AppLeverTools(
                 val tabId = str("tab_id")
                 ctrl.extractMarkdown(maxChars, sel, withInteractive, tabId = tabId).fold(
                     onSuccess = { md ->
+                        val scrubbedMd = com.forgemind.app.data.credentials.CredentialPrivacy.observationEverywhere(md)
+                        var saveFailed = false
                         val savedNote = if (savePath != null) {
                             workspaceManager.writeFile(
                                 env = resolveEnv(),
                                 path = savePath,
-                                content = md,
+                                content = scrubbedMd,
                                 sessionId = sessionId,
                                 messageId = "browser_md",
-                                saveSnapshot = false,
+                                saveSnapshot = saveSnapshot,
                                 internalProject = internalProject,
                                 sshServer = str("server")
                             ).fold(
                                 onSuccess = { "\n\n[Saved to file: $savePath]" },
-                                onFailure = { "\n\n[Failed to save to $savePath: ${it.message}]" }
+                                onFailure = {
+                                    saveFailed = true
+                                    "\n\n[Failed to save to $savePath: ${it.message}]"
+                                }
                             )
                         } else ""
-                        ToolRunOutput(md + savedNote)
+                        ToolRunOutput(scrubbedMd + savedNote, isError = saveFailed)
                     },
                     onFailure = { ToolRunOutput("browser_agent_markdown error: ${it.message}", isError = true) }
                 )
@@ -1117,7 +1129,7 @@ internal class AppLeverTools(
                             .map { (file, _) -> workspaceManager.buildAttachmentFromLocalFile(file, isFromAssistant = true) }
                         val limit = com.forgemind.app.web.AgentBrowserController.BATCH_STEP_LIMIT
                         val cutNote = if (parsedSteps.size > limit) {
-                            "\n\n[НЕ ВЫПОЛНЕНО: выполнено $limit из ${parsedSteps.size} шагов (лимит пакета $limit). Продолжи со шага ${limit + 1} следующим вызовом browser_agent_batch.]"
+                            "\n\n[NOT EXECUTED: ran $limit of ${parsedSteps.size} steps (batch limit is $limit). Continue from step ${limit + 1} in the next browser_agent_batch call.]"
                         } else ""
                         ToolRunOutput(
                             text = outcome.summaryText + cutNote,
@@ -1263,11 +1275,16 @@ internal class AppLeverTools(
                     val hint = str("server")
                     val profiles = termuxBridge.getAllProfiles()
                     val profile = if (!hint.isNullOrBlank()) {
-                        profiles.firstOrNull {
+                        val found = profiles.firstOrNull {
                             it.id.equals(hint, ignoreCase = true) || it.name.equals(hint, ignoreCase = true)
                         } ?: return ToolRunOutput("SSH profile '$hint' was not found among configured profiles.", isError = true)
+                        if (!found.enabled) {
+                            return ToolRunOutput("SSH profile '${found.name}' is disabled in Settings.", isError = true)
+                        }
+                        found
                     } else {
-                        termuxBridge.activeProfile
+                        termuxBridge.activeProfile.takeIf { it.enabled }
+                            ?: return ToolRunOutput("No enabled SSH profile is available.", isError = true)
                     }
                     tm.openSshTerminal(profile, title ?: profile.name)
                 } else {
@@ -1499,6 +1516,8 @@ internal class AppLeverTools(
                     "rename_session" -> {
                         val title = str("title")?.trim()?.takeIf { it.isNotEmpty() }
                             ?: return ToolRunOutput("Specify title", isError = true)
+                        database.sessionDao().getById(targetSid)
+                            ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
                         database.sessionDao().updateTitle(targetSid, title)
                         ToolRunOutput("Session $targetSid renamed to \"$title\".")
                     }
@@ -1510,6 +1529,8 @@ internal class AppLeverTools(
                         ToolRunOutput("Session \"${s.title}\" moved to folder ${fid ?: "unassigned"}.")
                     }
                     "pin", "unpin" -> {
+                        database.sessionDao().getById(targetSid)
+                            ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
                         database.sessionDao().setPinned(targetSid, act == "pin")
                         ToolRunOutput(if (act == "pin") "Session $targetSid pinned." else "Session $targetSid unpinned.")
                     }
@@ -1532,7 +1553,9 @@ internal class AppLeverTools(
                     env = WorkspaceEnvType.INTERNAL,
                     path = safeName,
                     content = md,
-                    saveSnapshot = false,
+                    sessionId = sessionId,
+                    messageId = "chat_export",
+                    saveSnapshot = saveSnapshot,
                     internalProject = internalProject
                 ).fold(
                     onSuccess = {
@@ -1575,6 +1598,9 @@ internal class AppLeverTools(
                     ?: return ToolRunOutput("Voice settings are unavailable", isError = true)
                 when (str("action")?.lowercase() ?: "status") {
                     "speak" -> {
+                        if (tts.isVoiceInputSuppressingAutoSpeak()) {
+                            return ToolRunOutput("Voice input is currently active; skipped TTS playback to avoid interrupting the microphone.")
+                        }
                         val txt = str("text")?.trim()?.takeIf { it.isNotEmpty() }
                             ?: return ToolRunOutput("Specify text to speak", isError = true)
                         tts.speak(null, txt, v)

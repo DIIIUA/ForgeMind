@@ -258,20 +258,44 @@ fun PdfInAppPane(
     modifier: Modifier = Modifier
 ) {
     var showTextMode by remember(pdfFile.absolutePath) { mutableStateOf(false) }
-
-    val rendererState = remember(pdfFile.absolutePath) {
-        runCatching {
-            val fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(fd)
-            fd to renderer
-        }.getOrNull()
-    }
     val renderMutex = remember(pdfFile.absolutePath) { Mutex() }
+    val rendererClosed = remember(pdfFile.absolutePath) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var rendererState by remember(pdfFile.absolutePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
+    var openingRenderer by remember(pdfFile.absolutePath) { mutableStateOf(true) }
 
-    DisposableEffect(rendererState) {
+    LaunchedEffect(pdfFile.absolutePath) {
+        openingRenderer = true
+        val opened = withContext(Dispatchers.IO) {
+            runCatching {
+                val fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(fd)
+                fd to renderer
+            }.getOrNull()
+        }
+        if (rendererClosed.get()) {
+            withContext(Dispatchers.IO) {
+                runCatching { opened?.second?.close() }
+                runCatching { opened?.first?.close() }
+            }
+        } else {
+            rendererState = opened
+        }
+        openingRenderer = false
+    }
+
+    DisposableEffect(pdfFile.absolutePath) {
         onDispose {
-            runCatching { rendererState?.second?.close() }
-            runCatching { rendererState?.first?.close() }
+            rendererClosed.set(true)
+            val pair = rendererState
+            rendererState = null
+            if (pair != null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    renderMutex.withLock {
+                        runCatching { pair.second.close() }
+                        runCatching { pair.first.close() }
+                    }
+                }
+            }
         }
     }
 
@@ -294,7 +318,7 @@ fun PdfInAppPane(
                 )
             }
             FilterChip(
-                selected = showTextMode || pageCount == 0,
+                selected = showTextMode || (!openingRenderer && pageCount == 0),
                 onClick = { showTextMode = true },
                 label = { Text(stringResource(R.string.viewer_tab_text), fontSize = ForgeType.Caption) }
             )
@@ -310,14 +334,18 @@ fun PdfInAppPane(
         }
         HorizontalDivider(color = ForgeColors.BorderSubtle)
 
-        if (showTextMode || rendererState == null || pageCount == 0) {
+        if (openingRenderer && !showTextMode) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+        } else if (showTextMode || rendererState == null || pageCount == 0) {
             PlainDocumentReader(
                 text = extractedText,
                 modifier = Modifier.fillMaxSize(),
                 onOpenExternal = onOpenExternal
             )
         } else {
-            val renderer = rendererState.second
+            val renderer = rendererState!!.second
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -329,6 +357,7 @@ fun PdfInAppPane(
                     PdfPageCard(
                         renderer = renderer,
                         mutex = renderMutex,
+                        closed = rendererClosed,
                         pageIndex = index,
                         totalPages = pageCount
                     )
@@ -342,17 +371,26 @@ fun PdfInAppPane(
 private fun PdfPageCard(
     renderer: PdfRenderer,
     mutex: Mutex,
+    closed: java.util.concurrent.atomic.AtomicBoolean,
     pageIndex: Int,
     totalPages: Int
 ) {
     val pageBitmap by produceState<Bitmap?>(initialValue = null, renderer, pageIndex) {
         value = withContext(Dispatchers.IO) {
             mutex.withLock {
+                if (closed.get()) return@withLock null
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
-                        val targetWidth = 1120
-                        val scale = targetWidth.toFloat() / page.width.coerceAtLeast(1)
-                        val targetHeight = (page.height * scale).toInt().coerceAtLeast(1)
+                        val pw = page.width.coerceAtLeast(1)
+                        val ph = page.height.coerceAtLeast(1)
+                        var targetWidth = 1120
+                        var scale = targetWidth.toFloat() / pw
+                        var targetHeight = (ph * scale).toInt().coerceAtLeast(1)
+                        if (targetHeight > 2800) {
+                            scale = 2800f / ph
+                            targetHeight = 2800
+                            targetWidth = (pw * scale).toInt().coerceIn(64, 1120)
+                        }
                         val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
                         Canvas(bmp).drawColor(AndroidColor.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -1136,7 +1174,13 @@ fun InAppAttachmentViewerDialog(
         if (value == null && file.exists()) {
             value = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = file.readBytes()
+                    val maxPreviewBytes = 16 * 1024 * 1024
+                    if (file.length() > maxPreviewBytes.toLong()) {
+                        return@runCatching ""
+                    }
+                    val bytes = file.inputStream().use {
+                        com.forgemind.app.data.knowledge.KnowledgeSourceStore.readBounded(it, maxPreviewBytes)
+                    }
                     when {
                         isPdf -> InAppDocumentParser.parsePdf(bytes).text
                         InAppDocumentParser.isOfficeDocumentExtension(attachment.name) ->

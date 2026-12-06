@@ -205,7 +205,7 @@ class LanAiScanner {
         scheme: String = "http",
         explicitPath: String = ""
     ): DiscoveredLanAiServer? {
-        val rootUrl = "$scheme://$host:$port"
+        val rootUrl = "$scheme://${formatHostForUrl(host)}:$port"
         val startMs = System.currentTimeMillis()
 
         // 1) If standard Ollama port or `/api` path, probe Ollama `/api/tags` first
@@ -435,6 +435,11 @@ class LanAiScanner {
             return ParsedLanTarget(scheme = scheme, host = host, explicitPort = port, path = path)
         }
 
+        fun formatHostForUrl(host: String): String {
+            val clean = host.trim()
+            return if (':' in clean && !clean.startsWith('[')) "[$clean]" else clean
+        }
+
         fun buildFallbackReachableServer(
             parsed: ParsedLanTarget,
             port: Int,
@@ -442,10 +447,11 @@ class LanAiScanner {
         ): DiscoveredLanAiServer {
             val isOllama = port == 11434 || parsed.path.startsWith("/api")
             val (label, suggestedType) = classifyEngineByPort(parsed.host, port)
+            val urlHost = formatHostForUrl(parsed.host)
             val baseUrl = when {
-                isOllama -> "${parsed.scheme}://${parsed.host}:$port"
-                parsed.path.isNotBlank() -> "${parsed.scheme}://${parsed.host}:$port${parsed.path}"
-                else -> "${parsed.scheme}://${parsed.host}:$port/v1"
+                isOllama -> "${parsed.scheme}://$urlHost:$port"
+                parsed.path.isNotBlank() -> "${parsed.scheme}://$urlHost:$port${parsed.path}"
+                else -> "${parsed.scheme}://$urlHost:$port/v1"
             }
             return DiscoveredLanAiServer(
                 host = parsed.host,

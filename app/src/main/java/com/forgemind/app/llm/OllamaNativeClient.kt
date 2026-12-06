@@ -53,10 +53,18 @@ class OllamaNativeClient(
             return@flow
         }
 
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
+        val httpClient = try {
+            LlmHttpFactory.clientForConfig(config, client)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitTracked(LlmStreamEvent.Error("Ошибка конфигурации $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+            return@flow
+        }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         var includeTools = tools.isNotEmpty()
-        var includeThinkFlag = config.enableThinking && modelLikelySupportsNativeThink(config.modelId)
+        var sendThinkFlag = modelLikelySupportsNativeThink(config.modelId)
+        var stripImages = false
         var lastError: LlmStreamEvent.Error? = null
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
@@ -80,29 +88,38 @@ class OllamaNativeClient(
                 } else {
                     messages
                 }
+                val wantThink = config.enableThinking && config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF
                 val bodyJson = buildRequestBody(
                     config = config,
                     messages = effectiveMessages,
                     tools = if (includeTools) tools else emptyList(),
-                    includeThinkFlag = includeThinkFlag
+                    includeThinkFlag = sendThinkFlag && wantThink,
+                    explicitDisableThink = sendThinkFlag && !wantThink,
+                    stripImages = stripImages
                 )
 
-                val reqBuilder = Request.Builder()
-                    .header("Accept", "application/x-ndjson, application/json")
-                    .header("Content-Type", "application/json")
-                    .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                val call = try {
+                    val reqBuilder = Request.Builder()
+                        .header("Accept", "application/x-ndjson, application/json")
+                        .header("Content-Type", "application/json")
+                        .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-                val finalUrl = LlmHttpFactory.applyProviderAuth(
-                    reqBuilder = reqBuilder,
-                    endpointUrl = baseEndpoint,
-                    config = config,
-                    apiKey = apiKey,
-                    defaultMode = if (apiKey.isNotBlank()) ProviderAuthMode.BEARER else ProviderAuthMode.NONE
-                )
-                reqBuilder.url(finalUrl)
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-
-                val call = httpClient.newCall(reqBuilder.build())
+                    val finalUrl = LlmHttpFactory.applyProviderAuth(
+                        reqBuilder = reqBuilder,
+                        endpointUrl = baseEndpoint,
+                        config = config,
+                        apiKey = apiKey,
+                        defaultMode = if (apiKey.isNotBlank()) ProviderAuthMode.BEARER else ProviderAuthMode.NONE
+                    )
+                    reqBuilder.url(finalUrl)
+                    LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+                    httpClient.newCall(reqBuilder.build())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    emitTracked(LlmStreamEvent.Error("Ошибка URL/запроса $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+                    return@flow
+                }
                 val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
@@ -111,14 +128,27 @@ class OllamaNativeClient(
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
-                            if (code == 404 && !config.rawEndpointUrl && !config.baseUrl.trim().endsWith("#")) {
+                            val isMissingModel404 = code == 404 &&
+                                errText.contains("model", ignoreCase = true) &&
+                                errText.contains("not found", ignoreCase = true)
+                            if (code == 404 && !isMissingModel404 && !config.rawEndpointUrl && !config.baseUrl.trim().endsWith("#")) {
                                 fallbackToOpenAi = true
                                 return@use
                             }
-                            if (code in listOf(400, 422) && includeThinkFlag &&
+                            if (code in listOf(400, 422) && sendThinkFlag &&
                                 errText.contains("think", ignoreCase = true)
                             ) {
-                                includeThinkFlag = false
+                                sendThinkFlag = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySameKey = true
+                                return@use
+                            }
+                            if (code in listOf(400, 422) && !stripImages &&
+                                (errText.contains("image", ignoreCase = true) || errText.contains("vision", ignoreCase = true) ||
+                                    errText.contains("missing data required for image", ignoreCase = true))
+                            ) {
+                                stripImages = true
+                                emitTracked(LlmStreamEvent.StatusNote("Локальная модель ${config.modelId} не принимает изображения; отправляю описание файла."))
                                 attempts = (attempts - 1).coerceAtLeast(0)
                                 retrySameKey = true
                                 return@use
@@ -139,7 +169,8 @@ class OllamaNativeClient(
                                 retrySameKey = true
                                 return@use
                             }
-                            emitTracked(LlmStreamEvent.Error("$providerTitle HTTP $code: $errText", code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
+                            val readable = LlmHttpFactory.extractReadableError(errText).ifBlank { errText }
+                            emitTracked(LlmStreamEvent.Error("$providerTitle HTTP $code: $readable", code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
                         }
 
@@ -299,13 +330,18 @@ class OllamaNativeClient(
             config: ProviderConfig,
             messages: List<LlmWireMessage>,
             tools: List<LlmToolSpec>,
-            includeThinkFlag: Boolean
+            includeThinkFlag: Boolean,
+            explicitDisableThink: Boolean = false,
+            stripImages: Boolean = false
         ): JsonObject {
             val core = buildJsonObject {
                 put("model", JsonPrimitive(config.modelId.trim()))
                 put("stream", JsonPrimitive(true))
-                if (includeThinkFlag) {
+                val effortOff = config.reasoningEffort() == com.forgemind.app.data.model.ReasoningEffort.OFF
+                if (includeThinkFlag && !effortOff) {
                     put("think", JsonPrimitive(true))
+                } else if (explicitDisableThink || (includeThinkFlag && effortOff)) {
+                    put("think", JsonPrimitive(false))
                 }
                 put("options", buildJsonObject {
                     put("num_ctx", JsonPrimitive(config.contextWindow.coerceAtLeast(2048)))
@@ -316,7 +352,7 @@ class OllamaNativeClient(
                 })
                 put("messages", buildJsonArray {
                     for (msg in messages) {
-                        add(buildOllamaMessage(msg))
+                        add(buildOllamaMessage(msg, stripImages = stripImages))
                     }
                 })
                 if (tools.isNotEmpty()) {
@@ -337,7 +373,7 @@ class OllamaNativeClient(
             return LlmHttpFactory.mergeExtraBody(core, config.extraBodyJson)
         }
 
-        private fun buildOllamaMessage(msg: LlmWireMessage): JsonObject = buildJsonObject {
+        private fun buildOllamaMessage(msg: LlmWireMessage, stripImages: Boolean = false): JsonObject = buildJsonObject {
             val roleStr = when (msg.role) {
                 LlmRole.SYSTEM -> "system"
                 LlmRole.USER -> "user"
@@ -345,11 +381,11 @@ class OllamaNativeClient(
                 LlmRole.TOOL -> "tool"
             }
             put("role", JsonPrimitive(roleStr))
-            val extraFilesText = LlmHttpFactory.formatNonImageAttachments(msg.attachments)
+            val extraFilesText = LlmHttpFactory.formatAttachmentsAsText(msg.attachments, includeImages = stripImages)
             val fullText = (msg.content + extraFilesText).trim()
             put("content", JsonPrimitive(fullText))
 
-            if (msg.role == LlmRole.USER) {
+            if (msg.role == LlmRole.USER && !stripImages) {
                 val imageB64List = msg.attachments
                     .filter { it.kind == AttachmentKind.IMAGE }
                     .mapNotNull { LlmHttpFactory.readAttachmentAsBase64(it) }

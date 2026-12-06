@@ -539,7 +539,7 @@
     <string name="turbo_info_title">⚡ Turbo 与多窗口 AI 浏览器</string>
     <string name="turbo_info_status_on">⚡ Turbo 已开启（AI 与用户共享设置）</string>
     <string name="turbo_info_status_off">⚡ Turbo 已关闭（完整加载字体、图片与媒体）</string>
-    <string name="turbo_info_body">• ⚡ Turbo 加速的内容：\n1. 网络载荷过滤：屏蔽广告网络、统计分析、追踪像素、CMP 横幅、大型网页字体 (.woff2/.ttf) 以及后台音视频。后台跳过图片下载，但在您查看“智能体（Live）”或 AI 截图时自动启用完整图片。\n2. 极速界面与提前 DOM 就绪：强制将 CSS 动画设为 0 秒，缩短步骤间等待延迟（15–35 毫秒），并在 DOM 中出现实时文本时立即返回，不再因广告 iframe 卡住 3–4 秒。\n\n• 客观限制：⚡ Turbo 无法绕过轻量页面的原始服务器/网络延迟，也不会加速本地 JS Markdown DOM 解析。\n\n• 并行多窗口 AI 浏览器：AI 可在后台同时打开最多 8 个网站（open_parallel / tab_id），一次性读取全部内容并自由切换窗口，且完全不影响您的“我的浏览器”。</string>
+    <string name="turbo_info_body">• ⚡ Turbo 加速的内容：\n1. 网络载荷过滤：屏蔽广告网络、统计分析、追踪像素、CMP 横幅、大型网页字体 (.woff2/.ttf) 以及后台音视频。后台跳过图片下载，但在您查看“智能体（Live）”或 AI 截图时自动启用完整图片。\n2. 极速界面与提前 DOM 就绪：强制将 CSS 动画设为 0 秒，缩短步骤间等待延迟（15–35 毫秒），并在 DOM 中出现实时文本时立即返回，不再因广告 iframe 卡住 3–4 秒。\n\n• 客观限制：⚡ Turbo 无法绕过轻量页面的原始服务器/网络延迟，也不会加速本地 JS Markdown DOM 解析。\n\n• 并行多窗口 AI 浏览器：AI 可在后台同时打开最多 20 个网站（open_parallel / tab_id），一次性读取全部内容并自由切换窗口，且完全不影响您的“我的浏览器”。</string>
     <string name="turbo_toggle_turn_on">启用 ⚡ Turbo</string>
     <string name="turbo_toggle_turn_off">关闭 ⚡ Turbo</string>
     <string name="turbo_open_agent_browser">查看 AI 浏览器</string>

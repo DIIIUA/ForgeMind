@@ -264,7 +264,7 @@ private class CloudflareAccessWebSocketSocket(
         const val MAX_OUTBOUND_CHUNK = 32 * 1024
     }
 
-    private val incomingQueue = LinkedBlockingQueue<ByteArray>()
+    private val incomingQueue = LinkedBlockingQueue<ByteArray>(2048)
     private val failureRef = AtomicReference<IOException?>(null)
     private val closed = AtomicBoolean(false)
     private val soTimeoutMs = AtomicInteger(0)
@@ -437,11 +437,9 @@ private class CloudflareAccessWebSocketSocket(
     }
 
     private val outputStreamImpl = object : OutputStream() {
-        private val singleByte = ByteArray(1)
-
+        @Synchronized
         override fun write(b: Int) {
-            singleByte[0] = b.toByte()
-            write(singleByte, 0, 1)
+            write(byteArrayOf(b.toByte()), 0, 1)
         }
 
         override fun write(b: ByteArray, off: Int, len: Int) {

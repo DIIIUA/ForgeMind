@@ -152,9 +152,12 @@ class HistoryRecallIndex(context:Context,private val source:ChatHistorySource,sc
         }
         val semanticRequested=semantic?.ready==true
         val semanticResult=if(semanticRequested) try {semantic?.search(snapshot.session.id,ready,query)}
-            catch(cancelled:CancellationException) {throw cancelled} catch(_:Exception) {null} else null
+            catch(cancelled:CancellationException) {throw cancelled}
+            catch(td:ThreadDeath) {throw td}
+            catch(_:Throwable) {null} else null
         val semanticReady=semanticResult?.readyIds.orEmpty()
-        enqueue(snapshot,eligible.filter {saved[it.graph.id]!=fingerprint(it) || semanticRequested && it.graph.id !in semanticReady})
+        val toIndex=eligible.filter {saved[it.graph.id]!=fingerprint(it) || semanticRequested && it.graph.id !in semanticReady}
+        if(toIndex.isNotEmpty()) enqueue(snapshot,toIndex)
         HistoryRecallCandidates(query,HistoryRecallFusion.merge(hits,semanticResult?.hits.orEmpty()),eligible.size,matched,ready.size,ready.size<eligible.size,
             semanticIndexedMessages=semanticReady.size,semanticIndexPending=semanticRequested && semanticReady.size<eligible.size,
             semanticAvailable=semanticResult?.available==true,semanticScannedFragments=semanticResult?.scannedFragments ?: 0,
@@ -174,7 +177,38 @@ class HistoryRecallIndex(context:Context,private val source:ChatHistorySource,sc
         val ids=db.rawQuery("SELECT messageId FROM indexed_messages WHERE sessionId=?",arrayOf(sid)).use {c ->buildList {while(c.moveToNext()) add(c.getString(0))}}
         ids.forEach {remove(db,sid,it)}
     }
+    /** Purges cached semantic history vectors (e.g. when the local ONNX model is removed). */
+    suspend fun clearSemanticVectors() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                db.execSQL("DELETE FROM semantic_messages")
+                db.execSQL("DELETE FROM history_vectors")
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
     companion object {
+        /** Purges semantic vectors directly on disk even if no HistoryRecallIndex instance is open yet. */
+        suspend fun clearPersistedSemanticVectors(context: Context) = withContext(Dispatchers.IO) {
+            val dbFile = File(context.noBackupFilesDir, "chat-history-recall-v1.db")
+            if (!dbFile.isFile) return@withContext
+            runCatching {
+                SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    db.beginTransaction()
+                    try {
+                        db.execSQL("DELETE FROM semantic_messages")
+                        db.execSQL("DELETE FROM history_vectors")
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                }
+            }
+        }
         fun upgradeDerivedIndex(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
             check(oldVersion==1 && newVersion==2);SqliteHistoryVectorStore.CREATE_SQL.forEach {db.execSQL(it)}
         }

@@ -57,6 +57,8 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.ForgeSpace
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.MonoFont
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -76,6 +78,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
     var testTextInput by remember { mutableStateOf("ForgeMind runs on-device LiteRT-LM models offline for private image and text analysis.") }
     var testTextPrompt by remember { mutableStateOf("Extract 2 key facts as bullet points.") }
     var testRunning by remember { mutableStateOf(false) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
     var testOutput by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -94,16 +97,22 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch {
+            testJob?.cancel()
+            testJob = scope.launch {
                 testRunning = true
                 testOutput = null
-                val res = vm.testLocalAiImageUri(uri, testImagePrompt)
-                testOutput = if (res.ok) {
-                    "[${res.modelId} · ${res.backend} · ${res.durationMs} ms]\n${res.text}"
-                } else {
-                    "Error: ${res.error}"
+                try {
+                    val res = vm.testLocalAiImageUri(uri, testImagePrompt)
+                    testOutput = if (res.ok) {
+                        "[${res.modelId} · ${res.backend} · ${res.durationMs} ms]\n${res.text}"
+                    } else {
+                        "Error: ${res.error}"
+                    }
+                } catch (_: CancellationException) {
+                    testOutput = "Cancelled"
+                } finally {
+                    testRunning = false
                 }
-                testRunning = false
             }
         }
     }
@@ -323,6 +332,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
                 deviceTotalRamBytes = state.deviceTotalRamBytes,
                 anyDownloading = state.downloadingModelId != null,
                 onDownload = { vm.downloadLocalAiModel(entry.spec.id) },
+                onDiscardPartial = { vm.discardLocalAiPartial(entry.spec.id) },
                 onActivate = { vm.setActiveLocalAiModel(entry.spec.id, LocalAiTaskKind.VISION) },
                 onDelete = { deleteCandidateId = entry.spec.id }
             )
@@ -356,6 +366,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
                 deviceTotalRamBytes = state.deviceTotalRamBytes,
                 anyDownloading = state.downloadingModelId != null,
                 onDownload = { vm.downloadLocalAiModel(entry.spec.id) },
+                onDiscardPartial = { vm.discardLocalAiPartial(entry.spec.id) },
                 onActivate = { vm.setActiveLocalAiModel(entry.spec.id, LocalAiTaskKind.TEXT) },
                 onDelete = { deleteCandidateId = entry.spec.id }
             )
@@ -408,16 +419,22 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
         )
         Button(
             onClick = {
-                scope.launch {
+                testJob?.cancel()
+                testJob = scope.launch {
                     testRunning = true
                     testOutput = null
-                    val res = vm.testLocalAiText(testTextInput, testTextPrompt)
-                    testOutput = if (res.ok) {
-                        "[${res.modelId} · ${res.backend} · ${res.durationMs} ms]\n${res.text}"
-                    } else {
-                        "Error: ${res.error}"
+                    try {
+                        val res = vm.testLocalAiText(testTextInput, testTextPrompt)
+                        testOutput = if (res.ok) {
+                            "[${res.modelId} · ${res.backend} · ${res.durationMs} ms]\n${res.text}"
+                        } else {
+                            "Error: ${res.error}"
+                        }
+                    } catch (_: CancellationException) {
+                        testOutput = "Cancelled"
+                    } finally {
+                        testRunning = false
                     }
-                    testRunning = false
                 }
             },
             enabled = state.textReady && !testRunning && !state.busy,
@@ -430,11 +447,25 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
 
         if (testRunning) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(state.statusText.ifBlank { "..." }, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                Text(
+                    state.statusText.ifBlank { "..." },
+                    fontSize = ForgeType.Caption,
+                    color = ForgeColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        vm.cancelLocalAiInference()
+                        testJob?.cancel()
+                    }
+                ) {
+                    Text(stringResource(R.string.action_stop), color = ForgeColors.DangerRed)
+                }
             }
         }
         testOutput?.let { out ->
@@ -463,6 +494,7 @@ private fun LocalAiModelCardItem(
     deviceTotalRamBytes: Long,
     anyDownloading: Boolean,
     onDownload: () -> Unit,
+    onDiscardPartial: () -> Unit,
     onActivate: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -550,6 +582,17 @@ private fun LocalAiModelCardItem(
                             else stringResource(R.string.local_ai_download_btn),
                             fontSize = ForgeType.Caption
                         )
+                    }
+                    if (!entry.isDownloading && entry.partialBytes > 0L) {
+                        TextButton(onClick = onDiscardPartial, enabled = !anyDownloading) {
+                            Icon(FmIcons.Delete, null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                LocalAiModelManager.formatSizeMb(entry.partialBytes),
+                                color = ForgeColors.DangerRed,
+                                fontSize = ForgeType.Caption
+                            )
+                        }
                     }
                 } else {
                     if (!isActive) {

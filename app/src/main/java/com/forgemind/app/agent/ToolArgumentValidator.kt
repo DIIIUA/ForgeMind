@@ -4,16 +4,16 @@ import kotlinx.serialization.json.*
 
 object ToolArgumentValidator {
     fun validate(raw: String, schema: JsonObject?): String? = try {
-        require(raw.length <= 256_000) { "Аргументы слишком велики" }
+        require(raw.length <= 256_000) { "Arguments exceed maximum allowed size" }
         val value = Json.parseToJsonElement(raw)
-        require(value is JsonObject) { "Аргументы должны быть JSON-объектом" }
+        require(value is JsonObject) { "Arguments must be a JSON object" }
         if (schema != null) check(value, schema, "$", 0)
         null
-    } catch (failure: Exception) { failure.message ?: "Неверные аргументы" }
+    } catch (failure: Exception) { failure.message ?: "Invalid arguments" }
 
     private fun check(value: JsonElement, schema: JsonObject, path: String, depth: Int) {
-        require(depth <= 24) { "$path: слишком глубокая вложенность" }
-        (schema["enum"] as? JsonArray)?.let { require(value in it) { "$path: значение отсутствует в enum" } }
+        require(depth <= 24) { "$path: nesting too deep" }
+        (schema["enum"] as? JsonArray)?.let { require(value in it) { "$path: value is not in allowed enum" } }
         val type = (schema["type"] as? JsonPrimitive)?.contentOrNull
         val primitive = value as? JsonPrimitive
         val matches = when (type) {
@@ -26,14 +26,16 @@ object ToolArgumentValidator {
             "null" -> value == JsonNull
             else -> true
         }
-        require(matches) { "$path: ожидается $type" }
+        require(matches) { "$path: expected $type" }
         if (value is JsonObject) {
             (schema["required"] as? JsonArray)?.forEach {
-                require((it as JsonPrimitive).content in value) { "$path: отсутствует ${it.content}" }
+                require((it as JsonPrimitive).content in value) { "$path: missing required parameter '${it.content}'" }
             }
             val properties = schema["properties"] as? JsonObject ?: JsonObject(emptyMap())
-            if ((schema["additionalProperties"] as? JsonPrimitive)?.booleanOrNull == false)
-                require(value.keys.all { it in properties }) { "$path: неизвестный параметр" }
+            if ((schema["additionalProperties"] as? JsonPrimitive)?.booleanOrNull == false) {
+                val unknown = value.keys.filter { it !in properties }
+                require(unknown.isEmpty()) { "$path: unknown parameter(s): ${unknown.joinToString(", ")}" }
+            }
             value.forEach { (key, item) -> (properties[key] as? JsonObject)?.let { check(item, it, "$path.$key", depth + 1) } }
         }
         if (value is JsonArray) {
@@ -44,8 +46,8 @@ object ToolArgumentValidator {
             }
         }
         if (primitive?.isString == false) primitive.doubleOrNull?.let { n ->
-            (schema["minimum"] as? JsonPrimitive)?.doubleOrNull?.let { require(n >= it) { "$path: меньше $it" } }
-            (schema["maximum"] as? JsonPrimitive)?.doubleOrNull?.let { require(n <= it) { "$path: больше $it" } }
+            (schema["minimum"] as? JsonPrimitive)?.doubleOrNull?.let { require(n >= it) { "$path: must be >= $it" } }
+            (schema["maximum"] as? JsonPrimitive)?.doubleOrNull?.let { require(n <= it) { "$path: must be <= $it" } }
         }
     }
 }

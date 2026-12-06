@@ -6,10 +6,12 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Bounds the pairing library's blocking TLS sockets without inspecting encrypted traffic. */
 internal class PairingRelay(targetPort: Int) : AutoCloseable {
     private val closed = AtomicBoolean(false)
+    private val finishedPumps = AtomicInteger(0)
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 5_000 }
     val port: Int = listener.localPort
@@ -34,9 +36,15 @@ internal class PairingRelay(targetPort: Int) : AutoCloseable {
         return socket
     }
     private fun pump(input: Socket, output: Socket) {
-        try { input.getInputStream().copyTo(output.getOutputStream(), 16 * 1024) }
-        catch (_: Exception) { /* The pairing client reports a transport failure. */ }
-        finally { close() }
+        var failed = false
+        try {
+            input.getInputStream().copyTo(output.getOutputStream(), 16 * 1024)
+            runCatching { output.shutdownOutput() }
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            if (failed || finishedPumps.incrementAndGet() >= 2) close()
+        }
     }
     override fun close() {
         if (!closed.compareAndSet(false, true)) return

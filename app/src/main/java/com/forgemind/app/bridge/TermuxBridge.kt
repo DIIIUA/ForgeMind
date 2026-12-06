@@ -353,15 +353,39 @@ class TermuxBridge(private val context: Context) {
         val profile = resolveProfile(serverHint)
         if (!profile.enabled) error("SSH server '${profile.name}' is disabled in Settings")
         mutexFor(profile.id).withLock {
-            val session = openOrReuseSessionLocked(profile)
-            val sftp = session.openChannel("sftp") as ChannelSftp
-            sftp.connect(10_000)
-            try {
-                val baseDir = profile.defaultWorkDir.trim().ifBlank { sftp.home }
-                block(sftp, baseDir)
-            } finally {
-                runCatching { sftp.disconnect() }
+            var lastError: Exception? = null
+            for (attempt in 0..1) {
+                val hadCached = cachedSessions[profile.id]?.second?.isConnected == true
+                val session = openOrReuseSessionLocked(profile)
+                var openedChannel: ChannelSftp? = null
+                try {
+                    return@withLock cancellableBlockingIo(
+                        cleanup = { runCatching { openedChannel?.disconnect() } }
+                    ) {
+                        val sftp = session.openChannel("sftp") as ChannelSftp
+                        openedChannel = sftp
+                        sftp.connect(10_000)
+                        try {
+                            val baseDir = profile.defaultWorkDir.trim().ifBlank { sftp.home }
+                            block(sftp, baseDir)
+                        } finally {
+                            runCatching { sftp.disconnect() }
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    lastError = e
+                    val shouldRetry = attempt == 0 && hadCached && (!session.isConnected || e is com.jcraft.jsch.JSchException)
+                    if (shouldRetry) {
+                        cachedSessions.remove(profile.id)?.let { (_, sess) -> runCatching { sess.disconnect() } }
+                        refreshConnectionStates()
+                        continue
+                    }
+                    throw e
+                }
             }
+            throw (lastError ?: IllegalStateException("SFTP failed for '${profile.name}'"))
         }
     }
 
@@ -415,9 +439,18 @@ class TermuxBridge(private val context: Context) {
         val sshAttempt = if (profile.enabled) {
             runCatching {
                 mutexFor(profile.id).withLock {
+                    val hadCached = cachedSessions[profile.id]?.let { it.first == profile.hashCode() && it.second.isConnected } == true
                     val sess = openOrReuseSessionLocked(profile)
-                    dispatched = true
-                    execViaSession(sess, command, dir, timeoutSeconds)
+                    try {
+                        execViaSession(sess, command, dir, timeoutSeconds) { dispatched = true }
+                    } catch (firstErr: Exception) {
+                        if (firstErr is CancellationException || dispatched || !hadCached) throw firstErr
+                        // Stale cached SSH session died before channel connect -> evict and retry once cleanly.
+                        cachedSessions.remove(profile.id)?.let { (_, stale) -> runCatching { stale.disconnect() } }
+                        refreshConnectionStates()
+                        val fresh = openOrReuseSessionLocked(profile)
+                        execViaSession(fresh, command, dir, timeoutSeconds) { dispatched = true }
+                    }
                 }
             }
         } else {
@@ -599,36 +632,55 @@ class TermuxBridge(private val context: Context) {
         val prevSig = prev.map { listOf(it.id, it.endpoint, it.headersJson, it.enabled.toString()) }
         val nextSig = servers.map { listOf(it.id, it.endpoint, it.headersJson, it.enabled.toString()) }
         if (prevSig != nextSig) {
-            val dropIds = cachedSessions.entries
-                .filter { (_, pair) -> pair.second.port == 443 }
-                .map { it.key }
-            dropIds.forEach { id -> cachedSessions.remove(id)?.let { (_, sess) -> runCatching { sess.disconnect() } } }
+            val profilesById = allProfiles.associateBy { it.id }
+            val dropIds = cachedSessions.keys.filter { id ->
+                val prof = profilesById[id] ?: return@filter false
+                if (!prof.useCloudflareAccess) return@filter false
+                val before = CloudflareAccessSshSupport.resolveEffectiveProfile(prof, prev)
+                val after = CloudflareAccessSshSupport.resolveEffectiveProfile(prof, servers)
+                before.cfAccessClientId != after.cfAccessClientId || before.cfAccessClientSecret != after.cfAccessClientSecret
+            }
+            if (dropIds.isNotEmpty()) {
+                dropIds.forEach { id -> cachedSessions.remove(id)?.let { (_, sess) -> runCatching { sess.disconnect() } } }
+                refreshConnectionStates()
+            }
         }
     }
 
     fun openSshPtySession(profile: SshProfileEntity = activeProfile): Pair<Session, com.jcraft.jsch.ChannelShell> {
         val effective = CloudflareAccessSshSupport.resolveEffectiveProfile(profile, cachedMcpServers.get())
-        val jsch = buildJsch(effective)
-        val user = effective.username.ifBlank { "u0_a0" }
         val normalizedHost = CloudflareAccessSshSupport.normalizeHost(effective.host)
         val host = if (effective.useCloudflareAccess) {
             normalizedHost.ifBlank { error("Specify the Cloudflare Access SSH hostname for '${profile.name}' in Settings") }
         } else {
-            normalizedHost.ifBlank { effective.host.trim() }
+            normalizedHost.ifBlank { effective.host.trim() }.ifBlank { error("Specify the host/IP for SSH '${profile.name}' in Settings") }
+        }
+        val user = effective.username.trim().ifBlank {
+            if (isLocalDeviceProfile(profile) && !effective.useCloudflareAccess) "u0_a0"
+            else error("Specify the username for SSH '${profile.name}' in Settings")
         }
         val dialPort = if (effective.useCloudflareAccess) {
             CloudflareAccessSshSupport.resolvePort(effective.host, effective.port)
         } else {
             effective.port
         }
+        if (!effective.useCloudflareAccess && dialPort !in 1..65535) {
+            error("Invalid SSH port: $dialPort")
+        }
+        val jsch = buildJsch(effective)
         val session = jsch.getSession(user, host, dialPort)
         configureSession(session, effective)
-        session.connect(12_000)
-        val shell = session.openChannel("shell") as com.jcraft.jsch.ChannelShell
-        shell.setPty(true)
-        shell.setPtyType("xterm-256color")
-        shell.connect(8_000)
-        return session to shell
+        try {
+            session.connect(12_000)
+            val shell = session.openChannel("shell") as com.jcraft.jsch.ChannelShell
+            shell.setPty(true)
+            shell.setPtyType("xterm-256color")
+            shell.connect(8_000)
+            return session to shell
+        } catch (err: Throwable) {
+            runCatching { session.disconnect() }
+            throw err
+        }
     }
 
     private suspend fun openOrReuseSessionLocked(profile: SshProfileEntity): Session {
@@ -714,29 +766,64 @@ class TermuxBridge(private val context: Context) {
         val props = Properties().apply {
             put("StrictHostKeyChecking", "no")
             put("PreferredAuthentications", "publickey,password,keyboard-interactive")
-            put("ServerAliveInterval", "15")
             put("ConnectTimeout", "12000")
         }
         session.setConfig(props)
+        // JSch only reads ServerAliveInterval from ConfigRepository, not session.setConfig(Properties).
+        // Set keepalive directly on Session (milliseconds) so half-open TCP drops are detected cleanly.
+        runCatching {
+            session.serverAliveInterval = 15_000
+            session.serverAliveCountMax = 3
+            session.setDaemonThread(true)
+        }
+    }
+
+    private class BoundedByteArrayOutputStream(private val maxBytes: Int = 1024 * 1024) : java.io.OutputStream() {
+        private val buf = ByteArrayOutputStream()
+        @Volatile var truncated: Boolean = false
+            private set
+
+        @Synchronized
+        override fun write(b: Int) {
+            if (buf.size() < maxBytes) buf.write(b) else truncated = true
+        }
+
+        @Synchronized
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            val remaining = maxBytes - buf.size()
+            if (remaining <= 0) {
+                truncated = true
+                return
+            }
+            val take = minOf(len, remaining)
+            buf.write(b, off, take)
+            if (take < len) truncated = true
+        }
+
+        @Synchronized
+        fun toUtf8String(): String = buf.toString(Charsets.UTF_8.name())
     }
 
     private suspend fun execViaSession(
         session: Session,
         command: String,
         workDir: String,
-        timeoutSeconds: Int
+        timeoutSeconds: Int,
+        onDispatched: () -> Unit = {}
     ): CommandExecResult {
         val ch = session.openChannel("exec") as ChannelExec
         val cdPart = if (workDir.isNotBlank()) "cd ${shellSingleQuote(workDir)} 2>/dev/null || true; " else ""
         val wrapped = "export TERM=xterm-256color LANG=\${LANG:-C.UTF-8}; $cdPart$command"
         ch.setCommand(wrapped)
-        val outBuf = ByteArrayOutputStream()
-        val errBuf = ByteArrayOutputStream()
+        val outBuf = BoundedByteArrayOutputStream()
+        val errBuf = BoundedByteArrayOutputStream()
         ch.outputStream = outBuf
         ch.setErrStream(errBuf)
         return cancellableBlockingIo({ ch.disconnect() }) {
             try {
                 ch.connect(10_000)
+                onDispatched()
                 val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
                 var timedOut = false
                 while (!ch.isClosed) {
@@ -746,11 +833,16 @@ class TermuxBridge(private val context: Context) {
                     }
                     Thread.sleep(60)
                 }
+                val exitStatus = if (ch.isClosed) ch.exitStatus else -1
+                if (timedOut) {
+                    runCatching { ch.disconnect() }
+                }
                 CommandExecResult(
-                    stdout = outBuf.toString(Charsets.UTF_8.name()),
-                    stderr = errBuf.toString(Charsets.UTF_8.name()),
-                    exitCode = if (ch.isClosed) ch.exitStatus else -1,
-                    timedOut = timedOut
+                    stdout = outBuf.toUtf8String(),
+                    stderr = errBuf.toUtf8String(),
+                    exitCode = exitStatus,
+                    timedOut = timedOut,
+                    outputTruncated = outBuf.truncated || errBuf.truncated
                 )
             } finally {
                 runCatching { ch.disconnect() }
@@ -768,11 +860,12 @@ class TermuxBridge(private val context: Context) {
         TermuxResultReceiver.pendingResults[token] = deferred
 
         val resultIntent = Intent(context, TermuxResultReceiver::class.java).apply {
+            data = android.net.Uri.parse("forgemind://termux-result/$token")
             putExtra(TermuxResultReceiver.EXTRA_TOKEN, token)
         }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        val flags = PendingIntent.FLAG_ONE_SHOT or
             (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-        val pendingIntent = PendingIntent.getBroadcast(context, token.hashCode(), resultIntent, flags)
+        val pendingIntent = PendingIntent.getBroadcast(context, 0, resultIntent, flags)
 
         val intent = Intent("com.termux.RUN_COMMAND").apply {
             setClassName("com.termux", "com.termux.app.RunCommandService")
@@ -784,18 +877,21 @@ class TermuxBridge(private val context: Context) {
             putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
         }
 
-        val started = runCatching {
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
-            else context.startService(intent)
-        }
-        if (started.isFailure) {
-            TermuxResultReceiver.pendingResults.remove(token)
-            return CommandExecResult("", "", -1, error = "Failed to start Termux RunCommandService: ${started.exceptionOrNull()?.message}")
-        }
+        try {
+            val started = runCatching {
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+                else context.startService(intent)
+            }
+            if (started.isFailure) {
+                return CommandExecResult("", "", -1, error = "Failed to start Termux RunCommandService: ${started.exceptionOrNull()?.message}")
+            }
 
-        val awaited = withTimeoutOrNull(timeoutSeconds * 1000L) { deferred.await() }
-        TermuxResultReceiver.pendingResults.remove(token)
-        return awaited ?: CommandExecResult("", "", -1, timedOut = true, error = "Termux RUN_COMMAND timeout (${timeoutSeconds}s)")
+            val awaited = withTimeoutOrNull(timeoutSeconds * 1000L) { deferred.await() }
+            return awaited ?: CommandExecResult("", "", -1, timedOut = true, error = "Termux RUN_COMMAND timeout (${timeoutSeconds}s)")
+        } finally {
+            TermuxResultReceiver.pendingResults.remove(token)
+            runCatching { pendingIntent.cancel() }
+        }
     }
 
     companion object {

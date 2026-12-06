@@ -82,8 +82,8 @@ fun BrowserHumanActionBanner(
                     containerColor = ForgeColors.AccentAmber,
                     contentColor = Color(0xFF1A1200)
                 ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(30.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 36.dp)
             ) {
                 Text(
                     text = stringResource(R.string.browser_human_action_open_tab),
@@ -93,13 +93,13 @@ fun BrowserHumanActionBanner(
             }
             IconButton(
                 onClick = { vm.dismissBrowserHumanAction() },
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     FmIcons.Close,
                     contentDescription = stringResource(R.string.action_cancel),
                     tint = ForgeColors.TextSecondary,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -153,7 +153,8 @@ fun AgentRunPanel(vm: MainViewModel) {
                 ?: message?.content?.takeLast(1200).orEmpty(), modifier = Modifier.padding(12.dp))
             approvals.firstOrNull()?.let { PendingApprovalBanner(it,
                 onAllow = { vm.resolveApproval(it.id,true) }, onDeny = { vm.resolveApproval(it.id,false) },
-                onEditArguments = { value -> vm.updateApprovalArguments(it.id, value) }, onRemember = { vm.rememberApproval(it.id) }) }
+                onEditArguments = { value -> vm.updateApprovalArguments(it.id, value) }, onRemember = { vm.rememberApproval(it.id) },
+                queueSize = approvals.size, inOtherChat = true, onOpenChat = vm::openRunningAgentChat) }
             fallback?.let { ModelFallbackBanner(it, onSwitch = { vm.resolveModelFallback(it.id,true) },
                 onCancel = { vm.resolveModelFallback(it.id,false) }, inOtherChat = true, onOpenChat = vm::openRunningAgentChat) }
         }

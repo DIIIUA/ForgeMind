@@ -19,9 +19,12 @@ import com.forgemind.app.ui.theme.ForgeType
 fun ConversationFeatureDialogs(vm: MainViewModel) {
     val schedules by vm.showSchedules.collectAsState()
     if (schedules) SchedulesDialog(vm)
+    BranchMergeDialog(vm)
+    ContinueProjectDialog(vm)
     val history by vm.showCompactionHistory.collectAsState()
     val events by vm.compactionEvents.collectAsState()
     val session by vm.currentSession.collectAsState()
+    val running by vm.isAgentRunning.collectAsState()
 
     if (history) {
         AlertDialog(
@@ -50,7 +53,7 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
                         }
                     }
                     TextButton(
-                        enabled = !vm.isAgentRunning.value,
+                        enabled = !running,
                         onClick = { vm.undoCompaction(); vm.showCompactionHistory.value = false }
                     ) { Text(stringResource(R.string.compaction_hist_undo_last)) }
                 }
@@ -63,9 +66,9 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
     val fragment by vm.fragmentBranch.collectAsState()
     val fragmentOwner by vm.currentSessionId.collectAsState()
     val undo by vm.branchUndo.collectAsState()
-    val running by vm.isAgentRunning.collectAsState()
 
-    regeneration?.let {
+    val activeRegen = regeneration?.takeIf { it.sessionId == fragmentOwner }
+    activeRegen?.let {
         AlertDialog(
             onDismissRequest = { vm.regenerationRequest.value = null },
             containerColor = ForgeColors.SurfaceCard,
@@ -84,8 +87,9 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
         )
     }
 
-    fragment?.takeIf {it.sessionId==fragmentOwner}?.let { request ->
+    fragment?.takeIf { it.sessionId == fragmentOwner }?.let { request ->
         var text by remember(request) { mutableStateOf(request.text) }
+        var question by remember(request) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { vm.dismissFragmentBranch(request) },
             containerColor = ForgeColors.SurfaceCard,
@@ -99,15 +103,51 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
                         fontSize = ForgeType.Meta,
                         color = ForgeColors.TextSecondary
                     )
-                    OutlinedTextField(text, { text = it }, minLines = 3, maxLines = 10, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = question,
+                        onValueChange = { question = it },
+                        label = { Text(stringResource(R.string.frag_branch_question_hint), fontSize = ForgeType.Caption) },
+                        minLines = 1,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
-            confirmButton = { TextButton(enabled = text.isNotBlank(), onClick = { vm.createFragmentBranch(request,text) }) { Text(stringResource(R.string.action_create)) } },
-            dismissButton = { TextButton(onClick = { vm.dismissFragmentBranch(request) }) { Text(stringResource(R.string.action_cancel)) } }
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = text.isNotBlank(),
+                        onClick = { vm.createFragmentBranch(request, text, sendImmediately = false, question = question) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(stringResource(R.string.frag_branch_open_draft), fontSize = ForgeType.Caption)
+                    }
+                    Button(
+                        enabled = text.isNotBlank(),
+                        onClick = { vm.createFragmentBranch(request, text, sendImmediately = true, question = question) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(stringResource(R.string.frag_branch_create_send), fontSize = ForgeType.Caption)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissFragmentBranch(request) }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
         )
     }
 
-    if (undo != null && !running && regeneration == null && fragment == null) {
+    val activeUndo = undo?.takeIf { it.sessionId == fragmentOwner }
+    if (activeUndo != null && !running && activeRegen == null && fragment == null) {
         AlertDialog(
             onDismissRequest = { vm.branchUndo.value = null },
             containerColor = ForgeColors.SurfaceCard,

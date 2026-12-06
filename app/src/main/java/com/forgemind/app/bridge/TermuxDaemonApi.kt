@@ -18,19 +18,33 @@ class TermuxDaemonApi(private val config: Config, private val readTimeoutMs: Int
     companion object {
         fun configFile(context: Context) = File(context.noBackupFilesDir, "termux-helper.json")
         fun configured(context: Context) = configFile(context).isFile
-        @Synchronized fun config(context: Context): Config {
+        fun newCandidateConfig(): Config {
+            val random = SecureRandom()
+            val token = ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+            return Config(40000 + random.nextInt(20000), token)
+        }
+        @Synchronized fun existingConfig(context: Context): Config? {
             val file = configFile(context)
-            if (!file.exists()) {
-                val random = SecureRandom()
-                val token = ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-                val json = JSONObject().put("port", 40000 + random.nextInt(20000)).put("token", token)
-                val temp = File(file.parentFile, file.name + ".tmp")
-                temp.writeText(json.toString()); check(temp.renameTo(file))
-            }
+            if (!file.isFile) return null
             val json = JSONObject(file.readText())
             return Config(json.getInt("port"), json.getString("token")).also {
                 require(it.port in 1024..65535 && it.token.matches(Regex("[a-f0-9]{64}")))
             }
+        }
+        @Synchronized fun saveConfig(context: Context, config: Config) {
+            require(config.port in 1024..65535 && config.token.matches(Regex("[a-f0-9]{64}")))
+            val file = configFile(context)
+            file.parentFile?.mkdirs()
+            val json = JSONObject().put("port", config.port).put("token", config.token)
+            val temp = File(file.parentFile, file.name + ".tmp")
+            temp.writeText(json.toString())
+            check(temp.renameTo(file))
+        }
+        @Synchronized fun config(context: Context): Config {
+            existingConfig(context)?.let { return it }
+            val fresh = newCandidateConfig()
+            saveConfig(context, fresh)
+            return fresh
         }
         private fun json(bundle: Bundle): JSONObject = JSONObject().apply {
             bundle.keySet().forEach { key ->
@@ -89,16 +103,35 @@ class TermuxDaemonApi(private val config: Config, private val readTimeoutMs: Int
         } finally { socket.close() }
     }
     fun writeFile(path: String, bytes: ByteArray) {
-        var offset = 0
-        do {
-            val end = minOf(bytes.size, offset + 64 * 1024)
-            val data = Base64.encodeToString(bytes.copyOfRange(offset, end), Base64.NO_WRAP)
+        writeFileStream(path, java.io.ByteArrayInputStream(bytes))
+    }
+    fun writeFileStream(path: String, input: java.io.InputStream): Long {
+        val buf = ByteArray(64 * 1024)
+        var offset = 0L
+        var wroteAny = false
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) {
+                if (!wroteAny) {
+                    val result = files(Bundle().apply {
+                        putString("action", "write"); putString("path", path); putString("data", ""); putInt("offset", 0)
+                    })
+                    check(result.getInt("written") == 0) { "File write not confirmed" }
+                }
+                break
+            }
+            if (read == 0) continue
+            require(offset <= Int.MAX_VALUE - read) { "File exceeds Termux helper write offset limit" }
+            val chunk = if (read == buf.size) buf else buf.copyOf(read)
+            val data = Base64.encodeToString(chunk, Base64.NO_WRAP)
             val result = files(Bundle().apply {
-                putString("action", "write"); putString("path", path); putString("data", data); putInt("offset", offset)
+                putString("action", "write"); putString("path", path); putString("data", data); putInt("offset", offset.toInt())
             })
-            check(result.getInt("written") == end - offset) { "File write not confirmed" }
-            offset = end
-        } while (offset < bytes.size)
+            check(result.getInt("written") == read) { "File write not confirmed" }
+            offset += read
+            wroteAny = true
+        }
+        return offset
     }
     override fun openPty(request: Bundle): Bundle {
         val name = request.getStringArray("argv")!!.last().removePrefix("=")

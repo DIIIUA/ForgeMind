@@ -70,24 +70,31 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         }
     }
 
-    private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
+    private val density: Float
+        get() = resources.displayMetrics.density
+    private val scaledDensity: Float
+        get() = resources.displayMetrics.scaledDensity
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeWidth = (1f * density).coerceAtLeast(1f)
+        strokeWidth = (1f * resources.displayMetrics.density).coerceAtLeast(1f)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#F3F6FC")
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        textSize = 18f * scaledDensity
-        setShadowLayer(3.5f * density, 0f, 1f * density, Color.argb(180, 0, 0, 0))
+        textSize = 18f * resources.displayMetrics.scaledDensity
+        setShadowLayer(
+            3.5f * resources.displayMetrics.density,
+            0f,
+            1f * resources.displayMetrics.density,
+            Color.argb(180, 0, 0, 0)
+        )
     }
     private val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(160, 220, 232, 255)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        textSize = 9.5f * scaledDensity
+        textSize = 9.5f * resources.displayMetrics.scaledDensity
     }
     private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -97,8 +104,8 @@ class AiMarqueeTickerView(context: Context) : View(context) {
     private var rightFadeShader: LinearGradient? = null
     private var topFadeShader: LinearGradient? = null
     private var bottomFadeShader: LinearGradient? = null
-    private var fadeWidthPx: Float = 24f * density
-    private var verticalFadePx: Float = 8f * density
+    private var fadeWidthPx: Float = 24f * resources.displayMetrics.density
+    private var verticalFadePx: Float = 8f * resources.displayMetrics.density
 
     private var backdropBaseColor: Int = Color.parseColor("#11141B")
     private var accentColor: Int = Color.parseColor("#7AA7FF")
@@ -124,10 +131,7 @@ class AiMarqueeTickerView(context: Context) : View(context) {
     private var pulsePhase: Float = 0f
     private var isRunningFrames: Boolean = false
     private var fontAnimator: ValueAnimator? = null
-
-    init {
-        setLayerType(LAYER_TYPE_HARDWARE, null)
-    }
+    private var animatingTargetFontSp: Float? = null
 
     fun applyStyle(
         backdropHexOrColor: Int,
@@ -142,9 +146,16 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         this.backdropAlpha = backdropAlpha.coerceIn(0.15f, 0.90f)
         this.speedDpPerSec = speedDpPerSec.coerceIn(18f, 120f)
         this.textPaint.color = textColor
+        this.linePaint.strokeWidth = (1f * density).coerceAtLeast(1f)
+        this.badgePaint.textSize = 9.5f * scaledDensity
         // Re-measuring the text resets the cached layout and the scroll mapping; only do it when the
-        // font really changed, so moving the speed or transparency slider never makes the line jump.
-        if (fontSizeSp.coerceIn(9f, 26f) != currentFontSizeSp) setFontSizeSpImmediate(fontSizeSp)
+        // font really changed and is not currently animating toward the same target.
+        val clamped = fontSizeSp.coerceIn(9f, 26f)
+        val activeTarget = animatingTargetFontSp
+        if (clamped != currentFontSizeSp && (activeTarget == null || kotlin.math.abs(activeTarget - clamped) >= 0.2f)) {
+            setFontSizeSpImmediate(clamped)
+        }
+        syncFrameLoop()
         invalidate()
     }
 
@@ -163,6 +174,14 @@ class AiMarqueeTickerView(context: Context) : View(context) {
     }
 
     fun setFontSizeSpImmediate(sp: Float) {
+        fontAnimator?.cancel()
+        fontAnimator = null
+        animatingTargetFontSp = null
+        applyFontSizeSpInternal(sp)
+        syncFrameLoop()
+    }
+
+    private fun applyFontSizeSpInternal(sp: Float) {
         val clamped = sp.coerceIn(9f, 26f)
         val oldLines = linesForFontSizeSp(currentFontSizeSp)
         val oldWidth = textWidthPx
@@ -186,12 +205,22 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         val start = currentFontSizeSp
         if (kotlin.math.abs(start - clamped) < 0.2f) return
         fontAnimator?.cancel()
+        animatingTargetFontSp = clamped
         fontAnimator = ValueAnimator.ofFloat(start, clamped).apply {
             duration = 170L
             interpolator = DecelerateInterpolator()
             addUpdateListener { va ->
-                setFontSizeSpImmediate(va.animatedValue as Float)
+                applyFontSizeSpInternal(va.animatedValue as Float)
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (animatingTargetFontSp == clamped) animatingTargetFontSp = null
+                    syncFrameLoop()
+                }
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    if (animatingTargetFontSp == clamped) animatingTargetFontSp = null
+                }
+            })
             start()
         }
     }
@@ -220,9 +249,10 @@ class AiMarqueeTickerView(context: Context) : View(context) {
             val viewport=if(multi) (height-6f*density).coerceAtLeast(1f) else width.toFloat()
             val offset=if(multi) verticalScrollPx else scrollOffsetPx
             // Appending to the end must not push an already visible repeated beginning away.
-            if(cleaned.startsWith(displayText) && displayText.isNotEmpty() &&
+            if(cleaned.startsWith(displayText) && displayText.isNotEmpty() && content > 1f &&
                 MarqueeMotion.appendWouldMoveVisibleRepeat(offset,content,viewport)) {
                 queuedText=cleaned
+                syncFrameLoop()
                 invalidate()
                 return
             }
@@ -240,6 +270,7 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         } else {
             queuedText=null
         }
+        syncFrameLoop()
         invalidate()
     }
 
@@ -299,7 +330,15 @@ class AiMarqueeTickerView(context: Context) : View(context) {
 
                         if (maxScroll <= 1f) {
                             verticalScrollPx = 0f
-                            if (isStreamingLive) invalidate()
+                            if (queuedText != null) {
+                                applyQueuedTextAtSeam()
+                                invalidate()
+                            } else if (isStreamingLive) {
+                                invalidate()
+                            } else {
+                                stopFrameLoop()
+                                return
+                            }
                         } else {
                             val vSpeed=(speedDpPerSec*0.34f*density).coerceIn(10f*density,38f*density)
                             val period=MarqueeMotion.period(totalH,usableH,layout?.getLineBottom(0)?.toFloat() ?: 8f*density)
@@ -311,6 +350,9 @@ class AiMarqueeTickerView(context: Context) : View(context) {
                     }
                 } else if (isStreamingLive) {
                     invalidate()
+                } else {
+                    stopFrameLoop()
+                    return
                 }
             }
             lastFrameNanos = frameTimeNanos
@@ -318,19 +360,47 @@ class AiMarqueeTickerView(context: Context) : View(context) {
         }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        if (!isRunningFrames) {
-            isRunningFrames = true
-            lastFrameNanos = 0L
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+    private fun shouldRunFrames(): Boolean {
+        if (!isAttachedToWindow || visibility != VISIBLE) return false
+        if (isStreamingLive) return true
+        return displayText.isNotEmpty()
+    }
+
+    private fun syncFrameLoop() {
+        if (shouldRunFrames()) {
+            if (!isRunningFrames) {
+                isRunningFrames = true
+                lastFrameNanos = 0L
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+        } else {
+            stopFrameLoop()
         }
     }
 
+    private fun stopFrameLoop() {
+        if (isRunningFrames) {
+            isRunningFrames = false
+            lastFrameNanos = 0L
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncFrameLoop()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncFrameLoop()
+    }
+
     override fun onDetachedFromWindow() {
-        isRunningFrames = false
+        stopFrameLoop()
         fontAnimator?.cancel()
-        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        fontAnimator = null
+        animatingTargetFontSp = null
         super.onDetachedFromWindow()
     }
 

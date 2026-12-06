@@ -11,6 +11,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import com.forgemind.app.ui.components.StatusDot
 import com.forgemind.app.ui.theme.ForgeType
@@ -116,6 +118,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -388,11 +392,6 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    ForgeIconButton(
-                        icon = FmIcons.Layers,
-                        contentDescription = stringResource(R.string.settings_pin_to_edge),
-                        onClick = { vm.pinSettingsTabToEdge(tab.name, tabTitle) }
-                    )
                 }
             } else {
                 ForgePageHeader(
@@ -539,6 +538,8 @@ private fun SettingsHub(
     val edgeWorkspaceConfig by vm.edgeWorkspaceConfig.collectAsState()
     val isEdgeWorkspaceRunning by EdgeWorkspaceService.isRunning.collectAsState()
     val mcpServers by vm.mcpServers.collectAsState()
+    val mcpHostSettings by vm.mcpHostSettings.collectAsState()
+    val mcpHostRuntime by vm.mcpHostRuntime.collectAsState()
     val sshProfiles by vm.sshProfiles.collectAsState()
     val connectedSsh by vm.connectedSshProfileIds.collectAsState()
     val licenseState by vm.licenseState.collectAsState()
@@ -550,11 +551,20 @@ private fun SettingsHub(
     val okMcp = mcpServers.count { it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null }
     val hubContext = LocalContext.current
     val hubResume = resumeRevision()
-    val termuxBridgeReady = remember(hubResume, connectedSsh) { vm.isTermuxBridgeReady() }
-    val effectiveSshProfiles = remember(sshProfiles, termuxBridgeReady) {
+    val remoteTermuxClient = remember(hubContext) { com.forgemind.app.bridge.RemoteTermuxClient.get(hubContext) }
+    val remoteTermuxConnected by remoteTermuxClient.connected.collectAsState()
+    val shortcutRunState by vm.shortcutRunState.collectAsState()
+    val customConnectionShortcuts by vm.customConnectionShortcuts.collectAsState()
+    val termuxHelperConfigured = remember(hubResume, remoteTermuxConnected) {
+        com.forgemind.app.bridge.TermuxDaemonApi.configured(hubContext)
+    }
+    val termuxLiveReady = remoteTermuxConnected ||
+        shortcutRunState.diagnostics[com.forgemind.app.setup.ConnectionTarget.TERMUX_HELPER]?.status == com.forgemind.app.setup.ConnectionNodeStatus.OK ||
+        com.forgemind.app.BuildConfig.TERMUX_PLUGIN
+    val effectiveSshProfiles = remember(sshProfiles, termuxLiveReady, termuxHelperConfigured) {
         com.forgemind.app.setup.AndroidConnectionTargetExecutor.filterEffectiveSshProfiles(
             profiles = sshProfiles,
-            helperActiveOrConfigured = termuxBridgeReady || com.forgemind.app.bridge.TermuxDaemonApi.configured(hubContext)
+            helperActiveOrConfigured = termuxLiveReady || termuxHelperConfigured
         )
     }
     val activeSsh = effectiveSshProfiles.firstOrNull { it.isDefault } ?: effectiveSshProfiles.firstOrNull()
@@ -562,7 +572,6 @@ private fun SettingsHub(
         if (android.os.Build.VERSION.SDK_INT >= 30) com.forgemind.app.setup.LocalAdb.get(hubContext) else null
     }
     val adbState = adbClient?.state?.collectAsState()?.value
-    val shortcutRunState by vm.shortcutRunState.collectAsState()
     val permAuthState by vm.permissionAuthState.collectAsState()
     LaunchedEffect(hubResume, a11yConnected) {
         vm.observeSystemPermissions()
@@ -600,14 +609,16 @@ private fun SettingsHub(
         }) { onOpen(SettingsTab.PERMISSIONS_RECOVERY) })
         add(HubRow(connections, FmIcons.Turbo, stringResource(R.string.settings_tab_termux_setup), stringResource(R.string.settings_row_termux_setup_sub), trailing = {
             val adbConnected = adbState?.connected == true
-            val badgeLabel = when {
-                termuxBridgeReady && adbConnected -> "Termux · ADB"
-                termuxBridgeReady -> "Termux"
-                adbConnected -> "ADB"
+            val badgeSpec = when {
+                termuxLiveReady && adbConnected -> "Termux · ADB" to ForgeColors.AccentEmerald
+                termuxLiveReady -> "Termux" to ForgeColors.AccentEmerald
+                termuxHelperConfigured && adbConnected -> "Termux · ADB" to ForgeColors.AccentAmber
+                termuxHelperConfigured -> "Termux" to ForgeColors.AccentAmber
+                adbConnected -> "ADB" to ForgeColors.AccentEmerald
                 else -> null
             }
-            if (badgeLabel != null) {
-                ForgeBadge(badgeLabel, ForgeColors.AccentEmerald)
+            if (badgeSpec != null) {
+                ForgeBadge(badgeSpec.first, badgeSpec.second)
             }
         }) { onOpen(SettingsTab.TERMUX_SETUP) })
         add(HubRow(connections, FmIcons.Terminal, stringResource(R.string.settings_tab_envs), stringResource(R.string.settings_row_env_sub), trailing = {
@@ -619,7 +630,17 @@ private fun SettingsHub(
         add(HubRow(connections, FmIcons.Mcp, stringResource(R.string.settings_tab_mcp), stringResource(R.string.settings_row_mcp_clients_sub), trailing = {
             if (enabledMcp > 0) ForgeBadge("$okMcp/$enabledMcp", if (okMcp == enabledMcp) ForgeColors.AccentEmerald else ForgeColors.AccentAmber)
         }) { onOpen(SettingsTab.MCP) })
-        add(HubRow(connections, FmIcons.Server, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub)) { onOpen(SettingsTab.MCP_HOST) })
+        add(HubRow(connections, FmIcons.Server, stringResource(R.string.settings_tab_mcp_host), stringResource(R.string.settings_row_mcp_host_sub), trailing = {
+            when {
+                mcpHostSettings.enabled && !mcpHostRuntime.lastError.isNullOrBlank() ->
+                    ForgeBadge(stringResource(R.string.label_error), ForgeColors.DangerRed)
+                mcpHostSettings.enabled && mcpHostRuntime.isRunning -> {
+                    val p = mcpHostRuntime.boundPort.takeIf { it > 0 } ?: mcpHostSettings.port
+                    ForgeBadge(":$p", ForgeColors.AccentEmerald)
+                }
+                else -> ForgeBadge(stringResource(R.string.mcp_host_status_off), ForgeColors.TextTertiary)
+            }
+        }) { onOpen(SettingsTab.MCP_HOST) })
         add(HubRow(connections, FmIcons.ScreenControl, stringResource(R.string.settings_tab_screen_control), stringResource(R.string.settings_row_screen_control_sub), trailing = {
             ForgeBadge(
                 if (a11yConnected) stringResource(R.string.a11y_status_active) else stringResource(R.string.a11y_status_off),
@@ -760,13 +781,21 @@ private fun SettingsHub(
                 }
             }
         } else {
-            val deepMatches = remember(needle) {
-                SettingsSearchCatalog.search(needle, com.forgemind.app.BuildConfig.PLAY_STORE_BUILD)
+            val deepMatches = remember(needle, customConnectionShortcuts) {
+                SettingsSearchCatalog.search(
+                    query = needle,
+                    isPlayStoreBuild = com.forgemind.app.BuildConfig.PLAY_STORE_BUILD,
+                    customShortcuts = customConnectionShortcuts
+                )
+            }
+            val deepTitles = remember(deepMatches, isRuLocale) {
+                deepMatches.map { (if (isRuLocale) it.titleRu else it.titleEn).lowercase() }.toSet()
             }
             val rowMatches = rows.filter { row ->
-                row.title.lowercase().contains(needle) ||
+                (row.title.lowercase().contains(needle) ||
                     row.subtitle.orEmpty().lowercase().contains(needle) ||
-                    groupTitles.getValue(row.group).lowercase().contains(needle)
+                    groupTitles.getValue(row.group).lowercase().contains(needle)) &&
+                    row.title.lowercase() !in deepTitles
             }
             Spacer(Modifier.height(ForgeSpace.M))
             if (deepMatches.isEmpty() && rowMatches.isEmpty()) {
@@ -787,6 +816,7 @@ private fun SettingsHub(
                                 SettingsSearchActionType.OPEN_LANGUAGE_DIALOG -> FmIcons.Language
                                 SettingsSearchActionType.OPEN_ASSISTANTS_DIALOG -> FmIcons.Assistant
                                 SettingsSearchActionType.OPEN_MEMORY_DIALOG -> FmIcons.Memory
+                                SettingsSearchActionType.OPEN_KNOWLEDGE_DIALOG -> FmIcons.FileDoc
                                 SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> FmIcons.Clock
                                 SettingsSearchActionType.OPEN_API_JOURNAL -> FmIcons.Info
                                 SettingsSearchActionType.OPEN_TAB -> FmIcons.Search
@@ -809,6 +839,7 @@ private fun SettingsHub(
                                         SettingsSearchActionType.OPEN_LANGUAGE_DIALOG -> onLanguage()
                                         SettingsSearchActionType.OPEN_ASSISTANTS_DIALOG -> onAssistants()
                                         SettingsSearchActionType.OPEN_MEMORY_DIALOG -> onMemory()
+                                        SettingsSearchActionType.OPEN_KNOWLEDGE_DIALOG -> vm.openKnowledge()
                                         SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> vm.showSchedules.value = true
                                         SettingsSearchActionType.OPEN_API_JOURNAL -> vm.openApiJournal()
                                         SettingsSearchActionType.RUN_SHORTCUT -> {
@@ -820,7 +851,9 @@ private fun SettingsHub(
                             )
                         }
                     }
-                } else {
+                }
+                if (rowMatches.isNotEmpty()) {
+                    if (deepMatches.isNotEmpty()) Spacer(Modifier.height(ForgeSpace.S))
                     ForgeGroup {
                         rowMatches.forEachIndexed { index, row ->
                             if (index > 0) ForgeRowDivider()
@@ -960,6 +993,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
     }
     var scanStatus by remember(selectedProvId) { mutableStateOf<String?>(null) }
+    var scanIsError by remember(selectedProvId) { mutableStateOf(false) }
     var isScanning by remember(selectedProvId) { mutableStateOf(false) }
     var isTestingConn by remember(selectedProvId) { mutableStateOf(false) }
     var connTestResult by remember(selectedProvId) { mutableStateOf<ConnectionTestResult?>(null) }
@@ -1533,10 +1567,15 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     val triggerModelScan = {
         val draft = buildDraftConfig()
         isScanning = true
-        vm.scanModelsForProvider(draft) {
-            isScanning = false
-            scanStatus = it
-        }
+        vm.scanModelsForProvider(
+            config = draft,
+            persistContextUpdate = false,
+            onStatus = { msg, isErr ->
+                isScanning = false
+                scanStatus = msg
+                scanIsError = isErr
+            }
+        )
     }
 
     Row(
@@ -1670,11 +1709,10 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     }
 
     scanStatus?.let { msg ->
-        val isErr = msg.startsWith("Ошибка", ignoreCase = true) || msg.startsWith("Error", ignoreCase = true)
         Text(
             msg,
             fontSize = ForgeType.Caption,
-            color = if (isErr) ForgeColors.DangerRed else ForgeColors.AccentEmerald
+            color = if (scanIsError) ForgeColors.DangerRed else ForgeColors.AccentEmerald
         )
     }
 
@@ -1779,7 +1817,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             value = maxTokensText,
             onValueChange = { maxTokensText = it.filter { c -> c.isDigit() } },
             label = { Text(stringResource(R.string.prov_max_tokens_label)) },
-            placeholder = { Text("0 = Авто") },
+            placeholder = { Text("0 = ${stringResource(R.string.ctx_window_auto)}") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
             modifier = Modifier.weight(1f)
@@ -1789,7 +1827,8 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        val outPresets = listOf(0 to "Авто", 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 128000 to "128K")
+        val autoLabel = stringResource(R.string.ctx_window_auto)
+        val outPresets = listOf(0 to autoLabel, 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 128000 to "128K")
         val curMax = maxTokensText.toIntOrNull() ?: 0
         outPresets.forEach { (presetVal, presetLabel) ->
             FilterChip(
@@ -2775,51 +2814,70 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     val defaultVoice by vm.xttsDefaultVoice.collectAsState()
     val edgeVoices by vm.edgeTtsVoices.collectAsState()
 
-    var sttProvider by remember(saved) { mutableStateOf(saved.sttProvider) }
-    var sttBaseUrl by remember(saved) { mutableStateOf(saved.sttBaseUrl) }
-    var sttApiKey by remember(saved) { mutableStateOf(saved.sttApiKey) }
-    var sttModel by remember(saved) { mutableStateOf(saved.sttModel) }
-    var sttLanguage by remember(saved) { mutableStateOf(saved.sttLanguage) }
-    var autoSendVoice by remember(saved) { mutableStateOf(saved.autoSendAfterVoice) }
-    var voiceInterruptMode by remember(saved) { mutableStateOf(saved.voiceInterruptMode) }
-    var sttFallback by remember(saved) { mutableStateOf(saved.sttAutoFallback) }
+    var sttProvider by remember { mutableStateOf(saved.sttProvider) }
+    var sttBaseUrl by remember { mutableStateOf(saved.sttBaseUrl) }
+    var sttApiKey by remember { mutableStateOf(saved.sttApiKey) }
+    var showSttKey by remember { mutableStateOf(false) }
+    var sttModel by remember { mutableStateOf(saved.sttModel) }
+    var sttLanguage by remember { mutableStateOf(saved.sttLanguage) }
+    var autoSendVoice by remember { mutableStateOf(saved.autoSendAfterVoice) }
+    var voiceInterruptMode by remember { mutableStateOf(saved.voiceInterruptMode) }
+    var sttFallback by remember { mutableStateOf(saved.sttAutoFallback) }
 
-    var ttsProvider by remember(saved) { mutableStateOf(saved.ttsProvider) }
-    var edgeTtsVoice by remember(saved) { mutableStateOf(saved.edgeTtsVoice.ifBlank { "auto" }) }
-    var edgeTtsPitchHz by remember(saved) { mutableFloatStateOf(saved.edgeTtsPitchHz.toFloat()) }
+    var ttsProvider by remember { mutableStateOf(saved.ttsProvider) }
+    var edgeTtsVoice by remember { mutableStateOf(saved.edgeTtsVoice.ifBlank { "auto" }) }
+    var edgeTtsPitchHz by remember { mutableFloatStateOf(saved.edgeTtsPitchHz.toFloat()) }
     var edgeVoicesStatus by remember { mutableStateOf<String?>(null) }
+    var edgeVoicesOk by remember { mutableStateOf<Boolean?>(null) }
     var showEdgeVoicePicker by remember { mutableStateOf(false) }
     var edgeVoiceQuery by remember { mutableStateOf("") }
 
-    var xttsBaseUrl by remember(saved) { mutableStateOf(saved.xttsBaseUrl) }
-    var xttsVoice by remember(saved) {
+    var xttsBaseUrl by remember { mutableStateOf(saved.xttsBaseUrl) }
+    var xttsVoice by remember {
         mutableStateOf(
             saved.xttsVoice.takeUnless { it.equals("__default__", ignoreCase = true) } ?: ""
         )
     }
-    var xttsExternalUrl by remember(saved) { mutableStateOf(saved.xttsExternalUrl) }
-    var xttsExternalVoice by remember(saved) {
+    var xttsExternalUrl by remember { mutableStateOf(saved.xttsExternalUrl) }
+    var xttsExternalVoice by remember {
         mutableStateOf(
             saved.xttsExternalVoice.takeUnless { it.equals("__default__", ignoreCase = true) } ?: ""
         )
     }
-    var xttsPitch by remember(saved) { mutableFloatStateOf(saved.xttsPitch) }
-    var xttsKeepTempo by remember(saved) { mutableStateOf(saved.xttsKeepTempo) }
-    var ttsSpeed by remember(saved) { mutableFloatStateOf(saved.ttsSpeed) }
-    var xttsCfId by remember(saved) { mutableStateOf(saved.xttsCfClientId) }
-    var xttsCfSecret by remember(saved) { mutableStateOf(saved.xttsCfClientSecret) }
-    var xttsBearer by remember(saved) { mutableStateOf(saved.xttsBearerToken) }
-    var xttsExternalBearer by remember(saved) { mutableStateOf(saved.xttsExternalBearerToken) }
-    var openAiTtsUrl by remember(saved) { mutableStateOf(saved.openAiTtsUrl) }
-    var openAiTtsKey by remember(saved) { mutableStateOf(saved.openAiTtsKey) }
-    var openAiTtsModel by remember(saved) { mutableStateOf(saved.openAiTtsModel) }
-    var openAiTtsVoice by remember(saved) { mutableStateOf(saved.openAiTtsVoice) }
-    var xttsLanguage by remember(saved) { mutableStateOf(saved.xttsLanguage) }
-    var autoSpeakMode by remember(saved) { mutableStateOf(saved.autoSpeakMode()) }
-    var skipCode by remember(saved) { mutableStateOf(saved.skipCodeInTts) }
+    var xttsPitch by remember { mutableFloatStateOf(saved.xttsPitch) }
+    var xttsKeepTempo by remember { mutableStateOf(saved.xttsKeepTempo) }
+    var ttsSpeed by remember { mutableFloatStateOf(saved.ttsSpeed) }
+    var xttsCfId by remember { mutableStateOf(saved.xttsCfClientId) }
+    var xttsCfSecret by remember { mutableStateOf(saved.xttsCfClientSecret) }
+    var showXttsCfSecret by remember { mutableStateOf(false) }
+    var xttsBearer by remember { mutableStateOf(saved.xttsBearerToken) }
+    var xttsExternalBearer by remember { mutableStateOf(saved.xttsExternalBearerToken) }
+    var showXttsBearer by remember { mutableStateOf(false) }
+    var openAiTtsUrl by remember { mutableStateOf(saved.openAiTtsUrl) }
+    var openAiTtsKey by remember { mutableStateOf(saved.openAiTtsKey) }
+    var showOpenAiTtsKey by remember { mutableStateOf(false) }
+    var openAiTtsModel by remember { mutableStateOf(saved.openAiTtsModel) }
+    var openAiTtsVoice by remember { mutableStateOf(saved.openAiTtsVoice) }
+    var xttsLanguage by remember { mutableStateOf(saved.xttsLanguage) }
+    var autoSpeakMode by remember { mutableStateOf(saved.autoSpeakMode()) }
+    var skipCode by remember { mutableStateOf(saved.skipCodeInTts) }
     var xttsTestStatus by remember { mutableStateOf<String?>(null) }
+    var xttsTestOk by remember { mutableStateOf<Boolean?>(null) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var voiceQuery by remember { mutableStateOf("") }
+
+    // Keep externally changed controls (Edge overlay toggles, default voice auto-fill, live speed)
+    // in sync without wiping unsaved text drafts the user is typing.
+    LaunchedEffect(saved.autoSpeakReplies, saved.streamSpeakReplies, saved.ttsSpeed, saved.xttsVoice, saved.xttsExternalVoice) {
+        autoSpeakMode = saved.autoSpeakMode()
+        ttsSpeed = saved.ttsSpeed
+        if (xttsVoice.isBlank() && saved.xttsVoice.isNotBlank() && !saved.xttsVoice.equals("__default__", ignoreCase = true)) {
+            xttsVoice = saved.xttsVoice
+        }
+        if (xttsExternalVoice.isBlank() && saved.xttsExternalVoice.isNotBlank() && !saved.xttsExternalVoice.equals("__default__", ignoreCase = true)) {
+            xttsExternalVoice = saved.xttsExternalVoice
+        }
+    }
 
     fun currentDraft() = saved.copy(
         sttProvider = sttProvider,
@@ -2835,7 +2893,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         edgeTtsPitchHz = kotlin.math.round(edgeTtsPitchHz).toInt().coerceIn(-50, 50),
         xttsBaseUrl = xttsBaseUrl,
         xttsVoice = xttsVoice,
-        xttsLanguage = xttsLanguage.ifBlank { "ru" },
+        xttsLanguage = xttsLanguage.ifBlank { "en" },
         xttsExternalUrl = xttsExternalUrl,
         xttsExternalVoice = xttsExternalVoice,
         xttsPitch = xttsPitch,
@@ -2882,12 +2940,23 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             onValueChange = { sttApiKey = it },
             label = { Text(stringResource(R.string.settings_stt_api_key)) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = if (showSttKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showSttKey = !showSttKey }) {
+                    Icon(
+                        imageVector = if (showSttKey) FmIcons.LockOpen else FmIcons.Lock,
+                        contentDescription = stringResource(if (showSttKey) R.string.action_hide_secret else R.string.action_show_secret),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
             value = sttBaseUrl,
             onValueChange = { sttBaseUrl = it },
-            label = { Text("STT Base URL") },
+            label = { Text(stringResource(R.string.settings_stt_base_url)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -2907,6 +2976,15 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 modifier = Modifier.width(86.dp)
             )
         }
+    } else {
+        OutlinedTextField(
+            value = sttLanguage,
+            onValueChange = { sttLanguage = it },
+            label = { Text(stringResource(R.string.settings_language_label)) },
+            placeholder = { Text("auto / en-US / ru-RU") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
     SwitchRow(stringResource(R.string.settings_auto_send_voice), autoSendVoice) {
         autoSendVoice = it
@@ -2990,16 +3068,14 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             )
         }
 
-        val quickPresets = remember {
-            listOf(
-                "auto" to "✨ Auto (RU/EN)",
-                "ru-RU-SvetlanaNeural" to "🇷🇺 Светлана",
-                "ru-RU-DmitryNeural" to "🇷🇺 Дмитрий",
-                "en-US-AvaMultilingualNeural" to "🌐 Ava Multi",
-                "en-US-AndrewMultilingualNeural" to "🌐 Andrew Multi",
-                "uk-UA-PolinaNeural" to "🇺🇦 Поліна"
-            )
-        }
+        val quickPresets = listOf(
+            "auto" to stringResource(R.string.edge_tts_preset_auto),
+            "ru-RU-SvetlanaNeural" to stringResource(R.string.edge_tts_preset_svetlana),
+            "ru-RU-DmitryNeural" to stringResource(R.string.edge_tts_preset_dmitry),
+            "en-US-AvaMultilingualNeural" to "🌐 Ava Multi",
+            "en-US-AndrewMultilingualNeural" to "🌐 Andrew Multi",
+            "uk-UA-PolinaNeural" to stringResource(R.string.edge_tts_preset_polina)
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3009,7 +3085,10 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             quickPresets.forEach { (voiceId, chipLabel) ->
                 FilterChip(
                     selected = edgeTtsVoice.equals(voiceId, ignoreCase = true),
-                    onClick = { edgeTtsVoice = voiceId },
+                    onClick = {
+                        edgeTtsVoice = voiceId
+                        vm.saveVoiceSettings(currentDraft().copy(edgeTtsVoice = voiceId))
+                    },
                     label = { Text(chipLabel, fontSize = ForgeType.Caption) }
                 )
             }
@@ -3037,10 +3116,14 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 text = stringResource(R.string.edge_tts_load_all_btn, edgeVoices.size),
                 icon = FmIcons.Refresh,
                 onClick = {
-                    vm.loadEdgeTtsVoices(forceRefresh = true) { msg ->
-                        edgeVoicesStatus = msg
-                        showEdgeVoicePicker = true
-                    }
+                    vm.loadEdgeTtsVoices(
+                        forceRefresh = true,
+                        onStatus = { msg, ok ->
+                            edgeVoicesStatus = msg
+                            edgeVoicesOk = ok
+                            if (ok) showEdgeVoicePicker = true
+                        }
+                    )
                 }
             )
             ForgeActionPill(
@@ -3048,9 +3131,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 icon = FmIcons.Play,
                 accentColor = ForgeColors.AccentEmerald,
                 onClick = {
-                    val draft = currentDraft()
-                    vm.saveVoiceSettings(draft)
-                    vm.speakMessage("test_edge_tts", ttsSamplePhrase)
+                    vm.testVoiceSettings("test_edge_tts", ttsSamplePhrase, currentDraft())
                 }
             )
         }
@@ -3059,11 +3140,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             Text(
                 text = st,
                 fontSize = ForgeType.Caption,
-                color = if (st.contains("err", ignoreCase = true) || st.contains("ошиб", ignoreCase = true)) {
-                    ForgeColors.DangerRed
-                } else {
-                    ForgeColors.AccentEmerald
-                }
+                color = if (edgeVoicesOk == false) ForgeColors.DangerRed else ForgeColors.AccentEmerald
             )
         }
 
@@ -3075,6 +3152,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         Slider(
             value = edgeTtsPitchHz,
             onValueChange = { edgeTtsPitchHz = kotlin.math.round(it) },
+            onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
             valueRange = -30f..30f
         )
 
@@ -3152,9 +3230,13 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = {
-                                vm.loadEdgeTtsVoices(forceRefresh = true) { msg ->
-                                    edgeVoicesStatus = msg
-                                }
+                                vm.loadEdgeTtsVoices(
+                                    forceRefresh = true,
+                                    onStatus = { msg, ok ->
+                                        edgeVoicesStatus = msg
+                                        edgeVoicesOk = ok
+                                    }
+                                )
                             }
                         ) {
                             Text(stringResource(R.string.edge_tts_refresh_short))
@@ -3172,7 +3254,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         OutlinedTextField(
             value = openAiTtsUrl,
             onValueChange = { openAiTtsUrl = it },
-            label = { Text("OpenAI TTS Endpoint URL") },
+            label = { Text(stringResource(R.string.settings_openai_tts_url)) },
             placeholder = { Text("https://api.openai.com/v1/audio/speech") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
@@ -3180,15 +3262,26 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         OutlinedTextField(
             value = openAiTtsKey,
             onValueChange = { openAiTtsKey = it },
-            label = { Text("OpenAI TTS API Key") },
+            label = { Text(stringResource(R.string.settings_openai_tts_key)) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = if (showOpenAiTtsKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showOpenAiTtsKey = !showOpenAiTtsKey }) {
+                    Icon(
+                        imageVector = if (showOpenAiTtsKey) FmIcons.LockOpen else FmIcons.Lock,
+                        contentDescription = stringResource(if (showOpenAiTtsKey) R.string.action_hide_secret else R.string.action_show_secret),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = openAiTtsModel,
                 onValueChange = { openAiTtsModel = it },
-                label = { Text("Model") },
+                label = { Text(stringResource(R.string.settings_tts_model)) },
                 placeholder = { Text("gpt-4o-mini-tts") },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
@@ -3196,7 +3289,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             OutlinedTextField(
                 value = openAiTtsVoice,
                 onValueChange = { openAiTtsVoice = it },
-                label = { Text("Voice") },
+                label = { Text(stringResource(R.string.settings_tts_voice)) },
                 placeholder = { Text("nova") },
                 singleLine = true,
                 modifier = Modifier.width(120.dp)
@@ -3204,9 +3297,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         }
         OutlinedButton(
             onClick = {
-                val draft = currentDraft()
-                vm.saveVoiceSettings(draft)
-                vm.speakMessage("test_openai_tts", ttsSamplePhrase)
+                vm.testVoiceSettings("test_openai_tts", ttsSamplePhrase, currentDraft())
             }
         ) {
             Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
@@ -3217,9 +3308,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     if (ttsProvider == TtsProviderType.ANDROID_TTS) {
         OutlinedButton(
             onClick = {
-                val draft = currentDraft()
-                vm.saveVoiceSettings(draft)
-                vm.speakMessage("test_android_tts", ttsSamplePhrase)
+                vm.testVoiceSettings("test_android_tts", ttsSamplePhrase, currentDraft())
             }
         ) {
             Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
@@ -3248,6 +3337,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             if (url.startsWith("http") && voices.isEmpty()) {
                 vm.testXttsAndLoadVoices(currentDraft()) { status ->
                     xttsTestStatus = status.message
+                    xttsTestOk = status.ok
                     val def = status.defaultVoice ?: status.voices.firstOrNull()
                     if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
                         setActiveVoice(def)
@@ -3289,6 +3379,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                         if (voices.isEmpty()) {
                             vm.testXttsAndLoadVoices(currentDraft()) { status ->
                                 xttsTestStatus = status.message
+                                xttsTestOk = status.ok
                                 val def = status.defaultVoice ?: status.voices.firstOrNull()
                                 if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
                                     setActiveVoice(def)
@@ -3318,6 +3409,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     val draft = currentDraft()
                     vm.testXttsAndLoadVoices(draft) { status ->
                         xttsTestStatus = status.message
+                        xttsTestOk = status.ok
                         val def = status.defaultVoice ?: status.voices.firstOrNull()
                         if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
                             setActiveVoice(def)
@@ -3331,6 +3423,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                     if (voices.isEmpty()) {
                         vm.testXttsAndLoadVoices(currentDraft()) { status ->
                             xttsTestStatus = status.message
+                            xttsTestOk = status.ok
                             if (status.voices.isNotEmpty()) showVoicePicker = true
                         }
                     } else {
@@ -3343,9 +3436,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 icon = FmIcons.Play,
                 accentColor = ForgeColors.AccentEmerald,
                 onClick = {
-                    val draft = currentDraft()
-                    vm.saveVoiceSettings(draft)
-                    vm.speakMessage("test_xtts", testPhrase)
+                    vm.testVoiceSettings("test_xtts", testPhrase, currentDraft())
                 }
             )
         }
@@ -3433,17 +3524,21 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             Text(
                 st,
                 fontSize = ForgeType.Caption,
-                color = if (st.contains("готов", ignoreCase = true) || st.contains("ready", ignoreCase = true) || !st.contains("err", ignoreCase = true) && !st.contains("ошиб", ignoreCase = true)) {
-                    ForgeColors.AccentEmerald
-                } else {
-                    ForgeColors.DangerRed
-                }
+                color = if (xttsTestOk == false) ForgeColors.DangerRed else ForgeColors.AccentEmerald
             )
         }
 
         Text(stringResource(R.string.settings_pitch_fmt, xttsPitch.toInt()), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
-        Slider(value = xttsPitch, onValueChange = { xttsPitch = it }, valueRange = -6f..12f)
-        SwitchRow(stringResource(R.string.settings_keep_tempo), xttsKeepTempo) { xttsKeepTempo = it }
+        Slider(
+            value = xttsPitch,
+            onValueChange = { xttsPitch = it },
+            onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
+            valueRange = -6f..12f
+        )
+        SwitchRow(stringResource(R.string.settings_keep_tempo), xttsKeepTempo) {
+            xttsKeepTempo = it
+            vm.saveVoiceSettings(currentDraft().copy(xttsKeepTempo = it))
+        }
 
         if (isExternal) {
             OutlinedTextField(
@@ -3456,8 +3551,19 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             OutlinedTextField(
                 value = xttsCfSecret,
                 onValueChange = { xttsCfSecret = it },
-                label = { Text("CF-Access-Client-Secret") },
+                label = { Text(stringResource(R.string.settings_cf_secret_tts)) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = if (showXttsCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showXttsCfSecret = !showXttsCfSecret }) {
+                        Icon(
+                            imageVector = if (showXttsCfSecret) FmIcons.LockOpen else FmIcons.Lock,
+                            contentDescription = stringResource(if (showXttsCfSecret) R.string.action_hide_secret else R.string.action_show_secret),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -3466,6 +3572,17 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             onValueChange = { setActiveBearer(it) },
             label = { Text(stringResource(R.string.settings_bearer_opt)) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = if (showXttsBearer) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showXttsBearer = !showXttsBearer }) {
+                    Icon(
+                        imageVector = if (showXttsBearer) FmIcons.LockOpen else FmIcons.Lock,
+                        contentDescription = stringResource(if (showXttsBearer) R.string.action_hide_secret else R.string.action_show_secret),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -3482,6 +3599,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             ttsSpeed = snapped
             vm.updateLiveTtsSpeed(snapped)
         },
+        onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
         valueRange = 0.6f..2.0f
     )
     FlowRow(
@@ -3575,16 +3693,15 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
     }
 }
 
-private enum class McpAuthMode(@StringRes val labelRes: Int?, val rawLabel: String = "") {
+private enum class McpAuthMode(@StringRes val labelRes: Int) {
     NONE(R.string.auth_none),
-    BEARER(null, "Bearer"),
+    BEARER(R.string.mcp_auth_bearer),
     BASIC(R.string.auth_basic),
-    API_KEY(null, "API Key")
+    API_KEY(R.string.mcp_auth_api_key)
 }
 
 @Composable
-private fun McpAuthMode.localizedAuthLabel(): String =
-    labelRes?.let { stringResource(it) } ?: rawLabel
+private fun McpAuthMode.localizedAuthLabel(): String = stringResource(labelRes)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -3638,10 +3755,10 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                     shape = ForgeRadius.ShapeXS
                 ) {
                     Text(
-                        text = if (isRunning) {
-                            stringResource(R.string.mcp_host_status_active_fmt, effectivePort)
-                        } else {
-                            stringResource(R.string.mcp_host_status_off)
+                        text = when {
+                            hasError -> stringResource(R.string.label_error)
+                            isRunning -> stringResource(R.string.mcp_host_status_active_fmt, effectivePort)
+                            else -> stringResource(R.string.mcp_host_status_off)
                         },
                         fontSize = ForgeType.Caption,
                         fontWeight = FontWeight.Bold,
@@ -3684,7 +3801,8 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                 )
                 OutlinedButton(
                     onClick = {
-                        val parsed = portDraft.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: 8765
+                        val defaultPort = com.forgemind.app.data.model.McpHostSettings().port
+                        val parsed = portDraft.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: defaultPort
                         portDraft = parsed.toString()
                         vm.updateMcpHostSettings(hostCfg.copy(port = parsed), showSavedToast = true)
                     }
@@ -3741,7 +3859,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                         tint = ForgeColors.AccentBlue,
                         size = 40.dp,
                         onClick = {
-                            copyToClipboard(context, "MCP Token", hostCfg.authToken)
+                            copyToClipboard(context, "MCP Token", hostCfg.authToken, sensitive = true)
                             vm.showToast(copiedToast)
                         }
                     )
@@ -3796,7 +3914,7 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
 
                 OutlinedButton(
                     onClick = {
-                        copyToClipboard(context, "MCP JSON", jsonConfig)
+                        copyToClipboard(context, "MCP JSON", jsonConfig, sensitive = hostCfg.requireAuth)
                         vm.showToast(copiedToast)
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
@@ -3839,8 +3957,14 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
 internal fun McpSettingsPane(vm: MainViewModel) {
     val servers by vm.mcpServers.collectAsState()
     val sshProfiles by vm.sshProfiles.collectAsState()
+    val testingIds by vm.testingMcpServerIds.collectAsState()
+    val mcpDemoLimit = remember(vm.licenseState.collectAsState().value) {
+        vm.editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS)
+    }
     var showEditor by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<McpServerEntity?>(null) }
+    var deleteCandidate by remember { mutableStateOf<McpServerEntity?>(null) }
+    var expandedToolsIds by remember { mutableStateOf(setOf<String>()) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -3869,6 +3993,22 @@ internal fun McpSettingsPane(vm: MainViewModel) {
         fontSize = ForgeType.Caption,
         color = ForgeColors.TextSecondary
     )
+
+    if (mcpDemoLimit != Int.MAX_VALUE) {
+        Surface(
+            color = ForgeColors.AccentAmber.copy(alpha = 0.12f),
+            shape = ForgeRadius.ShapeS,
+            border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = stringResource(R.string.mcp_demo_cap_hint_fmt, mcpDemoLimit),
+                fontSize = ForgeType.Caption,
+                color = ForgeColors.AccentAmber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+    }
 
     SectionQuickGuideCard(
         title = stringResource(R.string.guide_mcp_title),
@@ -3928,9 +4068,10 @@ internal fun McpSettingsPane(vm: MainViewModel) {
     }
 
     servers.forEach { srv ->
-        val toolsCount = remember(srv.cachedToolsJson) {
-            runCatching { LlmHttpFactory.json.parseToJsonElement(srv.cachedToolsJson).jsonArray.size }.getOrDefault(0)
-        }
+        val decodedTools = remember(srv.cachedToolsJson) { vm.decodeMcpTools(srv.cachedToolsJson) }
+        val toolsCount = decodedTools.size
+        val isTesting = srv.id in testingIds
+        val toolsExpanded = srv.id in expandedToolsIds
         Card(
             colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
             modifier = Modifier.fillMaxWidth()
@@ -3941,9 +4082,16 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(srv.name, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-                        Text("${srv.transport} • ${srv.endpoint}", fontFamily = MonoFont, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(srv.name, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${srv.transport} • ${srv.endpoint}",
+                            fontFamily = MonoFont,
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         val instrNote = if (srv.instructions.isNotBlank()) {
                             stringResource(R.string.mcp_instructions_fmt, srv.instructions.length)
                         } else ""
@@ -3965,16 +4113,62 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                             color = statusColor
                         )
                     }
-                    Switch(checked = srv.enabled, onCheckedChange = { vm.toggleMcpServer(srv, it) })
+                    Switch(
+                        checked = srv.enabled,
+                        onCheckedChange = { vm.toggleMcpServer(srv, it) },
+                        modifier = Modifier.semantics {
+                            contentDescription = srv.name
+                        }
+                    )
                 }
                 if (srv.enabled && !srv.lastError.isNullOrBlank()) {
                     Text(stringResource(R.string.mcp_err_fmt, srv.lastError.orEmpty()), fontSize = ForgeType.Caption, color = ForgeColors.DangerRed)
                 } else if (!srv.enabled && !srv.lastError.isNullOrBlank()) {
                     Text(stringResource(R.string.mcp_prev_err_fmt, srv.lastError.orEmpty()), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                 }
+                if (decodedTools.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = toolsExpanded,
+                            onClick = {
+                                expandedToolsIds = if (toolsExpanded) expandedToolsIds - srv.id else expandedToolsIds + srv.id
+                            },
+                            label = { Text(stringResource(R.string.mcp_tools_preview_toggle_fmt, toolsCount), fontSize = ForgeType.Caption) }
+                        )
+                    }
+                    AnimatedVisibility(visible = toolsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(ForgeRadius.ShapeS)
+                                .background(ForgeColors.BgDeep)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            decodedTools.take(25).forEach { tool ->
+                                Text(
+                                    text = if (tool.description.isNotBlank()) "${tool.name} — ${tool.description.take(90)}" else tool.name,
+                                    fontFamily = MonoFont,
+                                    fontSize = ForgeType.Caption,
+                                    color = ForgeColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (decodedTools.size > 25) {
+                                Text(
+                                    text = "+${decodedTools.size - 25} …",
+                                    fontSize = ForgeType.Caption,
+                                    color = ForgeColors.TextTertiary
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ForgeActionPill(
-                        text = stringResource(R.string.action_check),
+                        text = stringResource(if (isTesting) R.string.mcp_checking_label else R.string.action_check),
+                        enabled = !isTesting,
                         onClick = { vm.testMcpServer(srv.id) }
                     )
                     ForgeActionPill(
@@ -3990,13 +4184,36 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                         contentDescription = stringResource(R.string.action_delete),
                         tint = ForgeColors.DangerRed,
                         borderColor = ForgeColors.DangerRed.copy(alpha = 0.55f),
-                        size = 34.dp,
+                        size = 36.dp,
                         iconSize = 17.dp,
-                        onClick = { vm.deleteMcpServer(srv.id) }
+                        onClick = { deleteCandidate = srv }
                     )
                 }
             }
         }
+    }
+
+    deleteCandidate?.let { victim ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text(stringResource(R.string.mcp_delete_confirm_title)) },
+            text = { Text(stringResource(R.string.mcp_delete_confirm_body_fmt, victim.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteMcpServer(victim.id)
+                        deleteCandidate = null
+                    }
+                ) {
+                    Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     if (showEditor) {
@@ -4005,8 +4222,9 @@ internal fun McpSettingsPane(vm: MainViewModel) {
             sshProfiles = sshProfiles,
             onDismiss = { showEditor = false },
             onSave = { id, name, transport, endpoint, headersJson ->
-                vm.upsertMcpServer(id, name, transport, endpoint, headersJson)
-                showEditor = false
+                vm.upsertMcpServer(id, name, transport, endpoint, headersJson) { ok ->
+                    if (ok) showEditor = false
+                }
             }
         )
     }
@@ -4031,7 +4249,14 @@ private fun McpServerEditorDialog(
     val initCfSecret = parsedHdrs.entries.firstOrNull { it.key.equals("CF-Access-Client-Secret", true) }?.value?.jsonPrimitive?.contentOrNull.orEmpty()
     val initSshSrv = parsedHdrs["_ssh_server"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
-    val knownKeysLower = setOf("authorization", "cf-access-client-id", "cf-access-client-secret", "_ssh_server")
+    val initAuthIsKnownScheme = initAuthHeader.startsWith("Bearer ", ignoreCase = true) ||
+        initAuthHeader.startsWith("Basic ", ignoreCase = true)
+    val knownKeysLower = buildSet {
+        if (initAuthIsKnownScheme) add("authorization")
+        add("cf-access-client-id")
+        add("cf-access-client-secret")
+        add("_ssh_server")
+    }
     val initExtraEntries = parsedHdrs.entries.filter { it.key.lowercase() !in knownKeysLower }
 
     var initMode = McpAuthMode.NONE
@@ -4086,6 +4311,20 @@ private fun McpServerEditorDialog(
     var cfSecret by remember(initial) { mutableStateOf(initCfSecret) }
     var sshServerId by remember(initial) { mutableStateOf(initSshSrv) }
     var extraHeadersJson by remember(initial) { mutableStateOf(initExtraJson) }
+    var showBearer by remember(initial) { mutableStateOf(false) }
+    var showBasicPass by remember(initial) { mutableStateOf(false) }
+    var showApiKey by remember(initial) { mutableStateOf(false) }
+    var showCfSecret by remember(initial) { mutableStateOf(false) }
+
+    val trimmedEndpoint = endpoint.trim()
+    val urlInvalid = transport != McpTransport.SSH_STDIO && trimmedEndpoint.isNotBlank() &&
+        !trimmedEndpoint.startsWith("http://", ignoreCase = true) &&
+        !trimmedEndpoint.startsWith("https://", ignoreCase = true)
+    val extraHeadersInvalid = transport != McpTransport.SSH_STDIO && extraHeadersJson.isNotBlank() && run {
+        val parsed = runCatching { LlmHttpFactory.json.parseToJsonElement(extraHeadersJson) }.getOrNull()
+        parsed !is JsonObject
+    }
+    val canSave = name.isNotBlank() && trimmedEndpoint.isNotBlank() && !urlInvalid && !extraHeadersInvalid
 
     fun buildCombinedHeadersJson(): String = buildJsonObject {
         val extras = runCatching {
@@ -4172,6 +4411,10 @@ private fun McpServerEditorDialog(
                             }
                         )
                     },
+                    isError = urlInvalid,
+                    supportingText = if (urlInvalid) {
+                        { Text(stringResource(R.string.mcp_err_invalid_url), color = ForgeColors.DangerRed) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -4217,8 +4460,19 @@ private fun McpServerEditorDialog(
                             OutlinedTextField(
                                 value = bearerToken,
                                 onValueChange = { bearerToken = it },
-                                label = { Text("Bearer Token") },
+                                label = { Text(stringResource(R.string.mcp_host_token_label)) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = if (showBearer) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showBearer = !showBearer }) {
+                                        Icon(
+                                            imageVector = if (showBearer) FmIcons.LockOpen else FmIcons.Lock,
+                                            contentDescription = stringResource(if (showBearer) R.string.action_hide_secret else R.string.action_show_secret),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -4235,6 +4489,17 @@ private fun McpServerEditorDialog(
                                 onValueChange = { basicPass = it },
                                 label = { Text(stringResource(R.string.mcp_password_label)) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = if (showBasicPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showBasicPass = !showBasicPass }) {
+                                        Icon(
+                                            imageVector = if (showBasicPass) FmIcons.LockOpen else FmIcons.Lock,
+                                            contentDescription = stringResource(if (showBasicPass) R.string.action_hide_secret else R.string.action_show_secret),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -4251,12 +4516,23 @@ private fun McpServerEditorDialog(
                                 onValueChange = { apiKeyValue = it },
                                 label = { Text(stringResource(R.string.mcp_token_value_label)) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                        Icon(
+                                            imageVector = if (showApiKey) FmIcons.LockOpen else FmIcons.Lock,
+                                            contentDescription = stringResource(if (showApiKey) R.string.action_hide_secret else R.string.action_show_secret),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
 
-                    SwitchRow("Cloudflare Access (Service Token)", useCfAccess) { useCfAccess = it }
+                    SwitchRow(stringResource(R.string.mcp_cf_access_service_token), useCfAccess) { useCfAccess = it }
                     if (useCfAccess) {
                         OutlinedTextField(
                             value = cfId,
@@ -4270,6 +4546,17 @@ private fun McpServerEditorDialog(
                             onValueChange = { cfSecret = it },
                             label = { Text("CF-Access-Client-Secret") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = if (showCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showCfSecret = !showCfSecret }) {
+                                    Icon(
+                                        imageVector = if (showCfSecret) FmIcons.LockOpen else FmIcons.Lock,
+                                        contentDescription = stringResource(if (showCfSecret) R.string.action_hide_secret else R.string.action_show_secret),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -4278,6 +4565,10 @@ private fun McpServerEditorDialog(
                         value = extraHeadersJson,
                         onValueChange = { extraHeadersJson = it },
                         label = { Text(stringResource(R.string.mcp_extra_headers)) },
+                        isError = extraHeadersInvalid,
+                        supportingText = if (extraHeadersInvalid) {
+                            { Text(stringResource(R.string.mcp_err_invalid_headers_json), color = ForgeColors.DangerRed) }
+                        } else null,
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
@@ -4287,8 +4578,9 @@ private fun McpServerEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = canSave,
                 onClick = {
-                    if (name.isNotBlank() && endpoint.isNotBlank()) {
+                    if (canSave) {
                         onSave(initial?.id?.takeIf { it.isNotBlank() }, name, transport, endpoint, buildCombinedHeadersJson())
                     }
                 }
@@ -4350,7 +4642,12 @@ internal fun EnvironmentsSettingsPane(
     var useCloudflareAccess by remember(selectedProfile) { mutableStateOf(selectedProfile.useCloudflareAccess) }
     var cfAccessClientId by remember(selectedProfile) { mutableStateOf(selectedProfile.cfAccessClientId) }
     var cfAccessClientSecret by remember(selectedProfile) { mutableStateOf(selectedProfile.cfAccessClientSecret) }
+    var showSshPassword by remember(selectedProfile) { mutableStateOf(false) }
+    var showSshPassphrase by remember(selectedProfile) { mutableStateOf(false) }
+    var showCfSecret by remember(selectedProfile) { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
+    var testResultOk by remember { mutableStateOf<Boolean?>(null) }
+    var sshTestBusy by remember { mutableStateOf(false) }
 
     val mcpCfCreds = remember(mcpServers, host) {
         com.forgemind.app.bridge.CloudflareAccessSshSupport.extractFromMcpServers(mcpServers, host)
@@ -4596,7 +4893,10 @@ internal fun EnvironmentsSettingsPane(
                     label = { Text("Cloudflare SSH (:443)", fontSize = ForgeType.Caption) }
                 )
                 FilterChip(
-                    selected = !useCloudflareAccess && (name.contains("внешн", ignoreCase = true) || name.contains("External", ignoreCase = true) || (!name.contains("termux", true) && port == "2222")),
+                    selected = !useCloudflareAccess && (
+                        name.equals(extPortName, ignoreCase = true) ||
+                            (host.isNotBlank() && host != "127.0.0.1" && !host.equals("localhost", ignoreCase = true) && port == "2222")
+                        ),
                     onClick = {
                         useCloudflareAccess = false
                         port = "2222"
@@ -4654,7 +4954,7 @@ internal fun EnvironmentsSettingsPane(
                 OutlinedTextField(
                     value = port,
                     onValueChange = { port = it.filter { c -> c.isDigit() }.take(5) },
-                    label = { Text("Port") },
+                    label = { Text(stringResource(R.string.ssh_port_label)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.width(92.dp)
@@ -4709,6 +5009,18 @@ internal fun EnvironmentsSettingsPane(
                             }
                         )
                     },
+                    visualTransformation = if (showCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showCfSecret = !showCfSecret }) {
+                            Icon(
+                                imageVector = if (showCfSecret) FmIcons.LockOpen else FmIcons.Lock,
+                                contentDescription = stringResource(
+                                    if (showCfSecret) R.string.action_hide_secret else R.string.action_show_secret
+                                ),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -4729,6 +5041,18 @@ internal fun EnvironmentsSettingsPane(
                 value = password,
                 onValueChange = { password = it },
                 label = { Text(stringResource(R.string.ssh_password_opt)) },
+                visualTransformation = if (showSshPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showSshPassword = !showSshPassword }) {
+                        Icon(
+                            imageVector = if (showSshPassword) FmIcons.LockOpen else FmIcons.Lock,
+                            contentDescription = stringResource(
+                                if (showSshPassword) R.string.action_hide_secret else R.string.action_show_secret
+                            ),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -4744,6 +5068,18 @@ internal fun EnvironmentsSettingsPane(
                 value = passphrase,
                 onValueChange = { passphrase = it },
                 label = { Text(stringResource(R.string.ssh_passphrase_label)) },
+                visualTransformation = if (showSshPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showSshPassphrase = !showSshPassphrase }) {
+                        Icon(
+                            imageVector = if (showSshPassphrase) FmIcons.LockOpen else FmIcons.Lock,
+                            contentDescription = stringResource(
+                                if (showSshPassphrase) R.string.action_hide_secret else R.string.action_show_secret
+                            ),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -4761,12 +5097,22 @@ internal fun EnvironmentsSettingsPane(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ForgeActionPill(
-                    text = stringResource(R.string.action_test),
+                    text = if (sshTestBusy) stringResource(R.string.ssh_connecting) else stringResource(R.string.action_test),
                     accentColor = ForgeColors.AccentCyan,
                     minHeight = 38.dp,
                     onClick = {
+                        if (sshTestBusy) return@ForgeActionPill
+                        sshTestBusy = true
+                        testResultOk = null
                         testResult = context.getString(R.string.ssh_connecting)
-                        vm.testSshConnection(draft()) { testResult = it }
+                        vm.testSshConnection(
+                            profile = draft(),
+                            onStatus = { msg, ok ->
+                                sshTestBusy = false
+                                testResultOk = ok
+                                testResult = msg
+                            }
+                        )
                     }
                 )
                 Button(
@@ -4798,10 +5144,10 @@ internal fun EnvironmentsSettingsPane(
                     res,
                     fontFamily = MonoFont,
                     fontSize = ForgeType.Caption,
-                    color = when {
-                        res.startsWith("Подключено") || res.startsWith("Connected") -> ForgeColors.AccentEmerald
-                        res.startsWith("Ошибка") || res.startsWith("Error") -> ForgeColors.DangerRed
-                        else -> ForgeColors.AccentAmber
+                    color = when (testResultOk) {
+                        true -> ForgeColors.AccentEmerald
+                        false -> ForgeColors.DangerRed
+                        null -> ForgeColors.AccentAmber
                     }
                 )
             }

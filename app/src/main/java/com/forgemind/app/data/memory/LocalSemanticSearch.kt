@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.LongBuffer
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.math.tanh
 
@@ -31,6 +32,10 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
     private var verified = false
     private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var idleUnloadJob: Job? = null
+    private val removalListeners = CopyOnWriteArrayList<suspend () -> Unit>()
+    fun addOnModelRemovedListener(listener: suspend () -> Unit) {
+        removalListeners.add(listener)
+    }
     private class LoadedRuntime(
         val environment: OrtEnvironment,
         val session: OrtSession,
@@ -63,10 +68,28 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
             lock.withLock { closeCachedRuntimeLocked() }
         }
     }
-    private fun sha(file: File): String {
+    private suspend fun sha(file: File): String = withContext(Dispatchers.IO) {
         val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input -> val buffer = ByteArray(65536); while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer,0,n) } }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+    private suspend fun <T> executeCancellable(call: okhttp3.Call, block: (okhttp3.Response) -> T): T {
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            call.execute().use(block)
+        } finally {
+            handle?.dispose()
+        }
     }
     suspend fun download() = withContext(Dispatchers.IO) { lock.withLock {
         closeCachedRuntimeLocked()
@@ -81,16 +104,22 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
                     try {
                         val call = client.newCall(Request.Builder().url(spec.url).build())
                         status.value = "Загрузка ${spec.name}: 0%"
-                        call.execute().use { response ->
+                        executeCancellable(call) { response ->
                             check(response.isSuccessful) { "HTTP ${response.code} при загрузке модели" }
-                            response.body!!.byteStream().use { input -> part.outputStream().use { output ->
+                            val body = response.body ?: error("Пустой ответ при загрузке модели")
+                            body.byteStream().use { input -> part.outputStream().use { output ->
                                 val buffer = ByteArray(65536); var size = 0L
+                                var lastStatusNs = 0L
                                 while (true) {
                                     ensureActive()
                                     val n = input.read(buffer); if (n < 0) break
                                     size += n; check(size <= spec.bytes) { "Неожиданный размер модели" }
-                                    output.write(buffer,0,n)
-                                    status.value = "Загрузка ${spec.name}: ${size * 100 / spec.bytes}%"
+                                    output.write(buffer, 0, n)
+                                    val nowNs = System.nanoTime()
+                                    if (nowNs - lastStatusNs >= STATUS_THROTTLE_NS || size == spec.bytes) {
+                                        lastStatusNs = nowNs
+                                        status.value = "Загрузка ${spec.name}: ${size * 100 / spec.bytes}%"
+                                    }
                                 }
                             } }
                         }
@@ -101,7 +130,12 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
             }
             verified = true; ready.value = true; status.value = "Модель готова. Поиск работает локально"
         } catch (cancel: CancellationException) { status.value = "Загрузка отменена"; throw cancel }
-        catch (error: Exception) { status.value = error.message.orEmpty(); throw error }
+        catch (td: ThreadDeath) { throw td }
+        catch (error: Throwable) {
+            val msg = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+            status.value = msg
+            throw if (error is Exception) error else IllegalStateException("Ошибка загрузки локальной модели: $msg", error)
+        }
         finally { busy.value = false; ready.value = filesPresent() }
     } }
     suspend fun remove() = withContext(Dispatchers.IO) { lock.withLock {
@@ -110,11 +144,13 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
         MODEL_FILES.forEach { File(modelDirectory,it.name).delete(); File(modelDirectory,it.name + ".part").delete() }
         cacheDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.json")) }?.forEach { it.delete() }
         verified = false; ready.value = false; status.value = "Модель поиска удалена; записи памяти сохранены"
+        removalListeners.forEach { listener -> runCatching { listener() } }
     } }
     suspend fun rank(query: String, documents: List<SemanticDocument>): List<SemanticHit> = withContext(Dispatchers.Default) { lock.withLock {
         require(query.isNotBlank() && query.length <= 8000) { "Запрос: 1–8000 символов" }
         check(filesPresent()) { "Скачайте модель: меню чата → Память → Скачать модель поиска" }
         require(documents.map { it.id }.distinct().size == documents.size)
+        if (documents.isEmpty()) return@withLock emptyList()
         busy.value = true
         try {
             if (!verified) {
@@ -122,24 +158,34 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
                 check(MODEL_FILES.all { sha(File(modelDirectory,it.name)) == it.sha256 }) { "Файлы модели повреждены. Удалите модель и скачайте заново" }
                 verified = true
             }
-            cacheDirectory.mkdirs()
-            val runtime=runtimeLocked()
+            withContext(Dispatchers.IO) { cacheDirectory.mkdirs() }
+            val runtime = runtimeLocked()
             val q = vectorLocked(runtime,query)
             val hits = documents.mapIndexed { index, document ->
                 ensureActive(); status.value = "Поиск по смыслу: ${index + 1}/${documents.size}"
                 SemanticHit(document.id, SemanticMath.score(q,vectorLocked(runtime,document.text)))
             }.sortedWith(compareByDescending<SemanticHit> { it.score }.thenBy { it.id })
             // A disposable, content-addressed cache. Edits never reuse a stale vector.
-            cacheDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.json")) }?.sortedByDescending { it.lastModified() }?.drop(1024)?.forEach { it.delete() }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    cacheDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.json")) }?.sortedByDescending { it.lastModified() }?.drop(1024)?.forEach { it.delete() }
+                }
+            }
             scheduleIdleUnloadLocked()
             status.value = "Поиск завершён: ${documents.size} записей"
             hits
         } catch (cancel: CancellationException) { status.value = "Поиск отменён"; throw cancel }
-        catch (error: Exception) { closeCachedRuntimeLocked(); status.value = error.message.orEmpty(); throw error }
+        catch (td: ThreadDeath) { throw td }
+        catch (error: Throwable) {
+            closeCachedRuntimeLocked()
+            val msg = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+            status.value = msg
+            throw if (error is Exception) error else IllegalStateException("Ошибка локального семантического поиска: $msg", error)
+        }
         finally { busy.value = false; ready.value = filesPresent() }
     } }
 
-    private fun runtimeLocked():LoadedRuntime = cachedRuntime ?: run {
+    private suspend fun runtimeLocked(): LoadedRuntime = cachedRuntime ?: withContext(Dispatchers.IO) {
                 status.value = "Загрузка модели поиска в память..."
                 val tokenizer = WordPieceTokenizer(File(modelDirectory, "vocab.txt").readLines())
                 val dense = DenseProjection(File(modelDirectory, "dense.safetensors").readBytes())
@@ -160,7 +206,9 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
 
                 val key = MessageDigest.getInstance("SHA-256").digest((MODEL_ID + "\n" + text).toByteArray()).joinToString("") { "%02x".format(it) }
                 val file = File(cacheDirectory,"$key.json")
-                val cached = if(!cache) null else runCatching { Json.decodeFromString<List<List<Float>>>(file.readText()).map { it.toFloatArray() } }.getOrNull()
+                val cached = if(!cache) null else withContext(Dispatchers.IO) {
+                    runCatching { Json.decodeFromString<List<List<Float>>>(file.readText()).map { it.toFloatArray() } }.getOrNull()
+                }
                 if (cached != null && cached.isNotEmpty() && cached.all { it.size == 512 && it.all(Float::isFinite) }) return cached
                 val result = tokenizer.chunks(text).map { ids ->
                     currentCoroutineContext().ensureActive()
@@ -178,7 +226,9 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
                     }
                 }
                 currentCoroutineContext().ensureActive()
-                if(cache) file.writeText(Json.encodeToString(result.map { it.toList() }))
+                if (cache) withContext(Dispatchers.IO) {
+                    runCatching { file.writeText(Json.encodeToString(result.map { it.toList() })) }
+                }
                 return result
             }
 
@@ -187,6 +237,7 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
         require(text.length<=8000)
         check(filesPresent()) {"Download the local search model first"}
         busy.value=true
+        val wasUnloaded = cachedRuntime == null
         try {
             if(!verified) {
                 check(MODEL_FILES.all {sha(File(modelDirectory,it.name))==it.sha256}) {"Search model integrity check failed"}
@@ -195,9 +246,16 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
             // The history index persists its own vectors; do not duplicate its corpus in the 1024-file note cache.
             val result=vectorLocked(runtimeLocked(),text,cache=false)
             scheduleIdleUnloadLocked()
+            if (wasUnloaded) status.value = "Модель готова к локальному поиску"
             result
         } catch(cancelled:CancellationException) {throw cancelled}
-        catch(error:Exception) {closeCachedRuntimeLocked();throw error}
+        catch(td:ThreadDeath) {throw td}
+        catch(error:Throwable) {
+            closeCachedRuntimeLocked()
+            val msg = error.message?.takeIf { it.isNotBlank() } ?: error::class.java.simpleName
+            status.value = msg
+            throw if (error is Exception) error else IllegalStateException("Local semantic embed error: $msg", error)
+        }
         finally {busy.value=false;ready.value=filesPresent()}
     }}
 
@@ -225,6 +283,7 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
     data class ModelFile(val name: String,val url: String,val bytes: Long,val sha256: String)
     companion object {
         private const val IDLE_UNLOAD_MS = 5 * 60_000L
+        private const val STATUS_THROTTLE_NS = 150_000_000L
         const val MODEL_ID = "distiluse-multilingual-v2-bfe45d0-u8u8-mean-dense-tanh512-wordpiece128-v2"
         val MODEL_FILES = listOf(
             ModelFile("encoder.onnx","https://huggingface.co/sentence-transformers/distiluse-base-multilingual-cased-v2/resolve/bfe45d0732ca50787611c0fe107ba278c7f3f889/onnx/model_quint8_avx2.onnx",135377779L,"6a5852e0da9ca0e4532274b6c5eed71f9938fa8ff15e8345c6873a1969093f80"),

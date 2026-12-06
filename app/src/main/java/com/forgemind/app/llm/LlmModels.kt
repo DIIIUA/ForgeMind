@@ -19,6 +19,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,7 +43,8 @@ data class LlmWireMessage(
     val toolCalls: List<ToolCallInfo> = emptyList(),
     val toolCallId: String? = null,
     val toolName: String? = null,
-    val attachments: List<ChatAttachment> = emptyList()
+    val attachments: List<ChatAttachment> = emptyList(),
+    val reasoningContent: String? = null
 )
 
 data class LlmToolSpec(
@@ -270,7 +272,8 @@ object LlmHttpFactory {
                 val param = config.customQueryParam.trim().ifBlank { "key" }
                 val encodedParam = runCatching { URLEncoder.encode(param, "UTF-8") }.getOrDefault(param)
                 val encodedVal = runCatching { URLEncoder.encode(cleanKey, "UTF-8") }.getOrDefault(cleanKey)
-                if (endpointUrl.contains("$encodedParam=")) {
+                val existingParam = Regex("""(?:^|[?&])${Regex.escape(encodedParam)}=""")
+                if (existingParam.containsMatchIn(endpointUrl)) {
                     endpointUrl
                 } else {
                     val sep = if ('?' in endpointUrl) '&' else '?'
@@ -310,15 +313,13 @@ object LlmHttpFactory {
 
     fun applyCustomHeaders(builder: Request.Builder, headersJson: String) {
         if (headersJson.isBlank() || headersJson == "{}") return
-        runCatching {
-            val obj = json.parseToJsonElement(headersJson).jsonObject
-            obj.forEach { (k, v) ->
-                val cleanKey = k.trim()
-                if (cleanKey.isBlank() || cleanKey.startsWith("_")) return@forEach
-                val valStr = runCatching { v.jsonPrimitive.content }.getOrNull() ?: v.toString()
-                if (valStr.isNotBlank()) {
-                    builder.header(cleanKey, valStr)
-                }
+        val obj = runCatching { json.parseToJsonElement(headersJson) as? JsonObject }.getOrNull() ?: return
+        obj.forEach { (k, v) ->
+            val cleanKey = k.trim()
+            if (cleanKey.isBlank() || cleanKey.startsWith("_")) return@forEach
+            val valStr = runCatching { (v as? JsonPrimitive)?.content ?: v.toString() }.getOrNull().orEmpty()
+            if (valStr.isNotBlank()) {
+                runCatching { builder.header(cleanKey, valStr) }
             }
         }
     }
@@ -724,18 +725,111 @@ object LlmHttpFactory {
         return (head + tail).trimEnd('/')
     }
 
+    fun isOpenAiReasoningModel(modelId: String): Boolean {
+        val m = modelId.trim().lowercase().substringAfterLast('/')
+        if (m.startsWith("gpt-5-chat")) return false
+        return m == "o1" || m.startsWith("o1-") ||
+            m == "o3" || m.startsWith("o3-") ||
+            m == "o4" || m.startsWith("o4-") ||
+            m == "gpt-5" || m.startsWith("gpt-5-") || m.startsWith("gpt-5.") ||
+            m == "codex" || m.startsWith("codex-") || m.contains("-codex")
+    }
+
+    /**
+     * OpenAI deprecated `max_tokens` in `/v1/chat/completions` in favor of `max_completion_tokens`
+     * and rejects `max_tokens` with HTTP 400 on GPT-5 / o-series / Codex / newer models.
+     */
+    fun isDirectOpenAiEndpoint(config: ProviderConfig, provider: ProviderType): Boolean =
+        (provider == ProviderType.OPENAI && config.isBuiltInProvider()) ||
+            config.baseUrl.contains("api.openai.com", ignoreCase = true)
+
+    fun prefersMaxCompletionTokens(config: ProviderConfig, provider: ProviderType): Boolean {
+        if (isOpenRouterConfig(config, provider)) return false
+        if (isDirectOpenAiEndpoint(config, provider)) return true
+        val m = config.modelId.trim().lowercase().substringAfterLast('/')
+        return isOpenAiReasoningModel(m) || m.startsWith("gpt-5-chat")
+    }
+
+    fun isMistralEndpoint(config: ProviderConfig, provider: ProviderType): Boolean =
+        (provider == ProviderType.MISTRAL && config.isBuiltInProvider()) ||
+            config.baseUrl.contains("api.mistral.ai", ignoreCase = true)
+
+    fun isDeepSeekReasoningModel(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.contains("deepseek-reasoner") || m.contains("deepseek-r1") ||
+            m.contains("kimi-k2-thinking") || m.contains("qwq") ||
+            (m.contains("deepseek") && m.contains("thinking"))
+    }
+
+    private val MISTRAL_TOOL_ID_REGEX = Regex("^[a-zA-Z0-9]{9}$")
+    private const val BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+    /** Mistral strictly requires tool_call_id to match ^[a-zA-Z0-9]{9}$. Deterministically maps foreign IDs. */
+    fun normalizeMistralToolCallId(rawId: String): String {
+        val trimmed = rawId.trim()
+        if (MISTRAL_TOOL_ID_REGEX.matches(trimmed)) return trimmed
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(trimmed.ifEmpty { "tool" }.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(9)
+        for (i in 0 until 9) {
+            val unsigned = digest[i].toInt() and 0xFF
+            sb.append(BASE62_ALPHABET[unsigned % BASE62_ALPHABET.length])
+        }
+        return sb.toString()
+    }
+
+    fun extractReadableError(rawBody: String, maxChars: Int = 500): String {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
+        if (parsed is JsonObject) {
+            val errEl = parsed["error"]
+            val extracted = when (errEl) {
+                is JsonObject -> {
+                    val msg = (errEl["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?.takeIf { it.isNotBlank() }
+                    val detail = (errEl["metadata"] as? JsonObject)
+                        ?.get("raw")
+                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                        ?.takeIf { it.isNotBlank() }
+                    listOfNotNull(msg, detail?.takeIf { it != msg }).joinToString(" — ").takeIf { it.isNotBlank() }
+                }
+                is kotlinx.serialization.json.JsonPrimitive -> errEl.content.takeIf { it.isNotBlank() }
+                else -> null
+            } ?: (parsed["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                ?: (parsed["detail"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            if (!extracted.isNullOrBlank()) {
+                return extracted.replace(Regex("\\s+"), " ").trim().take(maxChars)
+            }
+        }
+        val cleaned = if (trimmed.startsWith("<") && trimmed.contains(">")) {
+            trimmed
+                .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+                .replace(Regex("<[^>]+>"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        } else {
+            trimmed.replace(Regex("\\s+"), " ").trim()
+        }
+        return cleaned.take(maxChars)
+    }
+
     fun isToolUnsupportedHttpError(code: Int, errText: String): Boolean {
-        if (code !in listOf(400, 404, 422, 500)) return false
+        if (code !in listOf(400, 404, 422)) return false
         if (ContextBudgetRecovery.isImageInputUnsupportedError(code, errText)) return false
         val lower = errText.lowercase()
-        return lower.contains("tool") ||
+        val mentionsToolsOrTemplate = lower.contains("tool") ||
             lower.contains("function") ||
             lower.contains("jinja") ||
-            lower.contains("chat_template") ||
-            lower.contains("template") ||
-            lower.contains("does not support") ||
+            lower.contains("chat_template")
+        if (!mentionsToolsOrTemplate) return false
+        return lower.contains("does not support") ||
             lower.contains("not support") ||
-            lower.contains("unsupported")
+            lower.contains("unsupported") ||
+            lower.contains("not enabled") ||
+            lower.contains("no endpoints found that support tool") ||
+            lower.contains("jinja") ||
+            lower.contains("chat_template")
     }
 
     fun formatCompactToolCatalogForPrompt(tools: List<LlmToolSpec>, maxTools: Int = 36): String {

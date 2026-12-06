@@ -141,13 +141,19 @@ class EdgeWorkspaceService : Service() {
     private var currentConfig: EdgeWorkspaceConfig = EdgeWorkspaceConfig()
     private val activeSessionIdFlow = MutableStateFlow<String?>(null)
     private var isRecordingVoice: Boolean = false
+    private var ownsVoiceRecording: Boolean = false
+    private var isTranscribingVoice: Boolean = false
     private var lastApprovalIds: Set<String> = emptySet()
+    private val autoOpenedApprovalTriggerIds = mutableSetOf<String>()
     private var lastRunningFlag: Boolean = false
     private var lastApprovalFlag: Boolean = false
     private var hasAnimatedInitialTriggers: Boolean = false
     private var lastLayoutLocked: Boolean? = null
     private var lastButtonsCollapsed: Boolean? = null
     private var lastScreenSize: Pair<Int, Int>? = null
+    private var lastDisplayRotation: Int = -1
+    private var lastNotifCount: Int = -1
+    private var lastNotifLocaleTag: String = ""
     private var flightOverlayView: FrameLayout? = null
     private var flightAnimator: ValueAnimator? = null
     private var flightLandingCleanup: (() -> Unit)? = null
@@ -203,6 +209,7 @@ class EdgeWorkspaceService : Service() {
             serviceScope.launch {
                 app.container.settingsRepo.loadAll()
                 if (!app.container.databaseRecovery.awaitReady()) { stopSelf(); return@launch }
+                currentConfig = app.container.settingsRepo.edgeWorkspaceConfig.value
                 storageReady = true
                 applyThemeToPalette(app.container.settingsRepo.uiThemeSettings.value)
                 activeSessionIdFlow.value = app.container.settingsRepo.getActiveSessionId()
@@ -213,8 +220,20 @@ class EdgeWorkspaceService : Service() {
                 observeTouchZones()
                 observeQuickActionStates(app)
                 observeAgentSignals(app)
+                observeTtsErrors(app)
                 pendingStorageIntents.toList().forEach(::handleStorageReadyIntent)
                 pendingStorageIntents.clear()
+            }
+        }
+    }
+
+    private fun observeTtsErrors(app: ForgeMindApp) {
+        serviceScope.launch {
+            app.container.ttsManager.lastError.collectLatest { err ->
+                if (!err.isNullOrBlank() && !EdgeWorkspaceBridge.isClassicForeground) {
+                    showShortToast(err)
+                    app.container.ttsManager.clearError()
+                }
             }
         }
     }
@@ -266,33 +285,44 @@ class EdgeWorkspaceService : Service() {
         }
     }
 
-    private fun enterStorageForeground(): Int {
+    private fun hasRecordAudioPermission(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun enterStorageForeground(withMicrophone: Boolean = false): Int {
         // Android 15/16 enforces a 6-hour limit on dataSync foreground services and crashes them with
-        // ForegroundServiceDidNotStopInTimeException. Use SPECIAL_USE on API 34+ for persistent
-        // user-enabled overlay buttons, falling back cleanly if microphone is disallowed on restart.
+        // ForegroundServiceDidNotStopInTimeException. Manifest declares specialUse|microphone (NO dataSync):
+        // - API 34+: start with SPECIAL_USE (plus MICROPHONE when recording with RECORD_AUDIO granted).
+        // - API 29-33: never pass undeclared DATA_SYNC; pass MICROPHONE only when permitted on API 30+, else 0.
+        val allowMic = withMicrophone && hasRecordAudioPermission()
         val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val primaryType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            val primaryType = if (allowMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
             runCatching {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), primaryType)
-            }.isSuccess || runCatching {
+            }.isSuccess || (allowMic && runCatching {
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
                     buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
-            }.isSuccess
+            }.isSuccess)
         } else {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            } else 0
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && allowMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
             runCatching {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
-            }.isSuccess || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }.isSuccess || (fgsType != 0 && runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0)
             }.isSuccess)
         }
         if (!inForeground) {
@@ -303,6 +333,24 @@ class EdgeWorkspaceService : Service() {
         return START_STICKY
     }
 
+    /** Dynamically promotes/demotes FGS microphone type on API 34+ so background voice capture works cleanly. */
+    private fun promoteMicrophoneForeground(active: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        val wantMic = active && hasRecordAudioPermission()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (wantMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+        } else {
+            if (wantMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        }
+        return runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+        }.isSuccess
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Defensive handler for Android 15+ FGS timeouts so the process is never force-crashed.
         stopSelf(startId)
@@ -310,11 +358,18 @@ class EdgeWorkspaceService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
         if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         _isTickerOverlayVisible.value = false
-        (application as? ForgeMindApp)?.container?.ttsManager?.onUserMicFinished()
-        cancelFlightAnimation()
+        val app = application as? ForgeMindApp
+        if (ownsVoiceRecording && app != null) {
+            ownsVoiceRecording = false
+            isRecordingVoice = false
+            runCatching { app.container.audioRecorder.cancelRecording() }
+            runCatching { app.container.ttsManager.onUserMicFinished() }
+        }
+        cancelFlightAnimation(invokeCleanup = false)
         removeTickerOverlay()
         removeAllTriggers()
         serviceScope.cancel()
@@ -430,14 +485,34 @@ class EdgeWorkspaceService : Service() {
                     val hasNewApproval = approvalIds.any { it !in lastApprovalIds }
                     lastApprovalIds = approvalIds
 
+                    if (approvals.isEmpty() && autoOpenedApprovalTriggerIds.isNotEmpty()) {
+                        autoOpenedApprovalTriggerIds.toList().forEach { trigId ->
+                            EdgeWorkspaceBridge.closeTrigger(trigId)
+                        }
+                        autoOpenedApprovalTriggerIds.clear()
+                    }
+
                     if (hasNewApproval) {
-                        currentConfig.triggers
-                            .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_APPROVAL }
-                            .forEach { trig ->
-                                if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
-                                    EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, trig.id, currentConfig.allowMultiWindow)
+                        val openIds = EdgeWorkspaceBridge.openTriggerIds.value.toSet()
+                        val alreadyShowingApprovalUi = EdgeWorkspaceBridge.isClassicForeground || (
+                            EdgeWorkspaceBridge.isStageVisible.value &&
+                                currentConfig.triggers.any { trig ->
+                                    trig.id in openIds && trig.modules.any {
+                                        it == com.forgemind.app.data.model.EdgeModuleType.CHAT ||
+                                            it == com.forgemind.app.data.model.EdgeModuleType.AGENT_CONTROL
+                                    }
                                 }
-                            }
+                            )
+                        if (!alreadyShowingApprovalUi) {
+                            currentConfig.triggers
+                                .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_APPROVAL }
+                                .forEach { trig ->
+                                    if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
+                                        autoOpenedApprovalTriggerIds += trig.id
+                                        EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, trig.id, currentConfig.allowMultiWindow)
+                                    }
+                                }
+                        }
                     } else if (running) {
                         currentConfig.triggers
                             .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_AGENT_RUNNING }
@@ -462,12 +537,16 @@ class EdgeWorkspaceService : Service() {
         }
         val wm = windowManager ?: return
         val (_, screenH) = screenMetrics()
+        val insets = safeDisplayInsets()
         val stripHeightPx = dp(AiMarqueeTickerView.stripHeightDpForFont(cfg.tickerFontSizeSp))
-        val targetY = ((screenH - stripHeightPx).coerceAtLeast(0) * cfg.tickerYFraction).roundToInt()
+        val minTop = insets.top
+        val maxTop = (screenH - insets.bottom - stripHeightPx).coerceAtLeast(minTop)
+        val targetY = (minTop + ((maxTop - minTop) * cfg.tickerYFraction).roundToInt()).coerceIn(minTop, maxTop)
 
         val existing = tickerView
         val existingParams = tickerParams
         if (existing != null && existingParams != null) {
+            existing.setPadding(insets.left, 0, insets.right, 0)
             syncTickerStyle()
             if (existingParams.height != stripHeightPx || abs(existingParams.y - targetY) > 2) {
                 existingParams.height = stripHeightPx
@@ -478,7 +557,8 @@ class EdgeWorkspaceService : Service() {
         }
 
         val view = AiMarqueeTickerView(this).apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            contentDescription = getString(R.string.edge_ticker_short)
+            setPadding(insets.left, 0, insets.right, 0)
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -492,6 +572,9 @@ class EdgeWorkspaceService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = targetY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
 
         attachTickerGestures(view, params)
@@ -801,11 +884,16 @@ class EdgeWorkspaceService : Service() {
         mainHandler.post { publishLiveButtonCenters() }
     }
 
-    /** Re-lays every button and the ticker after a rotation or any other change of screen size. */
+    /** Re-lays every button and the ticker after a rotation (including 180° flip) or screen size change. */
     private fun relayoutForScreen() {
         val size = screenMetrics()
-        if (size == lastScreenSize) return
+        val rotation = currentDisplayRotation()
+        if (size == lastScreenSize && rotation == lastDisplayRotation) return
         lastScreenSize = size
+        lastDisplayRotation = rotation
+        if (flightAnimator?.isRunning == true || flightOverlayView != null) {
+            cancelFlightAnimation(invokeCleanup = true)
+        }
         val (sw, sh) = size
         triggerHolders.entries.toList().forEach { (id, holder) ->
             stopSnap(holder)
@@ -822,7 +910,37 @@ class EdgeWorkspaceService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // Posted so the service's display metrics already describe the new orientation.
-        mainHandler.post { relayoutForScreen() }
+        mainHandler.post {
+            ensureChannel()
+            updateNotification()
+            relayoutForScreen()
+        }
+    }
+
+    private fun currentDisplayRotation(): Int {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager?.defaultDisplay?.rotation
+            }
+        }.getOrNull() ?: -1
+    }
+
+    private fun safeDisplayInsets(): android.graphics.Insets {
+        val wm = windowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val ins = runCatching {
+                wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.statusBars() or
+                        android.view.WindowInsets.Type.displayCutout() or
+                        android.view.WindowInsets.Type.navigationBars()
+                )
+            }.getOrNull()
+            if (ins != null) return ins
+        }
+        return android.graphics.Insets.NONE
     }
 
     /**
@@ -830,14 +948,18 @@ class EdgeWorkspaceService : Service() {
      * fractions, so the same layout works in portrait, landscape and split screen.
      */
     private fun triggerPosition(trig: EdgeTriggerConfig, viewW: Int, viewH: Int, screenW: Int, screenH: Int): Pair<Int, Int> {
+        val insets = safeDisplayInsets()
         val edgeInset = if (trig.isFlushEdgeShape()) 0 else dp(2)
-        val sideGap = if (trig.isFlushEdgeShape()) 0 else dp(20)
+        val topSafe = maxOf(insets.top, if (trig.isFlushEdgeShape()) 0 else dp(20))
+        val bottomSafe = maxOf(insets.bottom, if (trig.isFlushEdgeShape()) 0 else dp(20))
+        val usableH = (screenH - topSafe - bottomSafe - viewH).coerceAtLeast(0)
+        val usableW = (screenW - insets.left - insets.right - viewW).coerceAtLeast(0)
         val (px, py) = when (trig.anchor) {
-            EdgeAnchor.LEFT -> edgeInset to ((screenH - viewH) * trig.edgeOffsetFraction).roundToInt()
-            EdgeAnchor.RIGHT -> (screenW - viewW - edgeInset) to ((screenH - viewH) * trig.edgeOffsetFraction).roundToInt()
-            EdgeAnchor.TOP -> ((screenW - viewW) * trig.edgeOffsetFraction).roundToInt() to sideGap
-            EdgeAnchor.BOTTOM -> ((screenW - viewW) * trig.edgeOffsetFraction).roundToInt() to (screenH - viewH - sideGap)
-            EdgeAnchor.FREE -> ((screenW - viewW) * trig.freeXFraction).roundToInt() to ((screenH - viewH) * trig.freeYFraction).roundToInt()
+            EdgeAnchor.LEFT -> edgeInset to (topSafe + (usableH * trig.edgeOffsetFraction).roundToInt())
+            EdgeAnchor.RIGHT -> (screenW - viewW - edgeInset) to (topSafe + (usableH * trig.edgeOffsetFraction).roundToInt())
+            EdgeAnchor.TOP -> (insets.left + (usableW * trig.edgeOffsetFraction).roundToInt()) to topSafe
+            EdgeAnchor.BOTTOM -> (insets.left + (usableW * trig.edgeOffsetFraction).roundToInt()) to (screenH - viewH - bottomSafe)
+            EdgeAnchor.FREE -> (insets.left + (usableW * trig.freeXFraction).roundToInt()) to (topSafe + (usableH * trig.freeYFraction).roundToInt())
         }
         return px.coerceIn(0, (screenW - viewW).coerceAtLeast(0)) to py.coerceIn(0, (screenH - viewH).coerceAtLeast(0))
     }
@@ -887,13 +1009,13 @@ class EdgeWorkspaceService : Service() {
         app.persistEdgeWorkspaceUpdate { cur -> cur.copy(buttonsCollapsed = nextCollapsed) }
     }
 
-    private fun cancelFlightAnimation() {
+    private fun cancelFlightAnimation(invokeCleanup: Boolean = true) {
         val anim = flightAnimator
         flightAnimator = null
         anim?.cancel()
         val cleanup = flightLandingCleanup
         flightLandingCleanup = null
-        cleanup?.invoke()
+        if (invokeCleanup) cleanup?.invoke()
         val overlay = flightOverlayView
         flightOverlayView = null
         if (overlay != null) {
@@ -1005,8 +1127,8 @@ class EdgeWorkspaceService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
 
@@ -1440,7 +1562,10 @@ class EdgeWorkspaceService : Service() {
         triggerHolders.values.forEach { holder ->
             val isVoiceTrigger = holder.config.quickAction == EdgeQuickAction.VOICE_INPUT
             val isTickerTrigger = holder.config.quickAction == EdgeQuickAction.TOGGLE_TICKER
-            val shouldPulse = (recording && isVoiceTrigger) || hasApprovals || (running && isTickerTrigger)
+            val isApprovalRelevant = holder.config.autoShowCondition == TriggerCondition.ON_APPROVAL ||
+                (holder.config.quickAction == null && !holder.config.isMasterDock() &&
+                    (EdgeModuleType.CHAT in holder.config.modules || EdgeModuleType.AGENT_CONTROL in holder.config.modules))
+            val shouldPulse = (recording && isVoiceTrigger) || (hasApprovals && isApprovalRelevant) || (running && isTickerTrigger)
             if (shouldPulse && holder.pulseAnimator == null) {
                 val anim = ObjectAnimator.ofPropertyValuesHolder(
                     holder.visualView,
@@ -1455,7 +1580,10 @@ class EdgeWorkspaceService : Service() {
             } else if (!shouldPulse && holder.pulseAnimator != null) {
                 holder.pulseAnimator?.cancel()
                 holder.pulseAnimator = null
-                holder.visualView.alpha = if (EdgeWorkspaceBridge.isTriggerOpen(holder.config.id)) 1f else holder.config.alpha
+                val lit = EdgeWorkspaceBridge.isTriggerOpen(holder.config.id) ||
+                    quickActionIsOn(holder.config.quickAction) ||
+                    !currentConfig.layoutLocked
+                holder.visualView.alpha = if (lit) 1f else holder.config.alpha
             }
         }
     }
@@ -1498,6 +1626,9 @@ class EdgeWorkspaceService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = px
             y = py
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
     }
 
@@ -1897,57 +2028,36 @@ class EdgeWorkspaceService : Service() {
         val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
         val vw = view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(trig.widthDp)
         val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
-        val availW = (sw - vw).coerceAtLeast(1)
-        val availH = (sh - vh).coerceAtLeast(1)
 
-        val dLeft = params.x.coerceAtLeast(0)
-        val dRight = (sw - vw - params.x).coerceAtLeast(0)
-        val dTop = params.y.coerceAtLeast(0)
-        val dBottom = (sh - vh - params.y).coerceAtLeast(0)
-        val minSide = minOf(dLeft, dRight, dTop, dBottom)
-        val edgeSnapBandPx = dp(52)
+        val updated = computeDraggedTriggerUpdate(
+            trig = trig,
+            posX = params.x,
+            posY = params.y,
+            viewW = vw,
+            viewH = vh,
+            screenW = sw,
+            screenH = sh,
+            edgeSnapBandPx = dp(52),
+            freeResnapBandPx = dp(24)
+        )
+        val visualChanged = triggerVisualKey(trig) != triggerVisualKey(updated)
 
-        // If the user explicitly drops a button well inside the screen (>52dp from any edge),
-        // preserve that exact free position instead of snapping it back to the edge/center!
-        val shouldSnapToEdge = when {
-            !trig.snapToEdge -> false
-            trig.anchor == EdgeAnchor.FREE -> minSide <= dp(24)
-            else -> minSide <= edgeSnapBandPx
-        }
-
-        val updated = if (shouldSnapToEdge) {
-            val newAnchor = when (minSide) {
-                dLeft -> EdgeAnchor.LEFT
-                dRight -> EdgeAnchor.RIGHT
-                dTop -> EdgeAnchor.TOP
-                else -> EdgeAnchor.BOTTOM
-            }
-            val newOffset = when (newAnchor) {
-                EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> (params.y.toFloat() / availH).coerceIn(0.05f, 0.95f)
-                EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> (params.x.toFloat() / availW).coerceIn(0.05f, 0.95f)
-                EdgeAnchor.FREE -> trig.edgeOffsetFraction
-            }
-            val candidate = trig.copy(
-                anchor = newAnchor,
-                edgeOffsetFraction = newOffset,
-                freeXFraction = (params.x.toFloat() / availW).coerceIn(0f, 1f),
-                freeYFraction = (params.y.toFloat() / availH).coerceIn(0.04f, 0.94f),
-                snapToEdge = true
-            )
-            val (snapX, snapY) = triggerPosition(candidate, vw, vh, sw, sh)
+        if (updated.anchor != EdgeAnchor.FREE) {
+            val (snapX, snapY) = triggerPosition(updated, vw, vh, sw, sh)
             animateTriggerPosition(trig.id, view, params, snapX, snapY)
-            candidate
-        } else {
-            trig.copy(
-                anchor = EdgeAnchor.FREE,
-                snapToEdge = false,
-                freeXFraction = (params.x.toFloat() / availW).coerceIn(0f, 1f),
-                freeYFraction = (params.y.toFloat() / availH).coerceIn(0.04f, 0.94f)
-            )
         }
 
-        // Update local holder immediately so subsequent gestures or resyncs never see stale coordinates
-        triggerHolders[trig.id]?.config = updated
+        val holder = triggerHolders[trig.id]
+        if (visualChanged && holder != null) {
+            // Keep holder.config at the old visual state so syncTriggers / resyncTrigger detects
+            // the anchor or dimension change and rebuilds the view cleanly once snap finishes.
+            holder.needsResync = true
+            if (!holder.busy) {
+                replaceTrigger(updated, sw, sh, editMode = !currentConfig.layoutLocked)
+            }
+        } else {
+            holder?.config = updated
+        }
         saveUpdatedTrigger(updated)
         mainHandler.postDelayed({ publishLiveButtonCenters() }, 240L)
     }
@@ -2005,7 +2115,11 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.TOGGLE_AUTO_SPEAK -> {
                 serviceScope.launch {
                     val cur = app.container.settingsRepo.voiceSettings.value
-                    app.container.settingsRepo.saveVoiceSettings(cur.cycleAutoSpeakMode())
+                    val next = cur.cycleAutoSpeakMode()
+                    app.container.settingsRepo.saveVoiceSettings(next)
+                    if (next.autoSpeakMode() == AutoSpeakMode.OFF) {
+                        app.container.ttsManager.stop()
+                    }
                 }
             }
             EdgeQuickAction.STOP_TTS -> app.container.ttsManager.stop()
@@ -2019,21 +2133,27 @@ class EdgeWorkspaceService : Service() {
                 serviceScope.launch(Dispatchers.IO) {
                     val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_ALL_STACK)
                         ?: return@launch
-                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                    val res = runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }.getOrNull()
+                    val summary = res?.lastSummary?.takeIf { it.isNotBlank() }
+                    if (summary != null) showShortToast(summary)
                 }
             }
             EdgeQuickAction.RECONNECT_CODING_STACK -> {
                 serviceScope.launch(Dispatchers.IO) {
                     val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_CODING_TERMUX)
                         ?: return@launch
-                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                    val res = runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }.getOrNull()
+                    val summary = res?.lastSummary?.takeIf { it.isNotBlank() }
+                    if (summary != null) showShortToast(summary)
                 }
             }
             EdgeQuickAction.RECONNECT_SERVER_STACK -> {
                 serviceScope.launch(Dispatchers.IO) {
                     val sc = app.container.connectionShortcutStore.findById(com.forgemind.app.setup.BuiltInConnectionShortcuts.ID_REMOTE_SERVER)
                         ?: return@launch
-                    runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }
+                    val res = runCatching { app.container.connectionShortcutRunner.runShortcut(sc) }.getOrNull()
+                    val summary = res?.lastSummary?.takeIf { it.isNotBlank() }
+                    if (summary != null) showShortToast(summary)
                 }
             }
             EdgeQuickAction.OPEN_RECONNECT_CENTER,
@@ -2056,113 +2176,160 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.SWITCH_TO_CLASSIC -> {
                 saveUpdatedConfig(currentConfig.copy(interfaceMode = AppInterfaceMode.CLASSIC))
                 EdgeWorkspaceBridge.closeAll()
-                startActivity(Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
-                })
+                runCatching {
+                    startActivity(Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                    })
+                }
             }
             EdgeQuickAction.CLOSE_ALL_WINDOWS -> EdgeWorkspaceBridge.closeAll()
         }
     }
 
     private fun toggleVoiceInput(app: ForgeMindApp) {
+        if (isTranscribingVoice) return
         val recorder = app.container.audioRecorder
         val stt = app.container.sttManager
         val voice = app.container.settingsRepo.voiceSettings.value
         if (!isRecordingVoice) {
+            if (!hasRecordAudioPermission()) {
+                showShortToast(getString(R.string.perm_mic_required))
+                return
+            }
+            if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
+                isRecordingVoice = true
+                isTranscribingVoice = true
+                ownsVoiceRecording = true
+                promoteMicrophoneForeground(true)
+                app.container.ttsManager.onUserMicStarted()
+                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
+                showShortToast(getString(R.string.edge_voice_listening))
+                serviceScope.launch(Dispatchers.IO) {
+                    val result = try {
+                        stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                    } finally {
+                        ownsVoiceRecording = false
+                        isRecordingVoice = false
+                        isTranscribingVoice = false
+                        promoteMicrophoneForeground(false)
+                        app.container.ttsManager.onUserMicFinished()
+                        withContext(Dispatchers.Main) {
+                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
+                        }
+                    }
+                    deliverRecognizedVoiceResult(app, result)
+                }
+                return
+            }
+            promoteMicrophoneForeground(true)
             app.container.ttsManager.onUserMicStarted()
             val file = File(cacheDir, "edge_voice_${System.currentTimeMillis()}.wav")
             val started = recorder.startRecording(file).isSuccess
             if (started) {
                 isRecordingVoice = true
+                ownsVoiceRecording = true
                 updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
                 showShortToast(getString(R.string.edge_voice_listening))
             } else {
+                promoteMicrophoneForeground(false)
                 app.container.ttsManager.onUserMicFinished()
                 showShortToast(getString(R.string.perm_mic_required))
             }
         } else {
             isRecordingVoice = false
+            ownsVoiceRecording = false
+            isTranscribingVoice = true
             updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
             serviceScope.launch(Dispatchers.IO) {
-                val file = try {
-                    recorder.stopRecording()
-                } finally {
-                    app.container.ttsManager.onUserMicFinished()
-                }
-                if (file != null && file.exists() && file.length() > 512) {
-                    val result = if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
-                        val primary = stt.recognizeWithAndroidSpeech(voice.sttLanguage)
-                        if (primary.isFailure && SttFallbackPolicy.shouldTryCloudFallback(voice.sttProvider, voice.sttAutoFallback)) {
-                            stt.transcribeCloudFallback(file, voice)
-                        } else primary
-                    } else {
-                        val primary = stt.transcribeAudioFile(file, voice)
-                        if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                var file: File? = null
+                try {
+                    file = recorder.stopRecording()
+                    promoteMicrophoneForeground(false)
+                    val wav = file
+                    if (wav != null && wav.exists() && wav.length() > 512) {
+                        val primary = stt.transcribeAudioFile(wav, voice)
+                        val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                            withContext(Dispatchers.Main) { showShortToast(getString(R.string.edge_voice_listening)) }
                             stt.recognizeWithAndroidSpeech(voice.sttLanguage)
                         } else primary
-                    }
-                    runCatching { file.delete() }
-                    result.onSuccess { raw ->
-                        val cleaned = com.forgemind.app.voice.SttHallucinationFilter.clean(raw)
-                        if (cleaned.isNotBlank()) {
-                            val sid = app.container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
-                                ?: activeSessionIdFlow.value
-                                ?: app.container.db.sessionDao().getAll().firstOrNull()?.id
-                                ?: run {
-                                    val provId = app.container.settingsRepo.activeProviderId.value
-                                    val prov = app.container.settingsRepo.getProviderConfig(provId)
-                                    val newSession = com.forgemind.app.data.db.ChatSessionEntity(
-                                        id = java.util.UUID.randomUUID().toString(),
-                                        title = cleaned.take(42),
-                                        providerId = prov.providerId,
-                                        modelId = prov.modelId
-                                    )
-                                    app.container.db.sessionDao().upsert(newSession)
-                                    app.container.settingsRepo.setActiveSessionId(newSession.id)
-                                    activeSessionIdFlow.value = newSession.id
-                                    newSession.id
-                                }
-                            if (sid.isNotBlank()) {
-                                activeSessionIdFlow.value = sid
-                                val latestVoice = app.container.settingsRepo.voiceSettings.value
-                                val shouldInterrupt = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
-                                val onReply: (String) -> Unit = { reply ->
-                                    app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
-                                }
-                                if (shouldInterrupt) {
-                                    try {
-                                        val sent = app.container.agentEngine.sendUserTurnImmediately(
-                                            sessionId = sid,
-                                            text = cleaned,
-                                            attachments = emptyList(),
-                                            onReplyComplete = onReply
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            showShortToast(if (sent) cleaned.take(48) else getString(R.string.floating_send_stopped))
-                                        }
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (err: Exception) {
-                                        withContext(Dispatchers.Main) {
-                                            showShortToast(err.message ?: getString(R.string.floating_msg_not_sent))
-                                        }
-                                    }
-                                } else {
-                                    app.container.agentEngine.sendUserTurn(
-                                        sessionId = sid,
-                                        userText = cleaned,
-                                        attachments = emptyList(),
-                                        onReplyComplete = onReply
-                                    )
-                                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
-                                }
-                            }
+                        deliverRecognizedVoiceResult(app, result)
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            showShortToast(getString(R.string.toast_recording_empty))
                         }
-                    }.onFailure { err ->
-                        withContext(Dispatchers.Main) { showShortToast(err.message ?: "STT error") }
                     }
+                } finally {
+                    runCatching { file?.delete() }
+                    isTranscribingVoice = false
+                    app.container.ttsManager.onUserMicFinished()
                 }
+            }
+        }
+    }
+
+    private suspend fun deliverRecognizedVoiceResult(app: ForgeMindApp, result: Result<String>) {
+        result.onSuccess { raw ->
+            val cleaned = com.forgemind.app.voice.SttHallucinationFilter.clean(raw)
+            if (cleaned.isBlank()) {
+                withContext(Dispatchers.Main) { showShortToast(getString(R.string.toast_recording_empty)) }
+                return
+            }
+            val sid = app.container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
+                ?: activeSessionIdFlow.value
+                ?: app.container.db.sessionDao().getAll().firstOrNull()?.id
+                ?: run {
+                    val provId = app.container.settingsRepo.activeProviderId.value
+                    val prov = app.container.settingsRepo.getProviderConfig(provId)
+                    val newSession = com.forgemind.app.data.db.ChatSessionEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        title = cleaned.take(42),
+                        providerId = prov.providerId,
+                        modelId = prov.modelId
+                    )
+                    app.container.db.sessionDao().upsert(newSession)
+                    app.container.settingsRepo.setActiveSessionId(newSession.id)
+                    activeSessionIdFlow.value = newSession.id
+                    newSession.id
+                }
+            if (sid.isNotBlank()) {
+                activeSessionIdFlow.value = sid
+                val latestVoice = app.container.settingsRepo.voiceSettings.value
+                val shouldInterrupt = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
+                val onReply: (String) -> Unit = { reply ->
+                    app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
+                }
+                if (shouldInterrupt) {
+                    try {
+                        val sent = app.container.agentEngine.sendUserTurnImmediately(
+                            sessionId = sid,
+                            text = cleaned,
+                            attachments = emptyList(),
+                            onReplyComplete = onReply
+                        )
+                        withContext(Dispatchers.Main) {
+                            showShortToast(if (sent) cleaned.take(48) else getString(R.string.floating_send_stopped))
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        withContext(Dispatchers.Main) {
+                            showShortToast(err.message ?: getString(R.string.floating_msg_not_sent))
+                        }
+                    }
+                } else {
+                    app.container.agentEngine.sendUserTurn(
+                        sessionId = sid,
+                        userText = cleaned,
+                        attachments = emptyList(),
+                        onReplyComplete = onReply
+                    )
+                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
+                }
+            }
+        }.onFailure { err ->
+            withContext(Dispatchers.Main) {
+                showShortToast(err.message?.takeIf { it.isNotBlank() } ?: getString(R.string.floating_stt_err))
             }
         }
     }
@@ -2233,8 +2400,14 @@ class EdgeWorkspaceService : Service() {
 
     private fun performHaptic(strong: Boolean = false) {
         if (!currentConfig.hapticFeedback) return
-        runCatching {
-            val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        val vibrated = runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return@runCatching false
+            if (!vib.hasVibrator()) return@runCatching false
             val ms = if (strong) 22L else 12L
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vib.vibrate(VibrationEffect.createOneShot(ms, if (strong) VibrationEffect.DEFAULT_AMPLITUDE else 100))
@@ -2242,6 +2415,13 @@ class EdgeWorkspaceService : Service() {
                 @Suppress("DEPRECATION")
                 vib.vibrate(ms)
             }
+            true
+        }.getOrDefault(false)
+        if (!vibrated) {
+            val targetView = triggerHolders.values.firstOrNull()?.view ?: tickerView
+            val feedback = if (strong) android.view.HapticFeedbackConstants.LONG_PRESS
+                else android.view.HapticFeedbackConstants.CLOCK_TICK
+            runCatching { targetView?.performHapticFeedback(feedback) }
         }
     }
 
@@ -2252,18 +2432,21 @@ class EdgeWorkspaceService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val ch = NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.settings_tab_edge_workspace),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply { setShowBadge(false) }
-                nm.createNotificationChannel(ch)
-            }
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.settings_tab_edge_workspace),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { setShowBadge(false) }
+            nm.createNotificationChannel(ch)
         }
     }
 
     private fun updateNotification() {
+        val count = currentConfig.triggers.count { it.enabled && it.showEdgeButton }
+        val localeTag = resources.configuration.locales[0]?.toLanguageTag().orEmpty()
+        if (count == lastNotifCount && localeTag == lastNotifLocaleTag) return
+        lastNotifCount = count
+        lastNotifLocaleTag = localeTag
         runCatching {
             val nm = getSystemService(NotificationManager::class.java) ?: return
             nm.notify(NOTIFICATION_ID, buildNotification())
@@ -2426,13 +2609,87 @@ class EdgeWorkspaceService : Service() {
 
         fun stop(context: Context) {
             rememberActive(context, false)
-            context.startService(Intent(context, EdgeWorkspaceService::class.java).apply {
-                action = ACTION_STOP
-            })
+            EdgeWorkspaceBridge.closeAll()
+            runCatching { context.stopService(Intent(context, EdgeWorkspaceService::class.java)) }
         }
 
         fun toggle(context: Context, sessionId: String? = null) {
             if (_isRunning.value) stop(context) else start(context, sessionId, openChatImmediately = true)
+        }
+
+        /** Pure drag/snap physics helper: supports magnetic re-snap from FREE and orientation dimension swap. */
+        internal fun computeDraggedTriggerUpdate(
+            trig: EdgeTriggerConfig,
+            posX: Int,
+            posY: Int,
+            viewW: Int,
+            viewH: Int,
+            screenW: Int,
+            screenH: Int,
+            edgeSnapBandPx: Int,
+            freeResnapBandPx: Int
+        ): EdgeTriggerConfig {
+            val availW = (screenW - viewW).coerceAtLeast(1)
+            val availH = (screenH - viewH).coerceAtLeast(1)
+
+            val dLeft = posX.coerceAtLeast(0)
+            val dRight = (screenW - viewW - posX).coerceAtLeast(0)
+            val dTop = posY.coerceAtLeast(0)
+            val dBottom = (screenH - viewH - posY).coerceAtLeast(0)
+            val minSide = minOf(dLeft, dRight, dTop, dBottom)
+
+            val shouldSnapToEdge = when {
+                trig.anchor == EdgeAnchor.FREE -> minSide <= freeResnapBandPx
+                !trig.snapToEdge -> minSide <= freeResnapBandPx
+                else -> minSide <= edgeSnapBandPx
+            }
+
+            val freeX = (posX.toFloat() / availW).coerceIn(0f, 1f)
+            val freeY = (posY.toFloat() / availH).coerceIn(0.04f, 0.94f)
+
+            if (!shouldSnapToEdge) {
+                return trig.copy(
+                    anchor = EdgeAnchor.FREE,
+                    snapToEdge = false,
+                    freeXFraction = freeX,
+                    freeYFraction = freeY
+                )
+            }
+
+            val newAnchor = when (minSide) {
+                dLeft -> EdgeAnchor.LEFT
+                dRight -> EdgeAnchor.RIGHT
+                dTop -> EdgeAnchor.TOP
+                else -> EdgeAnchor.BOTTOM
+            }
+            val newOffset = when (newAnchor) {
+                EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> (posY.toFloat() / availH).coerceIn(0.05f, 0.95f)
+                EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> (posX.toFloat() / availW).coerceIn(0.05f, 0.95f)
+                EdgeAnchor.FREE -> trig.edgeOffsetFraction
+            }
+
+            // Swap elongated width/height when transitioning between vertical (LEFT/RIGHT) and horizontal (TOP/BOTTOM) edges.
+            val oldIsVertical = trig.anchor == EdgeAnchor.LEFT || trig.anchor == EdgeAnchor.RIGHT
+            val oldIsHorizontal = trig.anchor == EdgeAnchor.TOP || trig.anchor == EdgeAnchor.BOTTOM
+            val newIsVertical = newAnchor == EdgeAnchor.LEFT || newAnchor == EdgeAnchor.RIGHT
+            val newIsHorizontal = newAnchor == EdgeAnchor.TOP || newAnchor == EdgeAnchor.BOTTOM
+            val elongated = trig.widthDp != trig.heightDp && trig.shape !in setOf(TriggerShape.DOT, TriggerShape.RING, TriggerShape.ROUNDED_SQUARE, TriggerShape.DIAMOND, TriggerShape.BADGE)
+            val shouldSwapDims = elongated && (
+                (oldIsVertical && newIsHorizontal && trig.heightDp > trig.widthDp) ||
+                    (oldIsHorizontal && newIsVertical && trig.widthDp > trig.heightDp) ||
+                    (trig.anchor == EdgeAnchor.FREE && newIsHorizontal && trig.heightDp > trig.widthDp) ||
+                    (trig.anchor == EdgeAnchor.FREE && newIsVertical && trig.widthDp > trig.heightDp)
+                )
+
+            return trig.copy(
+                anchor = newAnchor,
+                edgeOffsetFraction = newOffset,
+                freeXFraction = freeX,
+                freeYFraction = freeY,
+                snapToEdge = true,
+                widthDp = if (shouldSwapDims) trig.heightDp else trig.widthDp,
+                heightDp = if (shouldSwapDims) trig.widthDp else trig.heightDp
+            ).normalized()
         }
     }
 }

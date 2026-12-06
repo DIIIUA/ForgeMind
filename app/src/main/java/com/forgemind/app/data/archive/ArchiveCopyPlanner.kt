@@ -66,6 +66,7 @@ object ArchiveCopyPlanner {
         val messages = bundle.messages.associate { it.id to key("message", it.id) }.toMutableMap()
         val runs = mutableMapOf<String, String>()
         val groupRows=mutableSetOf<String>()
+        val originRows=mutableSetOf<String>()
         val records=mutableSetOf<String>()
         bundle.messages.forEach { row ->
             if(row.role=="SYSTEM" && row.toolName==GroupConversationPolicy.TOOL && row.id==GroupConversationPolicy.rowId(row.sessionId)) {
@@ -74,6 +75,11 @@ object ArchiveCopyPlanner {
                     val id=AgentTeamPolicy.folderId(group.groupId)
                     if(id in folders)folders[id]=AgentTeamPolicy.folderId(key("group",group.groupId))
                 }
+            }
+            if(row.role=="SYSTEM" && row.toolName==com.forgemind.app.data.history.ChatLineagePolicy.ORIGIN_TOOL &&
+                row.id==com.forgemind.app.data.history.ChatLineagePolicy.originRowId(row.sessionId)) {
+                originRows+=row.id
+                messages[row.id]=com.forgemind.app.data.history.ChatLineagePolicy.originRowId(sessions.getValue(row.sessionId))
             }
             ArchiveSelection.record(row)?.let {record->
                 records+=row.id
@@ -168,6 +174,17 @@ object ArchiveCopyPlanner {
             row.content
         }
 
+        fun originMetadata(row: ChatMessageEntity): String = runCatching {
+            val meta = com.forgemind.app.data.history.ChatLineagePolicy.decodeOrigin(row) ?: return row.content
+            com.forgemind.app.data.history.ChatLineagePolicy.encodeOrigin(
+                meta.copy(
+                    parentSessionId = session(meta.parentSessionId),
+                    sourceMessageId = meta.sourceMessageId?.let(::message),
+                    mergedIntoSessionId = meta.mergedIntoSessionId?.let(::session)
+                )
+            )
+        }.getOrElse { row.content }
+
         // Never replace ID-looking substrings in user/model prose, thinking, commands or file contents.
         val oldAliases = bundle.messages.mapNotNull { row -> ArchiveCopyLinks.decode(row) }.associateBy { it.sessionId }
         val aliases = mutableMapOf<String, MutableMap<String, Map<String, String>>>()
@@ -191,14 +208,25 @@ object ArchiveCopyPlanner {
                 row.role == "SYSTEM" && row.toolName == AgentTeamPolicy.RECORD_TOOL -> teamMetadata(row)
                 row.role == "SYSTEM" && row.toolName == "model_handoff" -> handoff(row)
                 row.id in groupRows -> groupMetadata(row)
+                row.id in originRows -> originMetadata(row)
                 row.role == "TOOL" && row.toolName == "agent_team" -> teamResult(row)
                 else -> row.content
             }
+            val mappedParent = when {
+                row.id in groupRows -> "group-detached:${session(row.sessionId)}"
+                row.id in originRows -> com.forgemind.app.data.history.ChatLineagePolicy.originParentKey(session(row.sessionId))
+                else -> row.parentMessageId?.let(::message)
+            }
+            val mappedToolCallId = when {
+                row.role == "SYSTEM" && row.toolName == AgentTeamPolicy.RECORD_TOOL -> row.toolCallId?.let(::session)
+                row.id in originRows -> row.toolCallId?.let(::session)
+                row.role == "ASSISTANT" && row.toolName == GroupConversationPolicy.REPLY -> row.toolCallId?.let(::session)
+                com.forgemind.app.data.history.ChatLineagePolicy.isHandoffContextMessage(row) -> row.toolCallId?.let(::session)
+                else -> row.toolCallId
+            }
             row.copy(id = message(row.id), sessionId = session(row.sessionId),
-                parentMessageId = if (row.id in groupRows) "group-detached:${session(row.sessionId)}" else row.parentMessageId?.let(::message), content = content,
-                toolCallId = if (row.role == "SYSTEM" && row.toolName == AgentTeamPolicy.RECORD_TOOL)
-                    row.toolCallId?.let(::session) else if (row.role == "ASSISTANT" && row.toolName == GroupConversationPolicy.REPLY)
-                    row.toolCallId?.let(::session) else row.toolCallId,
+                parentMessageId = mappedParent, content = content,
+                toolCallId = mappedToolCallId,
                 assistantId = row.assistantId?.let(::profile), toolCardsJson = cards(row.toolCardsJson), isStreaming = false)
         }
         val aliasRows=mutableListOf<ChatMessageEntity>()

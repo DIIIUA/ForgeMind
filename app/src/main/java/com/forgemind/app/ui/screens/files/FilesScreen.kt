@@ -80,11 +80,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +129,7 @@ import com.forgemind.app.ui.localizedLabel
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.MonoFont
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
@@ -186,6 +189,7 @@ fun FilesScreen(
 
     val editorTabs by vm.editorTabs.collectAsState()
     val activeTabId by vm.activeEditorTabId.collectAsState()
+    val editorTheme by vm.editorTheme.collectAsState()
     val safTreeUri by vm.safTreeUri.collectAsState()
     val explorerSshId by vm.explorerSshProfileId.collectAsState()
     val sshProfiles by vm.sshProfiles.collectAsState()
@@ -194,6 +198,12 @@ fun FilesScreen(
     val activeTab = remember(editorTabs, activeTabId) {
         editorTabs.firstOrNull { it.id == activeTabId }
     }
+
+    var firstPaneFilter by remember { mutableStateOf(FileListFilterState()) }
+    var secondPaneFilter by remember { mutableStateOf(FileListFilterState()) }
+    var dirtyTabToClose by remember { mutableStateOf<OpenEditorTab?>(null) }
+    var pendingTermuxPasteToSecondPane by remember { mutableStateOf<Boolean?>(null) }
+    var itemToRename by remember { mutableStateOf<WorkspaceFileItem?>(null) }
 
     var missingStoragePerm by remember { mutableStateOf(needsAllFilesAccessPermission()) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -302,16 +312,24 @@ fun FilesScreen(
                                         fontSize = ForgeType.Caption,
                                         color = if (tab.isDirty) ForgeColors.AccentAmber else if (selected) ForgeColors.AccentBlue else ForgeColors.TextPrimary
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        FmIcons.Close,
-                                        stringResource(R.string.files_close_tab),
-                                        tint = ForgeColors.TextSecondary,
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Box(
                                         modifier = Modifier
-                                            .size(15.dp)
+                                            .size(26.dp)
                                             .clip(CircleShape)
-                                            .clickable { vm.closeEditorTab(tab.id) }
-                                    )
+                                            .clickable {
+                                                if (tab.isDirty) dirtyTabToClose = tab
+                                                else vm.closeEditorTab(tab.id)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            FmIcons.Close,
+                                            stringResource(R.string.files_close_tab),
+                                            tint = ForgeColors.TextSecondary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -355,6 +373,7 @@ fun FilesScreen(
                 else -> {
                     SoraEditorPane(
                         tab = activeTab,
+                        editorTheme = editorTheme,
                         onContentChanged = { vm.updateEditorContent(activeTab.id, it) },
                         onSave = { vm.saveActiveEditorTab() },
                         onCopyCode = { code ->
@@ -378,6 +397,8 @@ fun FilesScreen(
                     items = items,
                     loading = loading,
                     error = error,
+                    filterState = firstPaneFilter,
+                    onFilterStateChange = { firstPaneFilter = it },
                     safTreeUri = safTreeUri,
                     selectedSshId = explorerSshId,
                     enabledSsh = enabledSsh,
@@ -410,7 +431,13 @@ fun FilesScreen(
                         missingStoragePerm = needsAllFilesAccessPermission()
                         vm.refreshExplorer()
                     },
-                    onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = false) },
+                    onPasteClipboard = {
+                        if (fileClipboard?.isCut == true && fileClipboard?.item?.envType == WorkspaceEnvType.TERMUX_SSH) {
+                            pendingTermuxPasteToSecondPane = false
+                        } else {
+                            vm.pasteClipboardToExplorer(toSecondPane = false)
+                        }
+                    },
                     onClearClipboard = { vm.clearFileClipboard() },
                     onOpenItem = { vm.openFileInEditor(it, inSecondPane = false) },
                     onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
@@ -422,6 +449,7 @@ fun FilesScreen(
                     onTransferToEnv = { item, target, targetSsh ->
                         vm.transferExplorerItem(item, target, targetSsh)
                     },
+                    onRenameItem = { itemToRename = it },
                     onDeleteItem = { vm.deleteExplorerItem(it) },
                     modifier = paneModifier
                 )
@@ -439,6 +467,8 @@ fun FilesScreen(
                     items = secondItems,
                     loading = secondLoading,
                     error = secondError,
+                    filterState = secondPaneFilter,
+                    onFilterStateChange = { secondPaneFilter = it },
                     safTreeUri = safTreeUri,
                     selectedSshId = secondSshId,
                     enabledSsh = enabledSsh,
@@ -471,7 +501,13 @@ fun FilesScreen(
                         missingStoragePerm = needsAllFilesAccessPermission()
                         vm.refreshSecondExplorer()
                     },
-                    onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = true) },
+                    onPasteClipboard = {
+                        if (fileClipboard?.isCut == true && fileClipboard?.item?.envType == WorkspaceEnvType.TERMUX_SSH) {
+                            pendingTermuxPasteToSecondPane = true
+                        } else {
+                            vm.pasteClipboardToExplorer(toSecondPane = true)
+                        }
+                    },
                     onClearClipboard = { vm.clearFileClipboard() },
                     onOpenItem = { vm.openFileInEditor(it, inSecondPane = true) },
                     onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
@@ -483,6 +519,7 @@ fun FilesScreen(
                     onTransferToEnv = { item, target, targetSsh ->
                         vm.transferExplorerItem(item, target, targetSsh)
                     },
+                    onRenameItem = { itemToRename = it },
                     onDeleteItem = { vm.deleteExplorerItem(it) },
                     modifier = paneModifier
                 )
@@ -510,6 +547,8 @@ fun FilesScreen(
                 items = items,
                 loading = loading,
                 error = error,
+                filterState = firstPaneFilter,
+                onFilterStateChange = { firstPaneFilter = it },
                 safTreeUri = safTreeUri,
                 selectedSshId = explorerSshId,
                 enabledSsh = enabledSsh,
@@ -542,7 +581,13 @@ fun FilesScreen(
                     missingStoragePerm = needsAllFilesAccessPermission()
                     vm.refreshExplorer()
                 },
-                onPasteClipboard = { vm.pasteClipboardToExplorer(toSecondPane = false) },
+                onPasteClipboard = {
+                    if (fileClipboard?.isCut == true && fileClipboard?.item?.envType == WorkspaceEnvType.TERMUX_SSH) {
+                        pendingTermuxPasteToSecondPane = false
+                    } else {
+                        vm.pasteClipboardToExplorer(toSecondPane = false)
+                    }
+                },
                 onClearClipboard = { vm.clearFileClipboard() },
                 onOpenItem = { vm.openFileInEditor(it, inSecondPane = false) },
                 onAttachToChat = { vm.addOutgoingAttachmentFromWorkspace(it) },
@@ -554,6 +599,7 @@ fun FilesScreen(
                 onTransferToEnv = { item, target, targetSsh ->
                     vm.transferExplorerItem(item, target, targetSsh)
                 },
+                onRenameItem = { itemToRename = it },
                 onDeleteItem = { vm.deleteExplorerItem(it) },
                 modifier = Modifier
                     .weight(1f)
@@ -566,7 +612,7 @@ fun FilesScreen(
         val isSaf = infoEnv == WorkspaceEnvType.SAF
         val safLabel = formatSafTreeLabelLocalized(context, safTreeUri)
         val safReal = WorkspaceManager.safUriToDisplayPath(safTreeUri) ?: "-"
-        val internalPath = "/data/data/${context.packageName}/files/workspaces"
+        val internalPath = context.filesDir.resolve("workspaces").absolutePath
         AlertDialog(
             onDismissRequest = { folderInfoEnv = null },
             title = {
@@ -628,7 +674,7 @@ fun FilesScreen(
     }
 
     newItemDialog?.let { req ->
-        var name by remember { mutableStateOf("") }
+        var name by remember(req) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { newItemDialog = null },
             title = { Text(stringResource(if (req.isDir) R.string.files_new_folder else R.string.files_new_file)) },
@@ -636,18 +682,97 @@ fun FilesScreen(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    placeholder = { Text(if (req.isDir) "folder_name" else "script.py") },
+                    placeholder = {
+                        Text(stringResource(if (req.isDir) R.string.files_new_folder_hint else R.string.files_new_file_hint))
+                    },
                     singleLine = true
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    vm.createFileOrFolder(name, req.isDir, inSecondPane = req.inSecondPane)
-                    newItemDialog = null
-                }) { Text(stringResource(R.string.action_create)) }
+                Button(
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        vm.createFileOrFolder(name, req.isDir, inSecondPane = req.inSecondPane)
+                        newItemDialog = null
+                    }
+                ) { Text(stringResource(R.string.action_create)) }
             },
             dismissButton = {
                 TextButton(onClick = { newItemDialog = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    dirtyTabToClose?.let { tab ->
+        AlertDialog(
+            onDismissRequest = { dirtyTabToClose = null },
+            title = { Text(stringResource(R.string.files_unsaved_close_title)) },
+            text = { Text(stringResource(R.string.files_unsaved_close_body_fmt, tab.title)) },
+            confirmButton = {
+                Button(onClick = {
+                    val closingId = tab.id
+                    dirtyTabToClose = null
+                    vm.saveActiveEditorTab(closingId) { vm.closeEditorTab(closingId) }
+                }) { Text(stringResource(R.string.action_save)) }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val closingId = tab.id
+                        dirtyTabToClose = null
+                        vm.closeEditorTab(closingId)
+                    }) { Text(stringResource(R.string.action_discard), color = ForgeColors.DangerRed) }
+                    TextButton(onClick = { dirtyTabToClose = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            }
+        )
+    }
+
+    pendingTermuxPasteToSecondPane?.let { toSecond ->
+        val clipItem = fileClipboard?.item
+        if (clipItem == null) {
+            pendingTermuxPasteToSecondPane = null
+        } else {
+            AlertDialog(
+                onDismissRequest = { pendingTermuxPasteToSecondPane = null },
+                title = { Text(stringResource(R.string.files_termux_move_title)) },
+                text = { Text(stringResource(R.string.files_termux_move_body_fmt, clipItem.path)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingTermuxPasteToSecondPane = null
+                        vm.pasteClipboardToExplorer(toSecondPane = toSecond)
+                    }) { Text(stringResource(R.string.action_allow)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingTermuxPasteToSecondPane = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            )
+        }
+    }
+
+    itemToRename?.let { target ->
+        var editedName by remember(target) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { itemToRename = null },
+            title = { Text(stringResource(R.string.files_rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editedName.isNotBlank() && editedName.trim() != target.name,
+                    onClick = {
+                        vm.renameExplorerItem(target, editedName)
+                        itemToRename = null
+                    }
+                ) { Text(stringResource(R.string.action_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemToRename = null }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
@@ -666,6 +791,8 @@ private fun ExplorerPane(
     items: List<WorkspaceFileItem>,
     loading: Boolean,
     error: String?,
+    filterState: FileListFilterState,
+    onFilterStateChange: (FileListFilterState) -> Unit,
     safTreeUri: String?,
     selectedSshId: String?,
     enabledSsh: List<SshProfileEntity>,
@@ -688,12 +815,12 @@ private fun ExplorerPane(
     onCutToClipboard: (WorkspaceFileItem) -> Unit,
     onTransferToOtherPane: (WorkspaceFileItem, Boolean) -> Unit,
     onTransferToEnv: (WorkspaceFileItem, WorkspaceEnvType, String?) -> Unit,
+    onRenameItem: (WorkspaceFileItem) -> Unit,
     onDeleteItem: (WorkspaceFileItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val showPermCard = env == WorkspaceEnvType.DEVICE_STORAGE && missingStoragePerm
-    var filterState by remember(isSecondPane) { mutableStateOf(FileListFilterState()) }
     val filteredItems = remember(items, filterState) {
         FileBrowserFilterEngine.apply(items, filterState)
     }
@@ -743,10 +870,20 @@ private fun ExplorerPane(
                         }
 
                         if (env == WorkspaceEnvType.SAF) {
-                            val phonePrefix = stringResource(R.string.files_phone_storage_prefix)
-                            val safLabel = remember(safTreeUri, phonePrefix) {
-                                if (safTreeUri.isNullOrBlank()) context.getString(R.string.files_choose_folder)
-                                else formatSafTreeLabelLocalized(context, safTreeUri).removePrefix(phonePrefix)
+                            val safLabel = remember(safTreeUri) {
+                                if (safTreeUri.isNullOrBlank()) {
+                                    context.getString(R.string.files_choose_folder)
+                                } else {
+                                    val decoded = WorkspaceManager.decodeSafTreePath(safTreeUri)
+                                    when {
+                                        decoded == null -> formatSafTreeLabelLocalized(context, safTreeUri)
+                                        decoded.startsWith("primary:") -> decoded.removePrefix("primary:").trim('/')
+                                            .ifBlank { context.getString(R.string.ws_phone_root) }
+                                        decoded.startsWith("home:") -> decoded.removePrefix("home:").trim('/')
+                                            .ifBlank { context.getString(R.string.ws_docs_root) }
+                                        else -> formatSafTreeLabelLocalized(context, safTreeUri)
+                                    }
+                                }
                             }
                             OutlinedButton(
                                 onClick = onPickSaf,
@@ -784,6 +921,9 @@ private fun ExplorerPane(
                 }
 
                 if (env == WorkspaceEnvType.TERMUX_SSH && enabledSsh.isNotEmpty()) {
+                    val defaultSsh = remember(enabledSsh) {
+                        enabledSsh.firstOrNull { it.isDefault } ?: enabledSsh.firstOrNull()
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -793,7 +933,7 @@ private fun ExplorerPane(
                     ) {
                         enabledSsh.forEach { prof ->
                             val isSel = selectedSshId == prof.id ||
-                                (selectedSshId == null && prof == enabledSsh.firstOrNull())
+                                (selectedSshId == null && prof.id == defaultSsh?.id)
                             FilterChip(
                                 selected = isSel,
                                 onClick = { onSelectSshProfile(prof.id) },
@@ -829,13 +969,13 @@ private fun ExplorerPane(
                             icon = FmIcons.Back,
                             contentDescription = stringResource(R.string.action_up),
                             tint = ForgeColors.TextPrimary,
-                            enabled = path.isNotBlank(),
+                            enabled = path.isNotBlank() && path.trim() != "/",
                             size = if (splitEnabled) 31.dp else 34.dp,
                             iconSize = 16.dp,
                             onClick = onNavigateUp
                         )
                         val rootDisplay = if (env == WorkspaceEnvType.DEVICE_STORAGE) {
-                            "/storage/emulated/0"
+                            Environment.getExternalStorageDirectory().absolutePath
                         } else {
                             stringResource(R.string.files_root_slash)
                         }
@@ -890,7 +1030,7 @@ private fun ExplorerPane(
                 // Sort, quick search & category/date/size filter bar
                 FileSortFilterBar(
                     state = filterState,
-                    onStateChange = { filterState = it },
+                    onStateChange = onFilterStateChange,
                     totalCount = items.size,
                     visibleCount = filteredItems.size,
                     compact = splitEnabled,
@@ -984,7 +1124,7 @@ private fun ExplorerPane(
                         fontSize = ForgeType.Meta
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(onClick = { filterState = filterState.clearFiltersOnly() }) {
+                    OutlinedButton(onClick = { onFilterStateChange(filterState.clearFiltersOnly()) }) {
                         Icon(FmIcons.Close, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(stringResource(R.string.file_filter_reset))
@@ -1009,6 +1149,7 @@ private fun ExplorerPane(
                             onCutToClipboard = { onCutToClipboard(item) },
                             onTransferToOtherPane = { move -> onTransferToOtherPane(item, move) },
                             onTransfer = { target, targetSsh -> onTransferToEnv(item, target, targetSsh) },
+                            onRename = { onRenameItem(item) },
                             onDelete = { onDeleteItem(item) }
                         )
                         HorizontalDivider(color = ForgeColors.BorderSubtle.copy(alpha = 0.5f))
@@ -1146,18 +1287,61 @@ private fun FileExplorerRow(
     onCutToClipboard: () -> Unit,
     onTransferToOtherPane: (Boolean) -> Unit,
     onTransfer: (WorkspaceEnvType, String?) -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
-    var confirmTermuxDelete by remember { mutableStateOf(false) }
-    if (confirmTermuxDelete) AlertDialog(
-        onDismissRequest = { confirmTermuxDelete = false },
-        title = { Text(stringResource(R.string.files_termux_delete_title)) },
-        text = { Text(stringResource(R.string.files_termux_delete_body_fmt, item.path)) },
-        confirmButton = { TextButton(onClick = { confirmTermuxDelete = false; onDelete() }) { Text(stringResource(R.string.action_delete)) } },
-        dismissButton = { TextButton(onClick = { confirmTermuxDelete = false }) { Text(stringResource(R.string.action_cancel)) } }
-    )
+    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmTermuxMove by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        val isTermux = item.envType == WorkspaceEnvType.TERMUX_SSH
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (isTermux) R.string.files_termux_delete_title else R.string.files_delete_confirm_title
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (isTermux) R.string.files_termux_delete_body_fmt else R.string.files_delete_confirm_body_fmt,
+                        if (isTermux) item.path else item.name
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+    if (confirmTermuxMove) {
+        AlertDialog(
+            onDismissRequest = { confirmTermuxMove = false },
+            title = { Text(stringResource(R.string.files_termux_move_title)) },
+            text = { Text(stringResource(R.string.files_termux_move_body_fmt, item.path)) },
+            confirmButton = {
+                TextButton(onClick = { confirmTermuxMove = false; onTransferToOtherPane(true) }) {
+                    Text(stringResource(R.string.action_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTermuxMove = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 
     val copyToOtherLabel = stringResource(
         if (isSecondPane) R.string.files_copy_to_top_pane else R.string.files_copy_to_other_pane
@@ -1237,7 +1421,7 @@ private fun FileExplorerRow(
         ) {
             if (splitEnabled) {
                 ForgeIconButton(
-                    icon = FmIcons.MoveTo,
+                    icon = FmIcons.Copy,
                     contentDescription = copyToOtherLabel,
                     tint = ForgeColors.AccentEmerald,
                     size = 29.dp,
@@ -1264,7 +1448,7 @@ private fun FileExplorerRow(
             Box {
                 ForgeIconButton(
                     icon = FmIcons.More,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.action_more_options),
                     tint = ForgeColors.TextPrimary,
                     size = 30.dp,
                     iconSize = 16.dp,
@@ -1281,6 +1465,14 @@ private fun FileExplorerRow(
                             }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.files_rename_title)) },
+                        leadingIcon = { Icon(FmIcons.Edit, null) },
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        }
+                    )
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -1310,7 +1502,11 @@ private fun FileExplorerRow(
                             leadingIcon = { Icon(FmIcons.MoveTo, null, tint = ForgeColors.AccentAmber) },
                             onClick = {
                                 menuOpen = false
-                                onTransferToOtherPane(true)
+                                if (item.envType == WorkspaceEnvType.TERMUX_SSH) {
+                                    confirmTermuxMove = true
+                                } else {
+                                    onTransferToOtherPane(true)
+                                }
                             }
                         )
                     }
@@ -1363,7 +1559,7 @@ private fun FileExplorerRow(
                         leadingIcon = { Icon(FmIcons.Delete, null, tint = ForgeColors.DangerRed) },
                         onClick = {
                             menuOpen = false
-                            if (item.envType == WorkspaceEnvType.TERMUX_SSH) confirmTermuxDelete = true else onDelete()
+                            confirmDelete = true
                         }
                     )
                 }
@@ -1375,14 +1571,31 @@ private fun FileExplorerRow(
 @Composable
 private fun SoraEditorPane(
     tab: OpenEditorTab,
+    editorTheme: String,
     onContentChanged: (String) -> Unit,
     onSave: () -> Unit,
     onCopyCode: (String) -> Unit
 ) {
-    var showSearch by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    val currentOnContentChanged by rememberUpdatedState(onContentChanged)
+    var showSearch by remember(tab.id) { mutableStateOf(false) }
+    var searchQuery by remember(tab.id) { mutableStateOf("") }
     var editorRef by remember { mutableStateOf<CodeEditor?>(null) }
     var previewMarkdown by remember(tab.id) { mutableStateOf(false) }
+
+    DisposableEffect(tab.id) {
+        onDispose {
+            runCatching { editorRef?.searcher?.stopSearch() }
+        }
+    }
+
+    LaunchedEffect(editorTheme, editorRef) {
+        val ed = editorRef ?: return@LaunchedEffect
+        val themeName = editorTheme.ifBlank { "ayu-dark" }
+        runCatching {
+            ThemeRegistry.getInstance().setTheme(themeName)
+            ed.setColorScheme(TextMateColorScheme.create(ThemeRegistry.getInstance()))
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1422,7 +1635,12 @@ private fun SoraEditorPane(
                         active = showSearch,
                         size = 32.dp,
                         iconSize = 16.dp,
-                        onClick = { showSearch = !showSearch }
+                        onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) {
+                                runCatching { editorRef?.searcher?.stopSearch() }
+                            }
+                        }
                     )
                 }
                 if (tab.isDirty) {
@@ -1436,15 +1654,31 @@ private fun SoraEditorPane(
                         Text(stringResource(R.string.action_save), fontSize = ForgeType.Caption, maxLines = 1, softWrap = false)
                     }
                 } else {
-                    ForgeActionPill(
-                        text = stringResource(R.string.editor_saved_clean),
-                        icon = FmIcons.CheckCircle,
-                        accentColor = ForgeColors.AccentEmerald,
-                        contentColor = ForgeColors.AccentEmerald,
-                        borderColor = ForgeColors.AccentEmerald.copy(alpha = 0.55f),
-                        minHeight = 32.dp,
-                        onClick = onSave
-                    )
+                    Surface(
+                        color = ForgeColors.AccentEmerald.copy(alpha = 0.12f),
+                        shape = ForgeRadius.ShapeS,
+                        border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                FmIcons.CheckCircle,
+                                contentDescription = null,
+                                tint = ForgeColors.AccentEmerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                stringResource(R.string.editor_saved_clean),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.AccentEmerald,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1468,7 +1702,7 @@ private fun SoraEditorPane(
                     .background(ForgeColors.SurfaceElevated)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -1483,7 +1717,16 @@ private fun SoraEditorPane(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { runCatching { editorRef?.searcher?.gotoNext() } }) {
+                TextButton(
+                    onClick = { runCatching { editorRef?.searcher?.gotoPrevious() } },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(stringResource(R.string.action_prev), fontSize = ForgeType.Caption)
+                }
+                TextButton(
+                    onClick = { runCatching { editorRef?.searcher?.gotoNext() } },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                ) {
                     Text(stringResource(R.string.action_next), fontSize = ForgeType.Caption)
                 }
             }
@@ -1537,11 +1780,12 @@ private fun SoraEditorPane(
                     setTextSize(13f)
                     isWordwrap = false
                     runCatching {
+                        ThemeRegistry.getInstance().setTheme(editorTheme.ifBlank { "ayu-dark" })
                         setColorScheme(TextMateColorScheme.create(ThemeRegistry.getInstance()))
                     }
                     subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                         if (!suppressing.value) {
-                            onContentChanged(text.toString())
+                            currentOnContentChanged(text.toString())
                         }
                     }
                     editorRef = this
@@ -1556,6 +1800,11 @@ private fun SoraEditorPane(
                     applyLanguageForFilename(editor, tab.title)
                     suppressing.value = false
                 }
+            },
+            onRelease = { editor ->
+                if (editorRef === editor) editorRef = null
+                runCatching { editor.searcher.stopSearch() }
+                runCatching { editor.release() }
             }
         )
     }
@@ -1582,6 +1831,10 @@ private fun applyLanguageForFilename(editor: CodeEditor, filename: String) {
             val lang = TextMateLanguage.create(scope, true)
             editor.setEditorLanguage(lang)
             editor.setColorScheme(TextMateColorScheme.create(ThemeRegistry.getInstance()))
+        }
+    } else {
+        runCatching {
+            editor.setEditorLanguage(EmptyLanguage())
         }
     }
 }

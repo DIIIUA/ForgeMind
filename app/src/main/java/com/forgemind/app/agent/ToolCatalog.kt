@@ -62,14 +62,15 @@ object ToolCatalog {
         servers: Map<McpServerEntity, List<McpToolInfo>>,
         area: String = "",
         query: String = "",
-        name: String = ""
+        name: String = "",
+        availability: LiveCapabilityAvailability? = null
     ): String {
         val all = entries(builtIns)
         return when {
-            name.isNotBlank() -> tool(all, name.trim())
+            name.isNotBlank() -> tool(all, name.trim(), availability)
             query.isNotBlank() -> search(all, area.trim(), query.trim())
-            area.isNotBlank() -> area(all, servers, area.trim())
-            else -> overview(all, servers)
+            area.isNotBlank() -> area(all, servers, area.trim(), availability)
+            else -> overview(all, servers, availability)
         }
     }
 
@@ -84,7 +85,12 @@ object ToolCatalog {
         }
     }
 
-    private fun overview(all: List<Entry>, servers: Map<McpServerEntity, List<McpToolInfo>>): String {
+    private fun overview(
+        all: List<Entry>,
+        servers: Map<McpServerEntity, List<McpToolInfo>>,
+        availability: LiveCapabilityAvailability? = null
+    ): String {
+        val unavailable = availability?.unavailableAreas().orEmpty()
         val areas = buildJsonArray {
             val grouped = all.groupBy { it.area }
             (AgentToolRegistry.AREA_TITLES.keys + grouped.keys.filter { it !in AgentToolRegistry.AREA_TITLES }).forEach { key ->
@@ -92,6 +98,10 @@ object ToolCatalog {
                 add(buildJsonObject {
                     put("area", key)
                     put("title", AgentToolRegistry.AREA_TITLES[key] ?: "other")
+                    unavailable[key]?.let { reason ->
+                        put("available", false)
+                        put("unavailable_reason", reason)
+                    }
                     put("tools", buildJsonArray { tools.forEach { add("${it.name}: ${summary(it.description, 90)}") } })
                 })
             }
@@ -101,13 +111,21 @@ object ToolCatalog {
             put("built_in_count", all.size)
             put("usage", "Every ForgeMind tool, by area. Details of one area: area=<area>. Full JSON schema of one tool: " +
                 "name=<tool>. Search: query=<words>.")
+            if (availability != null) {
+                put("live_availability", availability.formatPromptSummary())
+            }
             put("areas", areas)
             put("mcp_servers", serverList(servers))
             put("mcp_note", MCP_NOTE)
         }.toString()
     }
 
-    private fun area(all: List<Entry>, servers: Map<McpServerEntity, List<McpToolInfo>>, key: String): String {
+    private fun area(
+        all: List<Entry>,
+        servers: Map<McpServerEntity, List<McpToolInfo>>,
+        key: String,
+        availability: LiveCapabilityAvailability? = null
+    ): String {
         val server = servers.keys.firstOrNull { it.id == key || it.name.equals(key, true) }
         if (server != null) {
             return buildJsonObject {
@@ -125,8 +143,13 @@ object ToolCatalog {
                 put("areas", buildJsonArray { AgentToolRegistry.AREA_TITLES.keys.forEach { add(it) } })
             }.toString()
         }
+        val areaUnavailable = availability?.unavailableAreas()?.get(key.lowercase())
         return detailList("area", selected) {
             put("area", key.lowercase()); put("title", AgentToolRegistry.AREA_TITLES[key.lowercase()] ?: "other")
+            if (areaUnavailable != null) {
+                put("available", false)
+                put("unavailable_reason", areaUnavailable)
+            }
         }
     }
 
@@ -177,17 +200,26 @@ object ToolCatalog {
         }.toString()
     }
 
-    private fun tool(all: List<Entry>, name: String): String {
+    private fun tool(
+        all: List<Entry>,
+        name: String,
+        availability: LiveCapabilityAvailability? = null
+    ): String {
         val entry = all.firstOrNull { it.name == name } ?: all.firstOrNull { it.name.equals(name, true) }
             ?: return buildJsonObject {
                 put("kind", "tool")
                 put("error", "No ForgeMind tool named '$name'")
                 put("hint", "capabilities_catalog() lists every ForgeMind tool. MCP tools are described by their servers.")
             }.toString()
+        val unavailableReason = availability?.unavailableReasonForTool(entry.name)
         return buildJsonObject {
             put("kind", "tool")
             put("name", entry.name)
             put("area", entry.area)
+            if (unavailableReason != null) {
+                put("available", false)
+                put("unavailable_reason", unavailableReason)
+            }
             put("description", entry.description)
             put("result_contract", resultContract(entry.name))
             entry.schema?.let { put("parameters", it) }

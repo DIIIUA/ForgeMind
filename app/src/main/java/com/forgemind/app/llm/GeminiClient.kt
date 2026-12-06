@@ -44,12 +44,25 @@ class GeminiClient(
             return@flow
         }
 
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
-        val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
-        val rawUrl = LlmHttpFactory.resolveEndpointUrl(config, "https://generativelanguage.googleapis.com") { base ->
-            val cleanBase = base.removeSuffix("/v1beta")
-            "$cleanBase/v1beta/models/${config.modelId.trim()}:streamGenerateContent?alt=sse"
+        val httpClient = try {
+            LlmHttpFactory.clientForConfig(config, client)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitTracked(LlmStreamEvent.Error("Ошибка конфигурации Gemini: ${e.message ?: e::class.java.simpleName}", retryable = false))
+            return@flow
         }
+        val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
+        val cleanModelId = config.modelId.trim().removePrefix("models/")
+        val rawUrl = LlmHttpFactory.resolveEndpointUrl(config, "https://generativelanguage.googleapis.com") { base ->
+            val cleanBase = base.removeSuffix("/v1beta").removeSuffix("/v1")
+            "$cleanBase/v1beta/models/${cleanModelId}:streamGenerateContent?alt=sse"
+        }
+        var includeThinkingConfig = true
+        var inlineSystemIntoUser = cleanModelId.startsWith("gemma", ignoreCase = true)
+        var includeTools = tools.isNotEmpty()
+        var recoveredOutput: Int? = null
+        var contextRecoveryAttempts = 0
         var lastError: LlmStreamEvent.Error? = null
 
         keyLoop@ for ((keyIdx, apiKey) in keyPool.withIndex()) {
@@ -64,23 +77,45 @@ class GeminiClient(
                 var rotateKey = false
                 var retrySame = false
 
-                val body = buildRequestBody(config, messages, tools)
-                val reqBuilder = Request.Builder()
-                    .url(rawUrl)
-                    .header("Accept", "text/event-stream")
-                    .header("Content-Type", "application/json")
-                    .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                val finalUrl = LlmHttpFactory.applyProviderAuth(
-                    reqBuilder = reqBuilder,
-                    endpointUrl = rawUrl,
-                    config = config,
-                    apiKey = apiKey,
-                    defaultMode = ProviderAuthMode.QUERY_KEY
+                val effectiveMessages = if (!includeTools && tools.isNotEmpty()) {
+                    LlmHttpFactory.downgradeWireMessagesForTextTools(messages, tools)
+                } else {
+                    messages
+                }
+                val effectiveConfig = if (recoveredOutput != null) {
+                    config.copy(maxTokens = recoveredOutput)
+                } else {
+                    config
+                }
+                val body = buildRequestBodyInternal(
+                    config = effectiveConfig,
+                    messages = effectiveMessages,
+                    tools = if (includeTools) tools else emptyList(),
+                    includeThinkingConfig = includeThinkingConfig,
+                    inlineSystemIntoUser = inlineSystemIntoUser
                 )
-                reqBuilder.url(finalUrl)
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-
-                val call = httpClient.newCall(reqBuilder.build())
+                val call = try {
+                    val reqBuilder = Request.Builder()
+                        .url(rawUrl)
+                        .header("Accept", "text/event-stream")
+                        .header("Content-Type", "application/json")
+                        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    val finalUrl = LlmHttpFactory.applyProviderAuth(
+                        reqBuilder = reqBuilder,
+                        endpointUrl = rawUrl,
+                        config = config,
+                        apiKey = apiKey,
+                        defaultMode = ProviderAuthMode.QUERY_KEY
+                    )
+                    reqBuilder.url(finalUrl)
+                    LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+                    httpClient.newCall(reqBuilder.build())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    emitTracked(LlmStreamEvent.Error("Ошибка URL/запроса Gemini: ${e.message ?: e::class.java.simpleName}", retryable = false))
+                    return@flow
+                }
                 val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
@@ -89,6 +124,49 @@ class GeminiClient(
                         if (!resp.isSuccessful) {
                             val errText = resp.body?.string().orEmpty().take(1500)
                             val code = resp.code
+                            if (code in listOf(400, 413, 422) && contextRecoveryAttempts < 2) {
+                                val requested = effectiveConfig.maxTokens.coerceAtLeast(1)
+                                val limit = ContextBudgetRecovery.outputLimit(errText, requested)
+                                if (limit != null) {
+                                    contextRecoveryAttempts++
+                                    recoveredOutput = limit
+                                    emitTracked(LlmStreamEvent.StatusNote("Gemini сообщил предел токенов; лимит ответа уменьшен до $limit токенов."))
+                                    attempts = (attempts - 1).coerceAtLeast(0)
+                                    retrySame = true
+                                    return@use
+                                }
+                            }
+                            if (code == 400 && includeThinkingConfig &&
+                                (errText.contains("thinkingConfig", ignoreCase = true) ||
+                                    errText.contains("thinking_config", ignoreCase = true) ||
+                                    errText.contains("thinkingBudget", ignoreCase = true) ||
+                                    errText.contains("thinkingLevel", ignoreCase = true) ||
+                                    errText.contains("includeThoughts", ignoreCase = true))
+                            ) {
+                                includeThinkingConfig = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
+                            if (code == 400 && !inlineSystemIntoUser &&
+                                (errText.contains("Developer instruction", ignoreCase = true) ||
+                                    errText.contains("systemInstruction", ignoreCase = true) ||
+                                    errText.contains("system_instruction", ignoreCase = true))
+                            ) {
+                                inlineSystemIntoUser = true
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
+                            if (includeTools && config.toolCallingMode != com.forgemind.app.data.model.ToolCallingMode.NATIVE &&
+                                (LlmHttpFactory.isToolUnsupportedHttpError(code, errText) ||
+                                    (code == 400 && errText.contains("functionDeclarations", ignoreCase = true)))
+                            ) {
+                                includeTools = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySame = true
+                                return@use
+                            }
                             if (LlmHttpFactory.isKeyRotationHttpCode(code) && keyIdx + 1 < keyPool.size && config.autoRotateKeys) {
                                 lastError = LlmStreamEvent.Error("HTTP $code: $errText", code, true,retryAfterMillis)
                                 rotateKey = true
@@ -99,7 +177,8 @@ class GeminiClient(
                                 retrySame = true
                                 return@use
                             }
-                            emitTracked(LlmStreamEvent.Error("Gemini HTTP $code: $errText", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
+                            val readable = LlmHttpFactory.extractReadableError(errText).ifBlank { errText }
+                            emitTracked(LlmStreamEvent.Error("Gemini HTTP $code: $readable", code, TransportRecoveryPolicy.transientHttp(code),retryAfterMillis))
                             return@flow
                         }
 
@@ -112,6 +191,7 @@ class GeminiClient(
                         var finishReason = "STOP"
                         var terminal=false
                         var streamFailure:LlmStreamEvent.Error?=null
+                        var toolCallSeq = 0
                         val dataLines = mutableListOf<String>()
 
                         suspend fun flushChunk() {
@@ -122,30 +202,45 @@ class GeminiClient(
                             if(raw=="[DONE]") {terminal=true;return}
 
                             val root = runCatching {
-                                LlmHttpFactory.json.parseToJsonElement(raw).jsonObject
+                                LlmHttpFactory.json.parseToJsonElement(raw) as? JsonObject
                             }.getOrNull() ?: return
 
-                            (root["error"] as? JsonObject)?.let {error ->
-                                val code=error["code"]?.jsonPrimitive?.intOrNull
-                                streamFailure=LlmStreamEvent.Error(error["message"]?.jsonPrimitive?.contentOrNull ?: error.toString(),code,TransportRecoveryPolicy.transientHttp(code),retryAfterMillis)
+                            (root["error"] as? JsonObject)?.let { error ->
+                                val code = (error["code"] as? JsonPrimitive)?.intOrNull
+                                streamFailure = LlmStreamEvent.Error(
+                                    (error["message"] as? JsonPrimitive)?.contentOrNull ?: error.toString(),
+                                    code,
+                                    TransportRecoveryPolicy.transientHttp(code),
+                                    retryAfterMillis
+                                )
                                 return
                             }
                             (root["usageMetadata"] as? JsonObject)?.let { u ->
-                                val terminal=(root["candidates"] as? JsonArray)?.any {
-                                    ((it as? JsonObject)?.get("finishReason") as? JsonPrimitive)?.contentOrNull!=null
-                                }==true
-                                ProviderUsageParser.gemini(u)?.let { emitTracked(it.copy(finalSnapshot=terminal)) }
+                                val isFinal = (root["candidates"] as? JsonArray)?.any {
+                                    val fr = ((it as? JsonObject)?.get("finishReason") as? JsonPrimitive)?.contentOrNull
+                                    !fr.isNullOrBlank() && fr != "FINISH_REASON_UNSPECIFIED"
+                                } == true
+                                ProviderUsageParser.gemini(u)?.let { emitTracked(it.copy(finalSnapshot = isFinal)) }
                             }
 
-                            val candidates = root["candidates"]?.jsonArray ?: return
+                            val candidates = root["candidates"] as? JsonArray
+                            if (candidates == null || candidates.isEmpty()) {
+                                val blockReason = ((root["promptFeedback"] as? JsonObject)?.get("blockReason") as? JsonPrimitive)?.contentOrNull
+                                if (!blockReason.isNullOrBlank() && blockReason != "BLOCK_REASON_UNSPECIFIED") {
+                                    streamFailure = LlmStreamEvent.Error("Gemini blocked prompt: $blockReason", 400, false, retryAfterMillis)
+                                }
+                                return
+                            }
                             for (candEl in candidates) {
-                                val cand = candEl.jsonObject
-                                cand["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it;terminal=true }
-                                val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray ?: continue
+                                val cand = candEl as? JsonObject ?: continue
+                                (cand["finishReason"] as? JsonPrimitive)?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() && it != "FINISH_REASON_UNSPECIFIED" }
+                                    ?.let { finishReason = it; terminal = true }
+                                val parts = ((cand["content"] as? JsonObject)?.get("parts") as? JsonArray) ?: continue
                                 for (partEl in parts) {
-                                    val part = partEl.jsonObject
-                                    val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
-                                    val text = part["text"]?.jsonPrimitive?.contentOrNull
+                                    val part = partEl as? JsonObject ?: continue
+                                    val isThought = (part["thought"] as? JsonPrimitive)?.booleanOrNull == true
+                                    val text = (part["text"] as? JsonPrimitive)?.contentOrNull
                                     if (!text.isNullOrEmpty()) {
                                         emittedAny = true
                                         if (isThought) emitTracked(LlmStreamEvent.ThinkingDelta(text))
@@ -164,17 +259,17 @@ class GeminiClient(
                                         }
                                     }
 
-                                    val fc = part["functionCall"]?.jsonObject
+                                    val fc = part["functionCall"] as? JsonObject
                                     if (fc != null) {
                                         emittedAny = true
-                                        val name = fc["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                        val name = (fc["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                         val args = fc["args"]?.toString() ?: "{}"
-                                        val sig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                                        val sig = (part["thoughtSignature"] as? JsonPrimitive)?.contentOrNull
                                         if (name.isNotBlank()) {
                                             emitTracked(
                                                 LlmStreamEvent.ToolCallReady(
                                                     ToolCallInfo(
-                                                        id = "gem_${System.nanoTime()}",
+                                                        id = "gem_${System.nanoTime()}_${toolCallSeq++}",
                                                         name = name,
                                                         argumentsJson = args,
                                                         thoughtSignature = sig
@@ -233,60 +328,93 @@ class GeminiClient(
         emitTracked(lastError ?: LlmStreamEvent.Error("Все ключи Gemini недоступны.", retryable = false))
     }.flowOn(Dispatchers.IO)
 
+    // Keep exact 3-arg signature for reflection-based contract tests (SystemPromptComposerTests / ToolMediaHistoryTests)
     private fun buildRequestBody(
         config: ProviderConfig,
         messages: List<LlmWireMessage>,
         tools: List<LlmToolSpec>
+    ): JsonObject = buildRequestBodyInternal(
+        config = config,
+        messages = messages,
+        tools = tools,
+        includeThinkingConfig = true,
+        inlineSystemIntoUser = config.modelId.trim().removePrefix("models/").startsWith("gemma", ignoreCase = true)
+    )
+
+    internal fun buildRequestBodyInternal(
+        config: ProviderConfig,
+        messages: List<LlmWireMessage>,
+        tools: List<LlmToolSpec>,
+        includeThinkingConfig: Boolean = true,
+        inlineSystemIntoUser: Boolean = false
     ): JsonObject {
         val core = buildJsonObject {
             val sysText = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
-            .joinToString("\n\n") { it.content }
-        if (sysText.isNotBlank()) {
-            put("systemInstruction", buildJsonObject {
-                put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(sysText)) })
+                .joinToString("\n\n") { it.content }
+            if (sysText.isNotBlank() && !inlineSystemIntoUser) {
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject { put("text", JsonPrimitive(sysText)) })
+                    })
                 })
-            })
-        }
-
-        put("generationConfig", buildJsonObject {
-            put("temperature", JsonPrimitive(config.temperature))
-            if (config.maxTokens > 0) {
-                put("maxOutputTokens", JsonPrimitive(config.maxTokens))
             }
-            val isGemini25 = config.modelId.contains("2.5")
-            val isGemini3 = config.modelId.contains("3.")
-            if (isGemini25 || isGemini3) {
-                if (config.enableThinking) {
-                    put("thinkingConfig", buildJsonObject {
-                        put("includeThoughts", JsonPrimitive(true))
-                        if (isGemini25) {
-                            put("thinkingBudget", JsonPrimitive(config.thinkingBudget.coerceIn(512, 24576)))
-                        }
-                    })
-                } else if (isGemini25 && config.modelId.contains("flash", ignoreCase = true)) {
-                    put("thinkingConfig", buildJsonObject {
-                        put("thinkingBudget", JsonPrimitive(0))
-                    })
+
+            put("generationConfig", buildJsonObject {
+                put("temperature", JsonPrimitive(config.temperature))
+                if (config.maxTokens > 0) {
+                    put("maxOutputTokens", JsonPrimitive(config.maxTokens))
+                }
+                val isGemini25 = config.modelId.contains("2.5")
+                val isGemini3 = GEMINI_3_MODEL_REGEX.containsMatchIn(config.modelId)
+                val isImageGenModel = config.modelId.contains("image", ignoreCase = true)
+                val effort = config.reasoningEffort()
+                val wantThinking = config.enableThinking && effort != com.forgemind.app.data.model.ReasoningEffort.OFF
+                if (includeThinkingConfig && !isImageGenModel && (isGemini25 || isGemini3)) {
+                    if (wantThinking) {
+                        put("thinkingConfig", buildJsonObject {
+                            put("includeThoughts", JsonPrimitive(true))
+                            if (isGemini25) {
+                                put("thinkingBudget", JsonPrimitive(config.thinkingBudget.coerceIn(512, 24576)))
+                            } else if (isGemini3) {
+                                val level = when (effort) {
+                                    com.forgemind.app.data.model.ReasoningEffort.LOW -> "LOW"
+                                    com.forgemind.app.data.model.ReasoningEffort.MEDIUM -> "MEDIUM"
+                                    com.forgemind.app.data.model.ReasoningEffort.HIGH -> "HIGH"
+                                    com.forgemind.app.data.model.ReasoningEffort.OFF -> "LOW"
+                                }
+                                put("thinkingLevel", JsonPrimitive(level))
+                            }
+                        })
+                    } else if (isGemini25 && config.modelId.contains("flash", ignoreCase = true)) {
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingBudget", JsonPrimitive(0))
+                        })
+                    }
+                }
+            })
+
+            val nonSystem = messages.filter { it.role != LlmRole.SYSTEM }
+            val builtContents = mutableListOf<Pair<String, MutableList<JsonElement>>>()
+            var injectedInlineSystem = !inlineSystemIntoUser || sysText.isBlank()
+            fun pushContent(roleName: String, newParts: List<JsonElement>) {
+                val safeParts = if (newParts.isEmpty()) {
+                    listOf(buildJsonObject { put("text", JsonPrimitive(" ")) })
+                } else {
+                    newParts
+                }
+                val withSystem = if (!injectedInlineSystem && roleName == "user") {
+                    injectedInlineSystem = true
+                    listOf(buildJsonObject { put("text", JsonPrimitive("[System instructions]\n$sysText")) }) + safeParts
+                } else {
+                    safeParts
+                }
+                val last = builtContents.lastOrNull()
+                if (last != null && last.first == roleName) {
+                    last.second.addAll(withSystem)
+                } else {
+                    builtContents += roleName to withSystem.toMutableList()
                 }
             }
-        })
-
-        val nonSystem = messages.filter { it.role != LlmRole.SYSTEM }
-        val builtContents = mutableListOf<Pair<String, MutableList<JsonElement>>>()
-        fun pushContent(roleName: String, newParts: List<JsonElement>) {
-            val safeParts = if (newParts.isEmpty()) {
-                listOf(buildJsonObject { put("text", JsonPrimitive(" ")) })
-            } else {
-                newParts
-            }
-            val last = builtContents.lastOrNull()
-            if (last != null && last.first == roleName) {
-                last.second.addAll(safeParts)
-            } else {
-                builtContents += roleName to safeParts.toMutableList()
-            }
-        }
 
         var i = 0
         while (i < nonSystem.size) {
@@ -386,9 +514,12 @@ class GeminiClient(
                 val b64 = LlmHttpFactory.readAttachmentAsBase64(att)
                 if (b64 != null) {
                     inlineSentIds += att.id
+                    val safeMime = att.mimeType.trim().ifBlank {
+                        if (att.kind == AttachmentKind.PDF) "application/pdf" else "video/mp4"
+                    }
                     add(buildJsonObject {
                         put("inlineData", buildJsonObject {
-                            put("mimeType", JsonPrimitive(att.mimeType))
+                            put("mimeType", JsonPrimitive(safeMime))
                             put("data", JsonPrimitive(b64))
                         })
                     })
@@ -404,15 +535,29 @@ class GeminiClient(
         }
     }
 
-    /** Gemini OpenAPI schema rejects additionalProperties cleanly if stripped recursively */
-    private fun sanitizeGeminiSchema(el: JsonElement): JsonElement = when (el) {
-        is JsonObject -> buildJsonObject {
-            for ((k, v) in el) {
-                if (k == "additionalProperties" || k == "\$schema") continue
-                put(k, sanitizeGeminiSchema(v))
+    companion object {
+        private val GEMINI_3_MODEL_REGEX = Regex("""gemini-3(?:\.|[-_]|$)""", RegexOption.IGNORE_CASE)
+        private val UNSUPPORTED_GEMINI_SCHEMA_KEYS = setOf(
+            "additionalProperties", "\$schema", "\$defs", "definitions", "default", "title", "examples", "\$id"
+        )
+
+        /** Gemini OpenAPI schema rejects additionalProperties, union type arrays, and JSON Schema meta keys. */
+        internal fun sanitizeGeminiSchema(el: JsonElement): JsonElement = when (el) {
+            is JsonObject -> buildJsonObject {
+                for ((k, v) in el) {
+                    if (k in UNSUPPORTED_GEMINI_SCHEMA_KEYS) continue
+                    if (k == "type" && v is JsonArray) {
+                        val types = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }.filter { it.isNotEmpty() }
+                        val primary = types.firstOrNull { !it.equals("null", ignoreCase = true) }
+                        if (primary != null) put("type", JsonPrimitive(primary))
+                        if (types.any { it.equals("null", ignoreCase = true) }) put("nullable", JsonPrimitive(true))
+                        continue
+                    }
+                    put(k, sanitizeGeminiSchema(v))
+                }
             }
+            is JsonArray -> buildJsonArray { el.forEach { add(sanitizeGeminiSchema(it)) } }
+            else -> el
         }
-        is JsonArray -> buildJsonArray { el.forEach { add(sanitizeGeminiSchema(it)) } }
-        else -> el
     }
 }

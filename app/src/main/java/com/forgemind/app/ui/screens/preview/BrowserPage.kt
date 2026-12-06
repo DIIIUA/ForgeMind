@@ -3,6 +3,8 @@ package com.forgemind.app.ui.screens.preview
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -17,7 +19,8 @@ internal fun BrowserPage(
     tabId: String,
     modifier: Modifier = Modifier
 ) {
-    key(controller, forAgent, tabId) {
+    val rendererGen by controller.rendererGeneration.collectAsState()
+    key(controller, forAgent, tabId, rendererGen) {
         AndroidView(
             modifier = modifier.clipToBounds(),
             factory = { context ->
@@ -44,7 +47,18 @@ internal fun BrowserPage(
             },
             update = { host ->
                 val child = host.getChildAt(0)
-                if (child != null && (child.width <= 0 || child.height <= 0)) {
+                if (child == null) {
+                    val wv = controller.acquireAttachedWebView(forAgent = forAgent, tabId = tabId)
+                    host.addView(
+                        wv,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    wv.requestLayout()
+                    wv.invalidate()
+                } else if (child.width <= 0 || child.height <= 0) {
                     child.requestLayout()
                 }
             }

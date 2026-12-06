@@ -35,8 +35,9 @@ fun TaskPlanStrip(vm: MainViewModel, forRunningChat: Boolean = false) {
             } ?: ""))
         }
         task?.plan?.steps?.firstOrNull { it.status == PlanStepStatus.RUNNING }?.let {
-            Text(it.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 200.dp).padding(top = 14.dp), style = MaterialTheme.typography.labelSmall)
+            Box(Modifier.heightIn(min = 40.dp).widthIn(max = 200.dp), contentAlignment = androidx.compose.ui.Alignment.CenterStart) {
+                Text(it.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+            }
         }
         if (live) {
             when (pause) {
@@ -44,7 +45,11 @@ fun TaskPlanStrip(vm: MainViewModel, forRunningChat: Boolean = false) {
                 TaskPauseState.REQUESTED -> OutlinedButton(onClick = { vm.resumeLiveTask() }) { Text(stringResource(R.string.task_cancel_pause)) }
                 TaskPauseState.PAUSED -> Button(onClick = { vm.resumeLiveTask() }) { Text(stringResource(R.string.task_resume)) }
             }
-        } else task?.let { Text(stringResource(taskStatusLabel(it.status)), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 14.dp)) }
+        } else task?.let {
+            Box(Modifier.heightIn(min = 40.dp), contentAlignment = androidx.compose.ui.Alignment.CenterStart) {
+                Text(stringResource(taskStatusLabel(it.status)), style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
     }
 }
@@ -88,7 +93,10 @@ fun TaskPlanDialog(vm: MainViewModel) {
                     if ((!state.planningEnabled || !state.hasPlan) && state.status != TaskRunStatus.CORRUPT) {
                         Text(stringResource(R.string.task_mode_description), style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(goal, { goal = it }, label = { Text(stringResource(R.string.task_goal)) }, modifier = Modifier.fillMaxWidth(), maxLines = 5)
-                        Button(onClick = { vm.startPlannedTask(sessionId, goal.ifBlank { state.plan.goal }) }, enabled = (goal.isNotBlank() || state.hasPlan) && !busy) {
+                        Button(
+                            onClick = { vm.startPlannedTask(sessionId, goal.ifBlank { state.plan.goal }) },
+                            enabled = goal.ifBlank { state.plan.goal }.isNotBlank() && !busy
+                        ) {
                             Text(stringResource(R.string.task_start_goal))
                         }
                     }

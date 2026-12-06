@@ -4,7 +4,11 @@ private val TOOL_CLOSE_REGEX = Regex("(?i)</tool_?calls?\\s*>")
 private val BACKTICK_FENCE_CLOSE_REGEX = Regex("```")
 private val TILDE_FENCE_CLOSE_REGEX = Regex("~~~")
 private val STREAM_MARKER_REGEX = Regex("(?i)(```|~~~)|<tool_?calls?\\b[^>]*>")
+private val TOOL_ONLY_MARKER_REGEX = Regex("(?i)<tool_?calls?\\b[^>]*>")
 private val SENTENCE_BOUNDARY_REGEX = Regex("[.!?。！？](?=\\s|$)|\\n")
+private val UNCERTAIN_TAG_PREFIX_REGEX = Regex(
+    "(?i)^<(?:/?(?:t(?:o(?:o(?:l(?:_?(?:c(?:a(?:l(?:l(?:s)?)?)?)?)?)?)?)?)?|h(?:i(?:n(?:k)?)?)?)?|｜(?:D(?:S(?:M(?:L)?)?)?)?)$"
+)
 
 private val CLEAN_INVISIBLE_REGEX = Regex("[\\u200B-\\u200F\\u2060\\uFEFF]")
 private val CLEAN_NBSP_REGEX = Regex("[\\u00A0\\u202F\\u2000-\\u200A\\u3000]")
@@ -32,16 +36,39 @@ private val CLEAN_MULTI_PUNCT_REGEX = Regex("([.!?])(?:\\s*[.!?])+")
 /** Hidden code/protocol blocks stay hidden across arbitrary stream deltas. */
 class StreamingSpeechText(
     private val firstChunkChars: Int = Int.MAX_VALUE,
-    private val nextChunkChars: Int = Int.MAX_VALUE
+    private val nextChunkChars: Int = Int.MAX_VALUE,
+    private val skipCodeBlocks: Boolean = true
 ) {
     private val pending = StringBuilder()
     private var fence: String? = null
     private var toolBlock = false
     private var emittedSpeech = false
+
+    private fun findUncertainTagStart(): Int? {
+        val idx = pending.lastIndexOf("<")
+        if (idx < 0 || pending.indexOf(">", idx) >= 0) return null
+        val tail = pending.substring(idx)
+        // Treat '<' as an incomplete tag ONLY if the trailing fragment actually looks like a
+        // split protocol/HTML tag (e.g. "<tool_c", "<think", or a short non-whitespace "<tag"),
+        // never for prose/math like "if x < 5 then ..." or "<- arrow".
+        if (UNCERTAIN_TAG_PREFIX_REGEX.matches(tail)) return idx
+        if (tail.length < 24 && tail.none { it.isWhitespace() } && (tail.length == 1 || tail[1].isLetter() || tail[1] == '/')) {
+            return idx
+        }
+        return null
+    }
+
     fun append(delta: String, finish: Boolean = false, flushPartial: Boolean = false): List<String> {
         if (delta.isNotEmpty()) pending.append(delta)
         val out = mutableListOf<String>()
-        fun emit(raw: String) { cleanSpeechMarkdown(raw).takeIf { it.isNotBlank() }?.let { out.add(it); emittedSpeech = true } }
+        fun emit(raw: String) {
+            val cleaned = if (skipCodeBlocks) {
+                cleanSpeechMarkdown(raw)
+            } else {
+                cleanSpeechMarkdown(raw.replace("```", "").replace("~~~", ""))
+            }
+            cleaned.takeIf { it.isNotBlank() }?.let { out.add(it); emittedSpeech = true }
+        }
         while (pending.isNotEmpty()) {
             if (fence != null || toolBlock) {
                 val close = when {
@@ -57,7 +84,7 @@ class StreamingSpeechText(
                 else if (pending.length > 8192) pending.delete(0, pending.length - 64)
                 break
             }
-            val marker = STREAM_MARKER_REGEX.find(pending)
+            val marker = (if (skipCodeBlocks) STREAM_MARKER_REGEX else TOOL_ONLY_MARKER_REGEX).find(pending)
             val boundary = SENTENCE_BOUNDARY_REGEX.find(pending)?.range?.first ?: -1
             if (marker != null && (boundary < 0 || marker.range.first <= boundary)) {
                 emit(pending.substring(0, marker.range.first))
@@ -66,7 +93,7 @@ class StreamingSpeechText(
                 if (token.startsWith("<")) toolBlock = true else fence = token.take(3)
                 continue
             }
-            val uncertain = pending.indexOf("<").takeIf { it >= 0 && pending.indexOf(">", it) < 0 }
+            val uncertain = findUncertainTagStart()
             val target = if (emittedSpeech) nextChunkChars else firstChunkChars
             val partialEnd = if (pending.length > target || flushPartial && pending.length >= 32) {
                 val safeLimit = minOf(target, pending.length - 1, uncertain ?: Int.MAX_VALUE)

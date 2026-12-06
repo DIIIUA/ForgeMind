@@ -154,7 +154,8 @@ fun ForgeFilledButton(
     enabled: Boolean = true,
     containerColor: Color = ForgeColors.AccentFill,
     contentColor: Color = Color.White,
-    height: Dp = 44.dp
+    height: Dp = 44.dp,
+    horizontalPadding: Dp = 18.dp
 ) {
     val shape = RoundedCornerShape(50)
     Row(
@@ -165,14 +166,22 @@ fun ForgeFilledButton(
             .clip(shape)
             .background(if (enabled) containerColor else ForgeColors.SurfaceElevated, shape)
             .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp)
+            .padding(horizontal = horizontalPadding)
     ) {
         val tint = if (enabled) contentColor else ForgeColors.TextDisabled
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
-        Text(text, fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = tint, maxLines = 1)
+        Text(
+            text = text,
+            fontSize = ForgeType.Body,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

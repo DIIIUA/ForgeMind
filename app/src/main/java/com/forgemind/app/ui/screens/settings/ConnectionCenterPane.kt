@@ -39,6 +39,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -172,7 +173,9 @@ internal fun QuickReconnectHeroCardContent(
                     }
                     Text(
                         text = when {
-                            runState.isRunning -> stringResource(R.string.conn_center_reconnecting)
+                            runState.isRunning -> runState.activeTarget?.let {
+                                stringResource(R.string.conn_center_active_target_fmt, stringResource(it.labelRes()))
+                            } ?: stringResource(R.string.conn_center_reconnecting)
                             problems > 0 -> stringResource(R.string.conn_center_summary_issues_fmt, okCount, configured.coerceAtLeast(okCount + problems), problems)
                             configured > 0 -> stringResource(R.string.conn_center_summary_ok_fmt, okCount)
                             else -> stringResource(R.string.conn_center_summary_idle)
@@ -210,7 +213,7 @@ internal fun QuickReconnectHeroCardContent(
                 }
             }
 
-            // Compact live pills for key subsystems
+            // Compact live pills for key subsystems (keep Edge & Screen Accessibility distinct)
             val pillSpecs = listOf(
                 "Termux" to runState.diagnostics[ConnectionTarget.TERMUX_HELPER]?.status,
                 "SSH" to runState.diagnostics[ConnectionTarget.SSH_PROFILES]?.status,
@@ -218,10 +221,8 @@ internal fun QuickReconnectHeroCardContent(
                     runState.diagnostics[ConnectionTarget.MCP_HOST]?.status,
                     runState.diagnostics[ConnectionTarget.MCP_CLIENTS]?.status
                 ),
-                "Edge" to combineMcpStatus(
-                    runState.diagnostics[ConnectionTarget.OVERLAY_EDGE]?.status,
-                    runState.diagnostics[ConnectionTarget.SCREEN_ACCESSIBILITY]?.status
-                )
+                "Edge" to runState.diagnostics[ConnectionTarget.OVERLAY_EDGE]?.status,
+                stringResource(R.string.conn_center_pill_a11y) to runState.diagnostics[ConnectionTarget.SCREEN_ACCESSIBILITY]?.status
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -302,7 +303,7 @@ internal fun ConnectionCenterPane(
     val customShortcuts by vm.customConnectionShortcuts.collectAsState()
     val resume = resumeRevision()
     val allShortcuts = remember(customShortcuts) { BuiltInConnectionShortcuts.ALL + customShortcuts }
-    var selectedShortcutId by remember { mutableStateOf(BuiltInConnectionShortcuts.ID_ALL_STACK) }
+    var selectedShortcutId by rememberSaveable { mutableStateOf(BuiltInConnectionShortcuts.ID_ALL_STACK) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(resume) {
@@ -393,6 +394,13 @@ internal fun ConnectionCenterPaneContent(
         }
 
         if (runState.isRunning) {
+            runState.activeTarget?.let { active ->
+                Text(
+                    text = stringResource(R.string.conn_center_active_target_fmt, stringResource(active.labelRes())),
+                    fontSize = ForgeType.Caption,
+                    color = ForgeColors.AccentText
+                )
+            }
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
                 color = ForgeColors.AccentText

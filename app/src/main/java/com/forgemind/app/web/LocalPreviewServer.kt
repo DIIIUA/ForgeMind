@@ -1,5 +1,6 @@
 package com.forgemind.app.web
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +31,8 @@ data class PreviewProxyRoute(
 )
 
 class LocalPreviewServer {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -47,9 +49,11 @@ class LocalPreviewServer {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
     var port: Int = 0
         private set
 
+    @Synchronized
     fun start(directory: File): Int {
         rootDir = directory
         if (serverSocket?.isClosed == false && port > 0) {
@@ -61,7 +65,9 @@ class LocalPreviewServer {
         acceptJob = scope.launch {
             while (isActive && !ss.isClosed) {
                 val sock = runCatching { ss.accept() }.getOrNull() ?: break
-                launch { handleClient(sock) }
+                launch {
+                    runCatching { handleClient(sock) }
+                }
             }
         }
         return port
@@ -100,8 +106,10 @@ class LocalPreviewServer {
             .maxByOrNull { it.prefix.length }
     }
 
+    @Synchronized
     fun stop() {
         acceptJob?.cancel()
+        acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
         port = 0
@@ -118,7 +126,7 @@ class LocalPreviewServer {
             val rawPath = rawTarget.substringBefore('?')
             val rawQuery = rawTarget.substringAfter('?', "")
 
-            val headers = LinkedHashMap<String, String>()
+            val headers = ArrayList<Pair<String, String>>()
             while (true) {
                 val line = readAsciiLine(input) ?: break
                 if (line.isEmpty()) break
@@ -126,22 +134,30 @@ class LocalPreviewServer {
                 if (colon > 0) {
                     val k = line.substring(0, colon).trim()
                     val v = line.substring(colon + 1).trim()
-                    headers[k] = v
+                    if (k.isNotEmpty() && headers.size < 128) {
+                        headers += k to v
+                    }
                 }
             }
 
             val out = s.getOutputStream()
             val matchedProxy = matchProxyRoute(rawPath)
             if (matchedProxy != null) {
-                val contentLength = headers.entries
-                    .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
-                    ?.value?.toIntOrNull()?.coerceIn(0, MAX_PROXY_BODY_BYTES) ?: 0
+                val rawLen = headers
+                    .firstOrNull { it.first.equals("Content-Length", ignoreCase = true) }
+                    ?.second?.toLongOrNull() ?: 0L
+                if (rawLen > MAX_PROXY_BODY_BYTES.toLong()) {
+                    sendText(out, 413, "413 Payload Too Large")
+                    return
+                }
+                val contentLength = rawLen.toInt().coerceAtLeast(0)
                 val reqBodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
                 forwardToProxy(out, method, rawPath, rawQuery, headers, reqBodyBytes, matchedProxy)
                 return
             }
 
-            val relPath = rawPath.trimStart('/').ifBlank { "index.html" }
+            val decodedPath = percentDecodePath(rawPath)
+            val relPath = decodedPath.trimStart('/').ifBlank { "index.html" }
             val base = rootDir
 
             if (base == null || !base.exists()) {
@@ -151,25 +167,33 @@ class LocalPreviewServer {
 
             val candidate = File(base, relPath)
             val resolved = if (candidate.isDirectory) File(candidate, "index.html") else candidate
-            if (!resolved.canonicalPath.startsWith(base.canonicalPath)) {
+            val baseCanon = base.canonicalPath
+            val resolvedCanon = resolved.canonicalPath
+            if (resolvedCanon != baseCanon && !resolvedCanon.startsWith(baseCanon + File.separator)) {
                 sendText(out, 403, "403 Forbidden")
                 return
             }
             if (!resolved.exists() || !resolved.isFile) {
-                sendHtml(out, 404, missingHtml("File <code>$relPath</code> not found. Start a dev server in Terminal or create <code>index.html</code>."))
+                sendHtml(
+                    out,
+                    404,
+                    missingHtml("File <code>${escapeHtml(relPath)}</code> not found. Start a dev server in Terminal or create <code>index.html</code>.")
+                )
                 return
             }
 
-            val bytes = resolved.readBytes()
+            val length = resolved.length().coerceAtLeast(0L)
             val mime = guessMime(resolved.name)
             val header = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: $mime\r\n" +
-                "Content-Length: ${bytes.size}\r\n" +
+                "Content-Length: $length\r\n" +
                 "Cache-Control: no-store\r\n" +
                 "Connection: close\r\n\r\n"
             out.write(header.toByteArray(Charsets.US_ASCII))
-            if (method != "HEAD") {
-                out.write(bytes)
+            if (method != "HEAD" && length > 0L) {
+                resolved.inputStream().use { fis ->
+                    fis.copyTo(out, 32 * 1024)
+                }
             }
             out.flush()
         }
@@ -180,7 +204,7 @@ class LocalPreviewServer {
         method: String,
         rawPath: String,
         rawQuery: String,
-        headers: Map<String, String>,
+        headers: List<Pair<String, String>>,
         bodyBytes: ByteArray,
         route: PreviewProxyRoute
     ) {
@@ -194,9 +218,9 @@ class LocalPreviewServer {
             }
         }
         runCatching {
-            val contentType = headers.entries
-                .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
-                ?.value
+            val contentType = headers
+                .firstOrNull { it.first.equals("Content-Type", ignoreCase = true) }
+                ?.second
             val allowsBody = method !in setOf("GET", "HEAD")
             val okBody = when {
                 allowsBody -> bodyBytes.toRequestBody(contentType?.toMediaTypeOrNull())
@@ -206,11 +230,13 @@ class LocalPreviewServer {
             headers.forEach { (k, v) ->
                 val lower = k.lowercase(Locale.ROOT)
                 if (lower !in HOP_BY_HOP_HEADERS && lower != "host" && lower != "content-length") {
-                    reqBuilder.header(k, v)
+                    reqBuilder.addHeader(k, v)
                 }
             }
             proxyClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                val respBytes = resp.body?.byteStream()?.use { stream ->
+                    readBoundedBytes(stream, MAX_PROXY_BODY_BYTES)
+                } ?: ByteArray(0)
                 val statusMsg = resp.message.ifBlank { "OK" }
                 val headerBuf = StringBuilder()
                 headerBuf.append("HTTP/1.1 ").append(resp.code).append(' ').append(statusMsg).append("\r\n")
@@ -231,8 +257,24 @@ class LocalPreviewServer {
                 out.flush()
             }
         }.onFailure { err ->
-            sendText(out, 502, "502 Bad Gateway (proxy ${route.prefix} -> ${route.targetBaseUrl}): ${err.message}")
+            runCatching {
+                sendText(out, 502, "502 Bad Gateway (proxy ${route.prefix} -> ${route.targetBaseUrl}): ${err.message}")
+            }
         }
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) error("Proxy response exceeded $maxBytes bytes")
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
     }
 
     private fun readAsciiLine(input: InputStream): String? {
@@ -323,11 +365,52 @@ class LocalPreviewServer {
             require(scheme == "http" || scheme == "https") {
                 "proxy_target must start with http:// or https://"
             }
+            require(uri.rawUserInfo.isNullOrEmpty()) {
+                "proxy_target must not contain userinfo credentials"
+            }
+            require(uri.rawQuery == null && uri.rawFragment == null) {
+                "proxy_target must not contain query parameters or fragments"
+            }
             val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
             require(host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]") {
                 "proxy_target is restricted to loopback (127.0.0.1 or localhost) for security; got '$host'"
             }
             return trimmed
+        }
+
+        internal fun percentDecodePath(rawPath: String): String {
+            if (!rawPath.contains('%')) return rawPath
+            val out = ByteArrayOutputStream(rawPath.length)
+            var i = 0
+            while (i < rawPath.length) {
+                val ch = rawPath[i]
+                if (ch == '%' && i + 2 < rawPath.length) {
+                    val hi = Character.digit(rawPath[i + 1], 16)
+                    val lo = Character.digit(rawPath[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+                out.write(bytes)
+                i++
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        internal fun escapeHtml(raw: String): String = buildString(raw.length) {
+            for (ch in raw) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    else -> append(ch)
+                }
+            }
         }
 
         internal fun buildUpstreamPath(rawPath: String, route: PreviewProxyRoute): String {

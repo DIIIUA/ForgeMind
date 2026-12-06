@@ -1,7 +1,10 @@
 package com.forgemind.app.ui.screens.chat
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
@@ -27,9 +30,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import com.forgemind.app.R
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeRadius
 import kotlinx.coroutines.CompletableDeferred
 
 private class SelectionMenuRequest(val data: TextContextMenuDataProvider,
@@ -98,23 +104,46 @@ fun BranchableSelection(onBranch: (String) -> Unit, onQuote: (String) -> Unit = 
     val anchor=coordinates
     val bounds=if(request!=null && anchor?.isAttached==true)
         request.data.contentBounds(anchor).translate(anchor.localToWindow(Offset.Zero)) else toolbar.rect
-    fun hide() {request?.close();toolbar.hide()}
-    if (request!=null || toolbar.status == TextToolbarStatus.Shown) Popup(popupPositionProvider = object: PopupPositionProvider {
+    fun hide(clearPending: Boolean = true) {
+        if (clearPending) afterCopy = null
+        request?.close()
+        toolbar.hide()
+    }
+    val menuOpen = request != null || toolbar.status == TextToolbarStatus.Shown
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) afterCopy = null
+    }
+    if (menuOpen) Popup(popupPositionProvider = object: PopupPositionProvider {
         override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
             layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset = IntOffset(
                 bounds.left.toInt().coerceIn(0,(windowSize.width-popupContentSize.width).coerceAtLeast(0)),
                 (bounds.top.toInt()-popupContentSize.height).coerceIn(0,(windowSize.height-popupContentSize.height).coerceAtLeast(0)))
-    }, onDismissRequest = ::hide) {
-        Surface { Row {
-            TextButton(enabled=copyAction!=null,onClick = { afterCopy=null;copyAction?.invoke();hide() }) { Text(stringResource(R.string.action_copy)) }
-            TextButton(enabled = copyAction != null, onClick = {
-                afterCopy={ branch(it) }
-                copyAction?.invoke()
-                hide()
-            }) { Text(stringResource(R.string.selection_branch)) }
-            TextButton(enabled=copyAction!=null, onClick = { afterCopy={ quote(it) }; copyAction?.invoke(); hide() }) { Text(stringResource(R.string.selection_quote)) }
-            TextButton(enabled=allAction!=null,onClick = { allAction?.invoke() }) { Text(stringResource(R.string.selection_all)) }
-        } }
+    }, onDismissRequest = { hide(clearPending = true) }) {
+        Surface(
+            color = ForgeColors.SurfaceElevated,
+            shape = ForgeRadius.ShapeM,
+            border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
+            shadowElevation = 6.dp
+        ) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(enabled = copyAction != null, onClick = { afterCopy = null; copyAction?.invoke(); hide(clearPending = true) }) {
+                    Text(stringResource(R.string.action_copy), maxLines = 1)
+                }
+                TextButton(enabled = copyAction != null, onClick = {
+                    afterCopy = { branch(it) }
+                    copyAction?.invoke()
+                    hide(clearPending = false)
+                }) { Text(stringResource(R.string.selection_branch), maxLines = 1) }
+                TextButton(enabled = copyAction != null, onClick = {
+                    afterCopy = { quote(it) }
+                    copyAction?.invoke()
+                    hide(clearPending = false)
+                }) { Text(stringResource(R.string.selection_quote), maxLines = 1) }
+                TextButton(enabled = allAction != null, onClick = { afterCopy = null; allAction?.invoke() }) {
+                    Text(stringResource(R.string.selection_all), maxLines = 1)
+                }
+            }
+        }
     }
     }
 }

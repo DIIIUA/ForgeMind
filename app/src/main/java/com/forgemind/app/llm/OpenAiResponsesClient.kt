@@ -48,11 +48,22 @@ class OpenAiResponsesClient(
             return@flow
         }
 
-        val httpClient = LlmHttpFactory.clientForConfig(config, client)
+        val httpClient = try {
+            LlmHttpFactory.clientForConfig(config, client)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emitTracked(LlmStreamEvent.Error("Ошибка конфигурации $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+            return@flow
+        }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
         var includeTools = tools.isNotEmpty()
-        var includeReasoning = config.enableThinking
+        var includeReasoning = config.enableThinking &&
+            config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF &&
+            isResponsesReasoningCapable(config.modelId)
+        var includeTemperature = !LlmHttpFactory.isOpenAiReasoningModel(config.modelId)
+        var triedDropTemperature = false
         var relaxProviderRouting = false
         var triedImageWithoutExtras = false
         var savedToolsBeforeImageFallback = includeTools
@@ -90,7 +101,8 @@ class OpenAiResponsesClient(
                     messages = effectiveMessages,
                     tools = if (includeTools) tools else emptyList(),
                     includeReasoning = includeReasoning,
-                    stripImages = stripImages
+                    stripImages = stripImages,
+                    includeTemperature = includeTemperature
                 )
 
                 var bodyJson = ContextBudgetRecovery.capped(uncappedBody, recoveredOutput, true)
@@ -98,26 +110,32 @@ class OpenAiResponsesClient(
                     bodyJson = ContextBudgetRecovery.relaxRestrictiveProviderRouting(bodyJson) ?: bodyJson
                 }
 
-                val reqBuilder = Request.Builder()
-                    .header("Accept", "text/event-stream")
-                    .header("Content-Type", "application/json")
-                    .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                val call = try {
+                    val reqBuilder = Request.Builder()
+                        .header("Accept", "text/event-stream")
+                        .header("Content-Type", "application/json")
+                        .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-                val finalUrl = LlmHttpFactory.applyProviderAuth(
-                    reqBuilder = reqBuilder,
-                    endpointUrl = baseEndpoint,
-                    config = config,
-                    apiKey = apiKey,
-                    defaultMode = if (apiKey.isNotBlank()) ProviderAuthMode.BEARER else ProviderAuthMode.NONE
-                )
-                reqBuilder.url(finalUrl)
-                if (isOpenRouter) {
-                    reqBuilder.header("HTTP-Referer", "https://github.com/forgemind-android")
-                    reqBuilder.header("X-Title", "ForgeMind Android IDE")
+                    val finalUrl = LlmHttpFactory.applyProviderAuth(
+                        reqBuilder = reqBuilder,
+                        endpointUrl = baseEndpoint,
+                        config = config,
+                        apiKey = apiKey,
+                        defaultMode = if (apiKey.isNotBlank()) ProviderAuthMode.BEARER else ProviderAuthMode.NONE
+                    )
+                    reqBuilder.url(finalUrl)
+                    if (isOpenRouter) {
+                        reqBuilder.header("HTTP-Referer", "https://github.com/forgemind-android")
+                        reqBuilder.header("X-Title", "ForgeMind Android IDE")
+                    }
+                    LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+                    httpClient.newCall(reqBuilder.build())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    emitTracked(LlmStreamEvent.Error("Ошибка URL/запроса $providerTitle: ${e.message ?: e::class.java.simpleName}", retryable = false))
+                    return@flow
                 }
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-
-                val call = httpClient.newCall(reqBuilder.build())
                 val usageMeter = ModelUsageTracking.begin()
                 val cancelHook = cancelCallWithCoroutine(call)
                 try {
@@ -179,6 +197,15 @@ class OpenAiResponsesClient(
                                 retrySameKey = true
                                 return@use
                             }
+                            if (code in listOf(400, 422) && includeTemperature && !triedDropTemperature &&
+                                errText.contains("temperature", ignoreCase = true)
+                            ) {
+                                triedDropTemperature = true
+                                includeTemperature = false
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySameKey = true
+                                return@use
+                            }
                             if (code in listOf(400, 422) && includeTools && config.toolCallingMode != com.forgemind.app.data.model.ToolCallingMode.NATIVE &&
                                 (errText.contains("tool", ignoreCase = true) || errText.contains("function", ignoreCase = true))
                             ) {
@@ -197,12 +224,13 @@ class OpenAiResponsesClient(
                                 retrySameKey = true
                                 return@use
                             }
+                            val readableErr = LlmHttpFactory.extractReadableError(errText).ifBlank { errText }
                             val finalErrMessage = if (code == 402 && isOpenRouter) {
                                 val diag = LlmHttpFactory.fetchOpenRouterAccountSummary(httpClient, config, apiKey)
                                 val diagSuffix = if (!diag.isNullOrBlank()) " [$diag]" else ""
-                                "$providerTitle HTTP $code$diagSuffix: $errText"
+                                "$providerTitle HTTP $code$diagSuffix: $readableErr"
                             } else {
-                                "$providerTitle HTTP $code: $errText"
+                                "$providerTitle HTTP $code: $readableErr"
                             }
                             emitTracked(LlmStreamEvent.Error(finalErrMessage, code, retryable = TransportRecoveryPolicy.transientHttp(code),retryAfterMillis=retryAfterMillis))
                             return@flow
@@ -376,6 +404,7 @@ class OpenAiResponsesClient(
 
                         var sawSse = false
                         val rawLines = mutableListOf<String>()
+                        var rawChars = 0
                         while (!terminal && !source.exhausted()) {
                             val line = source.readUtf8Line() ?: break
                             if (line.isEmpty()) {
@@ -383,8 +412,9 @@ class OpenAiResponsesClient(
                             } else if (line.startsWith("data:")) {
                                 sawSse = true
                                 dataLines += line.removePrefix("data:").trimStart()
-                            } else if (!sawSse && !line.startsWith("event:") && !line.startsWith(":")) {
+                            } else if (!sawSse && !line.startsWith("event:") && !line.startsWith(":") && rawChars < 65_536) {
                                 rawLines += line
+                                rawChars += line.length + 1
                             }
                         }
                         processSse()
@@ -446,10 +476,19 @@ class OpenAiResponsesClient(
     }.flowOn(Dispatchers.IO)
 
     companion object {
+        private val VERSIONED_SUFFIX_REGEX = Regex(""".*/v\d+$""", RegexOption.IGNORE_CASE)
+
         fun normalizeResponsesEndpoint(normalizedBase: String): String = when {
             normalizedBase.endsWith("/responses") -> normalizedBase
-            normalizedBase.endsWith("/v1") || normalizedBase.endsWith("/api/v1") -> "$normalizedBase/responses"
+            VERSIONED_SUFFIX_REGEX.matches(normalizedBase) || normalizedBase.endsWith("/openai", ignoreCase = true) -> "$normalizedBase/responses"
             else -> "$normalizedBase/v1/responses"
+        }
+
+        fun isResponsesReasoningCapable(modelId: String): Boolean {
+            if (LlmHttpFactory.isOpenAiReasoningModel(modelId)) return true
+            val m = modelId.trim().lowercase()
+            return m.contains("deepseek-r1") || m.contains("deepseek-reasoner") ||
+                m.contains("thinking") || m.contains("qwq") || m.contains("grok-3-mini")
         }
 
         fun buildRequestBody(
@@ -458,10 +497,15 @@ class OpenAiResponsesClient(
             tools: List<LlmToolSpec>,
             includeReasoning: Boolean,
             stripImages: Boolean = false,
-            compactImages: Boolean = false
+            compactImages: Boolean = false,
+            includeTemperature: Boolean = true
         ): JsonObject {
             val sysText = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
                 .joinToString("\n\n") { it.content }
+            val effort = config.reasoningEffort()
+            val effectiveReasoning = includeReasoning &&
+                effort != com.forgemind.app.data.model.ReasoningEffort.OFF &&
+                isResponsesReasoningCapable(config.modelId)
 
             val core = buildJsonObject {
                 put("model", JsonPrimitive(config.modelId.trim()))
@@ -472,11 +516,11 @@ class OpenAiResponsesClient(
                 if (sysText.isNotBlank()) {
                     put("instructions", JsonPrimitive(sysText))
                 }
-                if (includeReasoning) {
+                if (effectiveReasoning) {
                     put("reasoning", buildJsonObject {
-                        put("effort", JsonPrimitive(config.reasoningEffort().id))
+                        put("effort", JsonPrimitive(effort.id))
                     })
-                } else {
+                } else if (includeTemperature && !LlmHttpFactory.isOpenAiReasoningModel(config.modelId)) {
                     put("temperature", JsonPrimitive(config.temperature))
                 }
 
@@ -488,24 +532,32 @@ class OpenAiResponsesClient(
                                 val extraText = LlmHttpFactory.formatAttachmentsAsText(msg.attachments, includeImages = stripImages)
                                 val fullText = (msg.content + extraText).trim()
                                 val imgs = if (stripImages) emptyList() else msg.attachments.filter { it.kind == AttachmentKind.IMAGE }
+                                val contentParts = buildJsonArray {
+                                    if (fullText.isNotEmpty()) {
+                                        add(buildJsonObject {
+                                            put("type", JsonPrimitive("input_text"))
+                                            put("text", JsonPrimitive(fullText))
+                                        })
+                                    }
+                                    for (img in imgs) {
+                                        val encoded = LlmHttpFactory.readImageAsBase64WithMime(img, compactForBudget = compactImages) ?: continue
+                                        add(buildJsonObject {
+                                            put("type", JsonPrimitive("input_image"))
+                                            put("image_url", JsonPrimitive("data:${encoded.mimeType};base64,${encoded.base64}"))
+                                        })
+                                    }
+                                }.let { arr ->
+                                    if (arr.isNotEmpty()) arr else buildJsonArray {
+                                        add(buildJsonObject {
+                                            put("type", JsonPrimitive("input_text"))
+                                            put("text", JsonPrimitive(" "))
+                                        })
+                                    }
+                                }
                                 add(buildJsonObject {
                                     put("type", JsonPrimitive("message"))
                                     put("role", JsonPrimitive("user"))
-                                    put("content", buildJsonArray {
-                                        if (fullText.isNotEmpty()) {
-                                            add(buildJsonObject {
-                                                put("type", JsonPrimitive("input_text"))
-                                                put("text", JsonPrimitive(fullText))
-                                            })
-                                        }
-                                        for (img in imgs) {
-                                            val encoded = LlmHttpFactory.readImageAsBase64WithMime(img, compactForBudget = compactImages) ?: continue
-                                            add(buildJsonObject {
-                                                put("type", JsonPrimitive("input_image"))
-                                                put("image_url", JsonPrimitive("data:${encoded.mimeType};base64,${encoded.base64}"))
-                                            })
-                                        }
-                                    })
+                                    put("content", contentParts)
                                 })
                             }
                             LlmRole.ASSISTANT -> {

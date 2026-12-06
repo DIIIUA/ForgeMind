@@ -1,7 +1,9 @@
 package com.forgemind.app.ui.screens.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -38,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.forgemind.app.R
 import com.forgemind.app.accessibility.ForgeAccessibilityService
@@ -145,6 +149,23 @@ internal fun OemDroppedPermissionsBanner(
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@StringRes
+private fun oemTipResForDevice(manufacturer: String = Build.MANUFACTURER, brand: String = Build.BRAND): Int {
+    val vendor = "$manufacturer $brand".lowercase()
+    return when {
+        "xiaomi" in vendor || "redmi" in vendor || "poco" in vendor -> R.string.perm_rec_oem_tip_xiaomi
+        "samsung" in vendor -> R.string.perm_rec_oem_tip_samsung
+        "honor" in vendor || "huawei" in vendor -> R.string.perm_rec_oem_tip_huawei
+        else -> R.string.perm_rec_oem_tip_generic
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PermissionsRecoveryPane(vm: MainViewModel) {
@@ -163,6 +184,8 @@ internal fun PermissionsRecoveryPane(vm: MainViewModel) {
     var showA11yDisclosure by remember { mutableStateOf(false) }
     var guidedActive by remember { mutableStateOf(false) }
     var lastLaunchedGuidedGrant by remember { mutableStateOf<SetupGrant?>(null) }
+    var skippedGuidedGrants by remember { mutableStateOf(emptySet<SetupGrant>()) }
+    var attemptedRuntimeGrants by remember { mutableStateOf(emptySet<SetupGrant>()) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -175,6 +198,22 @@ internal fun PermissionsRecoveryPane(vm: MainViewModel) {
     }
     val plan = remember(resume, localRevision, a11yConnected, authState) {
         PermissionAuthPolicy.buildRecoveryPlan(authState, vm.snapshotSystemPermissions())
+    }
+    val nextGuidedTarget = remember(plan.droppedBySystem, skippedGuidedGrants) {
+        plan.droppedBySystem.firstOrNull { it !in skippedGuidedGrants }
+    }
+
+    fun launchRuntimeOrSettings(grant: SetupGrant, permission: String, fallbackIntent: Intent) {
+        val act = context.findActivity()
+        val permanentlyDenied = grant in attemptedRuntimeGrants &&
+            act != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(act, permission)
+        if (permanentlyDenied) {
+            openSettings(context, vm, fallbackIntent)
+        } else {
+            attemptedRuntimeGrants = attemptedRuntimeGrants + grant
+            runtimePermissionLauncher.launch(permission)
+        }
     }
 
     fun launchGrantFlow(grant: SetupGrant) {
@@ -197,22 +236,20 @@ internal fun PermissionsRecoveryPane(vm: MainViewModel) {
                 }
             }
             SetupGrant.TERMUX_COMMAND -> {
-                runtimePermissionLauncher.launch("com.termux.permission.RUN_COMMAND")
+                launchRuntimeOrSettings(grant, "com.termux.permission.RUN_COMMAND", appSettings(context))
             }
             SetupGrant.MICROPHONE -> {
-                runtimePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                launchRuntimeOrSettings(grant, Manifest.permission.RECORD_AUDIO, appSettings(context))
             }
             SetupGrant.NOTIFICATIONS -> {
+                val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 if (Build.VERSION.SDK_INT >= 33 &&
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                 ) {
-                    runtimePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    launchRuntimeOrSettings(grant, Manifest.permission.POST_NOTIFICATIONS, notifIntent)
                 } else {
-                    openSettings(
-                        context,
-                        vm,
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    )
+                    openSettings(context, vm, notifIntent)
                 }
             }
             SetupGrant.STORAGE -> {
@@ -231,12 +268,13 @@ internal fun PermissionsRecoveryPane(vm: MainViewModel) {
     }
 
     // Auto-advance Guided Recovery when returning from Android Settings (ON_RESUME)
-    LaunchedEffect(resume, localRevision, guidedActive, plan.droppedBySystem) {
+    LaunchedEffect(resume, localRevision, guidedActive, nextGuidedTarget) {
         if (!guidedActive) return@LaunchedEffect
-        val next = plan.nextGuidedGrant
+        val next = nextGuidedTarget
         if (next == null) {
             guidedActive = false
             lastLaunchedGuidedGrant = null
+            skippedGuidedGrants = emptySet()
             return@LaunchedEffect
         }
         // Only auto-open the next screen if we progressed past the previous grant (avoid infinite loop if user pressed Back)
@@ -261,47 +299,77 @@ internal fun PermissionsRecoveryPane(vm: MainViewModel) {
         )
     }
 
-    PermissionsRecoveryHeaderAndList(
-        authState = authState,
-        plan = plan,
-        guidedActive = guidedActive,
-        canQuickAdbRestore = Build.VERSION.SDK_INT >= 30 && adbState?.paired == true && plan.eligibleForAdbRecovery.isNotEmpty() && adbState.busy.not(),
-        onStartGuided = {
-            val first = plan.nextGuidedGrant ?: return@PermissionsRecoveryHeaderAndList
-            guidedActive = true
-            lastLaunchedGuidedGrant = first
-            launchGrantFlow(first)
-        },
-        onStopGuided = {
-            guidedActive = false
-            lastLaunchedGuidedGrant = null
-        },
-        onQuickAdbRestore = {
-            val client = adbClient ?: return@PermissionsRecoveryHeaderAndList
-            val targets = plan.eligibleForAdbRecovery
-            if (targets.isEmpty()) return@PermissionsRecoveryHeaderAndList
-            scope.launch {
-                val ok = client.state.value.connected || client.connect()
-                if (ok) {
-                    client.grant(targets)
+    Column(verticalArrangement = Arrangement.spacedBy(ForgeSpace.S)) {
+        PermissionsRecoveryHeaderAndList(
+            authState = authState,
+            plan = plan,
+            guidedActive = guidedActive,
+            canQuickAdbRestore = Build.VERSION.SDK_INT >= 30 && adbState?.paired == true && plan.eligibleForAdbRecovery.isNotEmpty() && adbState.busy.not(),
+            onStartGuided = {
+                skippedGuidedGrants = emptySet()
+                val first = plan.nextGuidedGrant ?: return@PermissionsRecoveryHeaderAndList
+                guidedActive = true
+                lastLaunchedGuidedGrant = first
+                launchGrantFlow(first)
+            },
+            onSkipGuided = {
+                val current = lastLaunchedGuidedGrant ?: nextGuidedTarget ?: return@PermissionsRecoveryHeaderAndList
+                val nextSkipped = skippedGuidedGrants + current
+                skippedGuidedGrants = nextSkipped
+                val next = plan.droppedBySystem.firstOrNull { it !in nextSkipped }
+                if (next == null) {
+                    guidedActive = false
+                    lastLaunchedGuidedGrant = null
+                    skippedGuidedGrants = emptySet()
+                } else {
+                    lastLaunchedGuidedGrant = next
+                    launchGrantFlow(next)
+                }
+            },
+            onStopGuided = {
+                guidedActive = false
+                lastLaunchedGuidedGrant = null
+                skippedGuidedGrants = emptySet()
+            },
+            onQuickAdbRestore = {
+                val client = adbClient ?: return@PermissionsRecoveryHeaderAndList
+                val targets = plan.eligibleForAdbRecovery
+                if (targets.isEmpty()) return@PermissionsRecoveryHeaderAndList
+                scope.launch {
+                    val ok = client.state.value.connected || client.connect()
+                    if (!ok) {
+                        vm.showToast(context.getString(R.string.perm_rec_adb_restore_failed))
+                        return@launch
+                    }
+                    try {
+                        client.grant(targets)
+                    } finally {
+                        client.disconnect()
+                    }
+                    val after = vm.observeSystemPermissions()
+                    val restored = (plan.droppedBySystem.size - after.droppedBySystem.size).coerceAtLeast(0)
+                    val summary = context.getString(R.string.conn_diag_adb_restored_fmt, restored, plan.droppedBySystem.size)
+                    vm.recordPermissionRecoveryOutcome(summary)
+                    vm.showToast(summary)
                     localRevision++
                 }
-            }
-        },
-        onGrantClick = { grant -> launchGrantFlow(grant) },
-        onDismissDropped = { grant ->
-            vm.forgetManualPermissionAuthorization(grant)
-            localRevision++
-        },
-        onToggleAutoAdb = { enabled -> vm.setAutoRecoverViaAdbEnabled(enabled) }
-    )
-
-    if (Build.VERSION.SDK_INT >= 30) {
-        LocalAdbSetupCard(
-            permissionAuthState = authState,
-            onRequestA11yDisclosure = { showA11yDisclosure = true },
-            onGrantsUpdated = { localRevision++ }
+            },
+            onGrantClick = { grant -> launchGrantFlow(grant) },
+            onOpenAppSettings = { openSettings(context, vm, appSettings(context)) },
+            onDismissDropped = { grant ->
+                vm.forgetManualPermissionAuthorization(grant)
+                localRevision++
+            },
+            onToggleAutoAdb = { enabled -> vm.setAutoRecoverViaAdbEnabled(enabled) }
         )
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            LocalAdbSetupCard(
+                permissionAuthState = authState,
+                onRequestA11yDisclosure = { showA11yDisclosure = true },
+                onGrantsUpdated = { localRevision++ }
+            )
+        }
     }
 }
 
@@ -316,9 +384,15 @@ internal fun PermissionsRecoveryHeaderAndList(
     onStopGuided: () -> Unit,
     onQuickAdbRestore: () -> Unit,
     onGrantClick: (SetupGrant) -> Unit,
+    onSkipGuided: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
     onDismissDropped: (SetupGrant) -> Unit = {},
     onToggleAutoAdb: (Boolean) -> Unit
 ) {
+    var oemTipsExpanded by rememberSaveable { mutableStateOf(false) }
+    val deviceLabel = remember {
+        Build.MANUFACTURER.orEmpty().trim().replaceFirstChar { it.uppercase() }.ifBlank { "Android" }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(ForgeSpace.S)) {
         // Policy clarity card ("manual first, automated recovery afterwards")
         Surface(
@@ -327,13 +401,68 @@ internal fun PermissionsRecoveryHeaderAndList(
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = stringResource(R.string.perm_rec_manual_first_note),
-                fontSize = ForgeType.Caption,
-                color = ForgeColors.TextSecondary,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(12.dp)
-            )
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.perm_rec_manual_first_note),
+                    fontSize = ForgeType.Caption,
+                    color = ForgeColors.TextSecondary,
+                    lineHeight = 16.sp
+                )
+                if (authState.lastRecoverySummary.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.perm_rec_last_recovery_fmt, authState.lastRecoverySummary),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.AccentText,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // Collapsible OEM-specific recovery tips (HyperOS/MIUI, One UI, MagicOS, Android 13+ Restricted Settings)
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            shape = ForgeRadius.ShapeM,
+            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ForgeRadius.ShapeM)
+                .clickable { oemTipsExpanded = !oemTipsExpanded }
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.perm_rec_oem_tips_title, deviceLabel),
+                        fontSize = ForgeType.Meta,
+                        fontWeight = FontWeight.Medium,
+                        color = ForgeColors.TextPrimary
+                    )
+                    Icon(
+                        imageVector = if (oemTipsExpanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
+                        contentDescription = null,
+                        tint = ForgeColors.TextTertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (oemTipsExpanded) {
+                    Text(
+                        text = stringResource(oemTipResForDevice()),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.TextSecondary,
+                        lineHeight = 16.sp
+                    )
+                    TextButton(
+                        onClick = onOpenAppSettings,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(stringResource(R.string.setup_app_settings), fontSize = ForgeType.Caption)
+                    }
+                }
+            }
         }
 
         // Recovery status / action banner
@@ -382,6 +511,13 @@ internal fun PermissionsRecoveryHeaderAndList(
                             )
                         }
                         if (guidedActive) {
+                            OutlinedButton(
+                                onClick = onSkipGuided,
+                                shape = ForgeRadius.ShapeS,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(stringResource(R.string.perm_rec_guided_skip), fontSize = ForgeType.Caption)
+                            }
                             OutlinedButton(
                                 onClick = onStopGuided,
                                 shape = ForgeRadius.ShapeS,

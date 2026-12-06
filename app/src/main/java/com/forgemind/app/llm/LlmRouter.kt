@@ -3,8 +3,10 @@ package com.forgemind.app.llm
 import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.ProviderConfig
 import com.forgemind.app.data.model.WireProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -46,9 +48,15 @@ class LlmRouter(
             WireProtocol.GEMINI -> geminiClient.streamChat(config, wireMessages, wireTools)
             WireProtocol.OLLAMA_NATIVE -> ollamaClient.streamChat(config, wireMessages, wireTools)
         }
-        val safe=upstream.map { event ->
-            if(event is LlmStreamEvent.Error) event.copy(message=ProviderProxyPolicy.redact(config.proxy,event.message)) else event
-        }
+        val safe = upstream
+            .map { event ->
+                if (event is LlmStreamEvent.Error) event.copy(message = ProviderProxyPolicy.redact(config.proxy, event.message)) else event
+            }
+            .catch { failure ->
+                if (failure is CancellationException) throw failure
+                val msg = ProviderProxyPolicy.redact(config.proxy, failure.message ?: failure::class.java.simpleName)
+                emit(LlmStreamEvent.Error(msg, retryable = TransportRecoveryPolicy.transientException(failure)))
+            }
         val hub = diagnostics
         if(hub==null && usageRecorder==null) return@budgetedModelRequest safe
         channelFlow {
@@ -104,35 +112,43 @@ class LlmRouter(
         val sb = StringBuilder()
         val thinkSb = StringBuilder()
         var errMsg: String? = null
+        var sawDone = false
+        val probeMaxTokens = if (LlmHttpFactory.isOpenAiReasoningModel(config.modelId) ||
+            config.modelId.contains("2.5") || config.modelId.contains("gemini-3", ignoreCase = true) ||
+            LlmHttpFactory.isDeepSeekReasoningModel(config.modelId)
+        ) 256 else 64
         val probeCfg = config.copy(
             enableThinking = false,
-            maxTokens = 64,
+            maxTokens = probeMaxTokens,
             readTimeoutSec = config.readTimeoutSec.coerceIn(15, 45)
         )
         val msgs = listOf(
             LlmWireMessage(role = LlmRole.USER, content = "Reply with OK.")
         )
-        runCatching {
+        try {
             streamChat(probeCfg, msgs, emptyList(), purpose = "connection_test").collect { ev ->
                 when (ev) {
                     is LlmStreamEvent.TextDelta -> if (sb.length < 160) sb.append(ev.text)
                     is LlmStreamEvent.ThinkingDelta -> if (thinkSb.length < 160) thinkSb.append(ev.text)
+                    is LlmStreamEvent.Done -> sawDone = true
                     is LlmStreamEvent.Error -> errMsg = ev.message
                     else -> Unit
                 }
             }
-        }.onFailure { e ->
-            errMsg = e.message ?: e::class.java.simpleName
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            errMsg = ProviderProxyPolicy.redact(config.proxy, e.message ?: e::class.java.simpleName)
         }
         val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
         val preview = sb.toString().trim().ifBlank { thinkSb.toString().trim() }
             .replace('\n', ' ')
             .take(90)
-        return if (errMsg != null && preview.isEmpty()) {
+        return if ((errMsg != null && preview.isEmpty()) || (!sawDone && preview.isEmpty())) {
             ConnectionTestResult(
                 success = false,
                 latencyMs = elapsed,
-                errorMessage = errMsg.orEmpty().take(260)
+                errorMessage = (errMsg ?: "Empty response stream from server.").take(260)
             )
         } else {
             ConnectionTestResult(

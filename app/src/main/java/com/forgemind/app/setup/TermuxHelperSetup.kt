@@ -95,9 +95,10 @@ object TermuxHelperSetup {
     }
 
     suspend fun prepare(context: Context) = withContext(Dispatchers.IO) {
-        val config = TermuxDaemonApi.config(context)
+        val existing = runCatching { TermuxDaemonApi.existingConfig(context) }.getOrNull()
+        val config = existing ?: TermuxDaemonApi.newCandidateConfig()
         val api = TermuxDaemonApi(config, readTimeoutMs = 2000)
-        if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) return@withContext
+        if (existing != null && runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) return@withContext
         val payload = context.assets.open("termux/forgemind_helper.py").use { it.readBytes() }
         val sha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
@@ -174,7 +175,12 @@ object TermuxHelperSetup {
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "ForgeMind helper")
         })
         repeat(30) {
-            if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) return@withContext
+            if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) {
+                if (existing == null) {
+                    TermuxDaemonApi.saveConfig(context, config)
+                }
+                return@withContext
+            }
             delay(500)
         }
         error("Helper startup not confirmed. Inspect the ForgeMind helper task in Termux before retrying.")

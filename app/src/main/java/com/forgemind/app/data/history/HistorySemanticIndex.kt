@@ -58,7 +58,8 @@ class HistorySemanticIndex(private val store:HistoryVectorStore,private val embe
         val eligible=expected.filter {(id,h)->saved[id]==HistoryRecallIndex.fingerprint(h)}
         if(eligible.isEmpty()) return HistorySemanticResult(emptyList(),emptySet(),0,true,expected.isNotEmpty())
         val q=try {embedder.embed(query)} catch(cancelled:CancellationException) {throw cancelled}
-            catch(_:Exception) {return HistorySemanticResult(emptyList(),eligible.keys,0,false,eligible.size<expected.size)}
+            catch(td:ThreadDeath) {throw td}
+            catch(_:Throwable) {return HistorySemanticResult(emptyList(),eligible.keys,0,false,eligible.size<expected.size)}
         require(q.isNotEmpty() && q.all {it.size==HistoryVectorCodec.DIMENSIONS && it.all(Float::isFinite)})
         val normalized=q.map(SemanticMath::normalize)
         data class Scored(val ref:HistoryVectorRef,val score:Double)

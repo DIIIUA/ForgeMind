@@ -31,8 +31,8 @@ object KnowledgeDocumentReader {
             }
             "docx", "xlsx", "pptx", "odt", "ods", "odp" -> {
                 preflightOffice(bytes, checkCancelled)
-                if (extension in setOf("odt", "ods", "odp")) extractOdf(bytes)
-                else InAppDocumentParser.parseOfficeOrStructuredDocument(name, bytes).text
+                if (extension in setOf("odt", "ods", "odp")) extractOdf(bytes, checkCancelled)
+                else InAppDocumentParser.parseOfficeOrStructuredDocument(name, bytes, checkCancelled).text
             }
             "doc", "xls", "ppt", "rtf", "zip", "apk", "jar", "png", "jpg", "jpeg", "webp", "mp3", "mp4", "litertlm", "gguf" ->
                 error("Unsupported knowledge format. Export readable text, PDF, DOCX, XLSX, PPTX or ODF; no OCR is performed")
@@ -49,13 +49,22 @@ object KnowledgeDocumentReader {
         }
         return text
     }
-    private fun extractOdf(bytes: ByteArray): String {
+    private fun extractOdf(bytes: ByteArray, checkCancelled: () -> Unit = {}): String {
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                checkCancelled()
                 if (entry.name == "content.xml") {
                     val data = KnowledgeSourceStore.readBounded(zip, 16 * 1024 * 1024)
-                    val root = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                    val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+                        isNamespaceAware = false
+                        isExpandEntityReferences = false
+                        runCatching { setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                    }
+                    val root = factory.newDocumentBuilder()
                         .parse(ByteArrayInputStream(data)).documentElement
                     val elements = root.getElementsByTagName("*")
                     return (0 until elements.length).map { elements.item(it) }

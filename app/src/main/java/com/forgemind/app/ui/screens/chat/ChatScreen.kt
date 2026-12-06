@@ -264,11 +264,17 @@ fun ChatScreen(
     val activeSessions by vm.activeSessions.collectAsState()
     val archivedSessions by vm.archivedSessions.collectAsState()
     val folders by vm.folders.collectAsState()
+    val lineageGraph by vm.chatLineageGraph.collectAsState()
+    val archiveUndo by vm.archiveUndo.collectAsState()
+    val currentWorkMode by vm.currentWorkMode.collectAsState()
+    val a11yConnected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
+    val allSessions = remember(activeSessions, archivedSessions) { activeSessions + archivedSessions }
     val searchResults by vm.searchResults.collectAsState()
     val searchHits by vm.sessionSearchHits.collectAsState()
     val searchBusy by vm.sessionSearchBusy.collectAsState()
     val showChatSearch by vm.showChatSearch.collectAsState()
     val chatQuery by vm.chatSearchQuery.collectAsState()
+    val chatSearchBusy by vm.chatSearchBusy.collectAsState()
     val chatSnapshot by vm.currentChatSearchSnapshot.collectAsState()
     val chatHits = if(chatSnapshot.first == chatQuery) chatSnapshot.second else emptyList()
     val chatTarget by vm.chatSearchTarget.collectAsState()
@@ -287,6 +293,7 @@ fun ChatScreen(
     val checkpoints by vm.compactionCheckpoints.collectAsState()
     val contextSettings by vm.agentSettings.collectAsState()
     val isAgentRunning by vm.isAgentRunning.collectAsState()
+    val runningAgentSessionId by vm.runningAgentSessionId.collectAsState()
     val queuedAll by vm.queuedInputs.collectAsState()
     val statusBanner by vm.agentStatusBanner.collectAsState()
     val pendingApprovals by vm.pendingApprovals.collectAsState()
@@ -318,13 +325,13 @@ fun ChatScreen(
     ConversationFeatureDialogs(vm)
     ContextExclusionDialog(vm)
     var showModelSheet by remember { mutableStateOf(false) }
-    var promptDialogSession by remember(currentSession?.id) { mutableStateOf<ChatSessionEntity?>(null) }
+    var promptDialogSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var showCompactConfirmDialog by remember(currentSession?.id) { mutableStateOf(false) }
     var showMemory by remember(currentSession?.id) { mutableStateOf(false) }
     var showAssistants by remember { mutableStateOf(false) }
     var showAiAttachDialog by remember { mutableStateOf(false) }
     var showTurboInfoDialog by remember { mutableStateOf(false) }
-    var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    var editingMessage by remember(currentSession?.id) { mutableStateOf<ChatMessageEntity?>(null) }
     var showConnectionsSheet by remember { mutableStateOf(false) }
     var showChatMenu by remember { mutableStateOf(false) }
     var showChatPermissions by remember(currentSession?.id) {mutableStateOf(false)}
@@ -377,10 +384,20 @@ fun ChatScreen(
     val connectionStripExpanded by vm.connectionStripExpanded.collectAsState()
 
     val readingSettings by vm.agentSettings.collectAsState()
-    val reading = rememberChatReadingState(session?.id, visibleMessages, isAgentRunning,
-        readingSettings.chatAutoFollow, readingSettings.chatPinAnswerStart,
-        leadingItems=if(historyPage.sessionId==session?.id && historyPage.hasOlder) 1 else 0,
-        latestWindow=!historyPage.hasNewer,hasNewer=historyPage.hasNewer)
+    val pageReady = historyPage.sessionId == session?.id
+    val pageHasOlder = pageReady && historyPage.hasOlder
+    val pageHasNewer = pageReady && historyPage.hasNewer
+    val reading = rememberChatReadingState(
+        sessionId = session?.id,
+        messages = visibleMessages,
+        running = isAgentRunning,
+        autoFollow = readingSettings.chatAutoFollow,
+        pinStart = readingSettings.chatPinAnswerStart,
+        leadingItems = if (pageHasOlder) 1 else 0,
+        latestWindow = !pageHasNewer,
+        hasNewer = pageHasNewer,
+        suppressInitialBottom = showChatSearch && chatTarget != null
+    )
     val listState = reading.listState
     val isAtBottom = reading.atBottom
     val searchTargetIndex = visibleMessages.indexOfFirst { it.id == chatTarget?.messageId }
@@ -410,12 +427,19 @@ fun ChatScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = ForgeColors.SurfaceDark,
-                modifier = Modifier.widthIn(max = 320.dp)
+                modifier = Modifier.widthIn(max = 336.dp)
             ) {
-                ChatDrawerContent(
+                val pendingApprovalSessionIds = remember(pendingApprovals) {
+                    pendingApprovals.mapNotNull { it.sessionId.takeIf { id -> id.isNotBlank() } }.toSet()
+                }
+                ChatDrawerPanel(
                     activeSessions = activeSessions,
                     archivedSessions = archivedSessions,
                     folders = folders,
+                    lineageGraph = lineageGraph,
+                    runningAgentSessionId = if (isAgentRunning) runningAgentSessionId else null,
+                    pendingApprovalSessionIds = pendingApprovalSessionIds,
+                    archiveUndo = archiveUndo,
                     searchResults = searchResults,
                     searchHits = searchHits,
                     searchBusy = searchBusy,
@@ -437,6 +461,20 @@ fun ChatScreen(
                         showMemory = true
                         scope.launch { drawerState.close() }
                     },
+                    onContinueProjectFolder = { fid ->
+                        scope.launch { drawerState.close() }
+                        vm.openContinueProjectForFolder(fid)
+                    },
+                    onContinueProjectSession = { sid ->
+                        scope.launch { drawerState.close() }
+                        vm.openContinueProjectForSession(sid)
+                    },
+                    onMergeBranchSession = { sid ->
+                        scope.launch { drawerState.close() }
+                        vm.openMergeBranchDialog(sid)
+                    },
+                    onUndoArchive = { vm.undoLastArchive() },
+                    onDismissArchiveUndo = { vm.dismissArchiveUndo() },
                     onCountFolderMemoryNotes = { fid -> vm.countFolderMemoryNotes(fid) },
                     onAssignFolder = { sid, fid -> vm.assignSessionFolder(sid, fid) },
                     onTogglePin = { sid, pinned -> vm.togglePinSession(sid, pinned) },
@@ -471,7 +509,10 @@ fun ChatScreen(
                 contextWindow.coerceAtLeast(1024).toFloat()
             val contextPct = (contextRatio.coerceIn(0f, 1f) * 100f).toInt()
             val openAiWindowsCount = agentBrowserTabs.size
-            val headerTitle = session?.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.floating_new_chat)
+            val localizedDefaultTitle = stringResource(R.string.floating_new_chat)
+            val headerTitle = session?.title?.takeIf {
+                it.isNotBlank() && !com.forgemind.app.data.model.DefaultChatTitles.isDefault(it, localizedDefaultTitle)
+            } ?: localizedDefaultTitle
             val modelShort = (session?.modelId ?: activeProvCfg.modelId).substringAfterLast('/')
             val modelDot = resolveProviderStatusDotColor(
                 config = activeProvCfg,
@@ -572,19 +613,8 @@ fun ChatScreen(
                     size = 48.dp,
                     iconSize = 20.dp
                 )
-                if (session != null && session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens.coerceAtLeast(0) >= contextWindow.toLong() * 9 / 10) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(ForgeRadius.ShapeS)
-                            .clickable { showCompactConfirmDialog = true }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Icon(FmIcons.Warning, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("$contextPct%", color = ForgeColors.DangerRed, fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                val contextHigh = session != null &&
+                    session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens.coerceAtLeast(0) >= contextWindow.toLong() * 9 / 10
                 val ringDesc = stringResource(R.string.chat_context_ring_desc, contextPct)
                 Box(
                     modifier = Modifier
@@ -594,7 +624,17 @@ fun ChatScreen(
                         .semantics { contentDescription = ringDesc },
                     contentAlignment = Alignment.Center
                 ) {
-                    ContextRing(ratio = contextRatio)
+                    ContextRing(ratio = if (contextHigh) contextRatio.coerceAtLeast(0.9f) else contextRatio)
+                    if (contextHigh) {
+                        Text(
+                            text = "$contextPct%",
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ForgeColors.DangerRed,
+                            maxLines = 1
+                        )
+                    }
                 }
                 ForgeIconButton(
                     icon = FmIcons.Search,
@@ -740,6 +780,22 @@ fun ChatScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.drawer_session_merge_branch)) },
+                            leadingIcon = { Icon(FmIcons.Layers, contentDescription = null) },
+                            onClick = {
+                                showChatMenu = false
+                                session?.let { vm.openMergeBranchDialog(it.id) }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.drawer_session_continue_new)) },
+                            leadingIcon = { Icon(FmIcons.Forward, contentDescription = null) },
+                            onClick = {
+                                showChatMenu = false
+                                session?.let { vm.openContinueProjectForSession(it.id) }
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_export_md)) },
                             leadingIcon = { Icon(FmIcons.FileDoc, contentDescription = null) },
                             onClick = {
@@ -750,6 +806,15 @@ fun ChatScreen(
                     }
                 }
             }
+
+            ChatHeaderLineageStrip(
+                session = session,
+                lineage = session?.id?.let { lineageGraph.lineageOf(it) },
+                allSessions = allSessions,
+                onOpenSession = { vm.selectSession(it) },
+                onMergeBranch = { vm.openMergeBranchDialog(it) },
+                onUnarchive = { vm.toggleArchiveSession(it, false) }
+            )
 
             groupConversation.takeIf { it.sessionId==currentSession?.id }?.let { view ->
                 if(view.state?.enabled==true) TextButton(onClick=vm::openTeamWorkspace,modifier=Modifier.fillMaxWidth()) {
@@ -787,8 +852,15 @@ fun ChatScreen(
                 }
             }
 
-            if (showChatSearch) ChatSearchControls(chatQuery, { vm.chatSearchTarget.value = null; vm.chatSearchQuery.value = it }, chatHits, chatTarget,
-                { vm.chatSearchTarget.value = it }, { vm.showChatSearch.value = false; vm.chatSearchQuery.value = ""; vm.chatSearchTarget.value = null })
+            if (showChatSearch) ChatSearchControls(
+                query = chatQuery,
+                onQuery = { vm.chatSearchTarget.value = null; vm.chatSearchQuery.value = it },
+                hits = chatHits,
+                target = chatTarget,
+                onTarget = { vm.chatSearchTarget.value = it },
+                onClose = { vm.showChatSearch.value = false; vm.chatSearchQuery.value = ""; vm.chatSearchTarget.value = null },
+                searching = chatSearchBusy
+            )
 
             if(historyPage.sessionId==session?.id && historyPage.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(historyPage.sessionId==session?.id && historyPage.error) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
@@ -844,6 +916,10 @@ fun ChatScreen(
                                     modifier = Modifier.widthIn(max = 320.dp)
                                 )
                             }
+                            WorkModeSelectorRow(
+                                selected = currentWorkMode,
+                                onSelect = { vm.setCurrentWorkMode(it) }
+                            )
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 EmptyHintCard(
                                     icon = FmIcons.Terminal,
@@ -864,6 +940,17 @@ fun ChatScreen(
                                     onClick = { vm.updateComposerText(context.getString(R.string.chat_chip_mcp_prompt)) }
                                 )
                             }
+                            Text(
+                                text = stringResource(R.string.chat_empty_try_slash),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.TextTertiary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ForgeRadius.ShapeS)
+                                    .clickable { vm.updateComposerText("/") }
+                                    .padding(vertical = 4.dp)
+                            )
                             when {
                                 needsKey -> EmptySetupBanner(
                                     text = stringResource(R.string.chat_add_key_cta),
@@ -900,7 +987,7 @@ fun ChatScreen(
                                 Text(stringResource(R.string.history_older,historyPage.start))
                             }
                         }
-                        itemsIndexed(visibleMessages, key = { _, it -> it.id }) { idx, msg ->
+                        itemsIndexed(visibleMessages, key = { _, it -> it.id }, contentType = { _, it -> it.role }) { idx, msg ->
                             val isUserMsg = msg.role == LlmRole.USER.name
                             val hasCards = msg.toolCardsJson.isNotBlank() && msg.toolCardsJson != "[]"
                             val isAssistantInterrupted = !isUserMsg && !msg.isStreaming && (
@@ -946,26 +1033,35 @@ fun ChatScreen(
                                 onCopyText = { vm.showToast(it) },
                                 onSaveAttachment = onSaveAttachment,
                                 onRestoreSnapshot = { vm.restoreSnapshot(it) },
-                                onError = { vm.showToast(it) }
+                                onError = { vm.showToast(it) },
+                                onOpenSourceSession = { srcId -> vm.selectSession(srcId) },
+                                onToolQuickJump = { jump ->
+                                    when (jump) {
+                                        com.forgemind.app.ui.components.ToolQuickJump.OPEN_FILES -> vm.selectSection(AppSection.FILES)
+                                        com.forgemind.app.ui.components.ToolQuickJump.OPEN_BROWSER -> vm.selectSection(AppSection.PREVIEW)
+                                        com.forgemind.app.ui.components.ToolQuickJump.OPEN_TERMINAL -> vm.selectSection(AppSection.TERMINAL)
+                                        com.forgemind.app.ui.components.ToolQuickJump.NONE -> Unit
+                                    }
+                                }
                             )
                             }
                         }
                         item(key = "__bottom_anchor__") {
-                            AnswerStartSpacer(reading, readingSettings.chatPinAnswerStart && isAgentRunning && !historyPage.hasNewer)
+                            AnswerStartSpacer(reading, readingSettings.chatPinAnswerStart && isAgentRunning && !pageHasNewer)
                         }
-                        if(historyPage.sessionId==session?.id && historyPage.hasNewer) item(key="history-load-newer") {
+                        if(pageHasNewer) item(key="history-load-newer") {
                             TextButton(onClick={reading.follow=false;vm.loadNewerHistory()},modifier=Modifier.fillMaxWidth()) {
                                 Text(stringResource(R.string.history_newer,historyPage.viewRows.size-historyPage.end))
                             }
                         }
                     }
                     ScrollToBottomFab(
-                        visible = (!isAtBottom || historyPage.hasNewer) && visibleMessages.isNotEmpty(),
+                        visible = (!isAtBottom || pageHasNewer) && visibleMessages.isNotEmpty(),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 12.dp),
                         onClick = {
-                            if(historyPage.hasNewer) {jumpToLatestHistory=true;vm.showLatestHistory()}
+                            if(pageHasNewer) {jumpToLatestHistory=true;vm.showLatestHistory()}
                             else scope.launch { reading.bottom() }
                         }
                     )
@@ -978,8 +1074,8 @@ fun ChatScreen(
                             { follow, pin -> vm.saveAgentSettings(readingSettings.copy(chatAutoFollow = follow, chatPinAnswerStart = pin)) },
                             Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             onJumpToStart={reading.follow=false;jumpToFirstHistory=true;vm.showFirstHistory()},
-                            onPreviousPage=if(historyPage.hasOlder) ({vm.loadOlderHistory()}) else null,
-                            onNextPage=if(historyPage.hasNewer) ({vm.loadNewerHistory()}) else null
+                            onPreviousPage=if(pageHasOlder) ({vm.loadOlderHistory()}) else null,
+                            onNextPage=if(pageHasNewer) ({vm.loadNewerHistory()}) else null
                         )
                     }
                     }
@@ -987,11 +1083,13 @@ fun ChatScreen(
             }
 
             // Tool approval: a card right above the composer — the thumb is already there and the feed doesn't jump.
+            val isRunningHere = isAgentRunning && runningAgentSessionId == session?.id
             val queuedHere = queuedAll.filter { it.sessionId == session?.id }
             if (queuedHere.isNotEmpty()) {
                 QueuedInputsPanel(
                     items = queuedHere,
-                    isAgentRunning = isAgentRunning,
+                    isAgentRunning = isRunningHere,
+                    canSendNow = isRunningHere || !isAgentRunning,
                     onSendNow = { vm.sendQueuedNow(it) },
                     onEdit = { vm.editQueued(it) },
                     onRemove = { vm.removeQueued(it) }
@@ -1039,12 +1137,16 @@ fun ChatScreen(
                 exit = fadeOut(tween(120))
             ) {
                 pendingApprovals.firstOrNull()?.let { pending ->
+                    val elsewhere = pending.sessionId.isNotBlank() && pending.sessionId != session?.id
                     PendingApprovalBanner(
                         approval = pending,
                         onAllow = { vm.resolveApproval(pending.id, true) },
                         onDeny = { vm.resolveApproval(pending.id, false) },
                         onEditArguments = { vm.updateApprovalArguments(pending.id, it) },
-                        onRemember = { vm.rememberApproval(pending.id) }
+                        onRemember = { vm.rememberApproval(pending.id) },
+                        queueSize = pendingApprovals.size,
+                        inOtherChat = elsewhere,
+                        onOpenChat = if (elsewhere) ({ vm.selectSession(pending.sessionId) }) else null
                     )
                 }
             }
@@ -1129,6 +1231,45 @@ fun ChatScreen(
                         iconSize = 18.dp
                     )
                 }
+            }
+
+            // Slash-command palette directly above composer when typing `/`
+            val slashMatches = remember(composerText, a11yConnected) {
+                com.forgemind.app.ui.components.ChatSlashCommandRegistry.match(
+                    composerText = composerText,
+                    playStoreBuild = com.forgemind.app.BuildConfig.PLAY_STORE_BUILD,
+                    accessibilityConnected = a11yConnected
+                )
+            }
+            if (slashMatches.isNotEmpty() && !commandMode) {
+                val isRu = remember(context) {
+                    context.resources.configuration.locales[0]?.language?.equals("ru", ignoreCase = true) == true
+                }
+                SlashCommandPaletteBar(
+                    commands = slashMatches,
+                    onSelect = { cmd ->
+                        when (cmd.action) {
+                            com.forgemind.app.ui.components.SlashCommandAction.OPEN_STATUS_DASHBOARD -> {
+                                vm.updateComposerText("")
+                                showConnectionsSheet = true
+                            }
+                            com.forgemind.app.ui.components.SlashCommandAction.OPEN_CONTINUE_PROJECT -> {
+                                vm.updateComposerText("")
+                                session?.let { vm.openContinueProjectForSession(it.id) }
+                            }
+                            com.forgemind.app.ui.components.SlashCommandAction.EXPORT_MARKDOWN -> {
+                                vm.updateComposerText("")
+                                onExportMarkdown()
+                            }
+                            com.forgemind.app.ui.components.SlashCommandAction.INSERT_TERM_COMMAND -> {
+                                vm.updateComposerText("/term ")
+                            }
+                            com.forgemind.app.ui.components.SlashCommandAction.INSERT_PROMPT -> {
+                                vm.updateComposerText(if (isRu) cmd.starterTemplateRu else cmd.starterTemplateEn)
+                            }
+                        }
+                    }
+                )
             }
 
             // Composer: the only bordered element besides code blocks.
@@ -1259,6 +1400,24 @@ fun ChatScreen(
                             color = ForgeColors.TextPrimary,
                             trackColor = ForgeColors.SurfaceElevated
                         )
+                        ForgeIconButton(
+                            icon = FmIcons.Close,
+                            contentDescription = stringResource(R.string.action_cancel),
+                            onClick = { vm.cancelVoiceRecording() },
+                            tint = ForgeColors.TextSecondary,
+                            size = 32.dp,
+                            iconSize = 16.dp
+                        )
+                        ForgeIconButton(
+                            icon = FmIcons.Stop,
+                            contentDescription = stringResource(R.string.action_stop),
+                            onClick = onRequestVoiceRecord,
+                            active = true,
+                            activeColor = ForgeColors.DangerRed,
+                            tint = ForgeColors.DangerRed,
+                            size = 32.dp,
+                            iconSize = 16.dp
+                        )
                     }
                 }
 
@@ -1313,97 +1472,102 @@ fun ChatScreen(
                         size = 40.dp,
                         iconSize = 19.dp
                     )
-                    Box(modifier = Modifier.weight(1f)) {
-                        val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
-                        val turboDesc = stringResource(if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on)
-                        Row(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(ForgeRadius.ShapeM)
-                                .background(ForgeColors.SurfaceElevated)
-                                .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
-                                .semantics { contentDescription = connSheetLabel }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                HeaderStatusDot(
-                                    label = connSummary.sshText ?: "SSH",
-                                    color = if (connSummary.sshText != null) connSummary.sshColor else ForgeColors.TextTertiary,
-                                    hollow = connSummary.sshText == null || connSummary.sshHollow
-                                )
-                                connSummary.mcpText?.let { HeaderStatusDot(it, connSummary.mcpColor) }
-                                HeaderStatusDot("SAF", ForgeColors.AccentEmerald, hollow = !connSummary.safOn)
-                                Row(
-                                    modifier = Modifier
-                                        .clip(ForgeRadius.ShapeXS)
-                                        .clickable(onClickLabel = turboDesc) { vm.toggleAgentBrowserTurbo() }
-                                        .semantics(mergeDescendants = true) { contentDescription = turboDesc },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    val turboColor = if (agentBrowserTurbo) ForgeColors.AccentText else ForgeColors.TextTertiary
-                                    Icon(
-                                        FmIcons.Turbo,
-                                        contentDescription = null,
-                                        tint = turboColor,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = when {
-                                            agentBrowserTurbo && openAiWindowsCount > 1 ->
-                                                stringResource(R.string.turbo_status_fmt, openAiWindowsCount)
-                                            else -> "Turbo"
-                                        },
-                                        fontSize = ForgeType.Caption,
-                                        lineHeight = 16.sp,
-                                        fontWeight = if (agentBrowserTurbo) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = turboColor,
-                                        maxLines = 1
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(ForgeRadius.ShapeXS)
-                                        .clickable { vm.toggleAiTicker() },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
-                                    Icon(
-                                        FmIcons.Ticker,
-                                        contentDescription = stringResource(R.string.edge_ticker_title),
-                                        tint = tickerColor,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.edge_ticker_short),
-                                        fontSize = ForgeType.Caption,
-                                        lineHeight = 16.sp,
-                                        fontWeight = if (tickerEnabled) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = tickerColor,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            Icon(
-                                FmIcons.ChevronDown,
-                                contentDescription = null,
-                                tint = ForgeColors.TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
                     val isCommandDraft = commandMode || com.forgemind.app.ui.ChatTerminalCommand.extract(composerText) != null
                     val hasDraft = composerText.isNotBlank() || draftAttachments.isNotEmpty()
-                    if (!(isAgentRunning && !isCommandDraft && hasDraft)) ForgeIconButton(
+                    val showQueueActions = isAgentRunning && !isCommandDraft && hasDraft
+                    if (showQueueActions) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
+                            val turboDesc = stringResource(if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on)
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(ForgeRadius.ShapeM)
+                                    .background(ForgeColors.SurfaceElevated)
+                                    .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
+                                    .semantics { contentDescription = connSheetLabel }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HeaderStatusDot(
+                                        label = connSummary.sshText ?: "SSH",
+                                        color = if (connSummary.sshText != null) connSummary.sshColor else ForgeColors.TextTertiary,
+                                        hollow = connSummary.sshText == null || connSummary.sshHollow
+                                    )
+                                    connSummary.mcpText?.let { HeaderStatusDot(it, connSummary.mcpColor) }
+                                    HeaderStatusDot("SAF", ForgeColors.AccentEmerald, hollow = !connSummary.safOn)
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(ForgeRadius.ShapeXS)
+                                            .clickable(onClickLabel = turboDesc) { vm.toggleAgentBrowserTurbo() }
+                                            .semantics(mergeDescendants = true) { contentDescription = turboDesc },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        val turboColor = if (agentBrowserTurbo) ForgeColors.AccentText else ForgeColors.TextTertiary
+                                        Icon(
+                                            FmIcons.Turbo,
+                                            contentDescription = null,
+                                            tint = turboColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                agentBrowserTurbo && openAiWindowsCount > 1 ->
+                                                    stringResource(R.string.turbo_status_fmt, openAiWindowsCount)
+                                                else -> "Turbo"
+                                            },
+                                            fontSize = ForgeType.Caption,
+                                            lineHeight = 16.sp,
+                                            fontWeight = if (agentBrowserTurbo) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = turboColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(ForgeRadius.ShapeXS)
+                                            .clickable { vm.toggleAiTicker() },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        val tickerColor = if (tickerEnabled) ForgeColors.AccentCyan else ForgeColors.TextTertiary
+                                        Icon(
+                                            FmIcons.Ticker,
+                                            contentDescription = stringResource(R.string.edge_ticker_title),
+                                            tint = tickerColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.edge_ticker_short),
+                                            fontSize = ForgeType.Caption,
+                                            lineHeight = 16.sp,
+                                            fontWeight = if (tickerEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = tickerColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    FmIcons.ChevronDown,
+                                    contentDescription = null,
+                                    tint = ForgeColors.TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!showQueueActions || isRecording) ForgeIconButton(
                         icon = if (isRecording) FmIcons.Stop else FmIcons.Mic,
                         contentDescription = stringResource(R.string.chat_voice_input_desc),
                         onClick = onRequestVoiceRecord,
@@ -1413,19 +1577,23 @@ fun ChatScreen(
                         size = 44.dp,
                         iconSize = 20.dp
                     )
-                    if (isAgentRunning && !isCommandDraft && hasDraft) {
-                        // Agent is busy and the user typed something: both ways to send are visible.
+                    if (showQueueActions) {
+                        // Agent is busy and the user typed something: keep Stop visible even on compact 360dp widths.
                         ForgeActionPill(
                             text = stringResource(R.string.queue_send_after),
                             icon = FmIcons.Clock,
                             onClick = { vm.sendMessage(mode = QueuedInputMode.AFTER_RUN) },
-                            minHeight = 44.dp
+                            minHeight = 44.dp,
+                            horizontalPadding = 10.dp
                         )
-                        ForgeFilledButton(
-                            text = stringResource(R.string.queue_send_now),
-                            icon = FmIcons.ArrowUp,
-                            onClick = { vm.sendMessage(mode = QueuedInputMode.NEXT_STEP) }
-                        )
+                        if (isRunningHere) {
+                            ForgeFilledButton(
+                                text = stringResource(R.string.queue_send_now),
+                                icon = FmIcons.ArrowUp,
+                                onClick = { vm.sendMessage(mode = QueuedInputMode.NEXT_STEP) },
+                                horizontalPadding = 12.dp
+                            )
+                        }
                         ForgeIconButton(
                             icon = FmIcons.Stop,
                             contentDescription = stringResource(R.string.action_stop_full),
@@ -1490,7 +1658,7 @@ fun ChatScreen(
             providerHealth = providerHealth,
             scannedModels = scannedModels,
             favoriteModels = favoriteModels,
-            onScanModels = { cfg, cb -> vm.scanModelsForProvider(cfg, cb) },
+            onScanModels = { cfg, cb -> vm.scanModelsForProvider(cfg, onStatus = cb) },
             onToggleFavorite = { provId, modelId -> vm.toggleFavoriteModel(provId, modelId) },
             onUpdateReasoningEffort = { provId, effort -> vm.updateReasoningEffort(provId, effort) },
             onSetContextAuto = { provId, modelId -> vm.setModelContextWindowAuto(provId, modelId) },
@@ -1619,6 +1787,17 @@ fun ChatScreen(
                     thickness = 1.dp,
                     color = ForgeColors.Divider
                 )
+                WorkspaceLiveStatusSection(
+                    vm = vm,
+                    onOpenSettingsTab = onOpenSettingsTab,
+                    onOpenSchedules = { vm.showSchedules.value = true },
+                    onDismissSheet = { showConnectionsSheet = false }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    thickness = 1.dp,
+                    color = ForgeColors.Divider
+                )
                 // Every contour with its own actions: MCP toggles/tests, SSH test, SAF, Termux, MCP host.
                 ConnectionStatusStrip(
                     mcpServers = mcpServers,
@@ -1639,7 +1818,8 @@ fun ChatScreen(
                     onOpenSettings = {
                         showConnectionsSheet = false
                         onOpenSettingsTab("__ROOT__")
-                    }
+                    },
+                    onAccessibilityDisclosureAccepted = { vm.recordAccessibilityDisclosureAccepted() }
                 )
             }
         }
@@ -1649,7 +1829,6 @@ fun ChatScreen(
     teamParent?.takeIf { it==currentSession?.id }?.let { TeamWorkspaceDialog(vm,it) }
     if (showAssistants) AssistantProfilesDialog(vm) { showAssistants = false }
     if (showMemory) MemoryManagerDialog(vm) { showMemory = false }
-    KnowledgeManagerDialog(vm)
 
     if (showCompactConfirmDialog && session != null) {
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,
@@ -1784,7 +1963,7 @@ fun ChatScreen(
         )
     }
 
-    promptDialogSession?.takeIf {it.id==currentSession?.id}?.let { targetSession ->
+    promptDialogSession?.let { targetSession ->
         ChatInstructionsDialog(vm,targetSession) {promptDialogSession=null}
     }
 
@@ -1808,7 +1987,7 @@ fun ChatScreen(
         )
     }
 
-    editingMessage?.let { targetMsg ->
+    editingMessage?.takeIf { it.sessionId == currentSession?.id }?.let { targetMsg ->
         var draftText by remember(targetMsg.id) { mutableStateOf(targetMsg.content) }
         AlertDialog(
             onDismissRequest = { editingMessage = null },
@@ -1833,7 +2012,7 @@ fun ChatScreen(
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
-                        enabled = draftText.isNotBlank(),
+                        enabled = draftText.isNotBlank() && !isAgentRunning,
                         onClick = {
                             vm.editConversationMessage(targetMsg, draftText, resend = false)
                             editingMessage = null
@@ -1865,6 +2044,7 @@ private fun AiHomeAttachDialog(
     onDismiss: () -> Unit
 ) {
     val sshProfiles by vm.sshProfiles.collectAsState()
+    val draftAttachments by vm.draftAttachments.collectAsState()
     val hasSaf = !safTreeUri.isNullOrBlank()
     var activeEnv by remember {
         mutableStateOf(WorkspaceEnvType.INTERNAL)
@@ -1875,7 +2055,9 @@ private fun AiHomeAttachDialog(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var attachedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var attachingKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var filterState by remember { mutableStateOf(FileListFilterState()) }
+    val draftAttachmentNames = remember(draftAttachments) { draftAttachments.mapTo(HashSet()) { it.name } }
 
     val filteredItems = remember(items, filterState) {
         FileBrowserFilterEngine.apply(items, filterState)
@@ -2011,7 +2193,7 @@ private fun AiHomeAttachDialog(
                     compact = true
                 )
 
-                if (currentPath.isNotBlank()) {
+                if (currentPath.isNotBlank() && currentPath.trim() != "/") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2020,7 +2202,8 @@ private fun AiHomeAttachDialog(
                         IconButton(
                             onClick = {
                                 val trimmed = currentPath.trimEnd('/')
-                                currentPath = if (trimmed.contains('/')) trimmed.substringBeforeLast('/') else ""
+                                val parent = trimmed.substringBeforeLast('/', "")
+                                currentPath = if (trimmed.startsWith("/") && parent.isBlank()) "/" else parent
                             },
                             modifier = Modifier.size(28.dp)
                         ) {
@@ -2083,7 +2266,8 @@ private fun AiHomeAttachDialog(
                     ) {
                         items(filteredItems, key = { "${it.envType.id}:${it.sshServerId ?: ""}:${it.path}" }) { item ->
                             val key = "${item.envType.id}:${item.sshServerId ?: ""}:${item.path}"
-                            val picked = key in attachedKeys
+                            val picked = key in attachedKeys && (item.isDirectory || item.name in draftAttachmentNames)
+                            val attaching = key in attachingKeys
                             val metaLine = formatWorkspaceItemMetadata(item, filterState.sortField)
                             val (rowIcon, rowTint) = run {
                                 when {
@@ -2117,12 +2301,15 @@ private fun AiHomeAttachDialog(
                                 shape = ForgeRadius.ShapeS,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .clickable(enabled = item.isDirectory || (!picked && !attaching)) {
                                         if (item.isDirectory) {
                                             currentPath = item.path
                                         } else {
-                                            vm.attachWorkspaceItemInChat(item)
-                                            attachedKeys = attachedKeys + key
+                                            attachingKeys = attachingKeys + key
+                                            vm.attachWorkspaceItemInChat(item) { ok ->
+                                                attachingKeys = attachingKeys - key
+                                                if (ok) attachedKeys = attachedKeys + key
+                                            }
                                         }
                                     }
                             ) {
@@ -2137,12 +2324,20 @@ private fun AiHomeAttachDialog(
                                             .background(rowTint.copy(alpha = 0.14f), ForgeRadius.ShapeS),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = rowIcon,
-                                            contentDescription = null,
-                                            tint = rowTint,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        if (attaching && !item.isDirectory) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = ForgeColors.AccentBlue
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = rowIcon,
+                                                contentDescription = null,
+                                                tint = rowTint,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -2170,9 +2365,13 @@ private fun AiHomeAttachDialog(
                                             tint = if (picked) ForgeColors.AccentEmerald else ForgeColors.AccentBlue,
                                             size = 28.dp,
                                             iconSize = 15.dp,
+                                            enabled = !attaching && !picked,
                                             onClick = {
-                                                vm.attachWorkspaceFolderInChat(item, switchToChat = false)
-                                                attachedKeys = attachedKeys + key
+                                                attachingKeys = attachingKeys + key
+                                                vm.attachWorkspaceFolderInChat(item, switchToChat = false) { ok ->
+                                                    attachingKeys = attachingKeys - key
+                                                    if (ok) attachedKeys = attachedKeys + key
+                                                }
                                             }
                                         )
                                     }
@@ -2216,734 +2415,6 @@ private fun AiHomeAttachDialog(
     }
 }
 
-@Composable
-private fun ChatDrawerContent(
-    activeSessions: List<ChatSessionEntity>,
-    archivedSessions: List<ChatSessionEntity>,
-    folders: List<ChatFolderEntity>,
-    searchResults: List<ChatSessionEntity>,
-    searchHits: Map<String, com.forgemind.app.data.model.ChatSearchHit>,
-    searchBusy: Boolean,
-    currentSessionId: String?,
-    onSearchQuery: (String) -> Unit,
-    onNewChat: (String?) -> Unit,
-    onSelectSession: (String) -> Unit,
-    onCreateFolder: (String, String?, String) -> Unit,
-    onUpdateFolder: (String, String, String?, String) -> Unit,
-    onDeleteFolder: (String, Boolean) -> Unit,
-    onOpenFolderMemory: (String) -> Unit,
-    onCountFolderMemoryNotes: suspend (String) -> Int,
-    onAssignFolder: (String, String?) -> Unit,
-    onTogglePin: (String, Boolean) -> Unit,
-    onToggleArchive: (String, Boolean) -> Unit,
-    onDeleteSession: (String) -> Unit,
-    onEditInstruction: (ChatSessionEntity) -> Unit,
-    onBatchDelete: (Set<String>) -> Unit,
-    onBatchArchive: (Set<String>, Boolean) -> Unit,
-    onBatchAssignFolder: (Set<String>, String?) -> Unit,
-    onBatchExportZip: (Set<String>) -> Unit,
-    onBatchExportDeviceFolder: (Set<String>) -> Unit,
-    onExportMarkdown: () -> Unit,
-    onExportZip: () -> Unit,
-    onImportZip: () -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    var showArchiveTab by remember { mutableStateOf(false) }
-    var selectedFolderId by remember { mutableStateOf<String?>(null) }
-    var showNewFolderDialog by remember { mutableStateOf(false) }
-    var renameFolderTarget by remember { mutableStateOf<ChatFolderEntity?>(null) }
-    var deleteFolderTarget by remember { mutableStateOf<ChatFolderEntity?>(null) }
-    var deleteFolderMemoryCount by remember { mutableIntStateOf(0) }
-    val selectedFolder = remember(folders, selectedFolderId) {
-        folders.firstOrNull { it.id == selectedFolderId }
-    }
-    LaunchedEffect(selectedFolderId, folders) {
-        if (selectedFolderId != null && folders.none { it.id == selectedFolderId }) {
-            selectedFolderId = null
-        }
-    }
-    LaunchedEffect(deleteFolderTarget?.id) {
-        val target = deleteFolderTarget
-        deleteFolderMemoryCount = if (target != null) {
-            runCatching { onCountFolderMemoryNotes(target.id) }.getOrDefault(0)
-        } else 0
-    }
-
-    var multiSelectMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showBatchFolderDialog by remember { mutableStateOf(false) }
-    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
-
-    val selectedFolderIds = remember(folders, selectedFolderId) { selectedFolderId?.let { com.forgemind.app.data.db.FolderHierarchy.descendants(it, folders) }.orEmpty() }
-    val baseList = when {
-        query.isNotBlank() -> searchResults
-        showArchiveTab -> archivedSessions
-        selectedFolderId != null -> activeSessions.filter { it.folderId?.let(selectedFolderIds::contains) == true }
-        else -> activeSessions
-    }
-
-    fun exitMultiSelect() {
-        multiSelectMode = false
-        selectedIds = emptySet()
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxHeight()
-            .padding(12.dp)
-    ) {
-        if (multiSelectMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { exitMultiSelect() }) {
-                        Icon(FmIcons.Close, stringResource(R.string.action_cancel), tint = ForgeColors.TextSecondary)
-                    }
-                    Text(
-                        text = stringResource(R.string.drawer_selected_count_fmt, selectedIds.size),
-                        fontSize = ForgeType.Title,
-                        fontWeight = FontWeight.Bold,
-                        color = ForgeColors.AccentBlue
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        val allIds = baseList.map { it.id }.toSet()
-                        selectedIds = if (selectedIds.containsAll(allIds) && allIds.isNotEmpty()) {
-                            emptySet()
-                        } else {
-                            allIds
-                        }
-                    }
-                ) {
-                    Icon(FmIcons.SelectAll, stringResource(R.string.drawer_select_all), tint = ForgeColors.AccentBlue)
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(stringResource(R.string.drawer_title), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ForgeIconButton(
-                        icon = FmIcons.Checklist,
-                        contentDescription = stringResource(R.string.drawer_multiselect_btn),
-                        onClick = { multiSelectMode = true },
-                        size = 34.dp,
-                        iconSize = 17.dp
-                    )
-                    ForgeIconButton(
-                        icon = FmIcons.FolderNew,
-                        contentDescription = stringResource(R.string.drawer_new_folder),
-                        onClick = { showNewFolderDialog = true },
-                        size = 34.dp,
-                        iconSize = 17.dp
-                    )
-                    ForgeIconButton(
-                        icon = FmIcons.Add,
-                        contentDescription = stringResource(R.string.floating_new_chat),
-                        onClick = { onNewChat(selectedFolderId) },
-                        active = true,
-                        activeColor = ForgeColors.AccentBlue,
-                        tint = ForgeColors.AccentBlue,
-                        size = 34.dp,
-                        iconSize = 18.dp
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = {
-                query = it
-                onSearchQuery(it)
-            },
-            placeholder = { Text(stringResource(R.string.drawer_search_chats), fontSize = ForgeType.Meta) },
-            leadingIcon = { Icon(FmIcons.Search, null, modifier = Modifier.size(18.dp)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            FilterChip(
-                selected = !showArchiveTab && selectedFolderId == null,
-                onClick = {
-                    showArchiveTab = false
-                    selectedFolderId = null
-                },
-                label = { Text(stringResource(R.string.drawer_tab_all, activeSessions.size), fontSize = ForgeType.Caption) }
-            )
-            FilterChip(
-                selected = showArchiveTab,
-                onClick = {
-                    showArchiveTab = true
-                    selectedFolderId = null
-                },
-                leadingIcon = { Icon(FmIcons.Archive, null, modifier = Modifier.size(14.dp)) },
-                label = { Text(stringResource(R.string.drawer_tab_archive, archivedSessions.size), fontSize = ForgeType.Caption) }
-            )
-            folders.forEach { folder ->
-                FilterChip(
-                    selected = !showArchiveTab && selectedFolderId == folder.id,
-                    onClick = {
-                        showArchiveTab = false
-                        selectedFolderId = folder.id
-                    },
-                    leadingIcon = { Icon(FmIcons.Files, null, modifier = Modifier.size(14.dp), tint = chatFolderTint(folder.colorHex)) },
-                    label = { Text(com.forgemind.app.data.db.FolderHierarchy.path(folder.id, folders), fontSize = ForgeType.Caption) }
-                )
-            }
-        }
-
-        if (!showArchiveTab && selectedFolder != null && !multiSelectMode) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ForgeColors.SurfaceCard, ForgeRadius.ShapeS)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = com.forgemind.app.data.db.FolderHierarchy.path(selectedFolder.id, folders),
-                    fontSize = ForgeType.Caption,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ForgeColors.AccentBlue,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = { onOpenFolderMemory(selectedFolder.id) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            FmIcons.Memory,
-                            contentDescription = stringResource(R.string.drawer_folder_memory),
-                            tint = ForgeColors.AccentBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { renameFolderTarget = selectedFolder },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            FmIcons.Edit,
-                            contentDescription = stringResource(R.string.folder_edit_title),
-                            tint = ForgeColors.TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { deleteFolderTarget = selectedFolder },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            FmIcons.Delete,
-                            contentDescription = stringResource(R.string.drawer_folder_delete),
-                            tint = ForgeColors.DangerRed,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
-
-        if (query.isNotBlank()) Text(if (searchBusy) stringResource(R.string.chat_drawer_searching) else stringResource(R.string.chat_drawer_found_fmt, baseList.size), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(baseList, key = { it.id }) { s ->
-                val checked = s.id in selectedIds
-                DrawerSessionRow(
-                    session = s,
-                    isSelected = s.id == currentSessionId,
-                    multiSelectMode = multiSelectMode,
-                    isChecked = checked,
-                    folders = folders,
-                    onClick = {
-                        if (multiSelectMode) {
-                            selectedIds = if (checked) selectedIds - s.id else selectedIds + s.id
-                        } else {
-                            onSelectSession(s.id)
-                        }
-                    },
-                    onLongPress = {
-                        if (!multiSelectMode) {
-                            multiSelectMode = true
-                        }
-                        selectedIds = selectedIds + s.id
-                    },
-                    onTogglePin = { onTogglePin(s.id, !s.isPinned) },
-                    onToggleArchive = { onToggleArchive(s.id, !s.isArchived) },
-                    onAssignFolder = { fid -> onAssignFolder(s.id, fid) },
-                    onEditInstruction = { onEditInstruction(s) },
-                    onDelete = { onDeleteSession(s.id) }
-                )
-                if (query.isNotBlank()) searchHits[s.id]?.let { hit ->
-                    CompositionLocalProvider(LocalChatSearchQuery provides query.trim()) {
-                        Text(highlightChatText(androidx.compose.ui.text.AnnotatedString(hit.excerpt)), maxLines = 3,
-                            fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary,
-                            modifier = Modifier.fillMaxWidth().clickable { onSelectSession(s.id) }.padding(horizontal = 14.dp, vertical = 6.dp))
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
-
-        if (multiSelectMode) {
-            val hasSelection = selectedIds.isNotEmpty()
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        enabled = hasSelection,
-                        onClick = { showBatchFolderDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(FmIcons.FolderOpen, null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.drawer_batch_to_folder), fontSize = ForgeType.Caption, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        enabled = hasSelection,
-                        onClick = {
-                            val ids = selectedIds
-                            exitMultiSelect()
-                            onBatchArchive(ids, !showArchiveTab)
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            if (showArchiveTab) FmIcons.Unarchive else FmIcons.Archive,
-                            null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            stringResource(if (showArchiveTab) R.string.drawer_unarchive else R.string.drawer_batch_archive),
-                            fontSize = ForgeType.Caption,
-                            maxLines = 1
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        enabled = hasSelection,
-                        onClick = {
-                            val ids = selectedIds
-                            exitMultiSelect()
-                            onBatchExportZip(ids)
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(FmIcons.FileZip, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentEmerald)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.drawer_batch_one_zip), fontSize = ForgeType.Caption, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        enabled = hasSelection,
-                        onClick = { showBatchDeleteConfirm = true },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ForgeColors.DangerRed),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(FmIcons.Delete, null, modifier = Modifier.size(15.dp), tint = ForgeColors.DangerRed)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_delete), fontSize = ForgeType.Caption, maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ForgeActionPill(
-                    text = "MD",
-                    icon = FmIcons.Download,
-                    onClick = onExportMarkdown,
-                    accentColor = ForgeColors.AccentBlue,
-                    horizontalPadding = 8.dp
-                )
-                ForgeActionPill(
-                    text = stringResource(R.string.drawer_backup_zip),
-                    icon = FmIcons.FileZip,
-                    onClick = onExportZip,
-                    accentColor = ForgeColors.AccentEmerald,
-                    modifier = Modifier.weight(1f),
-                    horizontalPadding = 6.dp
-                )
-                ForgeActionPill(
-                    text = stringResource(R.string.drawer_restore_zip),
-                    icon = FmIcons.Upload,
-                    onClick = onImportZip,
-                    accentColor = ForgeColors.AccentAmber,
-                    modifier = Modifier.weight(1f),
-                    horizontalPadding = 6.dp
-                )
-            }
-        }
-    }
-
-    if (showNewFolderDialog) {
-        FolderEditorDialog(title = stringResource(R.string.drawer_new_folder_title), folders = folders,
-            initialParentId = selectedFolderId, onDismiss = { showNewFolderDialog = false },
-            onSave = { name, parent, color -> onCreateFolder(name, parent, color); showNewFolderDialog = false })
-    }
-    renameFolderTarget?.let { target ->
-        FolderEditorDialog(title = stringResource(R.string.folder_edit_title), folders = folders, editing = target,
-            onDismiss = { renameFolderTarget = null },
-            onSave = { name, parent, color -> onUpdateFolder(target.id, name, parent, color); renameFolderTarget = null })
-    }
-
-    deleteFolderTarget?.let { target ->
-        var keepMemoryForReview by remember(target.id) { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { deleteFolderTarget = null },
-            containerColor = ForgeColors.SurfaceCard,
-            titleContentColor = ForgeColors.TextPrimary,
-            textContentColor = ForgeColors.TextPrimary,
-            title = { Text(stringResource(R.string.drawer_folder_delete_title, target.name)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.folder_delete_children_kept),
-                        fontSize = ForgeType.Meta,
-                        color = ForgeColors.TextSecondary
-                    )
-                    if (deleteFolderMemoryCount > 0) {
-                        Text(
-                            text = stringResource(R.string.drawer_folder_delete_memory_count, deleteFolderMemoryCount),
-                            fontSize = ForgeType.Meta,
-                            color = ForgeColors.TextPrimary
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { keepMemoryForReview = !keepMemoryForReview }
-                        ) {
-                            Checkbox(
-                                checked = keepMemoryForReview,
-                                onCheckedChange = { keepMemoryForReview = it }
-                            )
-                            Text(
-                                text = stringResource(R.string.drawer_folder_delete_keep_memory_global),
-                                fontSize = ForgeType.Meta,
-                                color = ForgeColors.TextPrimary
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteFolder(target.id, keepMemoryForReview && deleteFolderMemoryCount > 0)
-                        if (selectedFolderId == target.id) selectedFolderId = null
-                        deleteFolderTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed)
-                ) { Text(stringResource(R.string.action_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteFolderTarget = null }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
-    }
-
-    if (showBatchFolderDialog) {
-        var inlineFolderName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showBatchFolderDialog = false },
-            title = { Text(stringResource(R.string.drawer_batch_folder_dialog_title, selectedIds.size)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            val ids = selectedIds
-                            showBatchFolderDialog = false
-                            exitMultiSelect()
-                            onBatchExportDeviceFolder(ids)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(FmIcons.FolderOpen, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.drawer_batch_save_device_folder), fontSize = ForgeType.Caption)
-                    }
-                    HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                    Text(
-                        stringResource(R.string.drawer_batch_app_folder_header),
-                        fontSize = ForgeType.Caption,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ForgeColors.TextSecondary
-                    )
-                    TextButton(onClick = {
-                        val ids = selectedIds
-                        showBatchFolderDialog = false
-                        exitMultiSelect()
-                        onBatchAssignFolder(ids, null)
-                    }) { Text(stringResource(R.string.label_no_folder)) }
-                    folders.forEach { f ->
-                        TextButton(onClick = {
-                            val ids = selectedIds
-                            showBatchFolderDialog = false
-                            exitMultiSelect()
-                            onBatchAssignFolder(ids, f.id)
-                        }) {
-                            Icon(FmIcons.Files, null, modifier = Modifier.size(15.dp), tint = ForgeColors.AccentBlue)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(com.forgemind.app.data.db.FolderHierarchy.path(f.id, folders))
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = inlineFolderName,
-                            onValueChange = { inlineFolderName = it },
-                            placeholder = { Text(stringResource(R.string.drawer_new_folder_hint), fontSize = ForgeType.Caption) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = inlineFolderName.isNotBlank(),
-                            onClick = {
-                                onCreateFolder(inlineFolderName, null, "")
-                                inlineFolderName = ""
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) { Icon(FmIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBatchFolderDialog = false }) { Text(stringResource(R.string.action_close)) }
-            }
-        )
-    }
-
-    if (showBatchDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteConfirm = false },
-            title = { Text(stringResource(R.string.drawer_batch_delete_title, selectedIds.size)) },
-            text = { Text(stringResource(R.string.drawer_batch_delete_body)) },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed),
-                    onClick = {
-                        val ids = selectedIds
-                        showBatchDeleteConfirm = false
-                        exitMultiSelect()
-                        onBatchDelete(ids)
-                    }
-                ) { Text(stringResource(R.string.action_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DrawerSessionRow(
-    session: ChatSessionEntity,
-    isSelected: Boolean,
-    multiSelectMode: Boolean = false,
-    isChecked: Boolean = false,
-    folders: List<ChatFolderEntity>,
-    onClick: () -> Unit,
-    onLongPress: () -> Unit = {},
-    onTogglePin: () -> Unit,
-    onToggleArchive: () -> Unit,
-    onAssignFolder: (String?) -> Unit,
-    onEditInstruction: () -> Unit,
-    onDelete: () -> Unit
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    var folderDialog by remember { mutableStateOf(false) }
-
-    val rowHighlight = when {
-        multiSelectMode && isChecked -> ForgeColors.AccentBlue.copy(alpha = 0.22f)
-        isSelected -> ForgeColors.AccentBlue.copy(alpha = 0.14f)
-        else -> Color.Transparent
-    }
-
-    Surface(
-        color = rowHighlight,
-        shape = ForgeRadius.ShapeS,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .clip(ForgeRadius.ShapeS)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongPress
-            )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (multiSelectMode) {
-                Checkbox(
-                    checked = isChecked,
-                    onCheckedChange = { onClick() },
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            } else if (session.isPinned) {
-                Icon(
-                    FmIcons.Pin,
-                    null,
-                    tint = ForgeColors.AccentAmber,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                val localizedTitle = if (
-                    session.title.equals("Новый чат", ignoreCase = true) ||
-                    session.title.equals("New chat", ignoreCase = true)
-                ) {
-                    stringResource(R.string.floating_new_chat)
-                } else session.title
-                Text(
-                    text = localizedTitle,
-                    fontSize = ForgeType.Meta,
-                    color = ForgeColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = session.modelId.substringAfterLast('/'),
-                    fontSize = ForgeType.Caption,
-                    color = ForgeColors.TextSecondary,
-                    maxLines = 1
-                )
-            }
-            if (!multiSelectMode) {
-                Box {
-                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                        Icon(FmIcons.More, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.drawer_chat_instruction)) },
-                            leadingIcon = {
-                                Icon(
-                                    FmIcons.Instruction,
-                                    null,
-                                    tint = if (!session.customSystemPrompt.isNullOrBlank()) {
-                                        ForgeColors.AccentBlue
-                                    } else {
-                                        ForgeColors.TextPrimary
-                                    }
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onEditInstruction()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (session.isPinned) stringResource(R.string.drawer_unpin) else stringResource(R.string.drawer_pin)) },
-                            leadingIcon = { Icon(FmIcons.Pin, null) },
-                            onClick = {
-                                menuOpen = false
-                                onTogglePin()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.drawer_move_folder)) },
-                            leadingIcon = { Icon(FmIcons.Files, null) },
-                            onClick = {
-                                menuOpen = false
-                                folderDialog = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (session.isArchived) stringResource(R.string.drawer_unarchive) else stringResource(R.string.drawer_archive)) },
-                            leadingIcon = { Icon(if (session.isArchived) FmIcons.Unarchive else FmIcons.Archive, null) },
-                            onClick = {
-                                menuOpen = false
-                                onToggleArchive()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) },
-                            leadingIcon = { Icon(FmIcons.Delete, null, tint = ForgeColors.DangerRed) },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (folderDialog) {
-        AlertDialog(
-            onDismissRequest = { folderDialog = false },
-            title = { Text(stringResource(R.string.drawer_pick_folder)) },
-            text = {
-                Column {
-                    TextButton(onClick = {
-                        onAssignFolder(null)
-                        folderDialog = false
-                    }) { Text(stringResource(R.string.label_no_folder)) }
-                    folders.forEach { f ->
-                        TextButton(onClick = {
-                            onAssignFolder(f.id)
-                            folderDialog = false
-                        }) { Text(com.forgemind.app.data.db.FolderHierarchy.path(f.id, folders)) }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { folderDialog = false }) { Text(stringResource(R.string.action_close)) }
-            }
-        )
-    }
-}
-
 internal fun resolveProviderStatusDotColor(
     config: ProviderConfig,
     activeProviderId: String,
@@ -2964,7 +2435,7 @@ private fun ModelPickerBottomSheet(
     providerHealth: Map<String, Boolean?> = emptyMap(),
     scannedModels: Map<String, List<ModelInfo>>,
     favoriteModels: List<String>,
-    onScanModels: (ProviderConfig, (String) -> Unit) -> Unit,
+    onScanModels: (ProviderConfig, (String, Boolean) -> Unit) -> Unit,
     onToggleFavorite: (String, String) -> Unit,
     onUpdateReasoningEffort: (String, ReasoningEffort) -> Unit,
     onSetContextAuto: (String, String) -> Unit = { _, _ -> },
@@ -3004,8 +2475,10 @@ private fun ModelPickerBottomSheet(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember(selectedProv) { mutableStateOf<String?>(null) }
     var onlyFree by remember(selectedProv) { mutableStateOf(false) }
-    var scanNote by remember(selectedProv) { mutableStateOf<String?>(null) }
-    var scanning by remember { mutableStateOf(false) }
+    var scanNotesByProv by remember { mutableStateOf<Map<String, Pair<String, Boolean>>>(emptyMap()) }
+    var scanningProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val scanning = selectedProv in scanningProviders
+    val scanNoteEntry = scanNotesByProv[selectedProv]
 
     val catalog = remember(scannedModels[selectedProv], cfg.savedModels) {
         PreparedModelCatalog.from(
@@ -3017,11 +2490,12 @@ private fun ModelPickerBottomSheet(
     LaunchedEffect(selectedProv) {
         val rawScanned = scannedModels[selectedProv].orEmpty()
         val hasCreds = cfg.isReadyForUse() || provType == ProviderType.OPENROUTER
-        if (rawScanned.isEmpty() && hasCreds && !scanning) {
-            scanning = true
-            onScanModels(cfg) { msg ->
-                scanning = false
-                scanNote = msg
+        val targetProv = cfg.providerId
+        if (rawScanned.isEmpty() && hasCreds && targetProv !in scanningProviders) {
+            scanningProviders = scanningProviders + targetProv
+            onScanModels(cfg) { msg, isError ->
+                scanningProviders = scanningProviders - targetProv
+                scanNotesByProv = scanNotesByProv + (targetProv to (msg to isError))
             }
         }
     }
@@ -3092,10 +2566,11 @@ private fun ModelPickerBottomSheet(
                             icon = FmIcons.Refresh,
                             contentDescription = stringResource(R.string.chat_scan_desc),
                             onClick = {
-                                scanning = true
-                                onScanModels(cfg) { msg ->
-                                    scanning = false
-                                    scanNote = msg
+                                val targetProv = cfg.providerId
+                                scanningProviders = scanningProviders + targetProv
+                                onScanModels(cfg) { msg, isError ->
+                                    scanningProviders = scanningProviders - targetProv
+                                    scanNotesByProv = scanNotesByProv + (targetProv to (msg to isError))
                                 }
                             },
                             tint = ForgeColors.AccentBlue,
@@ -3458,7 +2933,11 @@ private fun ModelPickerBottomSheet(
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
-                                Icon(FmIcons.Close, null, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    FmIcons.Close,
+                                    contentDescription = stringResource(R.string.action_clear),
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
                         }
                     },
@@ -3490,7 +2969,7 @@ private fun ModelPickerBottomSheet(
                         modifier = Modifier.weight(1f)
                     )
                     Button(
-                        onClick = { onSelectModel(selectedProv, customModel.ifBlank { cfg.modelId }) },
+                        onClick = { onSelectModel(selectedProv, customModel.trim().ifBlank { cfg.modelId }) },
                         colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentBlue)
                     ) {
                         Text(stringResource(R.string.action_apply), fontSize = ForgeType.Caption)
@@ -3539,8 +3018,12 @@ private fun ModelPickerBottomSheet(
                 }
             }
 
-            scanNote?.let {
-                Text(it, fontSize = ForgeType.Caption, color = ForgeColors.AccentEmerald)
+            scanNoteEntry?.let { (noteText, isError) ->
+                Text(
+                    noteText,
+                    fontSize = ForgeType.Caption,
+                    color = if (isError) ForgeColors.DangerRed else ForgeColors.AccentEmerald
+                )
             }
 
             // Unified inline model list (no second popup dialog!)
@@ -3633,7 +3116,6 @@ private fun ModelPickerBottomSheet(
                                                     )
                                                 }
                                             }
-                                            Text(m.capabilities.label(), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                                             val manualRowCtx = cfg.modelContextOverrides[m.id]
                                             val rowCtxTokens = manualRowCtx
                                                 ?: m.contextLength?.takeIf { it > 0 }
@@ -3651,6 +3133,15 @@ private fun ModelPickerBottomSheet(
                                                 text = "$rowCtxPrefix${ContextWindowResolver.formatTokensShort(rowCtxTokens)}",
                                                 fontSize = ForgeType.Caption,
                                                 color = if (manualRowCtx != null) ForgeColors.AccentBlue else ForgeColors.TextSecondary
+                                            )
+                                        }
+                                        if (m.capabilities.hasAnyKnown()) {
+                                            Text(
+                                                text = m.capabilities.label(),
+                                                fontSize = ForgeType.Caption,
+                                                color = ForgeColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         if (item.showSubtitleId) {
@@ -3678,7 +3169,9 @@ private fun ModelPickerBottomSheet(
                                     ) {
                                         Icon(
                                             imageVector = if (isFav) FmIcons.StarFilled else FmIcons.Star,
-                                            contentDescription = null,
+                                            contentDescription = stringResource(
+                                                if (isFav) R.string.drawer_unpin else R.string.drawer_pin
+                                            ),
                                             tint = if (isFav) ForgeColors.AccentAmber else ForgeColors.TextSecondary.copy(alpha = 0.6f),
                                             modifier = Modifier.size(17.dp)
                                         )
@@ -3831,6 +3324,7 @@ private fun ConnectionSheetRow(
 private fun QueuedInputsPanel(
     items: List<com.forgemind.app.agent.QueuedUserInput>,
     isAgentRunning: Boolean,
+    canSendNow: Boolean = true,
     onSendNow: (String) -> Unit,
     onEdit: (String) -> Unit,
     onRemove: (String) -> Unit
@@ -3873,7 +3367,7 @@ private fun QueuedInputsPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!now) {
+                if (!now && canSendNow) {
                     ForgeActionPill(
                         text = stringResource(R.string.queue_send_now),
                         onClick = { onSendNow(item.id) },

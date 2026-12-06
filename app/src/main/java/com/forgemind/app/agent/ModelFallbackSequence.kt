@@ -95,6 +95,7 @@ class ModelFallbackSequence(initial: FallbackModel, favorites: List<FallbackMode
         val UI_EVENT_TOOL_NAMES = setOf(EVENT_TOOL_NAME, CONTEXT_NOTICE_TOOL_NAME, ModelHandoffPolicy.EVENT_TOOL_NAME)
         /** Hidden bookkeeping is neither model instructions nor a visible status banner. */
         val NON_PROMPT_EVENT_TOOL_NAMES = UI_EVENT_TOOL_NAMES + com.forgemind.app.agent.team.AgentTeamPolicy.RECORD_TOOL +
-            com.forgemind.app.data.archive.ArchiveCopyLinks.TOOL + com.forgemind.app.agent.team.GroupConversationPolicy.TOOL
+            com.forgemind.app.data.archive.ArchiveCopyLinks.TOOL + com.forgemind.app.agent.team.GroupConversationPolicy.TOOL +
+            com.forgemind.app.data.history.ChatLineagePolicy.ORIGIN_TOOL
     }
 }

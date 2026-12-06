@@ -235,8 +235,10 @@ fun TerminalScreen(vm: MainViewModel) {
                 onOpenInTermux = { vm.openSessionInTermux() },
                 onClearTab = { id -> vm.clearTerminal(id) },
                 onCopyTab = { txt ->
-                    copyToClipboard(context, "Terminal", txt)
-                    vm.showToast(context.getString(R.string.copied_to_clipboard))
+                    if (txt.isNotBlank()) {
+                        copyToClipboard(context, "Terminal", txt)
+                        vm.showToast(context.getString(R.string.copied_to_clipboard))
+                    }
                 },
                 onShellWindow = { vm.selectTermuxShellWindow() },
                 onCtrlC = { id -> vm.sendTerminalCtrlC(id) },
@@ -260,8 +262,14 @@ fun TerminalScreen(vm: MainViewModel) {
         AlertDialog(
             onDismissRequest = { sessionAction = null },
             title = { Text(stringResource(if (restart) R.string.term_restart_session else R.string.term_close_session)) },
-            text = { Text(stringResource(if (restart && tab.managedSession?.keep == true)
-                R.string.term_restart_kept_body else R.string.term_close_session_body, displayTitle)) },
+            text = { Text(stringResource(
+                when {
+                    restart && tab.managedSession?.keep == true -> R.string.term_restart_kept_body
+                    restart -> R.string.term_restart_replace_body
+                    else -> R.string.term_close_session_body
+                },
+                displayTitle
+            )) },
             confirmButton = { TextButton(onClick = {
                 sessionAction = null
                 if (restart) vm.restartTerminalSession(tab.id) else vm.closeTerminalTab(tab.id)
@@ -271,14 +279,14 @@ fun TerminalScreen(vm: MainViewModel) {
     }
 
     if (showHelpDialog) {
-        val termuxOneLiner = if (sharedAgentView) "pkg install -y tmux python git curl"
+        val termuxOneLiner = if (directTermux) "pkg install -y tmux python git curl"
             else "pkg update -y && pkg install -y openssh && passwd && sshd -p 2222"
         AlertDialog(
             onDismissRequest = { showHelpDialog = false },
             title = { Text(stringResource(R.string.term_help_title)) },
             text = {
                 Text(
-                    text = stringResource(if (sharedAgentView) R.string.term_help_shared else R.string.term_help_body),
+                    text = stringResource(if (directTermux) R.string.term_help_shared else R.string.term_help_body),
                     fontFamily = MonoFont,
                     fontSize = ForgeType.Caption
                 )
@@ -793,11 +801,24 @@ private fun ManualTerminalPane(
                     QuickKeyChip(stringResource(R.string.term_shell_window), onClick = onShellWindow)
                     QuickKeyChip("Ctrl+B") { activeTab.nativeSession?.write("\u0002") }
                 }
-                QuickKeyChip("/") { onCommandChange(commandInput + "/") }
-                QuickKeyChip("-") { onCommandChange(commandInput + "-") }
+                QuickKeyChip("/") {
+                    val live = activeTab.nativeSession
+                    if (live != null && commandInput.isEmpty()) live.write("/")
+                    else onCommandChange(commandInput + "/")
+                }
+                QuickKeyChip("-") {
+                    val live = activeTab.nativeSession
+                    if (live != null && commandInput.isEmpty()) live.write("-")
+                    else onCommandChange(commandInput + "-")
+                }
                 QuickKeyChip("ls -la") { onSendCommand(activeTab.id, "ls -la") }
                 QuickKeyChip("pwd") { onSendCommand(activeTab.id, "pwd") }
-                QuickKeyChip(stringResource(R.string.action_copy)) { onCopyTab(activeTab.output) }
+                QuickKeyChip(stringResource(R.string.action_copy)) {
+                    val liveText = activeTab.nativeSession?.emulator?.screen?.transcriptText?.takeLast(100_000)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: activeTab.output
+                    onCopyTab(liveText)
+                }
                 QuickKeyChip(stringResource(R.string.action_clear)) { onClearTab(activeTab.id) }
             }
 

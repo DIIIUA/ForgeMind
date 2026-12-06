@@ -1,6 +1,8 @@
 package com.forgemind.app.ui.screens.settings
 
 import com.forgemind.app.setup.BuiltInConnectionShortcuts
+import com.forgemind.app.setup.ConnectionShortcut
+import com.forgemind.app.setup.TermuxHelperSetup
 
 enum class SettingsSearchActionType {
     OPEN_TAB,
@@ -8,6 +10,7 @@ enum class SettingsSearchActionType {
     OPEN_LANGUAGE_DIALOG,
     OPEN_ASSISTANTS_DIALOG,
     OPEN_MEMORY_DIALOG,
+    OPEN_KNOWLEDGE_DIALOG,
     OPEN_SCHEDULES_DIALOG,
     OPEN_API_JOURNAL,
     RUN_SHORTCUT
@@ -63,6 +66,26 @@ object SettingsSearchCatalog {
             target = BuiltInConnectionShortcuts.ID_REMOTE_SERVER
         ),
         SettingsSearchEntry(
+            id = "shortcut_screen_edge",
+            titleEn = "Reconnect Screen Control + Edge buttons",
+            titleRu = "Переподключить экран и кнопки Edge",
+            pathEn = "Connections → Quick Reconnect",
+            pathRu = "Подключения → Шорткат",
+            keywords = "screen edge overlay accessibility buttons экран кнопки оверлей спецвозможности",
+            actionType = SettingsSearchActionType.RUN_SHORTCUT,
+            target = BuiltInConnectionShortcuts.ID_SCREEN_EDGE
+        ),
+        SettingsSearchEntry(
+            id = "shortcut_after_reboot",
+            titleEn = "Restore stack after device reboot",
+            titleRu = "Восстановить всё после перезагрузки",
+            pathEn = "Connections → Quick Reconnect",
+            pathRu = "Подключения → Шорткат",
+            keywords = "reboot restart boot restore hyperos miui после перезагрузки восстановить стек",
+            actionType = SettingsSearchActionType.RUN_SHORTCUT,
+            target = BuiltInConnectionShortcuts.ID_AFTER_REBOOT
+        ),
+        SettingsSearchEntry(
             id = "reconnect_center",
             titleEn = "Connection & shortcut center",
             titleRu = "Центр подключений и комбо-шорткаты",
@@ -84,8 +107,8 @@ object SettingsSearchCatalog {
         ),
         SettingsSearchEntry(
             id = "termux_setup",
-            titleEn = "Termux Helper 1.0.2 & Wireless ADB",
-            titleRu = "Настройка Termux Helper 1.0.2 и Wireless ADB",
+            titleEn = "Termux Helper ${TermuxHelperSetup.VERSION} & Wireless ADB",
+            titleRu = "Настройка Termux Helper ${TermuxHelperSetup.VERSION} и Wireless ADB",
             pathEn = "Connections → Termux & ADB",
             pathRu = "Подключения → Termux и ADB",
             keywords = "termux helper allow-external-apps run_command tmux rish adb pairing port термукс демон отладка",
@@ -242,9 +265,19 @@ object SettingsSearchCatalog {
             titleRu = "Память (профиль пользователя и заметки чата)",
             pathEn = "Agent → Memory",
             pathRu = "Агент → Память",
-            keywords = "memory notes global profile semantic onnx память заметки профиль семантика",
+            keywords = "memory notes global profile semantic onnx recall память заметки профиль семантика",
             actionType = SettingsSearchActionType.OPEN_MEMORY_DIALOG,
             target = "MEMORY"
+        ),
+        SettingsSearchEntry(
+            id = "knowledge_rag",
+            titleEn = "Knowledge base & Local Document RAG (PDF / Office)",
+            titleRu = "База знаний и локальный RAG по документам (PDF / Office)",
+            pathEn = "Agent → Knowledge base · RAG",
+            pathRu = "Агент → База знаний · RAG",
+            keywords = "rag knowledge base documents pdf docx xlsx pptx odt semantic onnx embeddings база знаний документы фрагменты",
+            actionType = SettingsSearchActionType.OPEN_KNOWLEDGE_DIALOG,
+            target = "KNOWLEDGE"
         ),
         SettingsSearchEntry(
             id = "schedules",
@@ -373,10 +406,27 @@ object SettingsSearchCatalog {
         )
     )
 
-    fun search(query: String, isPlayStoreBuild: Boolean): List<SettingsSearchEntry> {
+    fun search(
+        query: String,
+        isPlayStoreBuild: Boolean,
+        customShortcuts: List<ConnectionShortcut> = emptyList()
+    ): List<SettingsSearchEntry> {
         val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
-        return entries
+        val dynamicShortcuts = customShortcuts.map { sc ->
+            SettingsSearchEntry(
+                id = "custom_shortcut_${sc.id}",
+                titleEn = sc.title,
+                titleRu = sc.title,
+                pathEn = "Connections → Custom Shortcut",
+                pathRu = "Подключения → Свой шорткат",
+                keywords = "shortcut custom reconnect шорткат переподключение " +
+                    sc.targets.joinToString(" ") { it.name.lowercase().replace('_', ' ') },
+                actionType = SettingsSearchActionType.RUN_SHORTCUT,
+                target = sc.id
+            )
+        }
+        return (entries + dynamicShortcuts)
             .asSequence()
             .filter { !(isPlayStoreBuild && it.hideInPlayStore) }
             .mapNotNull { entry ->

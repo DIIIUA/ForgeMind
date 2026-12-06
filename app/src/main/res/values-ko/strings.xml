@@ -539,7 +539,7 @@
     <string name="turbo_info_title">⚡ Turbo 및 멀티 윈도우 AI 브라우저</string>
     <string name="turbo_info_status_on">⚡ Turbo 활성 (AI와 사용자의 공동 선택)</string>
     <string name="turbo_info_status_off">⚡ Turbo 꺼짐 (전체 글꼴, 이미지 및 미디어 로드)</string>
-    <string name="turbo_info_body">• ⚡ Turbo가 가속하는 항목:\n1. 네트워크 페이로드 필터: 광고 네트워크, 분석 스크립트, 추적 픽셀, CMP 배너, 용량이 큰 웹 글꼴(.woff2/.ttf), 백그라운드 오디오/비디오를 차단합니다. 백그라운드 이미지 다운로드는 억제하되, 에이전트(Live)를 열거나 AI가 스크린샷을 찍을 때는 전체 이미지를 유지합니다.\n2. 즉시 UI 및 조기 DOM 준비: CSS 애니메이션을 0초로 강제하고 단계 간 대기 지연(15–35ms)을 줄이며, 광고 iframe에서 3–4초씩 멈추지 않고 DOM에 실시간 텍스트가 준비되는 즉시 제어권을 반환합니다.\n\n• 솔직한 한계: ⚡ Turbo는 가벼운 페이지의 원시 서버/네트워크 핑을 우회하거나 JS Markdown DOM 파싱 속도를 높이지 않습니다.\n\n• 병렬 멀티 윈도우 AI 브라우저: AI는 일반 브라우저를 건드리지 않고 백그라운드 웹사이트를 최대 8개까지 동시에 열어(open_parallel / tab_id) 한꺼번에 읽고 자유롭게 전환할 수 있습니다.</string>
+    <string name="turbo_info_body">• ⚡ Turbo가 가속하는 항목:\n1. 네트워크 페이로드 필터: 광고 네트워크, 분석 스크립트, 추적 픽셀, CMP 배너, 용량이 큰 웹 글꼴(.woff2/.ttf), 백그라운드 오디오/비디오를 차단합니다. 백그라운드 이미지 다운로드는 억제하되, 에이전트(Live)를 열거나 AI가 스크린샷을 찍을 때는 전체 이미지를 유지합니다.\n2. 즉시 UI 및 조기 DOM 준비: CSS 애니메이션을 0초로 강제하고 단계 간 대기 지연(15–35ms)을 줄이며, 광고 iframe에서 3–4초씩 멈추지 않고 DOM에 실시간 텍스트가 준비되는 즉시 제어권을 반환합니다.\n\n• 솔직한 한계: ⚡ Turbo는 가벼운 페이지의 원시 서버/네트워크 핑을 우회하거나 JS Markdown DOM 파싱 속도를 높이지 않습니다.\n\n• 병렬 멀티 윈도우 AI 브라우저: AI는 일반 브라우저를 건드리지 않고 백그라운드 웹사이트를 최대 20개까지 동시에 열어(open_parallel / tab_id) 한꺼번에 읽고 자유롭게 전환할 수 있습니다.</string>
     <string name="turbo_toggle_turn_on">⚡ Turbo 켜기</string>
     <string name="turbo_toggle_turn_off">⚡ Turbo 끄기</string>
     <string name="turbo_open_agent_browser">AI 브라우저 보기</string>

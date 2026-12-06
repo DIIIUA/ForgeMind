@@ -36,12 +36,13 @@ object TextToolProtocol {
                     append(protect(line))
                     if (match != null && match.groupValues[1][0] == open &&
                         match.groupValues[1].length >= width && match.groupValues[2].isBlank()) open = null
+                } else if (match != null) {
+                    inXml = false
+                    open = match.groupValues[1][0]; width = match.groupValues[1].length
+                    append(protect(line))
                 } else if (inXml) {
                     append(line)
                     if (line.contains("</tool_call>")) inXml = false
-                } else if (match != null) {
-                    open = match.groupValues[1][0]; width = match.groupValues[1].length
-                    append(protect(line))
                 } else if (bare.trimStart().startsWith(">") || bare.startsWith("    ") || bare.startsWith("\t")) {
                     append(protect(line))
                 } else {

@@ -14,6 +14,7 @@ import com.forgemind.app.data.db.SshProfileEntity
 import com.forgemind.app.data.model.AppInterfaceMode
 import com.forgemind.app.data.prefs.SettingsRepository
 import com.forgemind.app.edge.EdgeWorkspaceService
+import com.forgemind.app.i18n.LocaleHelper
 import com.forgemind.app.mcp.ForgeMcpHostServer
 import com.forgemind.app.mcp.McpClientManager
 import kotlinx.coroutines.CancellationException
@@ -22,9 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -200,6 +203,7 @@ class ConnectionShortcutRunner(
     suspend fun runShortcut(shortcut: ConnectionShortcut): ShortcutRunState = mutex.withLock {
         val uniqueTargets = shortcut.targets.distinct()
         val working = _state.value.diagnostics.toMutableMap()
+        val snapshotBefore = working.toMap()
         _state.value = _state.value.copy(
             runningShortcutId = shortcut.id,
             activeTarget = uniqueTargets.firstOrNull()
@@ -243,15 +247,29 @@ class ConnectionShortcutRunner(
             _state.value = finalState
             finalState
         } catch (c: CancellationException) {
-            _state.value = _state.value.copy(runningShortcutId = null, activeTarget = null)
+            val cleaned = working.toMutableMap()
+            for ((k, v) in working) {
+                if (v.status == ConnectionNodeStatus.RUNNING) {
+                    val prev = snapshotBefore[k]
+                    if (prev != null) cleaned[k] = prev else cleaned.remove(k)
+                }
+            }
+            _state.value = _state.value.copy(
+                runningShortcutId = null,
+                activeTarget = null,
+                diagnostics = cleaned.toMap()
+            )
             throw c
         }
     }
 
-    suspend fun reconnectSingle(target: ConnectionTarget): ConnectionNodeDiagnostic {
+    suspend fun reconnectSingle(
+        target: ConnectionTarget,
+        displayTitle: String = target.name
+    ): ConnectionNodeDiagnostic {
         val shortcut = ConnectionShortcut(
             id = "single_${target.name.lowercase()}",
-            title = target.name,
+            title = displayTitle.ifBlank { target.name },
             targets = listOf(target),
             builtIn = false,
             pinned = false
@@ -328,7 +346,21 @@ class AndroidConnectionTargetExecutor(
     private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy()
 ) : ConnectionTargetExecutor {
 
-    private fun str(resId: Int, vararg args: Any): String = context.getString(resId, *args)
+    private fun str(resId: Int, vararg args: Any): String =
+        LocaleHelper.wrapContext(context).getString(resId, *args)
+
+    private fun grantLabel(grant: SetupGrant): String = str(
+        when (grant) {
+            SetupGrant.OVERLAY -> R.string.setup_overlay
+            SetupGrant.ACCESSIBILITY -> R.string.setup_screen_control
+            SetupGrant.SECURE_SETTINGS -> R.string.adb_secure_settings
+            SetupGrant.TERMUX_COMMAND -> R.string.adb_termux_commands
+            SetupGrant.MICROPHONE -> R.string.setup_microphone
+            SetupGrant.NOTIFICATIONS -> R.string.setup_notifications
+            SetupGrant.STORAGE -> R.string.setup_storage
+            SetupGrant.BATTERY -> R.string.setup_battery
+        }
+    )
 
     override suspend fun inspect(target: ConnectionTarget): ConnectionNodeDiagnostic =
         withContext(Dispatchers.IO) {
@@ -382,7 +414,7 @@ class AndroidConnectionTargetExecutor(
                 detail = str(
                     R.string.conn_diag_perms_dropped_fmt,
                     plan.droppedBySystem.size,
-                    plan.droppedBySystem.joinToString { it.name.lowercase() }
+                    plan.droppedBySystem.joinToString { grantLabel(it) }
                 ),
                 fixTab = "PERMISSIONS_RECOVERY",
                 canAutoFix = Build.VERSION.SDK_INT >= 30 && auth.autoRecoverViaAdbEnabled && LocalAdb.get(context).state.value.paired && plan.eligibleForAdbRecovery.isNotEmpty()
@@ -419,7 +451,11 @@ class AndroidConnectionTargetExecutor(
                 canAutoFix = false
             )
         }
-        adb.grant(eligible)
+        try {
+            adb.grant(eligible)
+        } finally {
+            adb.disconnect()
+        }
         val after = permissionStore.observeSystemGrants()
         val restoredCount = (plan.droppedBySystem.size - after.droppedBySystem.size).coerceAtLeast(0)
         permissionStore.recordRecoveryOutcome(str(R.string.conn_diag_adb_restored_fmt, restoredCount, plan.droppedBySystem.size))
@@ -475,7 +511,7 @@ class AndroidConnectionTargetExecutor(
             return inspectTermux()
         }
         // Strict Termux connect order:
-        // Step 1: Install / connect Termux helper (safe no-op if already running current version)
+        // Step 1: Install / connect Termux helper once (no redundant second prepare() on failure)
         var prepareFailure: String? = null
         if (!termuxBridge.remote.available()) {
             val prepareRes = runCatching { TermuxHelperSetup.prepare(context) }
@@ -483,7 +519,6 @@ class AndroidConnectionTargetExecutor(
                 prepareFailure = prepareRes.exceptionOrNull()?.message
                     ?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }
                     ?.take(140)
-                runCatching { TermuxHelperSetup.ensureRunningOnLaunch(context, force = true) }
             }
         }
         // Step 2: Explicit reconnect of RemoteTermuxClient + refresh bridge states
@@ -535,7 +570,7 @@ class AndroidConnectionTargetExecutor(
             // Step 3: SSH test (runs after Termux helper prepare + reconnect)
             runCatching { termuxBridge.ensureLocalTermuxSshdRunning() }
             termuxBridge.refreshConnectionStates()
-            val reach = termuxBridge.probeEnabledProfilesReachability()
+            termuxBridge.probeEnabledProfilesReachability()
             var okCount = 0
             var lastErr: String? = null
             for (prof in profiles) {
@@ -549,8 +584,8 @@ class AndroidConnectionTargetExecutor(
                     } else {
                         lastErr = "${prof.name}: ${res.exceptionOrNull()?.message.orEmpty().take(70)}"
                     }
-                } else if (reach[prof.id] == true) {
-                    okCount++
+                } else if (lastErr == null) {
+                    lastErr = "${prof.name}: ${str(R.string.ssh_user_unset)}"
                 }
             }
             return if (okCount == profiles.size) {
@@ -575,7 +610,7 @@ class AndroidConnectionTargetExecutor(
             val ok = profiles.count { it.id in connected }
             return ConnectionNodeDiagnostic(
                 target = ConnectionTarget.SSH_PROFILES,
-                status = if (ok > 0) ConnectionNodeStatus.OK else ConnectionNodeStatus.NEEDS_ATTENTION,
+                status = if (ok == profiles.size) ConnectionNodeStatus.OK else ConnectionNodeStatus.NEEDS_ATTENTION,
                 detail = str(R.string.conn_diag_ssh_active_fmt, ok, profiles.size),
                 fixTab = "ENVIRONMENTS",
                 canAutoFix = true
@@ -741,11 +776,14 @@ class AndroidConnectionTargetExecutor(
         }
     }
 
-    private fun reconnectOverlayEdge(): ConnectionNodeDiagnostic {
+    private suspend fun reconnectOverlayEdge(): ConnectionNodeDiagnostic {
         val cfg = settingsRepo.edgeWorkspaceConfig.value
         val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
         if (canOverlay && cfg.interfaceMode != AppInterfaceMode.CLASSIC && !EdgeWorkspaceService.isRunning.value) {
             runCatching { EdgeWorkspaceService.start(context) }
+            withTimeoutOrNull(2500L) {
+                EdgeWorkspaceService.isRunning.first { it }
+            }
         }
         return inspectOverlayEdge()
     }
@@ -772,18 +810,38 @@ class AndroidConnectionTargetExecutor(
         }
         val auth = permissionStore.state.value
         val dropped = auth.hasManuallyAuthorized(SetupGrant.ACCESSIBILITY)
+        val canAdbRestore = dropped &&
+            Build.VERSION.SDK_INT >= 30 &&
+            auth.autoRecoverViaAdbEnabled &&
+            LocalAdb.get(context).state.value.paired &&
+            SetupGrant.ACCESSIBILITY in PermissionAuthPolicy.eligibleForAdbRecovery(setOf(SetupGrant.ACCESSIBILITY), auth)
         return ConnectionNodeDiagnostic(
             target = ConnectionTarget.SCREEN_ACCESSIBILITY,
             status = if (dropped) ConnectionNodeStatus.NEEDS_ATTENTION else ConnectionNodeStatus.UNCONFIGURED,
             detail = str(if (dropped) R.string.conn_diag_a11y_dropped else R.string.conn_diag_a11y_off),
             fixTab = "PERMISSIONS_RECOVERY",
-            canAutoFix = dropped
+            canAutoFix = canAdbRestore
         )
     }
 
     private suspend fun reconnectAccessibility(): ConnectionNodeDiagnostic {
         if (!ForgeAccessibilityService.isConnected.value) {
             runCatching { ForgeAccessibilityService.ensureConnectedOrSelfHeal(context) }
+        }
+        if (!ForgeAccessibilityService.isConnected.value && !ForgeAccessibilityService.isListedInSecureSettings(context)) {
+            val auth = permissionStore.state.value
+            val eligible = PermissionAuthPolicy.eligibleForAdbRecovery(setOf(SetupGrant.ACCESSIBILITY), auth)
+            if (Build.VERSION.SDK_INT >= 30 && auth.autoRecoverViaAdbEnabled && eligible.isNotEmpty()) {
+                val adb = LocalAdb.get(context)
+                if (adb.state.value.paired && (adb.state.value.connected || adb.connect())) {
+                    try {
+                        adb.grant(eligible)
+                    } finally {
+                        adb.disconnect()
+                    }
+                    runCatching { ForgeAccessibilityService.ensureConnectedOrSelfHeal(context) }
+                }
+            }
         }
         return inspectAccessibility()
     }

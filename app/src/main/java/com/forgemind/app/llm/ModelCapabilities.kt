@@ -3,9 +3,14 @@ package com.forgemind.app.llm
 import kotlinx.serialization.json.*
 
 data class ModelCapabilities(val vision: Boolean? = null, val tools: Boolean? = null, val reasoning: Boolean? = null) {
-    fun label(): String {
+    fun hasAnyKnown(): Boolean = vision != null || tools != null || reasoning != null
+    fun label(
+        visionLabel: String = "Vision",
+        toolsLabel: String = "Tools",
+        reasoningLabel: String = "Reasoning"
+    ): String {
         fun mark(value: Boolean?) = when (value) { true -> "✓"; false -> "−"; null -> "?" }
-        return "Зрение ${mark(vision)} · Инструменты ${mark(tools)} · Размышления ${mark(reasoning)}"
+        return "$visionLabel ${mark(vision)} · $toolsLabel ${mark(tools)} · $reasoningLabel ${mark(reasoning)}"
     }
     companion object {
         /** Unknown stays unknown: model names are not evidence of capabilities. */

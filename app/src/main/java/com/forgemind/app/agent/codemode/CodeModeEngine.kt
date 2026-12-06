@@ -35,7 +35,8 @@ class CodeModeEngine(
     private val builtInSpecsProvider: () -> List<LlmToolSpec>,
     private val mcpManager: McpClientManager,
     private val semanticSearch: LocalSemanticSearch? = null,
-    private val jsRuntimeProvider: () -> CodeModeJsRuntime
+    private val jsRuntimeProvider: () -> CodeModeJsRuntime,
+    private val capabilityAvailabilityProvider: suspend () -> com.forgemind.app.agent.LiveCapabilityAvailability? = { null }
 ) {
     private data class UnifiedEntry(
         val id: String,
@@ -71,26 +72,37 @@ class CodeModeEngine(
             if (allowedBuiltInNames == null) list else list.filter { it.name in allowedBuiltInNames }
         }
         val servers = if (includeMcp || cleanServer.isNotBlank() || cleanName.contains(':') || cleanName.contains('.')) {
-            loadMcpServers(serverFilter = cleanServer, forceDiscover = discoverMcp || cleanServer.isNotBlank())
+            loadMcpServers(
+                serverFilter = cleanServer,
+                forceDiscover = discoverMcp || cleanServer.isNotBlank(),
+                refreshExisting = discoverMcp
+            )
         } else {
             emptyList()
         }
 
+        val availability = runCatching { capabilityAvailabilityProvider() }.getOrNull()
+
         // 1) Exact tool detail lookup (built-in or MCP)
         if (cleanName.isNotBlank()) {
-            return renderExactToolDetail(builtIns, servers, cleanName)
+            return renderExactToolDetail(builtIns, servers, cleanName, availability)
         }
 
         // 2) No filters -> compact overview of all built-in areas + configured MCP servers + TS cheatsheet
         if (cleanQuery.isBlank() && cleanArea.isBlank() && cleanServer.isBlank()) {
-            return renderOverview(builtIns, servers)
+            return renderOverview(builtIns, servers, availability)
         }
 
         val entries = mutableListOf<UnifiedEntry>()
+        val skippedUnavailableAreas = linkedSetOf<String>()
         if (cleanServer.isBlank()) {
             for (spec in builtIns) {
                 val toolArea = AgentToolRegistry.toolArea(spec.name)
                 if (cleanArea.isNotBlank() && !toolArea.equals(cleanArea, ignoreCase = true)) continue
+                if (cleanArea.isBlank() && availability?.isToolCurrentlyUnavailable(spec.name) == true) {
+                    skippedUnavailableAreas += toolArea
+                    continue
+                }
                 entries += UnifiedEntry(
                     id = "builtin:${spec.name}",
                     kind = "builtin",
@@ -103,8 +115,9 @@ class CodeModeEngine(
             }
         }
         if (includeMcp || cleanServer.isNotBlank()) {
+            val idToSlug = buildUniqueServerSlugs(servers.map { it.first }).entries.associate { (slug, id) -> id to slug }
             for ((srv, tools) in servers) {
-                val slug = CodeModeSandboxJs.toJsSlug(srv.name)
+                val slug = idToSlug[srv.id] ?: CodeModeSandboxJs.toJsSlug(srv.name)
                 // Skip disabled MCP servers during general search/browse so disabled tools never
                 // outrank active built-in tools. Disabled servers remain visible in overview or when
                 // explicitly requested via server=... or include_disabled_mcp=true.
@@ -181,29 +194,54 @@ class CodeModeEngine(
             .sortedByDescending { it.second }
             .map { it.first }
 
+        if (mode == "semantic" && semanticSearch?.ready?.value != true) {
+            return "codemode_search: mode='semantic' requires the local semantic search model (Chat menu → Memory → Download search model). Use mode='auto' or mode='keyword' for keyword search."
+        }
         val useSemantic = semanticSearch?.ready?.value == true && (
             mode == "semantic" ||
                 (mode == "auto" && keywordRanked.isEmpty() && entries.size <= 120)
             )
+        var effectiveSearchMode = if (useSemantic) "semantic_local" else "keyword"
         val ranked: List<UnifiedEntry> = if (useSemantic) {
             val byId = entries.associateBy { it.id }
             val docs = entries.map { e ->
                 SemanticDocument(e.id, "${e.name} ${e.area} ${e.serverName.orEmpty()}\n${e.description}")
             }
-            semanticSearch!!.rank(cleanQuery, docs)
-                .take(boundedLimit)
-                .mapNotNull { byId[it.id] }
+            try {
+                semanticSearch!!.rank(cleanQuery, docs)
+                    .take(boundedLimit)
+                    .mapNotNull { byId[it.id] }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (td: ThreadDeath) {
+                throw td
+            } catch (failure: Throwable) {
+                if (mode == "semantic") {
+                    return "codemode_search: semantic search failed (${failure.message ?: failure::class.java.simpleName})."
+                }
+                effectiveSearchMode = "keyword_semantic_unavailable"
+                keywordRanked
+            }
         } else {
             keywordRanked
         }
 
-        return renderTypedResults(
+        val rendered = renderTypedResults(
             header = "Search '$cleanQuery' (${ranked.size} matches)",
-            searchMode = if (useSemantic) "semantic_local" else "keyword",
+            searchMode = effectiveSearchMode,
             entries = ranked.take(boundedLimit),
             totalMatches = ranked.size,
             servers = servers
         )
+        return if (skippedUnavailableAreas.isNotEmpty() && availability != null) {
+            val reasons = availability.unavailableAreas()
+            val detail = skippedUnavailableAreas.joinToString("; ") { areaKey ->
+                reasons[areaKey]?.let { "$areaKey ($it)" } ?: areaKey
+            }
+            "$rendered\n\n// Skipped currently unavailable subsystems: $detail. Do not call them until enabled by the user."
+        } else {
+            rendered
+        }
     }
 
     suspend fun execute(
@@ -219,15 +257,12 @@ class CodeModeEngine(
         val timeoutMs = timeoutSeconds.coerceIn(5, (MAX_TIMEOUT_MS / 1000L).toInt()) * 1000L
 
         val initialServers = runCatching { mcpManager.getAllServers() }.getOrDefault(emptyList())
-        val serverSlugs = LinkedHashMap<String, String>()
-        for (srv in initialServers) {
-            serverSlugs[CodeModeSandboxJs.toJsSlug(srv.name)] = srv.name
-        }
+        val serverSlugs = buildUniqueServerSlugs(initialServers)
 
         val attachments = Collections.synchronizedList(mutableListOf<ChatAttachment>())
         val diffs = Collections.synchronizedList(mutableListOf<String>())
-        var latestSnapshotId: String? = null
-        var latestMcpServer: String? = null
+        val latestSnapshotId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val latestMcpServer = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val refreshSchemas = AtomicBoolean(false)
 
         val dispatcher = CodeModeHostDispatcher { target, argsJson ->
@@ -266,18 +301,32 @@ class CodeModeEngine(
                             isError = true
                         )
                     }
+                    if (allowedBuiltInNames != null && toolName !in allowedBuiltInNames) {
+                        return@CodeModeHostDispatcher CodeModeDispatchResult(
+                            ok = false,
+                            text = "Tool '$toolName' is disabled in this Code Mode context.",
+                            isError = true
+                        )
+                    }
                     val out = innerToolInvoker.invoke(toolName, argsJson)
                     if (out.outgoingAttachments.isNotEmpty()) attachments.addAll(out.outgoingAttachments)
                     out.diffText?.takeIf { it.isNotBlank() }?.let { diffs.add(it) }
-                    out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId = it }
-                    out.mcpServerName?.takeIf { it.isNotBlank() }?.let { latestMcpServer = it }
+                    out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId.set(it) }
+                    out.mcpServerName?.takeIf { it.isNotBlank() }?.let { latestMcpServer.set(it) }
                     if (out.refreshToolSchemas) refreshSchemas.set(true)
                     CodeModeDispatchResult.fromToolOutput(out)
                 }
 
                 target.startsWith("mcp_call:") -> {
+                    if (allowedBuiltInNames != null && "mcp_call_tool" !in allowedBuiltInNames) {
+                        return@CodeModeHostDispatcher CodeModeDispatchResult(
+                            ok = false,
+                            text = "Tool 'mcp_call_tool' is disabled in this Code Mode context.",
+                            isError = true
+                        )
+                    }
                     val rest = target.removePrefix("mcp_call:")
-                    val sep = rest.indexOf(':')
+                    val sep = rest.lastIndexOf(':')
                     if (sep <= 0 || sep >= rest.length - 1) {
                         return@CodeModeHostDispatcher CodeModeDispatchResult(
                             ok = false,
@@ -287,8 +336,8 @@ class CodeModeEngine(
                     }
                     val serverRef = rest.substring(0, sep)
                     val mcpToolName = rest.substring(sep + 1)
-                    val resolvedServer = resolveMcpServer(serverRef)
-                    val serverIdentifier = resolvedServer?.name ?: serverRef
+                    val resolvedServer = resolveMcpServer(serverRef, serverSlugs)
+                    val serverIdentifier = resolvedServer?.id ?: serverRef
                     val wrappedArgs = buildJsonObject {
                         put("server", JsonPrimitive(serverIdentifier))
                         put("tool_name", JsonPrimitive(mcpToolName))
@@ -297,8 +346,8 @@ class CodeModeEngine(
                     val out = innerToolInvoker.invoke("mcp_call_tool", wrappedArgs)
                     if (out.outgoingAttachments.isNotEmpty()) attachments.addAll(out.outgoingAttachments)
                     out.diffText?.takeIf { it.isNotBlank() }?.let { diffs.add(it) }
-                    out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId = it }
-                    (out.mcpServerName ?: resolvedServer?.name)?.let { latestMcpServer = it }
+                    out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId.set(it) }
+                    (out.mcpServerName ?: resolvedServer?.name)?.let { latestMcpServer.set(it) }
                     if (out.refreshToolSchemas) refreshSchemas.set(true)
                     CodeModeDispatchResult.fromToolOutput(out)
                 }
@@ -326,15 +375,33 @@ class CodeModeEngine(
             text = formattedText,
             isError = !runResult.ok,
             diffText = combinedDiff,
-            snapshotId = latestSnapshotId,
+            snapshotId = latestSnapshotId.get(),
             outgoingAttachments = attachments.toList(),
-            mcpServerName = latestMcpServer,
+            mcpServerName = latestMcpServer.get(),
             refreshToolSchemas = refreshSchemas.get()
         )
     }
 
-    private suspend fun resolveMcpServer(serverRef: String): McpServerEntity? {
+    private fun buildUniqueServerSlugs(servers: List<McpServerEntity>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for (srv in servers) {
+            val base = CodeModeSandboxJs.toJsSlug(srv.name)
+            var candidate = base
+            var suffix = 2
+            while (out.containsKey(candidate)) {
+                candidate = "${base}_${suffix++}"
+            }
+            out[candidate] = srv.id
+        }
+        return out
+    }
+
+    private suspend fun resolveMcpServer(serverRef: String, slugToId: Map<String, String> = emptyMap()): McpServerEntity? {
         val all = runCatching { mcpManager.getAllServers() }.getOrDefault(emptyList())
+        val mappedId = slugToId[serverRef]
+        if (mappedId != null) {
+            all.firstOrNull { it.id == mappedId }?.let { return it }
+        }
         return all.firstOrNull {
             it.id == serverRef ||
                 it.name.equals(serverRef, ignoreCase = true) ||
@@ -346,7 +413,8 @@ class CodeModeEngine(
 
     private suspend fun loadMcpServers(
         serverFilter: String,
-        forceDiscover: Boolean
+        forceDiscover: Boolean,
+        refreshExisting: Boolean = false
     ): List<Pair<McpServerEntity, List<McpToolInfo>>> {
         val all = runCatching { mcpManager.getAllServers() }.getOrDefault(emptyList())
         val out = mutableListOf<Pair<McpServerEntity, List<McpToolInfo>>>()
@@ -358,7 +426,7 @@ class CodeModeEngine(
                 current.name.equals(serverFilter, ignoreCase = true) ||
                 CodeModeSandboxJs.toJsSlug(current.name).equals(serverFilter, ignoreCase = true) ||
                 current.name.contains(serverFilter, ignoreCase = true)
-            if (forceDiscover && matchesFilter && current.enabled && tools.isEmpty()) {
+            if (forceDiscover && matchesFilter && current.enabled && (refreshExisting || tools.isEmpty())) {
                 val discovered = mcpManager.connectAndDiscover(current.id).getOrNull()
                 if (discovered != null) {
                     tools = discovered
@@ -410,14 +478,20 @@ class CodeModeEngine(
 
     private fun renderOverview(
         builtIns: List<LlmToolSpec>,
-        servers: List<Pair<McpServerEntity, List<McpToolInfo>>>
+        servers: List<Pair<McpServerEntity, List<McpToolInfo>>>,
+        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null
     ): String = buildString {
         appendLine("=== FORGEMIND CODE MODE CATALOG (Cloudflare MCP style) ===")
         appendLine("Built-in tools: ${builtIns.size} | Configured MCP servers: ${servers.size}")
+        if (availability != null) {
+            appendLine(availability.formatPromptSummary())
+        }
         appendLine()
         appendLine("// Sandbox globals inside codemode_execute:")
         appendLine("//   await tools.<toolName>(args)            // call any built-in tool (auto-parses JSON)")
         appendLine("//   await tools.raw.<toolName>(args)        // returns { ok, text, isError, diff, snapshotId }")
+        appendLine("//   await Promise.all([...]) / Promise.allSettled([...]) work natively for parallel reads.")
+        appendLine("//   Single-call entrypoints: capabilities_catalog({}), agent_workspace_status({}), check_environment_status({}).")
         appendLine("//   History tools return objects: chat_read_session({}) -> {messages,next_cursor}; chat_list_sessions({}) -> {sessions}.")
         appendLine("//   Other tools may return formatted text. Inspect the exact tool Result contract before assuming object properties.")
         appendLine("//   await mcp.<serverSlug>.<toolName>(args) // call any connected MCP server tool")
@@ -427,19 +501,22 @@ class CodeModeEngine(
         appendLine()
         appendLine("Built-in areas (call codemode_search({ area: '...' }) or codemode_search({ query: '...' })):")
         val grouped = builtIns.groupBy { AgentToolRegistry.toolArea(it.name) }
+        val unavailableAreas = availability?.unavailableAreas().orEmpty()
         val areaKeys = AgentToolRegistry.AREA_TITLES.keys + grouped.keys.filter { it !in AgentToolRegistry.AREA_TITLES }
         for (key in areaKeys) {
             val list = grouped[key] ?: continue
             val title = AgentToolRegistry.AREA_TITLES[key] ?: "other"
-            appendLine("- $key ($title, ${list.size}): ${list.joinToString(", ") { it.name }}")
+            val statusSuffix = unavailableAreas[key]?.let { " [UNAVAILABLE NOW: $it]" }.orEmpty()
+            appendLine("- $key ($title, ${list.size})$statusSuffix: ${list.joinToString(", ") { it.name }}")
         }
         appendLine()
         if (servers.isEmpty()) {
             appendLine("MCP servers: none configured yet. Connect one inside codemode_execute via `await mcp.connect({ name, url, transport })`.")
         } else {
+            val idToSlug = buildUniqueServerSlugs(servers.map { it.first }).entries.associate { (slug, id) -> id to slug }
             appendLine("MCP servers (call codemode_search({ server: '<slug>' }) to inspect & lazily discover tools):")
             for ((srv, tools) in servers) {
-                val slug = CodeModeSandboxJs.toJsSlug(srv.name)
+                val slug = idToSlug[srv.id] ?: CodeModeSandboxJs.toJsSlug(srv.name)
                 val state = if (srv.enabled) "enabled" else "disabled"
                 appendLine("- mcp.$slug  [name='${srv.name}', $state, ${srv.transport}, cached_tools=${tools.size}] (${srv.endpoint})")
             }
@@ -449,13 +526,17 @@ class CodeModeEngine(
     private fun renderExactToolDetail(
         builtIns: List<LlmToolSpec>,
         servers: List<Pair<McpServerEntity, List<McpToolInfo>>>,
-        rawName: String
+        rawName: String,
+        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null
     ): String {
         val clean = rawName.removePrefix("tools.").removePrefix("tools.raw.").trim()
         val builtIn = builtIns.firstOrNull { it.name.equals(clean, ignoreCase = true) }
         if (builtIn != null) {
             return buildString {
                 appendLine("=== BUILT-IN TOOL: ${builtIn.name} (area: ${AgentToolRegistry.toolArea(builtIn.name)}) ===")
+                availability?.unavailableReasonForTool(builtIn.name)?.let { reason ->
+                    appendLine("Status: $reason")
+                }
                 appendLine("TS: ${toTypeScriptSignature("tools.${builtIn.name}", builtIn.parametersSchema)}")
                 appendLine("Description: ${builtIn.description}")
                 appendLine("Result: ${ToolCatalog.resultContract(builtIn.name)}")
@@ -586,7 +667,7 @@ class CodeModeEngine(
                         })
                         put("area", buildJsonObject {
                             put("type", JsonPrimitive("string"))
-                            put("description", JsonPrimitive("Optional built-in area filter (files, terminal, web, browser, screen, mcp, chat, editor, memory, local_ai, environment, app)."))
+                            put("description", JsonPrimitive("Optional built-in area filter (files, terminal, browser, screen, mcp, chat, editor, memory, local_ai, environment, app, schedules)."))
                         })
                         put("server", buildJsonObject {
                             put("type", JsonPrimitive("string"))

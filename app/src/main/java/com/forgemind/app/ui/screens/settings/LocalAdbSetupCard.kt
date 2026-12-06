@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.forgemind.app.R
@@ -57,7 +59,10 @@ fun LocalAdbSetupCard(
         )
     }
 
-    fun begin() { context.startForegroundService(Intent(context, AdbPairingService::class.java)) }
+    fun begin() {
+        runCatching { context.startForegroundService(Intent(context, AdbPairingService::class.java)) }
+            .onFailure { manual = true }
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) begin() else manual = true }
 
     Card(
@@ -86,7 +91,7 @@ fun LocalAdbSetupCard(
                     label = stringResource(
                         when {
                             state.connected -> R.string.setup_enabled
-                            state.paired -> R.string.adb_pair
+                            state.paired -> R.string.adb_paired
                             else -> R.string.adb_not_paired
                         }
                     )
@@ -126,9 +131,13 @@ fun LocalAdbSetupCard(
                     Text(stringResource(R.string.adb_developer_settings))
                 }
                 Button(enabled = !state.busy, onClick = {
-                    if (Build.VERSION.SDK_INT >= 33 && !NotificationManagerCompat.from(context).areNotificationsEnabled())
-                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else begin()
+                    val notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    when {
+                        !notifEnabled && Build.VERSION.SDK_INT >= 33 ->
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        !notifEnabled -> manual = true
+                        else -> begin()
+                    }
                 }) { Text(stringResource(R.string.adb_pair_notification)) }
                 OutlinedButton(enabled = !state.busy, onClick = { scope.launch { client.connect() } }) {
                     Text(stringResource(R.string.adb_connect))
@@ -141,15 +150,36 @@ fun LocalAdbSetupCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = ForgeColors.TextSecondary
                 )
-                OutlinedTextField(pairPort, { pairPort = it }, label = { Text(stringResource(R.string.adb_pair_port)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(code, { code = it }, label = { Text(stringResource(R.string.adb_code)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    pairPort,
+                    { pairPort = it.filter(Char::isDigit).take(5) },
+                    label = { Text(stringResource(R.string.adb_pair_port)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    code,
+                    { code = it.filter(Char::isDigit).take(6) },
+                    label = { Text(stringResource(R.string.adb_code)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Button(enabled = !state.busy, onClick = {
                     val p = runCatching { LocalAdbPolicy.port(pairPort) }.getOrNull()
                     val c = runCatching { LocalAdbPolicy.pairingCode(code) }.getOrNull()
                     error = p == null || c == null
                     if (!error) { code = ""; scope.launch { client.pair(p!!, c!!) } }
                 }) { Text(stringResource(R.string.adb_pair)) }
-                OutlinedTextField(connectPort, { connectPort = it }, label = { Text(stringResource(R.string.adb_connect_port)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    connectPort,
+                    { connectPort = it.filter(Char::isDigit).take(5) },
+                    label = { Text(stringResource(R.string.adb_connect_port)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedButton(enabled = !state.busy, onClick = {
                     val p = runCatching { LocalAdbPolicy.port(connectPort) }.getOrNull()
                     error = p == null
@@ -164,7 +194,12 @@ fun LocalAdbSetupCard(
                     Checkbox(
                         checked = allowNeverGranted,
                         enabled = !state.busy,
-                        onCheckedChange = { allowNeverGranted = it }
+                        onCheckedChange = { checked ->
+                            allowNeverGranted = checked
+                            if (!checked && eligibleFromRegistry != null) {
+                                selected = selected.filter { it in eligibleFromRegistry }.toSet()
+                            }
+                        }
                     )
                     Text(
                         stringResource(R.string.perm_rec_adb_show_all_toggle),
@@ -174,15 +209,13 @@ fun LocalAdbSetupCard(
                 }
             }
 
-            val labels = listOf(R.string.setup_overlay, R.string.setup_screen_control, R.string.adb_secure_settings,
-                R.string.adb_termux_commands, R.string.setup_microphone, R.string.setup_notifications, R.string.setup_storage, R.string.setup_battery)
-            SetupGrant.entries.forEachIndexed { i, grant ->
+            SetupGrant.entries.forEach { grant ->
                 val isEligible = eligibleFromRegistry == null || grant in eligibleFromRegistry || allowNeverGranted
                 val a11yBlockedByDisclosure = grant == SetupGrant.ACCESSIBILITY &&
                     permissionAuthState != null && !permissionAuthState.hasAccessibilityDisclosure
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
-                        checked = grant in selected && !a11yBlockedByDisclosure,
+                        checked = grant in selected && isEligible && !a11yBlockedByDisclosure,
                         enabled = !state.busy && isEligible && !a11yBlockedByDisclosure,
                         onCheckedChange = { checked ->
                             selected = if (checked) selected + grant else selected - grant
@@ -190,7 +223,7 @@ fun LocalAdbSetupCard(
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
-                            stringResource(labels[i]),
+                            stringResource(grant.titleRes()),
                             color = if (isEligible && !a11yBlockedByDisclosure) ForgeColors.TextPrimary else ForgeColors.TextTertiary
                         )
                         if (a11yBlockedByDisclosure) {
@@ -223,11 +256,12 @@ fun LocalAdbSetupCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val effectiveSelected = if (permissionAuthState != null && !permissionAuthState.hasAccessibilityDisclosure) {
-                    selected - SetupGrant.ACCESSIBILITY
-                } else {
-                    selected
-                }
+                val effectiveSelected = selected.filter { grant ->
+                    val eligible = eligibleFromRegistry == null || grant in eligibleFromRegistry || allowNeverGranted
+                    val a11yAllowed = grant != SetupGrant.ACCESSIBILITY ||
+                        permissionAuthState == null || permissionAuthState.hasAccessibilityDisclosure
+                    eligible && a11yAllowed
+                }.toSet()
                 Button(
                     enabled = state.connected && !state.busy && effectiveSelected.isNotEmpty(),
                     onClick = {

@@ -139,4 +139,9 @@ class MemoryRepository(private val db: ForgeMindDatabase) {
         MemoryPolicy.validateStored(next)
         dao.update(next)
     }
+    suspend fun deleteLegacy(note: MemoryNoteEntity) = db.withTransaction {
+        val current = dao.note(note.id) ?: return@withTransaction
+        check(current.revision == note.revision && MemoryPolicy.needsOwnerReview(current)) { "Note changed; reopen the review" }
+        dao.delete(note.id)
+    }
 }

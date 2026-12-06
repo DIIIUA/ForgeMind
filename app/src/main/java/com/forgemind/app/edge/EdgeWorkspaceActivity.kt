@@ -31,11 +31,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -76,6 +80,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -176,7 +181,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private val pickTypedDocuments = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
+        if (uris.isEmpty()) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
             PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
@@ -191,7 +199,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 }
         }
     ) { uris ->
-        if (uris.isEmpty()) return@registerForActivityResult
+        if (uris.isEmpty()) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> uris.forEach { vm.addAttachmentFromUri(it) }
             PickTarget.EXPLORER -> vm.uploadFilesToExplorer(uris)
@@ -201,7 +212,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private val pickFolderTreeForImport = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        if (uri == null) {
+            if (pendingPickTarget == PickTarget.EXPLORER) vm.cancelPendingExplorerUpload()
+            return@registerForActivityResult
+        }
         when (pendingPickTarget) {
             PickTarget.CHAT -> vm.addAttachmentsFromFolderTreeUri(uri)
             PickTarget.EXPLORER -> vm.uploadFolderTreeToExplorer(uri)
@@ -218,6 +232,8 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
                 PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
             }
+        } else if (pendingPickTarget == PickTarget.EXPLORER) {
+            vm.cancelPendingExplorerUpload()
         }
     }
 
@@ -231,6 +247,8 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 PickTarget.CHAT -> vm.addAttachmentFromUri(uri)
                 PickTarget.EXPLORER -> vm.uploadFileToExplorer(uri)
             }
+        } else if (pendingPickTarget == PickTarget.EXPLORER) {
+            vm.cancelPendingExplorerUpload()
         }
     }
 
@@ -238,13 +256,24 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
+            var readOnly = false
+            val rwOk = runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+            }.isSuccess
+            if (!rwOk) {
+                readOnly = runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }.isSuccess
             }
-            vm.setSafFolderUri(uri)
+            vm.setSafFolderUri(uri, readOnly = readOnly)
+        } else {
+            vm.cancelPendingExplorerSafPick()
         }
     }
 
@@ -277,6 +306,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private val createSelectedZipExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
+        awaitingSystemPickerState.value = false
         val ids = pendingBatchSessionIds
         pendingBatchSessionIds = emptySet()
         if (uri != null && ids.isNotEmpty()) {
@@ -287,28 +317,38 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private val pickSelectedMarkdownFolder = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
+        awaitingSystemPickerState.value = false
         val ids = pendingBatchSessionIds
         pendingBatchSessionIds = emptySet()
         if (uri != null && ids.isNotEmpty()) {
-            runCatching {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }
             vm.exportSessionsMarkdownToFolder(uri, ids)
         }
     }
 
     private val pickZipRestore = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { vm.importAllArchiveZip(it) } }
+    ) { uri ->
+        awaitingSystemPickerState.value = false
+        uri?.let { vm.importAllArchiveZip(it) }
+    }
 
     private val requestAudioPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.toggleVoiceRecording(isWindowed = true)
-        else vm.showToast(getString(R.string.perm_mic_required))
+        if (granted) {
+            vm.toggleVoiceRecording(isWindowed = true)
+        } else {
+            vm.showToast(getString(R.string.perm_mic_required))
+            if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                runCatching {
+                    startActivity(
+                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", packageName, null)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun createTempCameraUri(prefix: String, ext: String): Uri? = runCatching {
@@ -414,7 +454,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             EdgeQuickAction.OPEN_SETTINGS_MCP -> openSettingsWindow("MCP")
             EdgeQuickAction.OPEN_SETTINGS_VOICE -> openSettingsWindow("VOICE")
             EdgeQuickAction.OPEN_ASSISTANTS -> openOrAddModuleWindow(EdgeModuleType.ASSISTANTS_SKILLS, getString(R.string.chat_menu_assistants))
-            EdgeQuickAction.OPEN_SKILLS -> openOrAddModuleWindow(EdgeModuleType.SKILLS_PROMPTS, "Скиллы и инструкции")
+            EdgeQuickAction.OPEN_SKILLS -> openOrAddModuleWindow(EdgeModuleType.SKILLS_PROMPTS, getString(R.string.edge_mod_skills))
             EdgeQuickAction.OPEN_MEMORY -> openOrAddModuleWindow(EdgeModuleType.MEMORY, getString(R.string.chat_menu_memory))
             EdgeQuickAction.EXPORT_BACKUP -> {
                 awaitingSystemPickerState.value = true
@@ -506,8 +546,12 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 
     private fun finishWithoutAnimation() {
         finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 
     override fun onStart() {
@@ -745,11 +789,15 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                             .fillMaxSize()
                             .statusBarsPadding()
                             .navigationBarsPadding()
-                            .imePadding()
+                            .displayCutoutPadding()
                     ) {
                         val stageW = constraints.maxWidth.coerceAtLeast(1)
                         val stageH = constraints.maxHeight.coerceAtLeast(1)
                         val density = LocalDensity.current
+                        val imeBottomPx = WindowInsets.ime.getBottom(density)
+                        val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+                        val extraImePx = (imeBottomPx - navBottomPx).coerceAtLeast(0)
+                        val visibleStageH = (stageH - extraImePx).coerceAtLeast(1)
                         val stageWDp = with(density) { stageW.toDp().value }.roundToInt()
                         val stageHDp = with(density) { stageH.toDp().value }.roundToInt()
 
@@ -782,6 +830,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 globalLocked = edgeConfig.layoutLocked,
                                 stageWidthPx = stageW,
                                 stageHeightPx = stageH,
+                                visibleStageHeightPx = visibleStageH,
                                 stageWidthDp = stageWDp,
                                 stageHeightDp = stageHDp,
                                 vm = vm,
@@ -835,12 +884,16 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                                 android.provider.Settings.canDrawOverlays(this@EdgeWorkspaceActivity)
                                             when (cfg.interfaceMode) {
                                                 AppInterfaceMode.EDGE_WIDGETS -> {
-                                                    EdgeWorkspaceBridge.closeAll()
                                                     if (canOverlay) {
+                                                        EdgeWorkspaceBridge.closeAll()
                                                         EdgeWorkspaceService.start(this@EdgeWorkspaceActivity, vm.currentSession.value?.id)
                                                     } else {
                                                         EdgeWorkspaceBridge.dismissButtonsTutorial()
                                                         vm.showToast(getString(R.string.setup_overlay_permission_required_toast))
+                                                        startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                            putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
+                                                        })
                                                     }
                                                 }
                                                 AppInterfaceMode.BOTH -> {
@@ -858,6 +911,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                                         }
                                                     } else {
                                                         EdgeWorkspaceBridge.dismissButtonsTutorial()
+                                                        vm.showToast(getString(R.string.setup_overlay_permission_required_toast))
                                                         startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
                                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                                             putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
@@ -867,6 +921,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                                 AppInterfaceMode.CLASSIC -> {
                                                     EdgeWorkspaceBridge.dismissButtonsTutorial()
                                                     EdgeWorkspaceBridge.closeAll()
+                                                    EdgeWorkspaceService.stop(this@EdgeWorkspaceActivity)
                                                     startActivity(Intent(this@EdgeWorkspaceActivity, MainActivity::class.java).apply {
                                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                                         putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
@@ -973,6 +1028,9 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     // Fallback in-app ticker if service ticker isn't already drawn globally
                     InAppAiTickerOverlay(vm = vm)
 
+                    // Global RAG / Knowledge manager mount for Edge & Memory/Settings entrypoints
+                    com.forgemind.app.ui.screens.chat.KnowledgeManagerDialog(vm)
+
                     // Human-in-the-loop browser verification handoff banner inside windowed mode
                     if (!showSetupWizard && !showButtonsTutorial) {
                         Box(
@@ -1067,6 +1125,7 @@ private fun EdgeFloatingWindowCard(
     globalLocked: Boolean,
     stageWidthPx: Int,
     stageHeightPx: Int,
+    visibleStageHeightPx: Int = stageHeightPx,
     stageWidthDp: Int,
     stageHeightDp: Int,
     vm: MainViewModel,
@@ -1079,7 +1138,7 @@ private fun EdgeFloatingWindowCard(
 ) {
     val density = LocalDensity.current
     val isLocked = globalLocked || trigger.locked
-    var isFullscreen by remember(trigger.id) { mutableStateOf(trigger.presentation == WindowPresentation.FULLSCREEN_OVERLAY) }
+    var isFullscreen by rememberSaveable(trigger.id) { mutableStateOf(trigger.presentation == WindowPresentation.FULLSCREEN_OVERLAY) }
 
     // Safe minimum bounds derived from the actual modules & split layout so content NEVER overflows!
     val (minWDp, minHDp) = remember(trigger.modules, trigger.windowLayout, trigger.customButtonColumns, trigger.showWindowHeader, stageWidthDp, stageHeightDp) {
@@ -1102,7 +1161,18 @@ private fun EdgeFloatingWindowCard(
     var boxY by remember(trigger.id, stageHeightPx) { mutableFloatStateOf(initialY) }
     var interacting by remember(trigger.id) { mutableStateOf(false) }
     var splitRatio by remember(trigger.id, trigger.splitRatio) { mutableFloatStateOf(trigger.splitRatio) }
-    var selectedTabIndex by remember(trigger.id, trigger.modules.size) { mutableIntStateOf(0) }
+    var selectedTabIndex by rememberSaveable(trigger.id, trigger.modules.size) { mutableIntStateOf(0) }
+    val pendingSettingsTab by vm.pendingSettingsTab.collectAsState()
+    LaunchedEffect(pendingSettingsTab, trigger.id, trigger.modules) {
+        if (!pendingSettingsTab.isNullOrBlank() &&
+            trigger.portalSection.equals("SETTINGS", ignoreCase = true)
+        ) {
+            val portalIdx = trigger.modules.indexOf(EdgeModuleType.APP_SCREEN_PORTAL)
+            if (portalIdx >= 0 && selectedTabIndex != portalIdx) {
+                selectedTabIndex = portalIdx
+            }
+        }
+    }
 
     // Geometry saved elsewhere (the editor, another device size) is adopted when it differs by more than
     // the rounding of our own save.
@@ -1118,8 +1188,13 @@ private fun EdgeFloatingWindowCard(
 
     // Read only inside layout lambdas and gesture callbacks: moving or resizing a window re-places and
     // re-measures it without recomposing the chat, terminal or file list inside, which made it lag.
+    // Clamp visually to visibleStageHeightPx when the IME opens without mutating saved boxH / windowHeightPercent.
     val curW: () -> Float = { if (isFullscreen) stageWidthPx.toFloat() else boxW.coerceIn(minWPx, stageWidthPx.toFloat()) }
-    val curH: () -> Float = { if (isFullscreen) stageHeightPx.toFloat() else boxH.coerceIn(minHPx, stageHeightPx.toFloat()) }
+    val curH: () -> Float = {
+        val availH = visibleStageHeightPx.toFloat().coerceAtLeast(1f)
+        if (isFullscreen) availH
+        else boxH.coerceIn(minHPx.coerceAtMost(availH), availH)
+    }
     val latestTrigger by rememberUpdatedState(trigger)
     val latestOnUpdateTrigger by rememberUpdatedState(onUpdateTrigger)
 
@@ -1171,7 +1246,7 @@ private fun EdgeFloatingWindowCard(
             .offset {
                 if (isFullscreen) IntOffset.Zero else IntOffset(
                     boxX.coerceIn(0f, (stageWidthPx - curW()).coerceAtLeast(0f)).roundToInt(),
-                    boxY.coerceIn(0f, (stageHeightPx - curH()).coerceAtLeast(0f)).roundToInt()
+                    boxY.coerceIn(0f, (visibleStageHeightPx - curH()).coerceAtLeast(0f)).roundToInt()
                 )
             }
             .layout { measurable, _ ->
@@ -1357,12 +1432,23 @@ private fun EdgeFloatingWindowCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TinyWindowButton(FmIcons.Lock, ForgeColors.TextTertiary, onToggleLayoutEdit)
                         TinyWindowButton(
-                            if (isFullscreen) FmIcons.Collapse else FmIcons.Expand,
-                            ForgeColors.TextSecondary
+                            icon = FmIcons.Lock,
+                            tint = ForgeColors.TextTertiary,
+                            contentDescription = stringResource(R.string.edge_ui_layout_lock),
+                            onClick = onToggleLayoutEdit
+                        )
+                        TinyWindowButton(
+                            icon = if (isFullscreen) FmIcons.Collapse else FmIcons.Expand,
+                            tint = ForgeColors.TextSecondary,
+                            contentDescription = stringResource(R.string.edge_pres_fullscreen)
                         ) { isFullscreen = !isFullscreen }
-                        TinyWindowButton(FmIcons.Close, ForgeColors.DangerRed, onClose)
+                        TinyWindowButton(
+                            icon = FmIcons.Close,
+                            tint = ForgeColors.DangerRed,
+                            contentDescription = stringResource(R.string.action_close),
+                            onClick = onClose
+                        )
                     }
                 }
             }
@@ -1472,20 +1558,21 @@ private fun EdgeFloatingWindowCard(
 private fun TinyWindowButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     tint: Color,
+    contentDescription: String? = null,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(22.dp)
+            .size(30.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(15.dp)
         )
     }
 }
@@ -1495,8 +1582,8 @@ private fun edgeModuleShortTitle(module: EdgeModuleType): String = when (module)
     EdgeModuleType.CHAT -> stringResource(R.string.nav_chat)
     EdgeModuleType.MODEL_SWITCHER -> stringResource(R.string.edge_mod_models)
     EdgeModuleType.MCP_PLUGINS -> "MCP"
-    EdgeModuleType.ASSISTANTS_SKILLS -> "Профили"
-    EdgeModuleType.SKILLS_PROMPTS -> "Скиллы"
+    EdgeModuleType.ASSISTANTS_SKILLS -> stringResource(R.string.chat_menu_assistants)
+    EdgeModuleType.SKILLS_PROMPTS -> stringResource(R.string.edge_mod_skills)
     EdgeModuleType.MEMORY -> stringResource(R.string.chat_menu_memory)
     EdgeModuleType.AGENT_CONTROL -> stringResource(R.string.edge_mod_agent)
     EdgeModuleType.TERMINAL -> stringResource(R.string.nav_terminal)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,8 +101,8 @@ fun SetupWizardScreen(
     val steps = remember(profile) { profile.wizardSteps() }
     val rawIndex = steps.indexOf(step)
     val index = rawIndex.coerceAtLeast(0)
-    var returnToReview by remember { mutableStateOf(false) }
-    var runButtonsTutorialAfterFinish by remember {
+    var returnToReview by rememberSaveable { mutableStateOf(false) }
+    var runButtonsTutorialAfterFinish by rememberSaveable {
         mutableStateOf(edgeCfg.interfaceMode != AppInterfaceMode.CLASSIC)
     }
 
@@ -126,6 +127,9 @@ fun SetupWizardScreen(
         } else {
             com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
             com.forgemind.app.edge.EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
+            if (completed) {
+                vm.setupWizard.markEdgeTutorialCompleted()
+            }
         }
         if (completed) vm.setupWizard.complete() else vm.setupWizard.defer()
         onFinished()
@@ -134,7 +138,7 @@ fun SetupWizardScreen(
     BackHandler {
         if (!transferBusy) {
             when {
-                returnToReview && step != SetupStep.REVIEW -> {
+                (returnToReview || rawIndex < 0) && step != SetupStep.REVIEW -> {
                     returnToReview = false
                     vm.setupWizard.visit(SetupStep.REVIEW)
                 }
@@ -403,7 +407,7 @@ fun SetupWizardScreen(
                 modifier = Modifier.testTag("setup_later")
             ) { Text(stringResource(R.string.setup_later)) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (returnToReview && step != SetupStep.REVIEW) {
+                if ((returnToReview || rawIndex < 0) && step != SetupStep.REVIEW) {
                     Button(
                         onClick = {
                             returnToReview = false
@@ -582,7 +586,6 @@ private fun SetupWelcomeStep(
                 selected = progressMode == mode,
                 onClick = {
                     vm.setupWizard.mode(mode)
-                    vm.setAutoRecoverViaAdbEnabled(mode == SetupMode.AUTOMATIC)
                 },
                 label = {
                     Text(
@@ -658,8 +661,11 @@ private fun SetupModelsStep(vm: MainViewModel) {
     val providers by vm.providerConfigs.collectAsState()
     val activeProvider by vm.activeProviderId.collectAsState()
     val localAiState by vm.localAiState.collectAsState()
-    val activeModel = providers[activeProvider]?.modelId.orEmpty()
-    val hasReadyModel = activeModel.isNotBlank() || localAiState.textReady || localAiState.visionReady
+    val activeCfg = providers[activeProvider]
+    val activeReadyModel = if (activeCfg != null && activeCfg.isReadyForUse() && activeCfg.modelId.isNotBlank()) {
+        activeCfg.modelId
+    } else ""
+    val hasReadyModel = activeReadyModel.isNotBlank() || localAiState.textReady || localAiState.visionReady
     var showFullProviders by remember(hasReadyModel) { mutableStateOf(!hasReadyModel) }
 
     Surface(
@@ -680,7 +686,7 @@ private fun SetupModelsStep(vm: MainViewModel) {
             }
             Text(
                 text = when {
-                    activeModel.isNotBlank() -> stringResource(R.string.setup_models_quick_ready_fmt, activeModel)
+                    activeReadyModel.isNotBlank() -> stringResource(R.string.setup_models_quick_ready_fmt, activeReadyModel)
                     localReadyLabel.isNotBlank() -> stringResource(R.string.setup_models_local_ready_fmt, localReadyLabel)
                     else -> stringResource(R.string.setup_models_quick_empty)
                 },
@@ -773,6 +779,7 @@ private fun SetupPhoneAsMcpBanner(vm: MainViewModel) {
         com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
             onAccept = {
                 showA11yDisclosure = false
+                vm.recordAccessibilityDisclosureAccepted()
                 ForgeAccessibilityService.openAccessibilitySettings(context)
             },
             onDecline = { showA11yDisclosure = false }
@@ -900,9 +907,19 @@ internal fun resumeRevision(): Int {
 }
 
 internal fun openSettings(context: Context, vm: MainViewModel, intent: Intent) {
-    runCatching { context.startActivity(intent) }.onFailure {
-        vm.showToast(context.getString(R.string.setup_settings_unavailable))
+    val candidates = buildList {
+        add(intent)
+        if (Build.VERSION.SDK_INT >= 30 && intent.action == Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) {
+            add(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+        if (intent.action != Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+            add(appSettings(context))
+        }
     }
+    for (candidate in candidates) {
+        if (runCatching { context.startActivity(candidate) }.isSuccess) return
+    }
+    vm.showToast(context.getString(R.string.setup_settings_unavailable))
 }
 
 internal fun appSettings(context: Context, packageName: String = context.packageName) =
@@ -966,16 +983,29 @@ private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
             currentlyGranted = vm.snapshotSystemPermissions()
         )
     }
-    val grants = remember(resume, permissionRevision) {
+    val grants = remember(resume, permissionRevision, connected) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         listOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             NotificationManagerCompat.from(context).areNotificationsEnabled(),
-            Settings.canDrawOverlays(context),
-            (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName),
-            Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context),
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true,
+            Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager(),
+            com.forgemind.app.setup.PermissionAuthorizationStore.isAccessibilityAuthorizedBySystem(
+                isServiceConnected = connected,
+                isListedInSecureSettings = ForgeAccessibilityService.isListedInSecureSettings(context)
+            )
         )
     }
+    val a11yGranted = grants[5]
     val details = { openSettings(context, vm, appSettings(context)) }
+    val notifSettings = {
+        openSettings(
+            context,
+            vm,
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        )
+    }
     var showA11yDisclosure by remember { mutableStateOf(false) }
     if (showA11yDisclosure) {
         com.forgemind.app.ui.components.AccessibilityDisclosureDialog(
@@ -1006,7 +1036,29 @@ private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
     if (plan.droppedBySystem.isNotEmpty()) {
         OemDroppedPermissionsBanner(
             droppedCount = plan.droppedBySystem.size,
-            onClick = { showReturningAdb = true }
+            onClick = {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    showReturningAdb = true
+                } else {
+                    showOtherPermissions = true
+                    when (plan.droppedBySystem.firstOrNull()) {
+                        com.forgemind.app.setup.SetupGrant.OVERLAY -> openSettings(
+                            context,
+                            vm,
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                        )
+                        com.forgemind.app.setup.SetupGrant.BATTERY -> openSettings(
+                            context,
+                            vm,
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        )
+                        com.forgemind.app.setup.SetupGrant.ACCESSIBILITY -> showA11yDisclosure = true
+                        com.forgemind.app.setup.SetupGrant.NOTIFICATIONS -> notifSettings()
+                        com.forgemind.app.setup.SetupGrant.MICROPHONE -> launcher.launch(Manifest.permission.RECORD_AUDIO)
+                        else -> details()
+                    }
+                }
+            }
         )
     }
 
@@ -1042,12 +1094,9 @@ private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else openSettings(
-                context,
-                vm,
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            )
-        }
+            else notifSettings()
+        },
+        notifSettings
     )
     SetupPermissionCard(
         R.string.setup_battery,
@@ -1071,8 +1120,9 @@ private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
         SetupPermissionCard(
             R.string.setup_screen_control,
             R.string.setup_screen_control_body,
-            connected,
-            { if (connected) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true }
+            a11yGranted,
+            { if (a11yGranted) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true },
+            details
         )
     }
     if (needsMic) {
@@ -1119,8 +1169,9 @@ private fun SetupPermissions(vm: MainViewModel, profile: SetupProfile) {
                 SetupPermissionCard(
                     R.string.setup_screen_control,
                     R.string.setup_screen_control_body,
-                    connected,
-                    { if (connected) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true }
+                    a11yGranted,
+                    { if (a11yGranted) ForgeAccessibilityService.openAccessibilitySettings(context) else showA11yDisclosure = true },
+                    details
                 )
             }
             if (!needsMic) {
@@ -1176,6 +1227,7 @@ private fun SetupReview(
     val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
     val providers by vm.providerConfigs.collectAsState()
     val activeProvider by vm.activeProviderId.collectAsState()
+    val localAiState by vm.localAiState.collectAsState()
     val ssh by vm.sshProfiles.collectAsState()
     val connectedSsh by vm.connectedSshProfileIds.collectAsState()
     val servers by vm.mcpServers.collectAsState()
@@ -1183,18 +1235,31 @@ private fun SetupReview(
     val saf by vm.safTreeUri.collectAsState()
     val a11y by ForgeAccessibilityService.isConnected.collectAsState()
     val semantic by vm.semanticModelReady.collectAsState()
+    val remoteTermuxClient = remember(context) { com.forgemind.app.bridge.RemoteTermuxClient.get(context) }
+    val remoteTermuxConnected by remoteTermuxClient.connected.collectAsState()
 
     val canOverlay = remember(resume) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
     }
     val batteryUnrestricted = remember(resume) {
-        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isIgnoringBatteryOptimizations(context.packageName) == true
     }
-    val termuxReady = remember(resume) { vm.isTermuxBridgeReady() || vm.isTermuxIntentReady() }
+    val termuxReady = remoteTermuxConnected || com.forgemind.app.BuildConfig.TERMUX_PLUGIN || vm.isTermuxIntentReady()
 
     val configuredMcp = servers.count { it.enabled }
     val lastSuccessfulMcp = servers.count { it.enabled && it.lastConnectedAt != null && it.lastError.isNullOrBlank() }
-    val activeModel = providers[activeProvider]?.modelId.orEmpty()
+    val activeCfg = providers[activeProvider]
+    val activeModel = if (activeCfg != null && activeCfg.isReadyForUse() && activeCfg.modelId.isNotBlank()) {
+        activeCfg.modelId
+    } else ""
+    val localModelLabel = when {
+        localAiState.textReady && localAiState.visionReady -> "LiteRT-LM (Text · Vision)"
+        localAiState.textReady -> "LiteRT-LM (Text)"
+        localAiState.visionReady -> "LiteRT-LM (Vision)"
+        else -> ""
+    }
+    val modelSummary = activeModel.ifBlank { localModelLabel }.ifBlank { stringResource(R.string.setup_not_selected) }
+    val modelReady = activeModel.isNotBlank() || localModelLabel.isNotBlank()
     val modeLabel = when (edgeCfg.interfaceMode) {
         AppInterfaceMode.CLASSIC -> stringResource(R.string.edge_mode_classic_title)
         AppInterfaceMode.EDGE_WIDGETS -> stringResource(R.string.edge_mode_edge_title)
@@ -1210,8 +1275,8 @@ private fun SetupReview(
         ),
         ReviewCheckRow(
             R.string.settings_tab_providers,
-            activeModel.ifBlank { stringResource(R.string.setup_not_selected) },
-            activeModel.isNotBlank(),
+            modelSummary,
+            modelReady,
             SetupStep.MODELS
         ),
         ReviewCheckRow(
@@ -1228,7 +1293,7 @@ private fun SetupReview(
         ),
         ReviewCheckRow(
             R.string.settings_tab_envs,
-            "${if (termuxReady) "Termux OK" else "Termux —"} · " +
+            "${stringResource(if (termuxReady) R.string.setup_termux_ok else R.string.setup_termux_off)} · " +
                 stringResource(R.string.setup_ssh_summary, ssh.count { it.enabled }, connectedSsh.size),
             termuxReady || connectedSsh.isNotEmpty(),
             SetupStep.ENVIRONMENT

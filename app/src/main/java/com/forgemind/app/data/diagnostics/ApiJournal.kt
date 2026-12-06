@@ -66,7 +66,10 @@ class ApiJournal(
         _storageError.value = !writes.trySend(Write(clear = true)).isSuccess
     }
     private suspend fun safely(block: suspend () -> Unit) {
-        try { block() } catch (e: CancellationException) { throw e }
+        try {
+            block()
+            _storageError.value = false
+        } catch (e: CancellationException) { throw e }
         catch (_: Exception) { _storageError.value = true }
     }
 }

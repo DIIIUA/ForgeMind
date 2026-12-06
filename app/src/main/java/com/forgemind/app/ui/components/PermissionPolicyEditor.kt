@@ -35,9 +35,18 @@ fun PermissionPolicyEditor(settings: AgentSettings, tools: List<LlmToolSpec>,
             ToolPermissionGroup.CHAT to R.string.settings_perm_chat)
         groups.forEach {(group,label) ->
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                Text(stringResource(label),Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
-                val enabled=if(group==ToolPermissionGroup.BROWSER) settings.autoApproveBrowser && settings.autoApproveBrowserJs
-                    else ToolPermissionPolicy.enabled(settings,group)
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(label),style=MaterialTheme.typography.bodyMedium)
+                    if (group == ToolPermissionGroup.BROWSER && !settings.autoApproveAll &&
+                        settings.autoApproveBrowser && !settings.autoApproveBrowserJs) {
+                        Text(
+                            stringResource(R.string.settings_perm_browser_js_asks_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ForgeColors.TextSecondary
+                        )
+                    }
+                }
+                val enabled = ToolPermissionPolicy.enabled(settings, group)
                 Switch(checked=(settings.autoApproveAll || enabled) &&
                     !ToolPermissionPolicy.hasAskExceptions(settings,group),onCheckedChange={onGroup(group,it)})
             }

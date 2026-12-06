@@ -36,7 +36,8 @@ class EdgeWorkspaceModelsTest {
         assertFalse(defaultCfg.tickerEnabled)
         assertEquals(6, defaultCfg.triggers.size)
         assertTrue(defaultCfg.triggers.first().isMasterDock())
-        assertTrue(defaultCfg.triggers.any { it.autoShowCondition == TriggerCondition.ON_APPROVAL })
+        assertTrue(defaultCfg.approvalAutoOpenMigrated)
+        assertTrue(defaultCfg.triggers.all { it.autoShowCondition == TriggerCondition.MANUAL })
         assertTrue(defaultCfg.triggers.any { it.quickAction == EdgeQuickAction.TOGGLE_TICKER })
         assertTrue(defaultCfg.triggers.all { it.isFlushEdgeShape() })
 

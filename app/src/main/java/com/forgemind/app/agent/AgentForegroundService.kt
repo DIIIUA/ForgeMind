@@ -163,26 +163,42 @@ class AgentForegroundService : Service() {
             main.postDelayed(shutdown,1000L)
         }
 
-        /** Do not start model work until Android has accepted the foreground notification. */
-        suspend fun startAndAwait(context: Context,status: String="") {
-            val ready=CompletableDeferred<Unit>()
-            val app=context.applicationContext
+        /** Do not start model work until Android has accepted the foreground notification, degrading cleanly on background FGS blocks. */
+        suspend fun startAndAwait(context: Context, status: String = "") {
+            val ready = CompletableDeferred<Unit>()
+            val app = context.applicationContext
             main.post {
-                if(ready.isCancelled)return@post
-                wantedRunning=true
+                if (ready.isCancelled) return@post
+                wantedRunning = true
                 main.removeCallbacks(shutdown)
-                pendingReady+=ready
-                val current=activeService
-                if(current!=null && serviceReady) {
-                    current.enterForeground(status.ifBlank{current.getString(R.string.chat_agent_working)})
+                pendingReady += ready
+                val current = activeService
+                if (current != null && serviceReady) {
+                    current.enterForeground(status.ifBlank { current.getString(R.string.chat_agent_working) })
                 } else try {
-                    val intent=Intent(app,AgentForegroundService::class.java).putExtra(EXTRA_STATUS,status)
-                    if(Build.VERSION.SDK_INT>=26)app.startForegroundService(intent)else app.startService(intent)
-                } catch(failure: Exception) {pendingReady.remove(ready);ready.completeExceptionally(failure)}
+                    val intent = Intent(app, AgentForegroundService::class.java).putExtra(EXTRA_STATUS, status)
+                    if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
+                } catch (failure: Exception) {
+                    pendingReady.remove(ready)
+                    ready.completeExceptionally(failure)
+                }
             }
-            try {withTimeout(10000){ready.await()}} finally {
+            try {
+                withTimeout(10_000L) { ready.await() }
+            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                android.util.Log.w("ForgeMindAgent", "Foreground service start timed out; continuing in process", timeout)
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                val isBgStartBlocked = (Build.VERSION.SDK_INT >= 31 && failure is android.app.ForegroundServiceStartNotAllowedException) ||
+                    failure is IllegalStateException
+                if (isBgStartBlocked) {
+                    android.util.Log.w("ForgeMindAgent", "Foreground service start disallowed in background; continuing gracefully", failure)
+                } else {
+                    throw failure
+                }
+            } finally {
                 ready.cancel()
-                main.post {pendingReady.remove(ready)}
+                main.post { pendingReady.remove(ready) }
             }
         }
 

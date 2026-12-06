@@ -2,8 +2,10 @@ package com.forgemind.app.ui.screens.chat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -17,7 +19,7 @@ fun SemanticModelDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     val ready by vm.semanticModelReady.collectAsState()
     val busy by vm.semanticUiBusy.collectAsState()
     val status by vm.semanticStatus.collectAsState()
-    val error by vm.memoryError.collectAsState()
+    val error by vm.semanticError.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -39,6 +41,9 @@ fun SemanticModelDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     color = ForgeColors.TextSecondary
                 )
                 Text(status, fontSize = ForgeType.Body, color = ForgeColors.AccentText)
+                if (busy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 error?.let { Text(it, color = ForgeColors.DangerRed, fontSize = ForgeType.Meta) }
                 if (busy) {
                     TextButton(onClick = vm::cancelSemanticSearch) { Text(stringResource(R.string.action_stop)) }

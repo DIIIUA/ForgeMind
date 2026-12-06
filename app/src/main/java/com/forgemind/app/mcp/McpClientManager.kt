@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -80,10 +81,8 @@ class McpClientManager(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val sseClient = LlmHttpFactory.baseClientBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+    private val sseClient = client.newBuilder()
         .readTimeout(0, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val sseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -91,8 +90,20 @@ class McpClientManager(
     private val imageSeq = AtomicInteger(1)
     private val sessionIds = ConcurrentHashMap<String, String>()
     private val sseSessions = ConcurrentHashMap<String, LegacySseSession>()
+    private val serverMutexes = ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     private val activeTools = ConcurrentHashMap<String, List<McpToolInfo>>()
     private val discoveryMetadata = ConcurrentHashMap<String, McpDiscoveryMetadata>()
+
+    private fun mutexFor(serverId: String): kotlinx.coroutines.sync.Mutex =
+        serverMutexes.computeIfAbsent(serverId) { kotlinx.coroutines.sync.Mutex() }
+
+    private inline fun <T> attempt(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
     private data class DiscoveredServerResult(
         val tools: List<McpToolInfo>,
@@ -159,6 +170,8 @@ class McpClientManager(
     fun resetServerSession(serverId: String) {
         sessionIds.remove(serverId)
         sseSessions.remove(serverId)?.close()
+        activeTools.remove(serverId)
+        discoveryMetadata.remove(serverId)
     }
 
     suspend fun getEnabledToolsMap(): Map<McpServerEntity, List<McpToolInfo>> {
@@ -175,7 +188,7 @@ class McpClientManager(
 
     suspend fun connectAndDiscover(serverId: String): Result<List<McpToolInfo>> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            attempt {
                 sessionIds.remove(serverId)
                 sseSessions.remove(serverId)?.close()
                 val server = mcpServerDao.getById(serverId) ?: error("MCP server not found: $serverId")
@@ -204,7 +217,10 @@ class McpClientManager(
         transport: McpTransport = McpTransport.STREAMABLE_HTTP,
         headersJson: String = "{}"
     ): Result<Pair<McpServerEntity, List<McpToolInfo>>> = withContext(Dispatchers.IO) {
-        runCatching {
+        attempt {
+            val cleanHeaders = headersJson.ifBlank { "{}" }
+            val parsedHeaders = runCatching { json.parseToJsonElement(cleanHeaders) as? JsonObject }.getOrNull()
+                ?: error("headers_json must be a valid JSON object")
             val existing = mcpServerDao.getAll().firstOrNull {
                 it.endpoint.equals(endpoint.trim(), ignoreCase = true) ||
                     it.name.equals(name.trim(), ignoreCase = true)
@@ -214,11 +230,23 @@ class McpClientManager(
                 name = name.trim().ifBlank { "mcp_${System.currentTimeMillis() % 10000}" },
                 transport = transport.name,
                 endpoint = endpoint.trim(),
-                headersJson = headersJson.ifBlank { "{}" },
+                headersJson = parsedHeaders.toString(),
                 enabled = true
             )
+            resetServerSession(entity.id)
             saveServer(entity)
-            val discovered = discoverServer(entity).getOrThrow()
+            val discoveredRes = discoverServer(entity)
+            if (discoveredRes.isFailure) {
+                val err = discoveredRes.exceptionOrNull() ?: IllegalStateException("MCP discovery failed")
+                if (existing == null) {
+                    runCatching { mcpServerDao.deleteById(entity.id) }
+                    resetServerSession(entity.id)
+                } else {
+                    runCatching { mcpServerDao.upsert(entity.copy(lastError = err.message ?: "Connection failed")) }
+                }
+                throw err
+            }
+            val discovered = discoveredRes.getOrThrow()
             val tools = discovered.tools
             activeTools[entity.id] = tools
             val saved = entity.copy(
@@ -240,9 +268,19 @@ class McpClientManager(
         val server = mcpServerDao.getById(serverId)
             ?: return@withContext McpCallResult("MCP server '$serverId' not found", isError = true)
 
-        val argsElement = runCatching {
-            json.parseToJsonElement(argumentsJson.ifBlank { "{}" }).jsonObject
-        }.getOrElse { buildJsonObject {} }
+        val argsElement = if (argumentsJson.isBlank()) {
+            buildJsonObject {}
+        } else {
+            runCatching {
+                json.parseToJsonElement(argumentsJson) as? JsonObject
+                    ?: error("arguments_json must be a JSON object")
+            }.getOrElse { err ->
+                return@withContext McpCallResult(
+                    "Invalid arguments_json for '$toolName': ${err.message ?: "malformed JSON"}",
+                    isError = true
+                )
+            }
+        }
 
         val res = sendRpc(
             server = server,
@@ -255,18 +293,18 @@ class McpClientManager(
 
         res.fold(
             onSuccess = { root ->
-                val resultObj = root["result"]?.jsonObject
-                val errorObj = root["error"]?.jsonObject
+                val resultObj = root["result"] as? JsonObject
+                val errorObj = root["error"] as? JsonObject
                 if (errorObj != null) {
                     val code = errorObj["code"]?.toString() ?: ""
-                    val msg = errorObj["message"]?.jsonPrimitive?.contentOrNull ?: errorObj.toString()
+                    val msg = (errorObj["message"] as? JsonPrimitive)?.contentOrNull ?: errorObj.toString()
                     return@withContext McpCallResult("MCP error $code: $msg", isError = true)
                 }
                 if (resultObj == null) {
                     return@withContext McpCallResult(root.toString())
                 }
-                val isErr = resultObj["isError"]?.jsonPrimitive?.contentOrNull == "true"
-                val contentArr = resultObj["content"]?.jsonArray
+                val isErr = (resultObj["isError"] as? JsonPrimitive)?.contentOrNull == "true"
+                val contentArr = resultObj["content"] as? JsonArray
                 if (contentArr == null || contentArr.isEmpty()) {
                     return@withContext McpCallResult(resultObj.toString(), isError = isErr)
                 }
@@ -274,26 +312,40 @@ class McpClientManager(
                 val texts = mutableListOf<String>()
                 val savedPaths = mutableListOf<String>()
                 for (itemEl in contentArr) {
-                    val item = itemEl.jsonObject
-                    when (item["type"]?.jsonPrimitive?.contentOrNull) {
-                        "text" -> item["text"]?.jsonPrimitive?.contentOrNull?.let { texts += it }
+                    val item = itemEl as? JsonObject
+                    if (item == null) {
+                        texts += itemEl.toString()
+                        continue
+                    }
+                    when ((item["type"] as? JsonPrimitive)?.contentOrNull) {
+                        "text" -> (item["text"] as? JsonPrimitive)?.contentOrNull?.let { texts += it }
                         "image" -> {
-                            val b64 = item["data"]?.jsonPrimitive?.contentOrNull
-                            val mime = item["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/png"
+                            val b64 = (item["data"] as? JsonPrimitive)?.contentOrNull
+                            val mime = (item["mimeType"] as? JsonPrimitive)?.contentOrNull ?: "image/png"
                             if (!b64.isNullOrBlank()) {
-                                val ext = imageExtFromMime(mime)
-                                chatFilesDir.mkdirs()
-                                val out = File(chatFilesDir, "mcp_${System.currentTimeMillis()}_${imageSeq.getAndIncrement()}.$ext")
-                                runCatching {
-                                    out.writeBytes(java.util.Base64.getMimeDecoder().decode(b64))
-                                    savedPaths += out.absolutePath
-                                    texts += "[MCP returned image: ${out.absolutePath}]"
+                                val estimatedBytes = (b64.length.toLong() * 3L) / 4L
+                                if (estimatedBytes > MAX_IMAGE_BYTES.toLong()) {
+                                    texts += "[MCP image skipped: exceeds ${MAX_IMAGE_BYTES / (1024 * 1024)} MiB limit]"
+                                } else {
+                                    val ext = imageExtFromMime(mime)
+                                    chatFilesDir.mkdirs()
+                                    val out = File(chatFilesDir, "mcp_${System.currentTimeMillis()}_${imageSeq.getAndIncrement()}.$ext")
+                                    runCatching {
+                                        val decoded = java.util.Base64.getMimeDecoder().decode(b64)
+                                        require(decoded.size <= MAX_IMAGE_BYTES) { "Image exceeds limit" }
+                                        out.writeBytes(decoded)
+                                        savedPaths += out.absolutePath
+                                        texts += "[MCP returned image: ${out.absolutePath}]"
+                                    }.onFailure { err ->
+                                        runCatching { out.delete() }
+                                        texts += "[MCP image decode/save failed: ${err.message}]"
+                                    }
                                 }
                             }
                         }
                         "resource" -> {
-                            val r = item["resource"]?.jsonObject
-                            val txt = r?.get("text")?.jsonPrimitive?.contentOrNull ?: r?.toString()
+                            val r = item["resource"] as? JsonObject
+                            val txt = (r?.get("text") as? JsonPrimitive)?.contentOrNull ?: r?.toString()
                             if (!txt.isNullOrBlank()) texts += txt
                         }
                         else -> texts += item.toString()
@@ -312,21 +364,27 @@ class McpClientManager(
     }
 
     suspend fun listResources(serverId: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        attempt {
             val server = mcpServerDao.getById(serverId) ?: error("MCP server not found")
             val root = sendRpc(server, "resources/list", buildJsonObject {}).getOrThrow()
+            (root["error"] as? JsonObject)?.let { err ->
+                error("MCP resources/list error: ${(err["message"] as? JsonPrimitive)?.contentOrNull ?: err}")
+            }
             root["result"]?.toString() ?: root.toString()
         }
     }
 
     suspend fun readResource(serverId: String, uri: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        attempt {
             val server = mcpServerDao.getById(serverId) ?: error("MCP server not found")
             val root = sendRpc(
                 server,
                 "resources/read",
                 buildJsonObject { put("uri", JsonPrimitive(uri)) }
             ).getOrThrow()
+            (root["error"] as? JsonObject)?.let { err ->
+                error("MCP resources/read error: ${(err["message"] as? JsonPrimitive)?.contentOrNull ?: err}")
+            }
             root["result"]?.toString() ?: root.toString()
         }
     }
@@ -345,11 +403,12 @@ class McpClientManager(
         if (initRes.isFailure) return Result.failure(initRes.exceptionOrNull()!!)
 
         val initObj = initRes.getOrThrow()
-        val initResultObj = runCatching { initObj["result"]?.jsonObject }.getOrNull()
-        val instructions = runCatching {
-            val el = initResultObj?.get("instructions")
-            el?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        }.getOrDefault("")
+        (initObj["error"] as? JsonObject)?.let { err ->
+            val msg = (err["message"] as? JsonPrimitive)?.contentOrNull ?: err.toString()
+            return Result.failure(IllegalStateException("MCP initialize error: $msg"))
+        }
+        val initResultObj = initObj["result"] as? JsonObject
+        val instructions = (initResultObj?.get("instructions") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
         // 2. notifications/initialized (best effort)
         runCatching { sendRpcNotification(server, "notifications/initialized") }
@@ -363,9 +422,9 @@ class McpClientManager(
         val toolsArray = JsonArray(collected)
 
         val parsed = toolsArray.mapNotNull { el ->
-            val obj = el.jsonObject
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val desc = obj["description"]?.jsonPrimitive?.contentOrNull ?: ""
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val desc = (obj["description"] as? JsonPrimitive)?.contentOrNull ?: ""
             val schema = obj["inputSchema"]?.toString() ?: """{"type":"object","properties":{}}"""
             McpToolInfo(name = name, description = desc, inputSchemaJson = schema)
         }
@@ -399,11 +458,11 @@ class McpClientManager(
             if (err != null) {
                 return if (byName.isEmpty()) Result.failure(IllegalStateException("MCP tools/list error: $err")) else Result.success(byName.values.toList())
             }
-            val resultObj = root["result"]?.jsonObject ?: break
-            val toolsArray = resultObj["tools"]?.jsonArray ?: break
+            val resultObj = root["result"] as? JsonObject ?: break
+            val toolsArray = resultObj["tools"] as? JsonArray ?: break
             var addedThisPage = 0
             toolsArray.forEachIndexed { idx, el ->
-                val name = runCatching { el.jsonObject["name"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                val name = ((el as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
                     ?.takeIf { it.isNotBlank() } ?: "__anon_${page}_$idx"
                 if (!byName.containsKey(name)) {
                     byName[name] = el
@@ -443,8 +502,8 @@ class McpClientManager(
         method: String,
         params: JsonObject
     ): Result<JsonObject> {
-        if (!server.enabled && editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS) != Int.MAX_VALUE) {
-            return Result.failure(IllegalStateException("Enable this MCP server in Settings before using it in Demo."))
+        if (!server.enabled) {
+            return Result.failure(IllegalStateException("MCP server '${server.name}' is disabled in Settings."))
         }
         try { requireServerCapacity(server) }
         catch (limit: com.forgemind.app.license.EditionLimitException) { return Result.failure(limit) }
@@ -466,18 +525,30 @@ class McpClientManager(
                     response = first
                 )
                 if (needsReinit) {
-                    sessionIds.remove(server.id)
-                    val initParams = buildJsonObject {
-                        put("protocolVersion", JsonPrimitive("2025-03-26"))
-                        put("capabilities", buildJsonObject {})
-                        put("clientInfo", buildJsonObject {
-                            put("name", JsonPrimitive("ForgeMind-Android"))
-                            put("version", JsonPrimitive("1.0.0"))
-                        })
+                    val reinitOk = mutexFor(server.id).withLock {
+                        sessionIds.remove(server.id)
+                        val initParams = buildJsonObject {
+                            put("protocolVersion", JsonPrimitive("2025-03-26"))
+                            put("capabilities", buildJsonObject {})
+                            put("clientInfo", buildJsonObject {
+                                put("name", JsonPrimitive("ForgeMind-Android"))
+                                put("version", JsonPrimitive("1.0.0"))
+                            })
+                        }
+                        val initPayload = buildJsonObject {
+                            put("jsonrpc", JsonPrimitive("2.0"))
+                            put("id", JsonPrimitive(rpcId.getAndIncrement()))
+                            put("method", JsonPrimitive("initialize"))
+                            put("params", initParams)
+                        }
+                        val initRes = sendViaHttp(server, initPayload, expectReply = true)
+                        val ok = initRes.isSuccess && (initRes.getOrNull()?.containsKey("error") != true)
+                        if (ok) {
+                            runCatching { sendRpcNotification(server, "notifications/initialized") }
+                        }
+                        ok
                     }
-                    val reinitOk = sendRpc(server, "initialize", initParams).isSuccess
                     if (reinitOk) {
-                        runCatching { sendRpcNotification(server, "notifications/initialized") }
                         sendViaHttp(server, payload, expectReply = true)
                     } else {
                         first
@@ -491,12 +562,14 @@ class McpClientManager(
     }
 
     private suspend fun sendRpcNotification(server: McpServerEntity, method: String) {
+        val transport = runCatching { McpTransport.valueOf(server.transport) }.getOrDefault(McpTransport.STREAMABLE_HTTP)
+        if (transport == McpTransport.SSH_STDIO) return
         val payload = buildJsonObject {
             put("jsonrpc", JsonPrimitive("2.0"))
             put("method", JsonPrimitive(method))
         }
-        when (runCatching { McpTransport.valueOf(server.transport) }.getOrDefault(McpTransport.STREAMABLE_HTTP)) {
-            McpTransport.SSH_STDIO -> sendViaSshStdio(server, payload, expectReply = false)
+        when (transport) {
+            McpTransport.SSH_STDIO -> Unit
             McpTransport.STREAMABLE_HTTP -> sendViaHttp(server, payload, expectReply = false)
             McpTransport.HTTP_SSE -> sendViaLegacySse(server, payload, expectReply = false)
         }
@@ -511,102 +584,104 @@ class McpClientManager(
             head.contains("cloudflareaccess")
     }
 
-    private suspend fun getOrOpenSseSession(server: McpServerEntity): LegacySseSession {
-        val configKey = "${server.endpoint.trim()}|${server.headersJson}"
-        val existing = sseSessions[server.id]
-        if (existing != null && existing.open.get() && existing.configKey == configKey) {
-            return existing
-        }
-        existing?.close()
-        sseSessions.remove(server.id)
-
-        val sseUrl = server.endpoint.trim()
-        val reqBuilder = Request.Builder()
-            .url(sseUrl)
-            .get()
-            .header("Accept", "text/event-stream")
-            .header("Cache-Control", "no-cache")
-        LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
-
-        val call = sseClient.newCall(reqBuilder.build())
-        val resp = try {
-            call.execute()
-        } catch (e: Exception) {
-            error("SSE network error ($sseUrl): ${e.message ?: e::class.java.simpleName}")
-        }
-
-        val ct = resp.header("Content-Type").orEmpty()
-        if (!resp.isSuccessful) {
-            val errBody = runCatching { resp.body?.string().orEmpty().take(500) }.getOrDefault("")
-            resp.close()
-            if (isHtmlAuthIntercept(errBody, ct)) {
-                error("SSE HTTP ${resp.code}: Cloudflare Access / HTML login page — add CF-Access-Client-Id/Secret or token")
+    private suspend fun getOrOpenSseSession(server: McpServerEntity): LegacySseSession =
+        mutexFor(server.id).withLock {
+            val configKey = "${server.endpoint.trim()}|${server.headersJson}"
+            val existing = sseSessions[server.id]
+            if (existing != null && existing.open.get() && existing.configKey == configKey) {
+                return@withLock existing
             }
-            error("SSE HTTP ${resp.code} ($sseUrl): $errBody")
-        }
-        if (ct.lowercase().contains("text/html")) {
-            val preview = runCatching { resp.body?.string().orEmpty().take(300) }.getOrDefault("")
-            resp.close()
-            error("SSE server returned HTML instead of text/event-stream (check URL / Cloudflare Access auth): $preview")
-        }
+            existing?.close()
+            sseSessions.remove(server.id)
 
-        val endpointDeferred = CompletableDeferred<String>()
-        val pending = ConcurrentHashMap<String, CompletableDeferred<JsonObject>>()
-        val open = AtomicBoolean(true)
-        val initialized = AtomicBoolean(false)
-        val session = LegacySseSession(configKey, call, resp, endpointDeferred, pending, open, initialized)
-        sseSessions[server.id] = session
+            val sseUrl = server.endpoint.trim()
+            val reqBuilder = Request.Builder()
+                .url(sseUrl)
+                .get()
+            LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
+            reqBuilder
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
 
-        session.readerJob = sseScope.launch {
-            try {
-                val stream = resp.body?.byteStream() ?: error("Empty SSE stream")
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    var eventName = ""
-                    val dataBuf = StringBuilder()
-                    while (open.get()) {
-                        val line = reader.readLine() ?: break
-                        when {
-                            line.isEmpty() -> {
-                                val ev = eventName.trim().lowercase()
-                                val data = dataBuf.toString().trim()
-                                eventName = ""
-                                dataBuf.clear()
-                                if (data.isNotEmpty()) {
-                                    if (!endpointDeferred.isCompleted &&
-                                        (ev == "endpoint" || (!data.startsWith("{") && (data.startsWith("/") || data.startsWith("http"))))
-                                    ) {
-                                        endpointDeferred.complete(resolveEndpointUrl(sseUrl, data))
-                                    } else if (data.startsWith("{")) {
-                                        runCatching {
-                                            val obj = json.parseToJsonElement(data).jsonObject
-                                            val msgId = obj["id"]?.jsonPrimitive?.contentOrNull
-                                            if (msgId != null) {
-                                                pending.remove(msgId)?.complete(obj)
+            val call = sseClient.newCall(reqBuilder.build())
+            val resp = try {
+                call.execute()
+            } catch (e: Exception) {
+                error("SSE network error ($sseUrl): ${e.message ?: e::class.java.simpleName}")
+            }
+
+            val ct = resp.header("Content-Type").orEmpty()
+            if (!resp.isSuccessful) {
+                val errBody = runCatching { resp.body?.string().orEmpty().take(500) }.getOrDefault("")
+                resp.close()
+                if (isHtmlAuthIntercept(errBody, ct)) {
+                    error("SSE HTTP ${resp.code}: Cloudflare Access / HTML login page — add CF-Access-Client-Id/Secret or token")
+                }
+                error("SSE HTTP ${resp.code} ($sseUrl): $errBody")
+            }
+            if (ct.lowercase().contains("text/html")) {
+                val preview = runCatching { resp.body?.string().orEmpty().take(300) }.getOrDefault("")
+                resp.close()
+                error("SSE server returned HTML instead of text/event-stream (check URL / Cloudflare Access auth): $preview")
+            }
+
+            val endpointDeferred = CompletableDeferred<String>()
+            val pending = ConcurrentHashMap<String, CompletableDeferred<JsonObject>>()
+            val open = AtomicBoolean(true)
+            val initialized = AtomicBoolean(false)
+            val session = LegacySseSession(configKey, call, resp, endpointDeferred, pending, open, initialized)
+            sseSessions[server.id] = session
+
+            session.readerJob = sseScope.launch {
+                try {
+                    val stream = resp.body?.byteStream() ?: error("Empty SSE stream")
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var eventName = ""
+                        val dataBuf = StringBuilder()
+                        while (open.get()) {
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.isEmpty() -> {
+                                    val ev = eventName.trim().lowercase()
+                                    val data = dataBuf.toString().trim()
+                                    eventName = ""
+                                    dataBuf.clear()
+                                    if (data.isNotEmpty()) {
+                                        if (!endpointDeferred.isCompleted &&
+                                            (ev == "endpoint" || (!data.startsWith("{") && (data.startsWith("/") || data.startsWith("http"))))
+                                        ) {
+                                            endpointDeferred.complete(resolveEndpointUrl(sseUrl, data))
+                                        } else if (data.startsWith("{")) {
+                                            runCatching {
+                                                val obj = json.parseToJsonElement(data) as? JsonObject ?: return@runCatching
+                                                val msgId = (obj["id"] as? JsonPrimitive)?.contentOrNull
+                                                if (msgId != null && (obj.containsKey("result") || obj.containsKey("error"))) {
+                                                    pending.remove(msgId)?.complete(obj)
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            line.startsWith("event:") -> eventName = line.removePrefix("event:").trim()
-                            line.startsWith("data:") -> {
-                                if (dataBuf.isNotEmpty()) dataBuf.append('\n')
-                                dataBuf.append(line.removePrefix("data:").trimStart())
+                                line.startsWith("event:") -> eventName = line.removePrefix("event:").trim()
+                                line.startsWith("data:") -> {
+                                    if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                                    dataBuf.append(line.removePrefix("data:").trimStart())
+                                }
                             }
                         }
                     }
+                } catch (e: Exception) {
+                    if (!endpointDeferred.isCompleted) {
+                        endpointDeferred.completeExceptionally(e)
+                    }
+                } finally {
+                    open.set(false)
+                    session.close()
+                    sseSessions.remove(server.id, session)
                 }
-            } catch (e: Exception) {
-                if (!endpointDeferred.isCompleted) {
-                    endpointDeferred.completeExceptionally(e)
-                }
-            } finally {
-                open.set(false)
-                session.close()
-                sseSessions.remove(server.id, session)
             }
+            session
         }
-        return session
-    }
 
     private suspend fun sendViaLegacySse(
         server: McpServerEntity,
@@ -614,45 +689,54 @@ class McpClientManager(
         expectReply: Boolean,
         allowReconnect: Boolean = true
     ): Result<JsonObject> {
-        val method = payload["method"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val res = runCatching {
+        val method = (payload["method"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val res = attempt {
             val session = getOrOpenSseSession(server)
             val postUrl = withTimeout(15_000) { session.endpointDeferred.await() }
 
-            if (method == "initialize") {
-                session.initialized.set(true)
-            } else if (method != "notifications/initialized" && !session.initialized.get()) {
-                val initId = rpcId.getAndIncrement().toString()
-                val initDeferred = CompletableDeferred<JsonObject>()
-                session.pending[initId] = initDeferred
-                val initPayload = buildJsonObject {
-                    put("jsonrpc", JsonPrimitive("2.0"))
-                    put("id", JsonPrimitive(initId.toInt()))
-                    put("method", JsonPrimitive("initialize"))
-                    put("params", buildJsonObject {
-                        put("protocolVersion", JsonPrimitive("2025-03-26"))
-                        put("capabilities", buildJsonObject {})
-                        put("clientInfo", buildJsonObject {
-                            put("name", JsonPrimitive("ForgeMind-Android"))
-                            put("version", JsonPrimitive("1.0.0"))
-                        })
-                    })
+            if (method != "initialize" && method != "notifications/initialized" && !session.initialized.get()) {
+                mutexFor(server.id).withLock {
+                    if (!session.initialized.get()) {
+                        val initId = rpcId.getAndIncrement().toString()
+                        val initDeferred = CompletableDeferred<JsonObject>()
+                        session.pending[initId] = initDeferred
+                        val initPayload = buildJsonObject {
+                            put("jsonrpc", JsonPrimitive("2.0"))
+                            put("id", JsonPrimitive(initId.toInt()))
+                            put("method", JsonPrimitive("initialize"))
+                            put("params", buildJsonObject {
+                                put("protocolVersion", JsonPrimitive("2025-03-26"))
+                                put("capabilities", buildJsonObject {})
+                                put("clientInfo", buildJsonObject {
+                                    put("name", JsonPrimitive("ForgeMind-Android"))
+                                    put("version", JsonPrimitive("1.0.0"))
+                                })
+                            })
+                        }
+                        val initReply = postSseMessage(server, session, postUrl, initPayload, initId, initDeferred, expectReply = true)
+                        (initReply["error"] as? JsonObject)?.let { err ->
+                            error("SSE initialize error: ${(err["message"] as? JsonPrimitive)?.contentOrNull ?: err}")
+                        }
+                        val notifPayload = buildJsonObject {
+                            put("jsonrpc", JsonPrimitive("2.0"))
+                            put("method", JsonPrimitive("notifications/initialized"))
+                        }
+                        runCatching { postSseMessage(server, session, postUrl, notifPayload, null, null, expectReply = false) }
+                        session.initialized.set(true)
+                    }
                 }
-                postSseMessage(server, postUrl, initPayload, initId, initDeferred, expectReply = true)
-                val notifPayload = buildJsonObject {
-                    put("jsonrpc", JsonPrimitive("2.0"))
-                    put("method", JsonPrimitive("notifications/initialized"))
-                }
-                runCatching { postSseMessage(server, postUrl, notifPayload, null, null, expectReply = false) }
-                session.initialized.set(true)
             }
 
-            val idStr = payload["id"]?.jsonPrimitive?.contentOrNull
+            val idStr = (payload["id"] as? JsonPrimitive)?.contentOrNull
             val replyDeferred = if (expectReply && idStr != null) {
                 CompletableDeferred<JsonObject>().also { session.pending[idStr] = it }
             } else null
 
-            postSseMessage(server, postUrl, payload, idStr, replyDeferred, expectReply)
+            val reply = postSseMessage(server, session, postUrl, payload, idStr, replyDeferred, expectReply)
+            if (method == "initialize" && !reply.containsKey("error")) {
+                session.initialized.set(true)
+            }
+            reply
         }
 
         if (res.isFailure && allowReconnect) {
@@ -666,44 +750,54 @@ class McpClientManager(
 
     private suspend fun postSseMessage(
         server: McpServerEntity,
+        session: LegacySseSession,
         postUrl: String,
         payload: JsonObject,
         idStr: String?,
         replyDeferred: CompletableDeferred<JsonObject>?,
         expectReply: Boolean
     ): JsonObject {
-        val reqBuilder = Request.Builder()
-            .url(postUrl)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
+        try {
+            val reqBuilder = Request.Builder()
+                .url(postUrl)
+            if (isSameOrigin(server.endpoint, postUrl)) {
+                LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
+            }
+            reqBuilder
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                sseSessions[server.id]?.pending?.remove(idStr)
-                val errBody = resp.body?.string().orEmpty().take(500)
-                if (resp.code == 404 || resp.code == 410) {
-                    sseSessions.remove(server.id)?.close()
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (idStr != null) session.pending.remove(idStr)
+                    val errBody = resp.body?.string().orEmpty().take(500)
+                    if (resp.code == 404 || resp.code == 410) {
+                        sseSessions.remove(server.id)?.close()
+                    }
+                    error("SSE POST HTTP ${resp.code} ($postUrl): $errBody")
                 }
-                error("SSE POST HTTP ${resp.code} ($postUrl): $errBody")
+                if (!expectReply) {
+                    return buildJsonObject { put("ok", JsonPrimitive(true)) }
+                }
+                val ct = resp.header("Content-Type").orEmpty()
+                val rawBody = resp.body?.string().orEmpty()
+                if (isHtmlAuthIntercept(rawBody, ct)) {
+                    if (idStr != null) session.pending.remove(idStr)
+                    error("SSE POST returned an HTML authentication page (Cloudflare Access)")
+                }
+                if (resp.code != 202 && resp.code != 204 && rawBody.isNotBlank()) {
+                    if (idStr != null) session.pending.remove(idStr)
+                    return parseJsonOrSseResponse(rawBody, ct)
+                }
             }
-            if (!expectReply) {
-                return buildJsonObject { put("ok", JsonPrimitive(true)) }
+            return withTimeout(25_000) {
+                replyDeferred?.await() ?: buildJsonObject { put("ok", JsonPrimitive(true)) }
             }
-            val ct = resp.header("Content-Type").orEmpty()
-            val rawBody = resp.body?.string().orEmpty()
-            if (isHtmlAuthIntercept(rawBody, ct)) {
-                sseSessions[server.id]?.pending?.remove(idStr)
-                error("SSE POST returned an HTML authentication page (Cloudflare Access)")
+        } finally {
+            if (idStr != null) {
+                session.pending.remove(idStr)
             }
-            if (resp.code != 202 && resp.code != 204 && rawBody.isNotBlank()) {
-                sseSessions[server.id]?.pending?.remove(idStr)
-                return parseJsonOrSseResponse(rawBody, ct)
-            }
-        }
-        return withTimeout(25_000) {
-            replyDeferred?.await() ?: buildJsonObject { put("ok", JsonPrimitive(true)) }
         }
     }
 
@@ -711,18 +805,20 @@ class McpClientManager(
         server: McpServerEntity,
         payload: JsonObject,
         expectReply: Boolean
-    ): Result<JsonObject> = runCatching {
+    ): Result<JsonObject> = attempt {
         val url = server.endpoint.trim()
         val reqBuilder = Request.Builder()
             .url(url)
+        LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
+        reqBuilder
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-03-26")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
         sessionIds[server.id]?.let { sid ->
             reqBuilder.header("Mcp-Session-Id", sid)
         }
-        LlmHttpFactory.applyCustomHeaders(reqBuilder, server.headersJson)
 
         val resp = try {
             client.newCall(reqBuilder.build()).execute()
@@ -744,11 +840,11 @@ class McpClientManager(
             if (!r.isSuccessful) {
                 error("HTTP ${r.code} ($url): ${rawBody.take(600)}")
             }
-            if (!expectReply || r.code == 202 || r.code == 204) {
+            if (!expectReply) {
                 return@use buildJsonObject { put("ok", JsonPrimitive(true)) }
             }
-            if (rawBody.isBlank()) {
-                return@use buildJsonObject { put("ok", JsonPrimitive(true)) }
+            if (r.code == 202 || r.code == 204 || rawBody.isBlank()) {
+                error("MCP HTTP ${r.code} ($url): server returned an empty body for an RPC expecting a reply")
             }
             parseJsonOrSseResponse(rawBody, contentType)
         }
@@ -758,27 +854,38 @@ class McpClientManager(
         server: McpServerEntity,
         payload: JsonObject,
         expectReply: Boolean
-    ): Result<JsonObject> = runCatching {
+    ): Result<JsonObject> = attempt {
         val initJson = """{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ForgeMind","version":"1.0"}}}"""
-        val method = payload["method"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val method = (payload["method"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val expectedId = (payload["id"] as? JsonPrimitive)?.contentOrNull
         val inputLines = if (method == "initialize") {
-            payload.toString()
+            "${payload}\n"
         } else {
-            "$initJson\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n$payload"
+            "$initJson\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n$payload\n"
         }
         val sshServerHint = runCatching {
-            val obj = json.parseToJsonElement(server.headersJson.ifBlank { "{}" }).jsonObject
-            obj["_ssh_server"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val obj = json.parseToJsonElement(server.headersJson.ifBlank { "{}" }) as? JsonObject
+            (obj?.get("_ssh_server") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         }.getOrNull()
         val b64 = java.util.Base64.getEncoder().encodeToString(inputLines.toByteArray(Charsets.UTF_8))
-        val cmd = "printf '%s\\n' ${TermuxBridge.shellSingleQuote(b64)} | base64 -d | ${server.endpoint}"
+        val cmd = "printf '%s\\n' ${TermuxBridge.shellSingleQuote(b64)} | base64 -d | { ${server.endpoint}; }"
         val res = termuxBridge.runCommand(cmd, timeoutSeconds = 30, serverHint = sshServerHint)
+        if (res.timedOut) error("Stdio MCP command timed out (${server.name})")
         if (res.error != null) error(res.error)
-        if (!expectReply) return@runCatching buildJsonObject { put("ok", JsonPrimitive(true)) }
-        val lines = res.stdout.lines().map { it.trim() }.filter { it.startsWith("{") }
-        val targetLine = lines.lastOrNull()
-            ?: error("Stdio MCP returned no JSON-RPC response. stderr=${res.stderr.take(400)}")
-        json.parseToJsonElement(targetLine).jsonObject
+        if (!expectReply) return@attempt buildJsonObject { put("ok", JsonPrimitive(true)) }
+        val parsedLines = res.stdout.lines()
+            .map { it.trim() }
+            .filter { it.startsWith("{") }
+            .mapNotNull { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val matched = if (expectedId != null) {
+            parsedLines.lastOrNull { (it["id"] as? JsonPrimitive)?.contentOrNull == expectedId }
+        } else null
+        matched
+            ?: parsedLines.lastOrNull {
+                (it.containsKey("result") || it.containsKey("error")) &&
+                    (method == "initialize" || (it["id"] as? JsonPrimitive)?.contentOrNull != "0")
+            }
+            ?: error("Stdio MCP returned no matching JSON-RPC response. stderr=${res.stderr.take(400)}")
     }
 
     fun decodeTools(raw: String): List<McpToolInfo> =
@@ -786,7 +893,20 @@ class McpClientManager(
 
     companion object {
         const val MAX_TOOLS_PAGES = 30
+        private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
         private val looseJson = Json { ignoreUnknownKeys = true }
+
+        fun isSameOrigin(baseUrl: String, targetUrl: String): Boolean {
+            val a = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return false
+            val b = runCatching { URI(targetUrl.trim()) }.getOrNull() ?: return false
+            val schemeA = a.scheme?.lowercase() ?: return false
+            val schemeB = b.scheme?.lowercase() ?: return false
+            val hostA = a.host?.lowercase() ?: return false
+            val hostB = b.host?.lowercase() ?: return false
+            val portA = if (a.port > 0) a.port else if (schemeA == "https") 443 else 80
+            val portB = if (b.port > 0) b.port else if (schemeB == "https") 443 else 80
+            return schemeA == schemeB && hostA == hostB && portA == portB
+        }
 
         fun isGatewayIndicator(nameLower: String, descLower: String, totalTools: Int): Boolean {
             if (nameLower in setOf("search", "execute", "search_and_execute", "codemode", "gateway_search")) {
@@ -832,7 +952,14 @@ class McpClientManager(
         ): Boolean {
             if (method == "initialize" || method == "notifications/initialized") return false
             val errMsg = response.exceptionOrNull()?.message.orEmpty()
-            val bodyErr = response.getOrNull()?.toString().orEmpty()
+            val root = response.getOrNull()
+            val bodyErr = when {
+                root == null -> ""
+                root.containsKey("error") -> root["error"].toString()
+                ((root["result"] as? JsonObject)?.get("isError") as? JsonPrimitive)?.contentOrNull == "true" ->
+                    root["result"].toString()
+                else -> ""
+            }
             val combined = "$errMsg\n$bodyErr"
             if (combined.contains("session_unavailable", ignoreCase = true) ||
                 combined.contains("MCP session unavailable", ignoreCase = true) ||

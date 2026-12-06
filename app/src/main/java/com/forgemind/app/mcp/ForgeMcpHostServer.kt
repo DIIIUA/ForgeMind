@@ -20,8 +20,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -72,6 +74,8 @@ class ForgeMcpHostServer(
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private val activeSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
 
     @Volatile
     private var activeSettings: McpHostSettings = McpHostSettings()
@@ -97,11 +101,13 @@ class ForgeMcpHostServer(
             if (currentSocket != null && !currentSocket.isClosed &&
                 (desiredPort == 0 || currentSocket.localPort == desiredPort)
             ) {
-                _runtimeState.value = _runtimeState.value.copy(
-                    isRunning = true,
-                    boundPort = currentSocket.localPort,
-                    lastError = null
-                )
+                _runtimeState.update {
+                    it.copy(
+                        isRunning = true,
+                        boundPort = currentSocket.localPort,
+                        lastError = null
+                    )
+                }
                 return
             }
             stopLocked()
@@ -144,30 +150,53 @@ class ForgeMcpHostServer(
         ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), targetPort), 32)
         val actualPort = ss.localPort
         serverSocket = ss
-        _runtimeState.value = McpHostRuntimeState(
-            isRunning = true,
-            boundPort = actualPort,
-            requestsHandled = requestCounter.get(),
-            lastToolCalled = _runtimeState.value.lastToolCalled,
-            lastError = null
-        )
+        _runtimeState.update {
+            McpHostRuntimeState(
+                isRunning = true,
+                boundPort = actualPort,
+                requestsHandled = requestCounter.get(),
+                lastToolCalled = it.lastToolCalled,
+                lastError = null
+            )
+        }
         acceptJob = scope.launch {
             while (isActive && !ss.isClosed) {
                 val client = runCatching { ss.accept() }.getOrNull() ?: break
+                if (!clientSemaphore.tryAcquire()) {
+                    runCatching {
+                        writeJsonResponse(
+                            client.getOutputStream(),
+                            503,
+                            "Service Unavailable",
+                            """{"error":"Too many concurrent MCP host connections"}"""
+                        )
+                    }
+                    runCatching { client.close() }
+                    continue
+                }
+                activeSockets.add(client)
                 launch {
-                    runCatching { handleClient(client) }
-                        .onFailure { runCatching { client.close() } }
+                    try {
+                        runCatching { handleClient(client) }
+                    } finally {
+                        activeSockets.remove(client)
+                        runCatching { client.close() }
+                        clientSemaphore.release()
+                    }
                 }
             }
         }
         actualPort
     }.onFailure { err ->
-        _runtimeState.value = McpHostRuntimeState(
-            isRunning = false,
-            boundPort = 0,
-            requestsHandled = requestCounter.get(),
-            lastError = err.message ?: err::class.java.simpleName
-        )
+        _runtimeState.update {
+            McpHostRuntimeState(
+                isRunning = false,
+                boundPort = 0,
+                requestsHandled = requestCounter.get(),
+                lastToolCalled = it.lastToolCalled,
+                lastError = err.message ?: err::class.java.simpleName
+            )
+        }
     }
 
     private fun stopLocked() {
@@ -175,10 +204,16 @@ class ForgeMcpHostServer(
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
-        _runtimeState.value = _runtimeState.value.copy(
-            isRunning = false,
-            boundPort = 0
-        )
+        activeSockets.toList().forEach { sock ->
+            runCatching { sock.close() }
+        }
+        activeSockets.clear()
+        _runtimeState.update {
+            it.copy(
+                isRunning = false,
+                boundPort = 0
+            )
+        }
     }
 
     private suspend fun handleClient(socket: Socket) {
@@ -187,9 +222,25 @@ class ForgeMcpHostServer(
         socket.use { sock ->
             val input = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
-            val req = readHttpRequest(input) ?: return
+            val req = try {
+                readHttpRequest(input, out) ?: return
+            } catch (tooLarge: PayloadTooLargeException) {
+                writeJsonResponse(out, 413, "Payload Too Large", """{"error":"${tooLarge.message ?: "Request body exceeds limit"}"}""")
+                return
+            } catch (badReq: BadHttpRequestException) {
+                writeJsonResponse(out, 400, "Bad Request", """{"error":"${badReq.message ?: "Malformed HTTP request"}"}""")
+                return
+            }
             val path = req.target.substringBefore('?').ifBlank { "/" }
             val method = req.method.uppercase()
+            if (!isAllowedHostHeader(req.headers["host"])) {
+                writeJsonResponse(out, 403, "Forbidden", """{"error":"Forbidden Host header (loopback only)"}""")
+                return
+            }
+            if (!isAllowedOriginHeader(req.headers["origin"])) {
+                writeJsonResponse(out, 403, "Forbidden", """{"error":"Forbidden cross-origin request"}""")
+                return
+            }
             if (path.startsWith("/api/local-ai") || path.startsWith("/v1/") || path == "/mcp" || path == "/") {
                 sock.soTimeout = 600_000
             }
@@ -223,7 +274,7 @@ class ForgeMcpHostServer(
                         put("server", JsonPrimitive(SERVER_NAME))
                         put("version", JsonPrimitive(SERVER_VERSION))
                         put("port", JsonPrimitive(_runtimeState.value.boundPort))
-                        put("requireAuth", JsonPrimitive(cfg.requireAuth && cfg.authToken.isNotBlank()))
+                        put("requireAuth", JsonPrimitive(cfg.requireAuth))
                         put("exposeShellAndWriteTools", JsonPrimitive(cfg.exposeShellAndWriteTools))
                         put("codeModeOnly", JsonPrimitive(cfg.codeModeOnly))
                         put("a11yConnected", JsonPrimitive(ForgeAccessibilityService.instance != null))
@@ -250,18 +301,21 @@ class ForgeMcpHostServer(
                 }
 
                 method == "POST" && path == "/api/local-ai/analyze-image" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
                     if (!verifyAuthOrWrite401(req, cfg, out)) return
                     handleLocalAiAnalyzeImage(req, out)
                 }
 
                 method == "POST" && path == "/api/local-ai/analyze-images" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
                     if (!verifyAuthOrWrite401(req, cfg, out)) return
                     handleLocalAiAnalyzeImages(req, out)
                 }
 
                 method == "POST" && path == "/api/local-ai/analyze-text" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
                     if (!verifyAuthOrWrite401(req, cfg, out)) return
                     handleLocalAiAnalyzeText(req, out)
@@ -274,6 +328,7 @@ class ForgeMcpHostServer(
                 }
 
                 method == "POST" && path == "/v1/chat/completions" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
                     if (!verifyAuthOrWrite401(req, cfg, out)) return
                     handleOpenAiChatCompletions(req, out)
@@ -292,6 +347,8 @@ class ForgeMcpHostServer(
                 }
 
                 method == "DELETE" && (path == "/mcp" || path == "/") -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out, realm = "ForgeMind-MCP", jsonRpcStyle = true)) return
                     writeHttpResponse(
                         out = out,
                         statusCode = 204,
@@ -302,33 +359,9 @@ class ForgeMcpHostServer(
                 }
 
                 method == "POST" && (path == "/mcp" || path == "/") -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
-                    if (cfg.requireAuth && cfg.authToken.isNotBlank()) {
-                        val authHdr = req.headers["authorization"].orEmpty().trim()
-                        val provided = if (authHdr.startsWith("Bearer ", ignoreCase = true)) {
-                            authHdr.substring(7).trim()
-                        } else ""
-                        val ok = provided.isNotEmpty() && MessageDigest.isEqual(
-                            provided.toByteArray(Charsets.UTF_8),
-                            cfg.authToken.toByteArray(Charsets.UTF_8)
-                        )
-                        if (!ok) {
-                            val unauthorized = rpcError(
-                                id = JsonNull,
-                                code = -32001,
-                                message = "Unauthorized: valid Authorization: Bearer <token> header required"
-                            ).toString()
-                            writeHttpResponse(
-                                out = out,
-                                statusCode = 401,
-                                statusText = "Unauthorized",
-                                contentType = "application/json; charset=utf-8",
-                                body = unauthorized.toByteArray(Charsets.UTF_8),
-                                extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"ForgeMind-MCP\"")
-                            )
-                            return
-                        }
-                    }
+                    if (!verifyAuthOrWrite401(req, cfg, out, realm = "ForgeMind-MCP", jsonRpcStyle = true)) return
 
                     val bodyStr = req.body.toString(Charsets.UTF_8).trim()
                     if (bodyStr.isEmpty()) {
@@ -344,7 +377,7 @@ class ForgeMcpHostServer(
                     }
 
                     val count = requestCounter.incrementAndGet()
-                    _runtimeState.value = _runtimeState.value.copy(requestsHandled = count)
+                    _runtimeState.update { it.copy(requestsHandled = count) }
 
                     when (parsed) {
                         is JsonObject -> {
@@ -370,6 +403,11 @@ class ForgeMcpHostServer(
                         }
 
                         is JsonArray -> {
+                            if (parsed.isEmpty()) {
+                                val err = rpcError(JsonNull, -32600, "Invalid Request: empty JSON-RPC batch").toString()
+                                writeJsonResponse(out, 400, "Bad Request", err)
+                                return
+                            }
                             val replies = mutableListOf<JsonObject>()
                             for (item in parsed) {
                                 val obj = item as? JsonObject
@@ -418,8 +456,38 @@ class ForgeMcpHostServer(
         }
     }
 
-    private fun verifyAuthOrWrite401(req: RawHttpRequest, cfg: McpHostSettings, out: OutputStream): Boolean {
-        if (!cfg.requireAuth || cfg.authToken.isBlank()) return true
+    private fun verifyJsonContentTypeOrWrite415(req: RawHttpRequest, out: OutputStream): Boolean {
+        val ct = req.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (ct == "application/json" || ct.endsWith("+json")) return true
+        writeJsonResponse(
+            out,
+            415,
+            "Unsupported Media Type",
+            """{"error":"Content-Type must be application/json"}"""
+        )
+        return false
+    }
+
+    private fun verifyAuthOrWrite401(
+        req: RawHttpRequest,
+        cfg: McpHostSettings,
+        out: OutputStream,
+        realm: String = "ForgeMind-LocalAI",
+        jsonRpcStyle: Boolean = false
+    ): Boolean {
+        if (!cfg.requireAuth) return true
+        if (cfg.authToken.isBlank()) {
+            val body = if (jsonRpcStyle) {
+                rpcError(JsonNull, -32001, "Server authentication is enabled but no Bearer token is configured").toString()
+            } else {
+                buildJsonObject {
+                    put("ok", JsonPrimitive(false))
+                    put("error", JsonPrimitive("Server authentication is enabled but no Bearer token is configured"))
+                }.toString()
+            }
+            writeJsonResponse(out, 503, "Service Unavailable", body)
+            return false
+        }
         val authHdr = req.headers["authorization"].orEmpty().trim()
         val provided = if (authHdr.startsWith("Bearer ", ignoreCase = true)) {
             authHdr.substring(7).trim()
@@ -429,17 +497,25 @@ class ForgeMcpHostServer(
             cfg.authToken.toByteArray(Charsets.UTF_8)
         )
         if (!ok) {
-            val unauthorized = buildJsonObject {
-                put("ok", JsonPrimitive(false))
-                put("error", JsonPrimitive("Unauthorized: valid Authorization: Bearer <token> header required"))
-            }.toString()
+            val unauthorized = if (jsonRpcStyle) {
+                rpcError(
+                    id = JsonNull,
+                    code = -32001,
+                    message = "Unauthorized: valid Authorization: Bearer <token> header required"
+                ).toString()
+            } else {
+                buildJsonObject {
+                    put("ok", JsonPrimitive(false))
+                    put("error", JsonPrimitive("Unauthorized: valid Authorization: Bearer <token> header required"))
+                }.toString()
+            }
             writeHttpResponse(
                 out = out,
                 statusCode = 401,
                 statusText = "Unauthorized",
                 contentType = "application/json; charset=utf-8",
                 body = unauthorized.toByteArray(Charsets.UTF_8),
-                extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"ForgeMind-LocalAI\"")
+                extraHeaders = mapOf("WWW-Authenticate" to "Bearer realm=\"$realm\"")
             )
             return false
         }
@@ -459,7 +535,7 @@ class ForgeMcpHostServer(
             return
         }
         val count = requestCounter.incrementAndGet()
-        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_image")
+        _runtimeState.update { it.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_image") }
 
         val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull
             ?: obj["question"]?.jsonPrimitive?.contentOrNull
@@ -480,25 +556,21 @@ class ForgeMcpHostServer(
         val server = obj["server"]?.jsonPrimitive?.contentOrNull
 
         var imageBytes: ByteArray? = null
-        var directPath: String? = null
         try {
             when {
                 rawB64.isNotBlank() -> {
                     val cleanB64 = if (rawB64.contains("base64,", ignoreCase = true)) {
                         rawB64.substringAfter("base64,").trim()
                     } else rawB64
-                    imageBytes = Base64.getDecoder().decode(cleanB64)
+                    val decoded = Base64.getMimeDecoder().decode(cleanB64)
+                    require(decoded.size <= MAX_LOCAL_AI_IMAGE_BYTES) { "Image exceeds size limit" }
+                    imageBytes = decoded
                 }
                 rawPath.isNotBlank() -> {
-                    val directFile = File(rawPath)
-                    if (rawPath.startsWith("/") && directFile.isFile && directFile.canRead()) {
-                        directPath = directFile.absolutePath
-                    } else {
-                        val wm = workspaceManagerProvider()
-                            ?: error("Workspace manager unavailable to resolve '$rawPath'")
-                        val env = parseEnvOrDefault(envStr)
-                        imageBytes = wm.readRawBytes(env, rawPath, project, server).getOrThrow()
-                    }
+                    val wm = workspaceManagerProvider()
+                        ?: error("Workspace manager unavailable to resolve '$rawPath'")
+                    val env = parseEnvOrDefault(envStr)
+                    imageBytes = wm.readRawBytes(env, rawPath, project, server, maxBytes = MAX_LOCAL_AI_IMAGE_BYTES).getOrThrow()
                 }
                 localSessionId != null && !resetSession -> Unit
                 else -> error("Provide either 'path' or 'image_base64' (or an active 'session_id')")
@@ -514,7 +586,7 @@ class ForgeMcpHostServer(
 
         val res = mgr.analyzeImage(
             imageBytes = imageBytes,
-            imageFilePath = directPath,
+            imageFilePath = null,
             prompt = prompt,
             systemPrompt = system,
             maxOutputTokens = maxTokens,
@@ -568,7 +640,7 @@ class ForgeMcpHostServer(
             return
         }
         val count = requestCounter.incrementAndGet()
-        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_images")
+        _runtimeState.update { it.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_images") }
 
         val paths = com.forgemind.app.agent.AppLeverTools.parseStringListArg(obj["paths"])
         if (paths.isEmpty()) {
@@ -595,21 +667,15 @@ class ForgeMcpHostServer(
         val env = parseEnvOrDefault(envStr)
         paths.forEachIndexed { idx, rawPath ->
             val p = rawPath.trim()
-            val directFile = File(p)
             val loaded = runCatching {
-                if (p.startsWith("/") && directFile.isFile && directFile.canRead()) {
-                    null to directFile.absolutePath
-                } else {
-                    val mgrWs = wm ?: error("Workspace manager unavailable to resolve '$p'")
-                    mgrWs.readRawBytes(env, p, project, server).getOrThrow() to null
-                }
+                val mgrWs = wm ?: error("Workspace manager unavailable to resolve '$p'")
+                mgrWs.readRawBytes(env, p, project, server, maxBytes = MAX_LOCAL_AI_IMAGE_BYTES).getOrThrow()
             }
             val itemPrompt = perImagePrompts.getOrNull(idx)?.takeIf { it.isNotBlank() }
             if (loaded.isSuccess) {
-                val (bytes, fp) = loaded.getOrThrow()
-                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, bytes, fp, itemPrompt)
+                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, loaded.getOrThrow(), null, itemPrompt)
             } else {
-                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, null, p, itemPrompt)
+                inputs += com.forgemind.app.localai.LocalAiBatchItemInput(p, null, null, itemPrompt)
             }
         }
 
@@ -682,7 +748,7 @@ class ForgeMcpHostServer(
             return
         }
         val count = requestCounter.incrementAndGet()
-        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_text")
+        _runtimeState.update { it.copy(requestsHandled = count, lastToolCalled = "api:local_analyze_text") }
 
         val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull
             ?: obj["instruction"]?.jsonPrimitive?.contentOrNull
@@ -703,18 +769,15 @@ class ForgeMcpHostServer(
             when {
                 directText.isNotBlank() -> directText
                 rawPath.isNotBlank() -> {
-                    val directFile = File(rawPath)
-                    if (rawPath.startsWith("/") && directFile.isFile && directFile.canRead() && !rawPath.endsWith(".pdf", true)) {
-                        directFile.readText(Charsets.UTF_8)
+                    val wm = workspaceManagerProvider()
+                        ?: error("Workspace manager unavailable to resolve '$rawPath'")
+                    val env = parseEnvOrDefault(envStr)
+                    if (rawPath.endsWith(".pdf", true)) {
+                        wm.readFile(env, rawPath, 1, 1000, project, server).getOrThrow()
                     } else {
-                        val wm = workspaceManagerProvider()
-                            ?: error("Workspace manager unavailable to resolve '$rawPath'")
-                        val env = parseEnvOrDefault(envStr)
-                        if (rawPath.endsWith(".pdf", true)) {
-                            wm.readFile(env, rawPath, 1, 1000, project, server).getOrThrow()
-                        } else {
-                            wm.readRawText(env, rawPath, project, server).getOrThrow()
-                        }
+                        wm.readRawBytes(env, rawPath, project, server, maxBytes = MAX_LOCAL_AI_TEXT_BYTES)
+                            .getOrThrow()
+                            .toString(Charsets.UTF_8)
                     }
                 }
                 else -> ""
@@ -809,7 +872,7 @@ class ForgeMcpHostServer(
             return
         }
         val count = requestCounter.incrementAndGet()
-        _runtimeState.value = _runtimeState.value.copy(requestsHandled = count, lastToolCalled = "api:v1_chat_completions")
+        _runtimeState.update { it.copy(requestsHandled = count, lastToolCalled = "api:v1_chat_completions") }
 
         val requestedModel = obj["model"]?.jsonPrimitive?.contentOrNull
         val maxTokens = obj["max_tokens"]?.jsonPrimitive?.intOrNull
@@ -946,11 +1009,7 @@ class ForgeMcpHostServer(
                     else -> "{}"
                 }
 
-                val disallowedWriteOrJs = !cfg.exposeShellAndWriteTools && (
-                    toolName in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS ||
-                        (toolName == "browser_agent_batch" && AgentToolRegistry.hasBrowserEvalJsStep(argsJson)) ||
-                        ((toolName == "web_scrape_site" || toolName == "browser_agent_markdown") && AgentToolRegistry.hasNonBlankSavePath(argsJson))
-                    )
+                val disallowedWriteOrJs = !cfg.exposeShellAndWriteTools && isBlockedWhenReadOnly(toolName, argsJson)
                 if (disallowedWriteOrJs) {
                     return rpcError(
                         idElement,
@@ -975,7 +1034,7 @@ class ForgeMcpHostServer(
                     )
                 }
 
-                _runtimeState.value = _runtimeState.value.copy(lastToolCalled = toolName)
+                _runtimeState.update { it.copy(lastToolCalled = toolName) }
 
                 val execSettings = AgentSettings(
                     enableTools = true,
@@ -997,11 +1056,7 @@ class ForgeMcpHostServer(
 
                 val hostInnerInvoker = if (toolName == CodeModeEngine.TOOL_EXECUTE) {
                     CodeModeInnerToolInvoker { innerToolName, innerArgsJson ->
-                        val innerDisallowed = !cfg.exposeShellAndWriteTools && (
-                            innerToolName in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS ||
-                                (innerToolName == "browser_agent_batch" && AgentToolRegistry.hasBrowserEvalJsStep(innerArgsJson)) ||
-                                ((innerToolName == "web_scrape_site" || innerToolName == "browser_agent_markdown") && AgentToolRegistry.hasNonBlankSavePath(innerArgsJson))
-                            )
+                        val innerDisallowed = !cfg.exposeShellAndWriteTools && isBlockedWhenReadOnly(innerToolName, innerArgsJson)
                         if (innerDisallowed) {
                             return@CodeModeInnerToolInvoker ToolRunOutput(
                                 "Tool '$innerToolName' (or its write/JS arguments) is disabled in ForgeMind MCP Host settings.",
@@ -1108,6 +1163,9 @@ class ForgeMcpHostServer(
         })
     }
 
+    private class PayloadTooLargeException(message: String) : Exception(message)
+    private class BadHttpRequestException(message: String) : Exception(message)
+
     private data class RawHttpRequest(
         val method: String,
         val target: String,
@@ -1115,11 +1173,11 @@ class ForgeMcpHostServer(
         val body: ByteArray
     )
 
-    private fun readHttpRequest(input: BufferedInputStream): RawHttpRequest? {
+    private fun readHttpRequest(input: BufferedInputStream, out: OutputStream): RawHttpRequest? {
         val reqLine = readAsciiLine(input, maxBytes = 8192) ?: return null
         if (reqLine.isEmpty()) return null
         val parts = reqLine.split(' ')
-        if (parts.size < 2) return null
+        if (parts.size < 2) throw BadHttpRequestException("Invalid HTTP request line")
         val method = parts[0].trim()
         val target = parts[1].trim()
 
@@ -1137,13 +1195,30 @@ class ForgeMcpHostServer(
             headerCount++
         }
 
+        val expect = headers["expect"].orEmpty()
+        if (expect.equals("100-continue", ignoreCase = true)) {
+            runCatching {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+            }
+        }
+
         val transferEnc = headers["transfer-encoding"].orEmpty().lowercase()
         val bodyBytes = when {
             transferEnc.contains("chunked") -> readChunkedBody(input)
-            else -> {
-                val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+            headers.containsKey("content-length") -> {
+                val rawLen = headers["content-length"]?.trim().orEmpty()
+                val parsedLong = rawLen.toLongOrNull()
+                if (parsedLong == null || parsedLong < 0L) {
+                    throw BadHttpRequestException("Invalid Content-Length header")
+                }
+                if (parsedLong > MAX_BODY_BYTES.toLong()) {
+                    throw PayloadTooLargeException("Content-Length exceeds $MAX_BODY_BYTES bytes")
+                }
+                val len = parsedLong.toInt()
                 if (len == 0) ByteArray(0) else readExactBytes(input, len)
             }
+            else -> ByteArray(0)
         }
         return RawHttpRequest(method, target, headers, bodyBytes)
     }
@@ -1178,21 +1253,23 @@ class ForgeMcpHostServer(
 
     private fun readChunkedBody(input: InputStream): ByteArray {
         val out = ByteArrayOutputStream()
-        while (out.size() < MAX_BODY_BYTES) {
+        while (true) {
             val sizeLine = readAsciiLine(input, 256)?.substringBefore(';')?.trim() ?: break
-            val chunkSize = sizeLine.toIntOrNull(16) ?: break
-            if (chunkSize <= 0) {
-                // Consume trailing CRLF / footers
+            val chunkSize = sizeLine.toLongOrNull(16)
+                ?: throw BadHttpRequestException("Invalid chunk size")
+            if (chunkSize < 0L) throw BadHttpRequestException("Negative chunk size")
+            if (chunkSize == 0L) {
                 while (true) {
                     val tr = readAsciiLine(input, 1024) ?: break
                     if (tr.isEmpty()) break
                 }
                 break
             }
-            val safeChunk = chunkSize.coerceAtMost(MAX_BODY_BYTES - out.size())
-            val chunkBytes = readExactBytes(input, safeChunk)
+            if (out.size().toLong() + chunkSize > MAX_BODY_BYTES.toLong()) {
+                throw PayloadTooLargeException("Chunked request exceeds $MAX_BODY_BYTES bytes")
+            }
+            val chunkBytes = readExactBytes(input, chunkSize.toInt())
             out.write(chunkBytes)
-            // Consume CRLF after chunk data
             readAsciiLine(input, 16)
         }
         return out.toByteArray()
@@ -1248,7 +1325,49 @@ class ForgeMcpHostServer(
         const val SERVER_VERSION = "1.0.0"
         const val DEFAULT_PROTOCOL_VERSION = "2025-03-26"
         private const val MAX_BODY_BYTES = 16 * 1024 * 1024
+        private const val MAX_LOCAL_AI_IMAGE_BYTES = 24 * 1024 * 1024
+        private const val MAX_LOCAL_AI_TEXT_BYTES = 4 * 1024 * 1024
+        private const val MAX_CONCURRENT_CLIENTS = 32
         private val SUPPORTED_PROTOCOL_VERSIONS = setOf("2025-03-26", "2024-11-05")
+        private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
+        private val looseJson = Json { ignoreUnknownKeys = true }
+
+        fun isAllowedHostHeader(rawHost: String?): Boolean {
+            if (rawHost.isNullOrBlank()) return true
+            val trimmed = rawHost.trim().lowercase()
+            val hostOnly = when {
+                trimmed.startsWith("[") -> trimmed.substringBefore(']') + "]"
+                else -> trimmed.substringBefore(':')
+            }
+            return hostOnly in LOOPBACK_HOSTS
+        }
+
+        fun isAllowedOriginHeader(rawOrigin: String?): Boolean {
+            if (rawOrigin.isNullOrBlank()) return true
+            val uri = runCatching { java.net.URI(rawOrigin.trim()) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.lowercase() ?: return false
+            return host in LOOPBACK_HOSTS
+        }
+
+        fun isBlockedWhenReadOnly(toolName: String, argsJson: String): Boolean {
+            val clean = toolName.trim()
+            if (clean in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS) return true
+            if (clean == "browser_agent_batch" && AgentToolRegistry.hasBrowserEvalJsStep(argsJson)) return true
+            if ((clean == "web_scrape_site" || clean == "browser_agent_markdown" || clean == "browser_agent_cookies") &&
+                AgentToolRegistry.hasNonBlankSavePath(argsJson)
+            ) return true
+            val parsedObj = runCatching { looseJson.parseToJsonElement(argsJson) as? JsonObject }.getOrNull()
+            val action = (parsedObj?.get("action") as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+            return when (clean) {
+                "browser_agent_cookies" -> action in setOf("import", "set", "clear", "delete")
+                "device_clipboard" -> action == "set"
+                "chat_manage" -> action.isNotEmpty() && action != "plan_get"
+                "preview_server_control" -> action.isNotEmpty() && action != "status"
+                else -> false
+            }
+        }
 
         fun buildClientJsonConfig(port: Int, requireAuth: Boolean, token: String): String {
             val url = "http://127.0.0.1:$port/mcp"

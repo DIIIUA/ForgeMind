@@ -46,9 +46,11 @@ internal fun TermuxSetupCard(
     val sshProfiles by vm.sshProfiles.collectAsState()
     val remoteClient = remember(context) { RemoteTermuxClient.get(context) }
     val remoteStatus by remoteClient.status.collectAsState()
-    val bridgeReady = remember(resume, revision, preparationResult, remoteStatus) {
-        vm.isTermuxBridgeReady() || remoteStatus.startsWith("Termux ") || remoteStatus.startsWith("Мост Termux ")
-    }
+    val remoteConnected by remoteClient.connected.collectAsState()
+    val shortcutState by vm.shortcutRunState.collectAsState()
+    val helperDiagOk = shortcutState.diagnostics[com.forgemind.app.setup.ConnectionTarget.TERMUX_HELPER]?.status ==
+        com.forgemind.app.setup.ConnectionNodeStatus.OK
+    val bridgeReady = remoteConnected || helperDiagOk || com.forgemind.app.BuildConfig.TERMUX_PLUGIN
     var reconnectingBridge by remember { mutableStateOf(false) }
     var sshTestBusy by remember { mutableStateOf(false) }
     var sshTestResult by remember { mutableStateOf<String?>(null) }

@@ -248,13 +248,13 @@ fun EdgeWorkspaceSettingsPane(
                         }
                         Column {
                             Text(
-                                text = "Режим интерфейса",
+                                text = stringResource(R.string.edge_ui_mode_title),
                                 fontSize = ForgeType.Title,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ForgeColors.TextPrimary
                             )
                             Text(
-                                text = if (serviceRunning) "Оверлей активен на рабочем столе" else "Классика или невидимые краевые виджеты",
+                                text = stringResource(if (serviceRunning) R.string.edge_ui_overlay_active else R.string.edge_ui_overlay_inactive),
                                 fontSize = ForgeType.Caption,
                                 color = if (serviceRunning) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
                             )
@@ -361,12 +361,12 @@ fun EdgeWorkspaceSettingsPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Скрывать приложение при запуске", fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
-                        Text("Сразу оставлять чистый рабочий стол и твои точки у краёв", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(stringResource(R.string.edge_ui_hide_on_launch), fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_hide_on_launch_desc), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     }
                     Switch(
                         checked = config.hideAppOnLaunch,
-                        onCheckedChange = { vm.saveEdgeWorkspaceConfig(config.copy(hideAppOnLaunch = it)) }
+                        onCheckedChange = { enabled -> vm.updateEdgeWorkspaceConfig { it.copy(hideAppOnLaunch = enabled) } }
                     )
                 }
 
@@ -376,12 +376,12 @@ fun EdgeWorkspaceSettingsPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Мультиоконность", fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
-                        Text("Держать открытыми сразу несколько кастомных окон", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(stringResource(R.string.edge_ui_multiwindow), fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_multiwindow_desc), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     }
                     Switch(
                         checked = config.allowMultiWindow,
-                        onCheckedChange = { vm.saveEdgeWorkspaceConfig(config.copy(allowMultiWindow = it)) }
+                        onCheckedChange = { enabled -> vm.updateEdgeWorkspaceConfig { it.copy(allowMultiWindow = enabled) } }
                     )
                 }
 
@@ -391,10 +391,9 @@ fun EdgeWorkspaceSettingsPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Фиксация раскладки", fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_layout_lock), fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
                         Text(
-                            if (config.layoutLocked) "Размеры и позиции окон и граней заблокированы"
-                            else "Режим настройки активен — можно двигать и менять размеры",
+                            stringResource(if (config.layoutLocked) R.string.edge_ui_layout_locked_desc else R.string.edge_ui_layout_unlocked_desc),
                             fontSize = ForgeType.Caption,
                             color = if (config.layoutLocked) ForgeColors.TextSecondary else ForgeColors.AccentEmerald
                         )
@@ -411,12 +410,12 @@ fun EdgeWorkspaceSettingsPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Тактильный отклик", fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
-                        Text("Лёгкая вибрация при нажатиях, свайпах и ресайзе", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(stringResource(R.string.edge_ui_haptic), fontSize = ForgeType.Meta, fontWeight = FontWeight.Medium, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_haptic_desc), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     }
                     Switch(
                         checked = config.hapticFeedback,
-                        onCheckedChange = { vm.saveEdgeWorkspaceConfig(config.copy(hapticFeedback = it)) }
+                        onCheckedChange = { enabled -> vm.updateEdgeWorkspaceConfig { it.copy(hapticFeedback = enabled) } }
                     )
                 }
 
@@ -433,7 +432,7 @@ fun EdgeWorkspaceSettingsPane(
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Нужно разрешение «Поверх других окон» (на HyperOS/MIUI также включи «Всплывающие окна» в правах приложения).",
+                                text = stringResource(R.string.edge_ui_overlay_perm_warn),
                                 fontSize = ForgeType.Caption,
                                 color = ForgeColors.AccentAmber
                             )
@@ -442,7 +441,7 @@ fun EdgeWorkspaceSettingsPane(
                                 shape = ForgeRadius.ShapeS,
                                 border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.6f))
                             ) {
-                                Text("Выдать разрешение", color = ForgeColors.AccentAmber)
+                                Text(stringResource(R.string.edge_ui_grant_perm), color = ForgeColors.AccentAmber)
                             }
                         }
                     }
@@ -474,7 +473,7 @@ fun EdgeWorkspaceSettingsPane(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (serviceRunning) "Остановить" else "Запустить", fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(if (serviceRunning) R.string.edge_ui_stop_overlay else R.string.edge_ui_start_overlay), fontWeight = FontWeight.SemiBold)
                     }
                     AnimatedVisibility(visible = serviceRunning) {
                         OutlinedButton(
@@ -485,7 +484,7 @@ fun EdgeWorkspaceSettingsPane(
                         ) {
                             Icon(FmIcons.OpenExternal, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("На стол", color = ForgeColors.AccentText, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.edge_ui_to_desktop), color = ForgeColors.AccentText, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -518,7 +517,7 @@ fun EdgeWorkspaceSettingsPane(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Настроить окна и размеры вживую",
+                        text = stringResource(R.string.edge_ui_live_edit_btn),
                         color = ForgeColors.AccentEmerald,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = ForgeType.Meta
@@ -551,9 +550,9 @@ fun EdgeWorkspaceSettingsPane(
                             Icon(FmIcons.Ticker, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(18.dp))
                         }
                         Column {
-                            Text("Бегущая строка ИИ", fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                            Text(stringResource(R.string.edge_ticker_title), fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                             Text(
-                                "Полоса фиксированной высоты во всю ширину · тап уменьшает шрифт (1–4 строчки)",
+                                stringResource(R.string.edge_ui_ticker_desc),
                                 fontSize = ForgeType.Caption,
                                 color = ForgeColors.TextSecondary
                             )
@@ -565,20 +564,29 @@ fun EdgeWorkspaceSettingsPane(
                     )
                 }
 
+                var speedDraft by remember(config.tickerSpeedDpPerSec) { mutableStateOf(config.tickerSpeedDpPerSec) }
+                var alphaDraft by remember(config.tickerAlpha) { mutableStateOf(config.tickerAlpha) }
                 Text(
-                    "Скорость: ${config.tickerSpeedDpPerSec.roundToInt()} · Шрифт: ${config.tickerFontSizeSp.roundToInt()}sp · Прозрачность: ${(config.tickerAlpha * 100).roundToInt()}%",
+                    stringResource(
+                        R.string.edge_ui_ticker_stats_fmt,
+                        speedDraft.roundToInt(),
+                        config.tickerFontSizeSp.roundToInt(),
+                        (alphaDraft * 100).roundToInt()
+                    ),
                     fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
                 Slider(
-                    value = config.tickerSpeedDpPerSec,
-                    onValueChange = { vm.saveEdgeWorkspaceConfig(config.copy(tickerSpeedDpPerSec = it)) },
-                    valueRange = 20f..100f
+                    value = speedDraft,
+                    onValueChange = { speedDraft = it },
+                    onValueChangeFinished = { vm.updateEdgeWorkspaceConfig { it.copy(tickerSpeedDpPerSec = speedDraft) } },
+                    valueRange = 20f..110f
                 )
                 Slider(
-                    value = config.tickerAlpha,
-                    onValueChange = { vm.saveEdgeWorkspaceConfig(config.copy(tickerAlpha = it)) },
-                    valueRange = 0.20f..0.85f
+                    value = alphaDraft,
+                    onValueChange = { alphaDraft = it },
+                    onValueChangeFinished = { vm.updateEdgeWorkspaceConfig { it.copy(tickerAlpha = alphaDraft) } },
+                    valueRange = 0.15f..0.88f
                 )
 
                 val hasTickerButton = config.triggers.any { it.quickAction == EdgeQuickAction.TOGGLE_TICKER }
@@ -586,7 +594,7 @@ fun EdgeWorkspaceSettingsPane(
                     onClick = {
                         val btn = EdgeTriggerConfig(
                             id = UUID.randomUUID().toString(),
-                            title = "Бегущая строка ИИ",
+                            title = context.getString(R.string.edge_ticker_title),
                             symbol = "→",
                             iconId = "ticker",
                             anchor = EdgeAnchor.FREE,
@@ -602,7 +610,7 @@ fun EdgeWorkspaceSettingsPane(
                             alpha = 0.85f,
                             quickAction = EdgeQuickAction.TOGGLE_TICKER
                         )
-                        vm.saveEdgeWorkspaceConfig(config.copy(triggers = config.triggers + btn, layoutLocked = false))
+                        vm.updateEdgeWorkspaceConfig { cur -> cur.copy(triggers = cur.triggers + btn, layoutLocked = false) }
                     },
                     shape = ForgeRadius.ShapeS,
                     modifier = Modifier.fillMaxWidth()
@@ -610,8 +618,7 @@ fun EdgeWorkspaceSettingsPane(
                     Icon(FmIcons.Add, null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (hasTickerButton) "Добавить ещё кнопку бегущей строки на экран"
-                        else "Вынести кнопку бегущей строки на экран",
+                        stringResource(if (hasTickerButton) R.string.edge_ui_ticker_add_more else R.string.edge_ui_ticker_add_first),
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.AccentCyan
                     )
@@ -637,13 +644,13 @@ fun EdgeWorkspaceSettingsPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Макет рабочего стола",
+                        text = stringResource(R.string.edge_ui_desktop_preview),
                         fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.SemiBold,
                         color = ForgeColors.TextPrimary
                     )
                     Text(
-                        text = "Тап по точке → правка",
+                        text = stringResource(R.string.edge_ui_tap_to_edit),
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.AccentText
                     )
@@ -658,7 +665,7 @@ fun EdgeWorkspaceSettingsPane(
                     }
                 )
                 Text(
-                    text = "Тап или свайп от края — открыть окно · Перетаскивание — перенести с примагничиванием · Долгий тап — редактор · Уголок — размер · Кнопка в шапке — развернуть.",
+                    text = stringResource(R.string.edge_ui_gestures_hint),
                     fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
                 )
@@ -673,49 +680,49 @@ fun EdgeWorkspaceSettingsPane(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Готовые раскладки", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.edge_ui_presets_title), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PresetTileButton(
                         icon = FmIcons.Layers,
-                        title = "Стандарт",
-                        subtitle = "5 граней + строка",
+                        title = stringResource(R.string.edge_ui_preset_default_title),
+                        subtitle = stringResource(R.string.edge_ui_preset_default_sub),
                         accent = ForgeColors.AccentText,
-                        onClick = { vm.saveEdgeWorkspaceConfig(config.copy(triggers = EdgeWorkspaceConfig.defaultTriggers())) },
+                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> cur.copy(triggers = EdgeWorkspaceConfig.defaultTriggers()) } },
                         modifier = Modifier.weight(1f)
                     )
                     PresetTileButton(
                         icon = FmIcons.Tabs,
-                        title = "Чат + Модели",
-                        subtitle = "Одно окно, две вкладки",
+                        title = stringResource(R.string.edge_ui_preset_chat_models_title),
+                        subtitle = stringResource(R.string.edge_ui_preset_chat_models_sub),
                         accent = ForgeColors.AccentCyan,
-                        onClick = { vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.splitChatModelsPreset(config.interfaceMode)) },
+                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.splitChatModelsPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PresetTileButton(
                         icon = Icons.Rounded.RadioButtonChecked,
-                        title = "Минимал",
-                        subtitle = "2 грани",
+                        title = stringResource(R.string.edge_ui_preset_minimal_title),
+                        subtitle = stringResource(R.string.edge_ui_preset_minimal_sub),
                         accent = ForgeColors.AccentEmerald,
-                        onClick = { vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.minimalPreset(config.interfaceMode)) },
+                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.minimalPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                     PresetTileButton(
                         icon = FmIcons.Turbo,
-                        title = "Командный",
-                        subtitle = "7 граней + голос",
+                        title = stringResource(R.string.edge_ui_preset_command_title),
+                        subtitle = stringResource(R.string.edge_ui_preset_command_sub),
                         accent = ForgeColors.AccentAmber,
-                        onClick = { vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.commandCenterPreset(config.interfaceMode)) },
+                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.commandCenterPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 PresetTileButton(
                     icon = FmIcons.AiSpark,
-                    title = "Чистый лист",
-                    subtitle = "Собрать все грани и окна с нуля без ограничений",
+                    title = stringResource(R.string.edge_ui_preset_blank_title),
+                    subtitle = stringResource(R.string.edge_ui_preset_blank_sub),
                     accent = Color(0xFFA78BFA),
-                    onClick = { vm.saveEdgeWorkspaceConfig(EdgeWorkspaceConfig.blankPreset(config.interfaceMode)) },
+                    onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.blankPreset(cur.interfaceMode) } },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -731,7 +738,7 @@ fun EdgeWorkspaceSettingsPane(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Точки и окна (${visibleEdgeTriggers.size})",
+                text = stringResource(R.string.edge_ui_triggers_count_fmt, visibleEdgeTriggers.size),
                 fontSize = ForgeType.Title,
                 fontWeight = FontWeight.SemiBold,
                 color = ForgeColors.TextPrimary
@@ -748,14 +755,14 @@ fun EdgeWorkspaceSettingsPane(
                 ) {
                     Icon(FmIcons.Grid, contentDescription = null, tint = ForgeColors.AccentCyan, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Кнопки", fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.edge_ui_buttons_btn), fontSize = ForgeType.Caption, color = ForgeColors.AccentCyan, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = {
                         isCreatingNew = true
                         editingTrigger = EdgeTriggerConfig(
                             id = UUID.randomUUID().toString(),
-                            title = "Новое окно ${visibleEdgeTriggers.size + 1}",
+                            title = context.getString(R.string.edge_ui_new_window_fmt, visibleEdgeTriggers.size + 1),
                             symbol = "◆",
                             iconId = "geo_prism",
                             shape = TriggerShape.EDGE_TAB,
@@ -772,7 +779,7 @@ fun EdgeWorkspaceSettingsPane(
                 ) {
                     Icon(FmIcons.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Создать", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.edge_ui_create_btn), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -785,7 +792,7 @@ fun EdgeWorkspaceSettingsPane(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Пока нет ни одной точки. Нажми «Создать», чтобы добавить свою первую краевую точку и выбрать, какое окно, значок или быструю кнопку она откроет.",
+                    text = stringResource(R.string.edge_ui_empty_triggers),
                     fontSize = ForgeType.Meta,
                     color = ForgeColors.TextSecondary,
                     modifier = Modifier.padding(14.dp)
@@ -797,9 +804,9 @@ fun EdgeWorkspaceSettingsPane(
                     trigger = trig,
                     onToggleEnabled = { enabled ->
                         if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
-                        vm.saveEdgeWorkspaceConfig(
-                            config.copy(triggers = config.triggers.map { if (it.id == trig.id) it.copy(enabled = enabled) else it })
-                        )
+                        vm.updateEdgeWorkspaceConfig { cur ->
+                            cur.copy(triggers = cur.triggers.map { if (it.id == trig.id) it.copy(enabled = enabled) else it })
+                        }
                     },
                     onEdit = {
                         isCreatingNew = false
@@ -809,14 +816,14 @@ fun EdgeWorkspaceSettingsPane(
                         if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
                         val copy = trig.copy(
                             id = UUID.randomUUID().toString(),
-                            title = "${trig.title} (копия)",
+                            title = context.getString(R.string.edge_ui_copy_title_fmt, trig.title),
                             edgeOffsetFraction = (trig.edgeOffsetFraction + 0.1f).coerceAtMost(0.9f)
                         )
-                        vm.saveEdgeWorkspaceConfig(config.copy(triggers = config.triggers + copy))
+                        vm.updateEdgeWorkspaceConfig { cur -> cur.copy(triggers = cur.triggers + copy) }
                     },
                     onDelete = {
                         if (trig.isMasterDock()) return@EdgeTriggerSummaryCard
-                        vm.saveEdgeWorkspaceConfig(config.copy(triggers = config.triggers.filterNot { it.id == trig.id }))
+                        vm.updateEdgeWorkspaceConfig { cur -> cur.copy(triggers = cur.triggers.filterNot { it.id == trig.id }) }
                     }
                 )
             }
@@ -832,12 +839,14 @@ fun EdgeWorkspaceSettingsPane(
             onDismiss = { editingTrigger = null },
             onSave = { saved ->
                 val clean = saved.normalized()
-                val nextTriggers = if (config.triggers.any { it.id == clean.id }) {
-                    config.triggers.map { if (it.id == clean.id) clean else it }
-                } else {
-                    config.triggers + clean
+                vm.updateEdgeWorkspaceConfig { cur ->
+                    val nextTriggers = if (cur.triggers.any { it.id == clean.id }) {
+                        cur.triggers.map { if (it.id == clean.id) clean else it }
+                    } else {
+                        cur.triggers + clean
+                    }
+                    cur.copy(triggers = nextTriggers)
                 }
-                vm.saveEdgeWorkspaceConfig(config.copy(triggers = nextTriggers))
                 editingTrigger = null
             }
         )
@@ -1161,28 +1170,36 @@ private fun EdgeDesktopMiniPreview(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "Рабочий стол",
+                text = stringResource(R.string.edge_ui_desktop_label),
                 fontSize = ForgeType.Caption,
                 fontWeight = FontWeight.Medium,
                 color = ForgeColors.TextTertiary.copy(alpha = 0.65f)
             )
             Text(
-                text = if (isLive) "Виджеты активны" else "Прозрачный режим",
+                text = stringResource(if (isLive) R.string.edge_ui_widgets_active else R.string.edge_ui_transparent_mode),
                 fontSize = ForgeType.Caption,
                 color = ForgeColors.TextTertiary.copy(alpha = 0.45f)
             )
         }
 
+        val density = androidx.compose.ui.platform.LocalDensity.current
         triggers.forEach { trig ->
             val scale = 0.62f
-            val estPxW = if (trig.shape == TriggerShape.BADGE) 110 else (trig.widthDp * 1.55f).roundToInt().coerceIn(8, 110)
-            val estPxH = if (trig.shape == TriggerShape.BADGE) 44 else (trig.heightDp * 1.55f).roundToInt().coerceIn(8, 110)
-            val edgeMargin = if (trig.isFlushEdgeShape()) 0 else 6
+            val estPxW = with(density) {
+                if (trig.shape == TriggerShape.BADGE) 72.dp.roundToPx()
+                else (trig.widthDp * scale).dp.roundToPx().coerceIn(8.dp.roundToPx(), 72.dp.roundToPx())
+            }
+            val estPxH = with(density) {
+                if (trig.shape == TriggerShape.BADGE) 28.dp.roundToPx()
+                else (trig.heightDp * scale).dp.roundToPx().coerceIn(8.dp.roundToPx(), 72.dp.roundToPx())
+            }
+            val edgeMargin = if (trig.isFlushEdgeShape()) 0 else with(density) { 4.dp.roundToPx() }
+            val topBottomGap = if (trig.isFlushEdgeShape()) with(density) { 2.dp.roundToPx() } else with(density) { 18.dp.roundToPx() }
             val (ox, oy) = when (trig.anchor) {
                 EdgeAnchor.LEFT -> edgeMargin to ((boxH - estPxH) * trig.edgeOffsetFraction).roundToInt()
                 EdgeAnchor.RIGHT -> (boxW - estPxW - edgeMargin).coerceAtLeast(0) to ((boxH - estPxH) * trig.edgeOffsetFraction).roundToInt()
-                EdgeAnchor.TOP -> ((boxW - estPxW) * trig.edgeOffsetFraction).roundToInt() to (if (trig.isFlushEdgeShape()) 2 else 28)
-                EdgeAnchor.BOTTOM -> ((boxW - estPxW) * trig.edgeOffsetFraction).roundToInt() to (boxH - estPxH - (if (trig.isFlushEdgeShape()) 2 else 28)).coerceAtLeast(0)
+                EdgeAnchor.TOP -> ((boxW - estPxW) * trig.edgeOffsetFraction).roundToInt() to topBottomGap
+                EdgeAnchor.BOTTOM -> ((boxW - estPxW) * trig.edgeOffsetFraction).roundToInt() to (boxH - estPxH - topBottomGap).coerceAtLeast(0)
                 EdgeAnchor.FREE -> ((boxW - estPxW) * trig.freeXFraction).roundToInt() to ((boxH - estPxH) * trig.freeYFraction).roundToInt()
             }
 
@@ -1190,7 +1207,7 @@ private fun EdgeDesktopMiniPreview(
                 trigger = trig,
                 scaleFactor = scale,
                 modifier = Modifier
-                    .offset { IntOffset(ox.coerceIn(0, (boxW - 8).coerceAtLeast(0)), oy.coerceIn(2, (boxH - 12).coerceAtLeast(2))) }
+                    .offset { IntOffset(ox.coerceIn(0, (boxW - estPxW).coerceAtLeast(0)), oy.coerceIn(0, (boxH - estPxH).coerceAtLeast(0))) }
                     .clickable { onTapTrigger(trig) }
             )
         }
@@ -1207,7 +1224,7 @@ private fun EdgeTriggerSummaryCard(
 ) {
     val accent = parseComposeColor(trigger.colorHex)
     val contentSummary = if (trigger.quickAction != null) {
-        "Действие: ${quickActionTitleRu(trigger.quickAction)}"
+        stringResource(R.string.edge_ui_action_summary_fmt, quickActionTitleRu(trigger.quickAction))
     } else {
         trigger.modules.map { moduleTitleRu(it) }.joinToString(" · ")
     }
@@ -1325,7 +1342,7 @@ internal fun EdgeTriggerEditorDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = if (isNew) "Новое окно / точка" else draft.title.ifBlank { "Настройка точки" },
+                    text = if (isNew) stringResource(R.string.edge_ui_editor_new_title) else draft.title.ifBlank { stringResource(R.string.edge_ui_editor_edit_title) },
                     fontSize = ForgeType.Title,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.TextPrimary,
@@ -1352,7 +1369,7 @@ internal fun EdgeTriggerEditorDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Превью кнопки и окна", fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText)
+                            Text(stringResource(R.string.edge_ui_preview_title), fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold, color = ForgeColors.AccentText)
                             Text(
                                 text = "${shapeTitleRu(draft.shape)} · ${draft.widthDp}×${draft.heightDp}dp · ${(draft.alpha * 100).roundToInt()}%",
                                 fontSize = ForgeType.Caption,
@@ -1384,7 +1401,7 @@ internal fun EdgeTriggerEditorDialog(
                 OutlinedTextField(
                     value = draft.title,
                     onValueChange = { draft = draft.copy(title = it) },
-                    label = { Text("Название") },
+                    label = { Text(stringResource(R.string.edge_ui_field_title)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1405,17 +1422,17 @@ internal fun EdgeTriggerEditorDialog(
                 }
 
                 // Vector Icon Picker: Clean Form + Phone-Native Minimal Glyphs + Semantic Icons + Custom Text
-                Text("Символ / значок на экране", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.edge_ui_icon_section), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = draft.iconId == EdgeIconCatalog.ID_NONE,
                         onClick = { draft = draft.copy(iconId = EdgeIconCatalog.ID_NONE) },
-                        label = { Text("Чистая форма", fontSize = ForgeType.Caption) }
+                        label = { Text(stringResource(R.string.edge_ui_icon_clean_shape), fontSize = ForgeType.Caption) }
                     )
                     FilterChip(
                         selected = draft.iconId == EdgeIconCatalog.ID_AUTO,
                         onClick = { selectIconWithVisibleSize(EdgeIconCatalog.ID_AUTO) },
-                        label = { Text("Авто", fontSize = ForgeType.Caption) },
+                        label = { Text(stringResource(R.string.edge_ui_icon_auto), fontSize = ForgeType.Caption) },
                         leadingIcon = {
                             Icon(FmIcons.AiSpark, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
@@ -1423,15 +1440,16 @@ internal fun EdgeTriggerEditorDialog(
                     FilterChip(
                         selected = draft.iconId == EdgeIconCatalog.ID_TEXT,
                         onClick = { selectIconWithVisibleSize(EdgeIconCatalog.ID_TEXT) },
-                        label = { Text("Свой символ", fontSize = ForgeType.Caption) }
+                        label = { Text(stringResource(R.string.edge_ui_icon_custom_symbol), fontSize = ForgeType.Caption) }
                     )
                 }
 
-                Text("Графический минимализм под тему телефона", fontSize = ForgeType.Caption, color = ForgeColors.AccentText, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.edge_ui_icon_minimal_group), fontSize = ForgeType.Caption, color = ForgeColors.AccentText, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     EdgeIconCatalog.minimalEntries.forEach { entry ->
                         val isSel = draft.iconId.equals(entry.id, ignoreCase = true)
                         val accent = parseComposeColor(draft.colorHex)
+                        val entryDesc = if (entry.labelRes != 0) stringResource(entry.labelRes) else entry.label
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -1447,7 +1465,7 @@ internal fun EdgeTriggerEditorDialog(
                         ) {
                             Icon(
                                 painter = painterResource(entry.drawableRes),
-                                contentDescription = entry.label,
+                                contentDescription = entryDesc,
                                 tint = if (isSel) accent else ForgeColors.TextSecondary,
                                 modifier = Modifier.size(21.dp)
                             )
@@ -1455,11 +1473,12 @@ internal fun EdgeTriggerEditorDialog(
                     }
                 }
 
-                Text("Смысловые значки", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.edge_ui_icon_semantic_group), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     EdgeIconCatalog.semanticEntries.forEach { entry ->
                         val isSel = draft.iconId.equals(entry.id, ignoreCase = true)
                         val accent = parseComposeColor(draft.colorHex)
+                        val entryDesc = if (entry.labelRes != 0) stringResource(entry.labelRes) else entry.label
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -1475,7 +1494,7 @@ internal fun EdgeTriggerEditorDialog(
                         ) {
                             Icon(
                                 painter = painterResource(entry.drawableRes),
-                                contentDescription = entry.label,
+                                contentDescription = entryDesc,
                                 tint = if (isSel) accent else ForgeColors.TextSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -1487,7 +1506,7 @@ internal fun EdgeTriggerEditorDialog(
                     OutlinedTextField(
                         value = draft.symbol,
                         onValueChange = { draft = draft.copy(symbol = it.take(4)) },
-                        label = { Text("Свой текст или эмодзи (до 4 симв.)") },
+                        label = { Text(stringResource(R.string.edge_ui_icon_custom_field)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1511,7 +1530,7 @@ internal fun EdgeTriggerEditorDialog(
                         )
                     }
                 } else {
-                Text("Что делает нажатие", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.edge_ui_click_behavior), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !isActionMode,
@@ -1520,7 +1539,7 @@ internal fun EdgeTriggerEditorDialog(
                             draft = draft.copy(quickAction = null)
                         },
                         leadingIcon = { Icon(FmIcons.Sidebar, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Раскрыть окно") }
+                        label = { Text(stringResource(R.string.edge_ui_open_window)) }
                     )
                     FilterChip(
                         selected = isActionMode,
@@ -1529,12 +1548,12 @@ internal fun EdgeTriggerEditorDialog(
                             draft = draft.copy(quickAction = draft.quickAction ?: EdgeQuickAction.VOICE_INPUT)
                         },
                         leadingIcon = { Icon(FmIcons.Touch, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Быстрая кнопка") }
+                        label = { Text(stringResource(R.string.edge_ui_quick_button)) }
                     )
                 }
 
                 if (isActionMode) {
-                    Text("Мгновенное действие", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                    Text(stringResource(R.string.edge_ui_instant_action), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         EdgeQuickAction.entries.filterNot { it == EdgeQuickAction.TOGGLE_DOCK_BUTTONS }.forEach { act ->
                             FilterChip(
@@ -1552,7 +1571,7 @@ internal fun EdgeTriggerEditorDialog(
                         }
                     }
                 } else {
-                    Text("Наполнение окна (можно несколько)", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                    Text(stringResource(R.string.edge_ui_window_modules), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         EdgeModuleType.entries.forEach { mod ->
                             val selected = mod in draft.modules
@@ -1632,7 +1651,7 @@ internal fun EdgeTriggerEditorDialog(
                     }
 
                     if (EdgeModuleType.CUSTOM_BUTTONS in draft.modules) {
-                        Text("Плитки кнопок в панели (${draft.customButtons.size})", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(stringResource(R.string.edge_ui_custom_tiles_fmt, draft.customButtons.size), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             EdgeQuickAction.entries.forEach { act ->
                                 val selected = act in draft.customButtons
@@ -1653,7 +1672,7 @@ internal fun EdgeTriggerEditorDialog(
                                 )
                             }
                         }
-                        Text("Колонок в сетке: ${draft.customButtonColumns}", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(stringResource(R.string.edge_ui_grid_columns_fmt, draft.customButtonColumns), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         Slider(
                             value = draft.customButtonColumns.toFloat(),
                             onValueChange = { draft = draft.copy(customButtonColumns = it.roundToInt()) },
@@ -1667,7 +1686,7 @@ internal fun EdgeTriggerEditorDialog(
                 HorizontalDivider(color = ForgeColors.Divider)
 
                 // Trigger Placement & Shape
-                Text("Край и форма триггера", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                Text(stringResource(R.string.edge_ui_anchor_shape_section), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     EdgeAnchor.entries.forEach { anc ->
                         FilterChip(
@@ -1711,7 +1730,7 @@ internal fun EdgeTriggerEditorDialog(
                     }
                 }
 
-                Text("Акцентный цвет", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                Text(stringResource(R.string.edge_ui_accent_color), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EDGE_COLOR_SWATCHES.forEach { hex ->
                         val c = parseComposeColor(hex)
@@ -1732,7 +1751,7 @@ internal fun EdgeTriggerEditorDialog(
                     }
                 }
 
-                Text("Ширина: ${draft.widthDp} dp · Высота: ${draft.heightDp} dp", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                Text(stringResource(R.string.edge_ui_trigger_dims_fmt, draft.widthDp, draft.heightDp), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                 Slider(
                     value = draft.widthDp.toFloat(),
                     onValueChange = { draft = draft.copy(widthDp = it.roundToInt()) },
@@ -1745,9 +1764,18 @@ internal fun EdgeTriggerEditorDialog(
                 )
                 Text(
                     if (draft.anchor == EdgeAnchor.FREE) {
-                        "Прозрачность: ${(draft.alpha * 100).roundToInt()}% · Свободная позиция: X ${(draft.freeXFraction * 100).roundToInt()}% / Y ${(draft.freeYFraction * 100).roundToInt()}%"
+                        stringResource(
+                            R.string.edge_ui_alpha_free_fmt,
+                            (draft.alpha * 100).roundToInt(),
+                            (draft.freeXFraction * 100).roundToInt(),
+                            (draft.freeYFraction * 100).roundToInt()
+                        )
                     } else {
-                        "Прозрачность: ${(draft.alpha * 100).roundToInt()}% · Позиция вдоль края: ${(draft.edgeOffsetFraction * 100).roundToInt()}%"
+                        stringResource(
+                            R.string.edge_ui_alpha_edge_fmt,
+                            (draft.alpha * 100).roundToInt(),
+                            (draft.edgeOffsetFraction * 100).roundToInt()
+                        )
                     },
                     fontSize = ForgeType.Caption,
                     color = ForgeColors.TextSecondary
@@ -1778,14 +1806,14 @@ internal fun EdgeTriggerEditorDialog(
 
                 if (!isActionMode) {
                     HorizontalDivider(color = ForgeColors.Divider)
-                    Text("Окно: комбинация, стиль и размер", fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                    Text(stringResource(R.string.edge_ui_window_style_section), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Режим без рамки (при фиксации)", fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_frameless_locked), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
                         Switch(checked = draft.frameless, onCheckedChange = { draft = draft.copy(frameless = it) })
                     }
                     Row(
@@ -1793,7 +1821,7 @@ internal fun EdgeTriggerEditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Показывать компактную шапку окна", fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
+                        Text(stringResource(R.string.edge_ui_compact_header), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
                         Switch(checked = draft.showWindowHeader, onCheckedChange = { draft = draft.copy(showWindowHeader = it) })
                     }
 
@@ -1812,7 +1840,7 @@ internal fun EdgeTriggerEditorDialog(
                             )
                         }
                     }
-                    Text("Автопоказ окна", fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                    Text(stringResource(R.string.edge_ui_auto_show), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TriggerCondition.entries.forEach { cond ->
                             FilterChip(
@@ -1823,7 +1851,13 @@ internal fun EdgeTriggerEditorDialog(
                         }
                     }
                     Text(
-                        "Окно: ${draft.windowWidthPercent}% × ${draft.windowHeightPercent}% · Углы: ${draft.windowCornerRadiusDp}dp · Фон: ${(draft.windowAlpha * 100).roundToInt()}%",
+                        stringResource(
+                            R.string.edge_ui_window_dims_fmt,
+                            draft.windowWidthPercent,
+                            draft.windowHeightPercent,
+                            draft.windowCornerRadiusDp,
+                            (draft.windowAlpha * 100).roundToInt()
+                        ),
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary
                     )
@@ -1856,99 +1890,71 @@ internal fun EdgeTriggerEditorDialog(
                 onClick = { onSave(draft) },
                 shape = ForgeRadius.ShapeS,
                 colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White)
-            ) { Text("Сохранить") }
+            ) { Text(stringResource(R.string.action_save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
 }
 
+@Composable
 private fun anchorTitleRu(a: EdgeAnchor): String = when (a) {
-    EdgeAnchor.LEFT -> "Левый край"
-    EdgeAnchor.RIGHT -> "Правый край"
-    EdgeAnchor.TOP -> "Верх"
-    EdgeAnchor.BOTTOM -> "Низ"
-    EdgeAnchor.FREE -> "Свободно"
+    EdgeAnchor.LEFT -> stringResource(R.string.edge_anchor_left)
+    EdgeAnchor.RIGHT -> stringResource(R.string.edge_anchor_right)
+    EdgeAnchor.TOP -> stringResource(R.string.edge_anchor_top)
+    EdgeAnchor.BOTTOM -> stringResource(R.string.edge_anchor_bottom)
+    EdgeAnchor.FREE -> stringResource(R.string.edge_anchor_free)
 }
 
+@Composable
 private fun shapeTitleRu(s: TriggerShape): String = when (s) {
-    TriggerShape.EDGE_SLIM_BAR -> "Грань (полоска)"
-    TriggerShape.EDGE_TAB -> "Язычок у края"
-    TriggerShape.EDGE_ARC -> "Обтекаемая дуга"
-    TriggerShape.DOT -> "Точка"
-    TriggerShape.PILL -> "Капсула"
-    TriggerShape.ROUNDED_SQUARE -> "Квадрат"
-    TriggerShape.RING -> "Кольцо"
-    TriggerShape.DIAMOND -> "Ромб"
-    TriggerShape.BADGE -> "Плашка"
+    TriggerShape.EDGE_SLIM_BAR -> stringResource(R.string.edge_shape_slim_bar)
+    TriggerShape.EDGE_TAB -> stringResource(R.string.edge_shape_tab)
+    TriggerShape.EDGE_ARC -> stringResource(R.string.edge_shape_arc)
+    TriggerShape.DOT -> stringResource(R.string.edge_shape_dot)
+    TriggerShape.PILL -> stringResource(R.string.edge_shape_pill)
+    TriggerShape.ROUNDED_SQUARE -> stringResource(R.string.edge_shape_square)
+    TriggerShape.RING -> stringResource(R.string.edge_shape_ring)
+    TriggerShape.DIAMOND -> stringResource(R.string.edge_shape_diamond)
+    TriggerShape.BADGE -> stringResource(R.string.edge_shape_badge)
 }
 
+@Composable
 private fun presentationTitleRu(p: WindowPresentation): String = when (p) {
-    WindowPresentation.EDGE_DRAWER -> "Выезд от края"
-    WindowPresentation.FLOATING_WINDOW -> "Плавающее окно"
-    WindowPresentation.FULLSCREEN_OVERLAY -> "Полный экран"
+    WindowPresentation.EDGE_DRAWER -> stringResource(R.string.edge_pres_drawer)
+    WindowPresentation.FLOATING_WINDOW -> stringResource(R.string.edge_pres_floating)
+    WindowPresentation.FULLSCREEN_OVERLAY -> stringResource(R.string.edge_pres_fullscreen)
 }
 
+@Composable
 private fun conditionTitleRu(c: TriggerCondition): String = when (c) {
-    TriggerCondition.MANUAL -> "Вручную"
-    TriggerCondition.ON_AGENT_RUNNING -> "Пока агент работает"
-    TriggerCondition.ON_APPROVAL -> "При подтверждении"
+    TriggerCondition.MANUAL -> stringResource(R.string.edge_cond_manual)
+    TriggerCondition.ON_AGENT_RUNNING -> stringResource(R.string.edge_cond_running)
+    TriggerCondition.ON_APPROVAL -> stringResource(R.string.edge_cond_approval)
 }
 
 @Composable
 private fun moduleTitleRu(m: EdgeModuleType): String = when (m) {
-    EdgeModuleType.CHAT -> "Полный Чат"
-    EdgeModuleType.MODEL_SWITCHER -> "Инфо и выбор моделей"
-    EdgeModuleType.MCP_PLUGINS -> "MCP / Плагины"
-    EdgeModuleType.ASSISTANTS_SKILLS -> "Профили моделей / Ассистенты"
-    EdgeModuleType.SKILLS_PROMPTS -> "Скиллы и инструкции"
-    EdgeModuleType.MEMORY -> "Память"
-    EdgeModuleType.AGENT_CONTROL -> "Агент и подтверждения"
-    EdgeModuleType.TERMINAL -> "Полный Терминал"
-    EdgeModuleType.QUICK_SETTINGS -> "Быстрые настройки"
+    EdgeModuleType.CHAT -> stringResource(R.string.edge_mod_full_chat)
+    EdgeModuleType.MODEL_SWITCHER -> stringResource(R.string.edge_mod_model_switcher)
+    EdgeModuleType.MCP_PLUGINS -> stringResource(R.string.edge_mod_mcp_plugins)
+    EdgeModuleType.ASSISTANTS_SKILLS -> stringResource(R.string.edge_mod_assistants)
+    EdgeModuleType.SKILLS_PROMPTS -> stringResource(R.string.edge_mod_skills_prompts)
+    EdgeModuleType.MEMORY -> stringResource(R.string.edge_mod_memory)
+    EdgeModuleType.AGENT_CONTROL -> stringResource(R.string.edge_mod_agent_control)
+    EdgeModuleType.TERMINAL -> stringResource(R.string.edge_mod_full_terminal)
+    EdgeModuleType.QUICK_SETTINGS -> stringResource(R.string.edge_mod_quick_settings)
     EdgeModuleType.CONNECTION_CENTER -> stringResource(R.string.edge_mod_connection_center)
-    EdgeModuleType.FILES -> "Полные Файлы"
-    EdgeModuleType.BROWSER -> "Полный Браузер"
-    EdgeModuleType.CUSTOM_BUTTONS -> "Панель кнопок (функции)"
+    EdgeModuleType.FILES -> stringResource(R.string.edge_mod_full_files)
+    EdgeModuleType.BROWSER -> stringResource(R.string.edge_mod_full_browser)
+    EdgeModuleType.CUSTOM_BUTTONS -> stringResource(R.string.edge_mod_custom_buttons)
     EdgeModuleType.APP_SCREEN_PORTAL -> stringResource(R.string.edge_portal_section_title)
 }
 
 @Composable
-private fun quickActionTitleRu(a: EdgeQuickAction): String = when (a) {
-    EdgeQuickAction.VOICE_INPUT -> "Голос (STT)"
-    EdgeQuickAction.STOP_AGENT -> "Стоп агента"
-    EdgeQuickAction.NEW_CHAT -> "Новый чат"
-    EdgeQuickAction.TOGGLE_TURBO -> "Turbo вкл/выкл"
-    EdgeQuickAction.TOGGLE_AUTO_SPEAK -> "Автоозвучка"
-    EdgeQuickAction.STOP_TTS -> "Стоп TTS"
-    EdgeQuickAction.COMPACT_CONTEXT -> "Сжать контекст"
-    EdgeQuickAction.TOGGLE_TICKER -> "Бегущая строка ИИ"
-    EdgeQuickAction.TOGGLE_LAYOUT_EDIT -> "Режим настройки / Фиксация"
-    EdgeQuickAction.RECONNECT_ALL_STACK -> stringResource(R.string.edge_act_reconnect_all)
-    EdgeQuickAction.RECONNECT_CODING_STACK -> stringResource(R.string.edge_act_reconnect_coding)
-    EdgeQuickAction.RECONNECT_SERVER_STACK -> stringResource(R.string.edge_act_reconnect_server)
-    EdgeQuickAction.OPEN_RECONNECT_CENTER -> stringResource(R.string.edge_act_open_reconnect_center)
-    EdgeQuickAction.OPEN_PERMISSIONS_RECOVERY -> stringResource(R.string.edge_act_open_permissions_recovery)
-    EdgeQuickAction.OPEN_TERMUX_SETUP -> stringResource(R.string.edge_act_open_termux_setup)
-    EdgeQuickAction.OPEN_CHAT -> "Окно: Чат"
-    EdgeQuickAction.OPEN_FILES -> "Окно: Файлы"
-    EdgeQuickAction.OPEN_TERMINAL -> "Окно: Терминал"
-    EdgeQuickAction.OPEN_BROWSER -> "Окно: Браузер"
-    EdgeQuickAction.OPEN_SETTINGS -> "Окно: Настройки"
-    EdgeQuickAction.OPEN_SETTINGS_PROVIDERS -> "Модели и ключи"
-    EdgeQuickAction.OPEN_SETTINGS_MCP -> "Настройки MCP"
-    EdgeQuickAction.OPEN_SETTINGS_VOICE -> "Настройки Голоса"
-    EdgeQuickAction.OPEN_ASSISTANTS -> "Окно: Профили моделей"
-    EdgeQuickAction.OPEN_SKILLS -> "Окно: Скиллы"
-    EdgeQuickAction.OPEN_MEMORY -> "Окно: Память"
-    EdgeQuickAction.EXPORT_BACKUP -> "Бэкап ZIP"
-    EdgeQuickAction.EXPORT_MARKDOWN -> "Экспорт Markdown"
-    EdgeQuickAction.OPEN_EDGE_DESIGNER -> "Настройка интерфейса"
-    EdgeQuickAction.SWITCH_TO_CLASSIC -> "Классический режим"
-    EdgeQuickAction.CLOSE_ALL_WINDOWS -> "Закрыть все окна"
-    EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> "Скрыть / показать кнопки"
-}
+private fun quickActionTitleRu(a: EdgeQuickAction): String =
+    com.forgemind.app.edge.edgeQuickActionLabel(a)
 
 /** Mini window in the editor preview: background, transparency, corner rounding and tabs. */
 @Composable

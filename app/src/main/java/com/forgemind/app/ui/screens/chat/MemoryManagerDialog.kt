@@ -47,6 +47,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
         it.scopeKey == folderOverride && it.scopeType in setOf("FOLDER", "LEGACY_FOLDER") }
     var reviewLegacy by remember(folderOverride) { mutableStateOf(folderOverride != null) }
     var legacyAssignment by remember(context?.chatId) { mutableStateOf<Pair<MemoryNoteEntity, Boolean>?>(null) }
+    var legacyDeleting by remember(context?.chatId) { mutableStateOf<MemoryNoteEntity?>(null) }
     LaunchedEffect(Unit) { vm.refreshLegacyMemory() }
     val folders by vm.folders.collectAsState()
     val profiles by vm.assistantProfiles.collectAsState()
@@ -60,7 +61,18 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     val error by vm.memoryError.collectAsState()
     val query by vm.memoryQuery.collectAsState()
     val limit by vm.memoryListLimit.collectAsState()
-    val current = context ?: return
+    val current = context ?: run {
+        AlertDialog(
+            onDismissRequest = closeDialog,
+            containerColor = ForgeColors.SurfaceCard,
+            titleContentColor = ForgeColors.TextPrimary,
+            textContentColor = ForgeColors.TextPrimary,
+            title = { Text(stringResource(R.string.chat_menu_memory)) },
+            text = { Text(stringResource(R.string.memory_no_active_chat)) },
+            confirmButton = { TextButton(onClick = closeDialog) { Text(stringResource(R.string.action_close)) } }
+        )
+        return
+    }
     LaunchedEffect(current, query, semanticMode) {
         if (semanticMode) { vm.resetSemanticQuery() }
     }
@@ -201,7 +213,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             }
         }
     }
-    if (reviewLegacy) AlertDialog(onDismissRequest = { reviewLegacy = false },
+    if (reviewLegacy && reviewNotes.isNotEmpty()) AlertDialog(onDismissRequest = { reviewLegacy = false },
         title = { Text(stringResource(R.string.memory_legacy_title)) },
         text = { LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text(stringResource(R.string.memory_legacy_explanation)) }
@@ -211,11 +223,20 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     Text(note.content, style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { legacyAssignment = note to false }) { Text(stringResource(R.string.memory_assign_chat)) }
                     OutlinedButton(onClick = { legacyAssignment = note to true }) { Text(stringResource(R.string.memory_assign_profile)) }
+                    TextButton(onClick = { legacyDeleting = note }, enabled = !busy) { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) }
                     HorizontalDivider()
                 }
             }
         } },
         confirmButton = { OutlinedButton(onClick = { reviewLegacy = false }) { Text(stringResource(R.string.action_close)) } })
+    legacyDeleting?.let { note -> AlertDialog(onDismissRequest = { legacyDeleting = null },
+        title = { Text(stringResource(R.string.memory_delete_confirm_title)) },
+        text = { Text(stringResource(R.string.memory_legacy_delete_confirm) + "\n\n" + note.title) },
+        confirmButton = { TextButton(onClick = {
+            vm.deleteLegacyMemory(note)
+            legacyDeleting = null
+        }, enabled = !busy) { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) } },
+        dismissButton = { OutlinedButton(onClick = { legacyDeleting = null }) { Text(stringResource(R.string.action_cancel)) } }) }
     legacyAssignment?.let { (note, profile) -> AlertDialog(onDismissRequest = { legacyAssignment = null },
         title = { Text(stringResource(if (profile) R.string.memory_assign_profile else R.string.memory_assign_chat)) },
         text = { Text(stringResource(if (profile) R.string.memory_profile_confirm else R.string.memory_chat_confirm) + "\n\n" + note.title) },

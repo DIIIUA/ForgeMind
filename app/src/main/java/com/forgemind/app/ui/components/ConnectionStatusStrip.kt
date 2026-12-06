@@ -139,6 +139,7 @@ fun ConnectionStatusStrip(
     onTestMcp: (String) -> Unit = {},
     onTestSsh: (SshProfileEntity) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onAccessibilityDisclosureAccepted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val setExpanded: (Boolean) -> Unit = { target ->
@@ -180,15 +181,28 @@ fun ConnectionStatusStrip(
     val visibleSshProfiles = remember(sshProfiles, isSharedTermux) {
         if (BuildConfig.TERMUX_PLUGIN) sshProfiles.filterNot { it.id == "default_termux" } else sshProfiles
     }
+    val hasSaf = remember(safTreeUri, expanded, refreshRequest) {
+        if (safTreeUri.isNullOrBlank()) {
+            false
+        } else {
+            runCatching {
+                val targetUri = android.net.Uri.parse(safTreeUri)
+                context.contentResolver.persistedUriPermissions.any { it.uri == targetUri && it.isReadPermission }
+            }.getOrDefault(false)
+        }
+    }
+    val safExpired = !safTreeUri.isNullOrBlank() && !hasSaf
     val statusLineColors = buildConnectionStatusColors(
         mcpServers = mcpServers,
         sshProfiles = visibleSshProfiles,
         connectedSshIds = connectedSshIds,
         sshReachability = sshReachability,
-        safTreeUri = safTreeUri,
+        safTreeUri = if (hasSaf) safTreeUri else null,
         mcpHostSettings = mcpHostSettings,
         mcpHostRuntime = mcpHostRuntime
-    ) + if (isSharedTermux) listOf(sharedTermuxColor) else emptyList()
+    ) +
+        (if (safExpired) listOf(ForgeColors.AccentAmber) else emptyList()) +
+        (if (isSharedTermux) listOf(sharedTermuxColor) else emptyList())
 
     val insightsById = remember(mcpServers) {
         mcpServers.associate { srv ->
@@ -218,7 +232,7 @@ fun ConnectionStatusStrip(
         mcpServers.isEmpty() -> stringResource(R.string.conn_mcp_none)
         enabledMcp.isEmpty() -> stringResource(R.string.conn_mcp_off, mcpServers.size)
         errorMcp.isNotEmpty() -> stringResource(R.string.conn_mcp_err_fraction, connectedMcp.size, enabledMcp.size)
-        hasGateway -> "MCP: ${connectedMcp.size}/${enabledMcp.size} ($totalDirectTools+ Gateway)"
+        hasGateway -> "MCP: ${connectedMcp.size}/${enabledMcp.size} ($totalDirectTools+ ${stringResource(R.string.mcp_gateway_tag)})"
         else -> "MCP: ${connectedMcp.size}/${enabledMcp.size} ($totalDirectTools)"
     }
 
@@ -244,14 +258,19 @@ fun ConnectionStatusStrip(
         else -> stringResource(R.string.conn_ssh_not_configured)
     }
 
-    val hasSaf = !safTreeUri.isNullOrBlank()
-    val safDotColor = if (hasSaf) ForgeColors.AccentEmerald else ForgeColors.TextSecondary
-    val safLabel = if (hasSaf) {
-        val safShortFallback = stringResource(R.string.env_saf_short)
-        val short = formatSafTreeLabelLocalized(context, safTreeUri).substringAfterLast(" / ").ifBlank { safShortFallback }
-        "SAF: $short"
-    } else {
-        stringResource(R.string.conn_saf_none)
+    val safDotColor = when {
+        hasSaf -> ForgeColors.AccentEmerald
+        safExpired -> ForgeColors.AccentAmber
+        else -> ForgeColors.TextSecondary
+    }
+    val safLabel = when {
+        hasSaf -> {
+            val safShortFallback = stringResource(R.string.env_saf_short)
+            val short = formatSafTreeLabelLocalized(context, safTreeUri).substringAfterLast(" / ").ifBlank { safShortFallback }
+            "SAF: $short"
+        }
+        safExpired -> stringResource(R.string.conn_diag_saf_expired)
+        else -> stringResource(R.string.conn_saf_none)
     }
 
     Surface(
@@ -551,6 +570,7 @@ fun ConnectionStatusStrip(
                                 AccessibilityDisclosureDialog(
                                     onAccept = {
                                         showA11yDisclosure = false
+                                        onAccessibilityDisclosureAccepted()
                                         runCatching {
                                             context.startActivity(
                                                 android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -590,16 +610,17 @@ fun ConnectionStatusStrip(
                             if (mcpHostSettings.enabled) {
                                 val hostPort = mcpHostRuntime.boundPort.takeIf { it > 0 } ?: mcpHostSettings.port
                                 val hostRunning = mcpHostRuntime.isRunning
-                                val hostStatusText = if (hostRunning) {
-                                    stringResource(R.string.mcp_host_status_active_fmt, hostPort)
-                                } else {
-                                    stringResource(R.string.mcp_host_status_off)
+                                val hostErr = mcpHostRuntime.lastError?.takeIf { it.isNotBlank() }
+                                val hostStatusText = when {
+                                    hostRunning -> stringResource(R.string.mcp_host_status_active_fmt, hostPort)
+                                    hostErr != null -> "${stringResource(R.string.label_error)}: ${hostErr.take(48)}"
+                                    else -> stringResource(R.string.mcp_host_status_off)
                                 }
                                 Text(
                                     text = "${stringResource(R.string.mcp_host_title)} • $hostStatusText",
                                     fontSize = ForgeType.Caption,
                                     color = if (hostRunning) ForgeColors.AccentEmerald else ForgeColors.DangerRed,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }

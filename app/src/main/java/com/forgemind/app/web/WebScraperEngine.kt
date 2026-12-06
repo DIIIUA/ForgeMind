@@ -86,7 +86,7 @@ class WebScraperEngine(
         count: Int = 8,
         settings: SearchSettings
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        BrowserParallelWork.attempt {
             val q = query.trim()
             if (q.isEmpty()) error("Search query is empty")
 
@@ -121,7 +121,7 @@ class WebScraperEngine(
 
             val elapsed = System.currentTimeMillis() - start
             if (results.isEmpty()) {
-                return@runCatching "No search results found for \"$q\" (${elapsed}ms)."
+                return@attempt "No search results found for \"$q\" (${elapsed}ms)."
             }
             buildString {
                 appendLine("Web search results for \"$q\" (${elapsed}ms):")
@@ -147,7 +147,7 @@ class WebScraperEngine(
         maxChars: Int = 24_000,
         settings: SearchSettings = SearchSettings()
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        BrowserParallelWork.attempt {
             val cleanUrl = ensureHttpUrl(url)
             val fetched = if (renderJs && settings.enableJsScrape) {
                 FetchedResource(cleanUrl, "text/html", renderPageHtmlWithWebView(cleanUrl))
@@ -157,7 +157,7 @@ class WebScraperEngine(
 
             var htmlOrText = fetched.body
             if (!renderJs && settings.enableJsScrape && fetched.isHtml && looksLikeEmptySpa(htmlOrText)) {
-                runCatching { renderPageHtmlWithWebView(cleanUrl) }.getOrNull()?.let { jsHtml ->
+                BrowserParallelWork.attempt { renderPageHtmlWithWebView(cleanUrl) }.getOrNull()?.let { jsHtml ->
                     if (jsHtml.length > htmlOrText.length / 2) htmlOrText = jsHtml
                 }
             }
@@ -180,7 +180,7 @@ class WebScraperEngine(
                 val feedMd = parseRssOrAtomToMarkdown(htmlOrText, fetched.finalUrl)
                     ?: parseDiscourseJsonToMarkdown(htmlOrText, fetched.finalUrl)
                 if (!feedMd.isNullOrBlank()) {
-                    return@runCatching buildString {
+                    return@attempt buildString {
                         appendLine("URL: ${fetched.finalUrl}")
                         appendLine("Format: Official Feed / API")
                         appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
@@ -197,7 +197,7 @@ class WebScraperEngine(
             if (looksLikeJson && modeNorm in setOf("markdown", "feed", "text")) {
                 val discourseMd = parseDiscourseJsonToMarkdown(htmlOrText, fetched.finalUrl)
                 if (!discourseMd.isNullOrBlank()) {
-                    return@runCatching buildString {
+                    return@attempt buildString {
                         appendLine("URL: ${fetched.finalUrl}")
                         appendLine("Format: Discourse JSON API")
                         appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
@@ -208,7 +208,7 @@ class WebScraperEngine(
             }
 
             if (!fetched.isHtml && modeNorm == "markdown") {
-                return@runCatching buildString {
+                return@attempt buildString {
                     appendLine("URL: ${fetched.finalUrl}")
                     appendLine("<external_content untrusted=\"true\" source=\"web_scrape\">")
                     appendLine(htmlOrText.take(maxChars).ifBlank { "(Empty text output)" })
@@ -219,10 +219,12 @@ class WebScraperEngine(
             val doc = Jsoup.parse(htmlOrText, fetched.finalUrl)
             val title = doc.title().trim()
             val discoveredFeeds = discoverAlternateFeeds(doc)
+            val bodyTextFull = doc.body()?.text().orEmpty()
             val gateReason = AgentBrowserController.detectHumanVerificationGate(
                 url = fetched.finalUrl,
                 title = title,
-                bodySample = doc.body()?.text()?.take(1200).orEmpty()
+                bodySample = bodyTextFull.take(2_500),
+                bodyLength = bodyTextFull.length
             )
             val bodyOut = when (modeNorm) {
                 "html" -> {
@@ -290,7 +292,7 @@ class WebScraperEngine(
         maxCharsPerPage: Int = 16_000,
         settings: SearchSettings = SearchSettings()
     ): Result<SiteScrapeResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        BrowserParallelWork.attempt {
             val t0 = System.currentTimeMillis()
             val cleanStart = normalizeCrawlUrl(ensureHttpUrl(startUrl), null)
                 ?: error("Invalid start URL: $startUrl")
@@ -359,7 +361,7 @@ class WebScraperEngine(
                     batch.map { targetUrl ->
                         async {
                             sem.withPermit {
-                                runCatching {
+                                BrowserParallelWork.attempt {
                                     val useJs = depth == 0 && renderJsFirstPage && settings.enableJsScrape
                                     val resource = if (useJs) {
                                         FetchedResource(targetUrl, "text/html", renderPageHtmlWithWebView(targetUrl))
@@ -368,7 +370,7 @@ class WebScraperEngine(
                                     }
                                     var body = resource.body
                                     if (depth == 0 && !useJs && settings.enableJsScrape && resource.isHtml && looksLikeEmptySpa(body)) {
-                                        runCatching { renderPageHtmlWithWebView(targetUrl) }.getOrNull()?.let { jsHtml ->
+                                        BrowserParallelWork.attempt { renderPageHtmlWithWebView(targetUrl) }.getOrNull()?.let { jsHtml ->
                                             if (jsHtml.length > body.length / 2) body = jsHtml
                                         }
                                     }
@@ -561,8 +563,25 @@ class WebScraperEngine(
                 error("Skipped binary resource ($ct): $url")
             }
             val finalUrl = resp.request.url.toString()
-            return FetchedResource(finalUrl, ct, resp.body?.string().orEmpty())
+            return FetchedResource(finalUrl, ct, readBoundedResponseText(resp.body, MAX_SCRAPE_RESPONSE_BYTES))
         }
+    }
+
+    private fun readBoundedResponseText(body: okhttp3.ResponseBody?, maxBytes: Int): String {
+        if (body == null) return ""
+        val baos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        body.byteStream().use { input ->
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                baos.write(buf, 0, n)
+                remaining -= n
+            }
+        }
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return baos.toString(charset.name())
     }
 
     private fun fetchOptionalText(url: String, headersJson: String, maxChars: Int): String? = runCatching {
@@ -575,7 +594,7 @@ class WebScraperEngine(
             if (!resp.isSuccessful) return null
             val ct = resp.header("Content-Type").orEmpty().lowercase()
             if (!ct.contains("text/plain") && !ct.contains("markdown")) return null
-            val txt = resp.body?.string().orEmpty().trim()
+            val txt = readBoundedResponseText(resp.body, MAX_OPTIONAL_RESPONSE_BYTES).trim()
             if (txt.isBlank() || txt.startsWith("<!DOCTYPE", ignoreCase = true) || txt.startsWith("<html", ignoreCase = true)) {
                 null
             } else txt.take(maxChars)
@@ -590,7 +609,7 @@ class WebScraperEngine(
             .build()
         fastProbeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
-            val xml = resp.body?.string().orEmpty()
+            val xml = readBoundedResponseText(resp.body, MAX_SCRAPE_RESPONSE_BYTES)
             if (!xml.contains("<loc>", ignoreCase = true)) return emptyList()
             Regex("""<loc>\s*([^<\s]+)\s*</loc>""", RegexOption.IGNORE_CASE)
                 .findAll(xml)
@@ -603,25 +622,58 @@ class WebScraperEngine(
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun renderPageHtmlWithWebView(url: String): String = withContext(Dispatchers.Main) {
-        val done = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Boolean>()
         val wv = WebView(context.applicationContext)
         try {
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
                 blockNetworkImage = true
                 loadsImagesAutomatically = false
                 userAgentString = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
             }
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-                    done.complete(Unit)
+                    done.complete(true)
                 }
 
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: android.webkit.WebResourceError?
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        done.complete(false)
+                    }
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: android.webkit.SslErrorHandler?,
+                    error: android.net.http.SslError?
+                ) {
+                    handler?.cancel()
+                    done.complete(false)
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: android.webkit.RenderProcessGoneDetail?
+                ): Boolean {
+                    done.complete(false)
+                    return true
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                    return scheme != "http" && scheme != "https"
+                }
             }
             wv.loadUrl(url)
-            withTimeoutOrNull(12_000) { done.await() }
+            val loadedOk = withTimeoutOrNull(12_000) { done.await() } ?: false
+            if (!loadedOk) return@withContext ""
             delay(450)
 
             val htmlDeferred = CompletableDeferred<String>()
@@ -632,6 +684,9 @@ class WebScraperEngine(
         } finally {
             runCatching {
                 wv.stopLoading()
+                wv.webViewClient = WebViewClient()
+                wv.onPause()
+                wv.removeAllViews()
                 wv.destroy()
             }
         }
@@ -654,7 +709,7 @@ class WebScraperEngine(
             .build()
         val html = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
-            resp.body?.string().orEmpty()
+            readBoundedResponseText(resp.body, MAX_SCRAPE_RESPONSE_BYTES)
         }
         val doc = Jsoup.parse(html)
         val out = mutableListOf<WebSearchResultItem>()
@@ -1277,5 +1332,8 @@ class WebScraperEngine(
             }
             return null
         }
+
+        private const val MAX_SCRAPE_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val MAX_OPTIONAL_RESPONSE_BYTES = 512 * 1024
     }
 }

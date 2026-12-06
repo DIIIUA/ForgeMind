@@ -66,10 +66,10 @@ class TerminalSessionManager(
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
-    private val writers = mutableMapOf<String, OutputStream>()
-    private val cleanups = mutableMapOf<String, () -> Unit>()
-    private val buffers = mutableMapOf<String, StringBuilder>()
-    private val readerJobs = mutableMapOf<String, Job>()
+    private val writers = java.util.concurrent.ConcurrentHashMap<String, OutputStream>()
+    private val cleanups = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
+    private val buffers = java.util.concurrent.ConcurrentHashMap<String, StringBuilder>()
+    private val readerJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     private val _watchSharedTermux = MutableStateFlow(false)
     val watchSharedTermux: StateFlow<Boolean> = _watchSharedTermux.asStateFlow()
@@ -295,16 +295,30 @@ class TerminalSessionManager(
     suspend fun closeManagedTermux(tabId: String) = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             val old = _tabs.value.firstOrNull { it.id == tabId }?.managedSession
-            if (!termuxBridge.hasUnifiedTermux()) {
-                if (old != null && termuxBridge.remote.listSessions().any { it.id == old.id && it.name == old.name })
-                    termuxBridge.remote.sessions("close", old)
+            if (old == null) {
                 withContext(Dispatchers.Main) { closeTab(tabId) }
                 return@withLock
             }
-            if (old != null && managedSessions.list().any { it.id == old.id && it.name == old.name }) {
-                managedSessions.close(old.id, old.name)
+            var remoteCloseError: Exception? = null
+            try {
+                if (!termuxBridge.hasUnifiedTermux()) {
+                    if (termuxBridge.remote.listSessions().any { it.id == old.id && it.name == old.name }) {
+                        termuxBridge.remote.sessions("close", old)
+                    }
+                } else {
+                    if (managedSessions.list().any { it.id == old.id && it.name == old.name }) {
+                        managedSessions.close(old.id, old.name)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                remoteCloseError = err
+            } finally {
+                // Always close the local UI tab so an offline helper never leaves uncloseable zombie tabs.
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { closeTab(tabId) }
             }
-            withContext(Dispatchers.Main) { closeTab(tabId) }
+            remoteCloseError?.let { throw it }
         }
     }
 
@@ -402,16 +416,24 @@ class TerminalSessionManager(
         val job = scope.launch {
             var session: Session? = null
             var channel: ChannelShell? = null
-            runCatching {
-                val pair = termuxBridge.openSshPtySession(profile)
-                session = pair.first
-                channel = pair.second
-                val input = channel!!.inputStream
-                val output = channel!!.outputStream
-                writers[id] = output
-                cleanups[id] = {
+            try {
+                val pair = cancellableBlockingIo({
                     runCatching { channel?.disconnect() }
                     runCatching { session?.disconnect() }
+                }) {
+                    termuxBridge.openSshPtySession(profile)
+                }
+                session = pair.first
+                channel = pair.second
+                if (_tabs.value.none { it.id == id }) {
+                    return@launch
+                }
+                val input = channel.inputStream
+                val output = channel.outputStream
+                writers[id] = output
+                cleanups[id] = {
+                    runCatching { channel.disconnect() }
+                    runCatching { session.disconnect() }
                 }
 
                 // Move into configured working directory cleanly
@@ -420,19 +442,26 @@ class TerminalSessionManager(
                 output.flush()
 
                 val buf = ByteArray(4096)
-                while (channel!!.isConnected) {
+                while (channel.isConnected) {
                     val n = input.read(buf)
                     if (n < 0) break
                     appendOutput(id, stripAnsiForPlainView(String(buf, 0, n, Charsets.UTF_8)))
                 }
                 appendOutput(id, "\n[SSH session closed]\n")
                 markDead(id)
-            }.onFailure { err ->
-                appendOutput(
-                    id,
-                    "\n[SSH error: ${err.message}]\nHint: in Termux run 'pkg install openssh && passwd && sshd'\n"
-                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                val isLocal = !profile.useCloudflareAccess &&
+                    (profile.host.isBlank() || profile.host == "127.0.0.1" || profile.host.equals("localhost", ignoreCase = true))
+                val hint = if (isLocal) "\nHint: in Termux run 'pkg install openssh && passwd && sshd -p ${profile.port}'\n" else "\n"
+                appendOutput(id, "\n[SSH error: ${err.message}]$hint")
                 markDead(id)
+            } finally {
+                writers.remove(id)
+                cleanups.remove(id)
+                runCatching { channel?.disconnect() }
+                runCatching { session?.disconnect() }
             }
         }
         readerJobs[id] = job
@@ -489,12 +518,27 @@ class TerminalSessionManager(
     fun sendLeftArrow(tabId: String) = sendArrow(tabId, 'D')
 
     fun clearOutput(tabId: String) {
-        _tabs.value.firstOrNull { it.id == tabId }?.nativeSession?.let { session ->
-            session.reset()
+        val session = _tabs.value.firstOrNull { it.id == tabId }?.nativeSession
+        if (session != null) {
+            val clearTask = Runnable {
+                runCatching {
+                    session.emulator?.screen?.clearTranscript()
+                    session.emulator?.clearScrollCounter()
+                    session.write("\u000c")
+                }
+                _tabs.update { tabs ->
+                    tabs.map { if (it.id == tabId) it.copy(output = "", revision = it.revision + 1) else it }
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                clearTask.run()
+            } else {
+                transcriptHandler.post(clearTask)
+            }
             return
         }
         buffers[tabId] = StringBuilder()
-        _tabs.value = _tabs.value.map { if (it.id == tabId) it.copy(output = "") else it }
+        _tabs.update { tabs -> tabs.map { if (it.id == tabId) it.copy(output = "") else it } }
     }
 
     fun closeTab(tabId: String) {

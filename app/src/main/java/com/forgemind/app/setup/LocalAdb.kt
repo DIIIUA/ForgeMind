@@ -41,8 +41,10 @@ class LocalAdb private constructor(private val context: Context) {
     private val _state = MutableStateFlow(State(paired = File(directory, "paired").exists()))
     val state = _state.asStateFlow()
     private val mutex = Mutex()
-    private var manager: Manager? = null
+    private val disconnectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var manager: Manager? = null
     @Volatile private var phase = "idle"
+    private fun str(resId: Int): String = com.forgemind.app.i18n.LocaleHelper.wrapContext(context).getString(resId)
     private class Manager(dir: File) : AbsAdbConnectionManager() {
         private val identityKey: java.security.PrivateKey
         private val cert: Certificate
@@ -86,10 +88,10 @@ class LocalAdb private constructor(private val context: Context) {
         require(port in 1..65535)
         val client = manager ?: withContext(Dispatchers.IO) { Manager(directory) }.also { manager = it }
         PairingRelay(port).use { relay ->
-            check(bounded { client.pair("127.0.0.1", relay.port, checked) }) { context.getString(R.string.adb_pair_failed) }
+            check(bounded { client.pair("127.0.0.1", relay.port, checked) }) { str(R.string.adb_pair_failed) }
         }
         File(directory, "paired").writeText("paired")
-        _state.value = _state.value.copy(paired = true, message = context.getString(R.string.adb_paired))
+        _state.value = _state.value.copy(paired = true, message = str(R.string.adb_paired))
     }
     suspend fun connect(port: Int? = null) = operation {
         if (port != null) connectPort(port)
@@ -106,14 +108,22 @@ class LocalAdb private constructor(private val context: Context) {
     }
     private suspend fun connectPort(resolved: Int) {
         require(resolved in 1..65535)
-        withContext(Dispatchers.IO) { manager?.let { runCatching { it.disconnect() } } }
+        // Fast loopback TCP pre-probe avoids burning 12s per stale NSD port inside AbsAdbConnectionManager.
+        withContext(Dispatchers.IO) {
+            java.net.Socket().use { probe ->
+                probe.connect(java.net.InetSocketAddress("127.0.0.1", resolved), 600)
+            }
+            val old = manager
+            manager = null
+            old?.let { runCatching { it.close() } }
+        }
         val client = withContext(Dispatchers.IO) { Manager(directory) }.also { manager = it }
         phase = "connect"
         check(bounded { client.connect("127.0.0.1", resolved) })
         phase = "shell"
         val identity = shell("id -u")
         check(identity.exitCode == 0 && identity.text.trim() == "2000") { "ADB shell UID is not 2000" }
-        _state.value = _state.value.copy(connected = true, message = context.getString(R.string.adb_connected))
+        _state.value = _state.value.copy(connected = true, message = str(R.string.adb_connected))
     }
     private suspend fun shell(command: String): AdbShellReply {
         val client = checkNotNull(manager)
@@ -150,7 +160,7 @@ class LocalAdb private constructor(private val context: Context) {
             results[grant] = reply.exitCode == 0 && granted(grant)
             _state.value = _state.value.copy(results = results.toMap())
         }
-        _state.value = _state.value.copy(message = context.getString(R.string.adb_grants_checked))
+        _state.value = _state.value.copy(message = str(R.string.adb_grants_checked))
     }
     fun granted(grant: SetupGrant): Boolean = when (grant) {
         SetupGrant.OVERLAY -> Settings.canDrawOverlays(context)
@@ -162,14 +172,23 @@ class LocalAdb private constructor(private val context: Context) {
         SetupGrant.STORAGE -> Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
         SetupGrant.BATTERY -> context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
     }
+    private fun closeManagerAsync() {
+        val old = manager
+        manager = null
+        if (old != null) {
+            disconnectScope.launch { runCatching { old.close() } }
+        }
+    }
     private suspend fun operation(action: suspend () -> Unit) = mutex.withLock {
-        _state.value = _state.value.copy(busy = true, message = context.getString(R.string.adb_working))
+        _state.value = _state.value.copy(busy = true, message = str(R.string.adb_working))
         try { action(); true }
         catch (timeout: TimeoutCancellationException) {
-            _state.value = _state.value.copy(connected = false, message = context.getString(R.string.adb_retry))
+            closeManagerAsync()
+            _state.value = _state.value.copy(connected = false, message = str(R.string.adb_retry))
             false
         } catch (cancelled: CancellationException) {
-            _state.value = _state.value.copy(connected = false, message = context.getString(R.string.adb_retry))
+            closeManagerAsync()
+            _state.value = _state.value.copy(connected = false, message = str(R.string.adb_retry))
             throw cancelled
         } catch (failure: Exception) {
             // Record only exception types and code locations: never pairing codes,
@@ -178,12 +197,13 @@ class LocalAdb private constructor(private val context: Context) {
                 it.javaClass.name + "\n" + it.stackTrace.take(8).joinToString("\n")
             }
             android.util.Log.w("ForgeMindAdb", "$phase: $trace")
-            _state.value = _state.value.copy(connected = false, message = context.getString(R.string.adb_retry) + "\n" + failure.javaClass.simpleName)
+            closeManagerAsync()
+            _state.value = _state.value.copy(connected = false, message = str(R.string.adb_retry))
             false
         } finally { _state.value = _state.value.copy(busy = false) }
     }
     fun disconnect() {
-        runCatching { manager?.close() }; manager = null
+        closeManagerAsync()
         _state.value = _state.value.copy(connected = false)
     }
     companion object {

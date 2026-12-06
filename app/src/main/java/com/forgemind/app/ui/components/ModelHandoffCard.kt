@@ -59,9 +59,14 @@ fun ModelHandoffCard(message: ChatMessageEntity, onCopy: (String) -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = {
-            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("ForgeMind handoff", message.content))
-            onCopy(context.getString(R.string.copied_to_clipboard))
+            runCatching {
+                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("ForgeMind handoff", message.content))
+            }.onSuccess {
+                onCopy(context.getString(R.string.copied_to_clipboard))
+            }.onFailure {
+                onCopy(context.getString(R.string.chat_msg_copy_failed))
+            }
         }) { Text(stringResource(R.string.handoff_copy_packet)) } },
         dismissButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.action_close)) } })
 }

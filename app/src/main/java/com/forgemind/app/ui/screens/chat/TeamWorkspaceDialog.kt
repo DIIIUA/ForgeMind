@@ -42,12 +42,25 @@ fun TeamWorkspaceDialog(vm: MainViewModel,parentId: String) {
     var useTools by remember(parentId) { mutableStateOf(false) }
     var shownError by remember(parentId) { mutableStateOf<String?>(null) }
     var errorOffset by remember(parentId) { mutableStateOf(0) }
-    var targets by remember(parentId) {
+    var targetRows by remember(parentId) {
         val configured=providers.values.filter { !it.requiresApiKey() || it.parsedKeys().isNotEmpty() }
         val first=providers[parent?.providerId] ?: configured.firstOrNull() ?: providers.values.firstOrNull()
         val second=configured.firstOrNull { it.providerId!=first?.providerId } ?: first
-        mutableStateOf(listOfNotNull(first,second).map { TeamComparisonTarget(it.modelId.take(120).ifBlank { it.providerId },it.providerId,it.modelId) })
+        mutableStateOf(listOfNotNull(first,second).map {
+            java.util.UUID.randomUUID().toString() to TeamComparisonTarget(it.modelId.take(120).ifBlank { it.providerId },it.providerId,it.modelId)
+        })
     }
+    LaunchedEffect(parentId, providers.isNotEmpty()) {
+        if (targetRows.isEmpty() && providers.isNotEmpty()) {
+            val configured = providers.values.filter { !it.requiresApiKey() || it.parsedKeys().isNotEmpty() }
+            val first = providers[parent?.providerId] ?: configured.firstOrNull() ?: providers.values.firstOrNull()
+            val second = configured.firstOrNull { it.providerId != first?.providerId } ?: first
+            targetRows = listOfNotNull(first, second).map {
+                java.util.UUID.randomUUID().toString() to TeamComparisonTarget(it.modelId.take(120).ifBlank { it.providerId }, it.providerId, it.modelId)
+            }
+        }
+    }
+    val targets = remember(targetRows) { targetRows.map { it.second } }
     val valid=runCatching { TeamWorkspacePolicy.tasks(question,targets,useTools) }.isSuccess
     val groupValid=runCatching { GroupConversationPolicy.tasks(question,targets,useTools) }.isSuccess
     val profilesReady=targets.all { it.profileId==null || profiles.any { profile -> profile.id==it.profileId } }
@@ -71,20 +84,21 @@ fun TeamWorkspaceDialog(vm: MainViewModel,parentId: String) {
                 }
                 item { OutlinedTextField(question,{question=it},label={Text(stringResource(R.string.team_question))},
                     minLines=3,modifier=Modifier.fillMaxWidth(),enabled=!running && !busy) }
-                if(group==null) items(targets.indices.toList(),key={"target-$it"}) { index ->
-                    TeamTargetEditor(index,targets[index],providers,profiles,!running && !busy,
-                        onChange={ value -> targets=targets.toMutableList().also { it[index]=value } },
-                        onRemove=if(targets.size>2) ({ targets=targets.filterIndexed { i,_ -> i!=index } }) else null)
+                if(group==null) items(targetRows,key={"target-${it.first}"}) { (uid, target) ->
+                    val index = targetRows.indexOfFirst { it.first == uid }.coerceAtLeast(0)
+                    TeamTargetEditor(index,target,providers,profiles,!running && !busy,
+                        onChange={ value -> targetRows=targetRows.map { if (it.first == uid) uid to value else it } },
+                        onRemove=if(targetRows.size>2) ({ targetRows=targetRows.filterNot { it.first == uid } }) else null)
                 }
                 item {
                     if(group==null) {
-                    if(targets.size<4) TextButton(enabled=!running && providers.isNotEmpty(),onClick={
+                    if(targetRows.size<4) TextButton(enabled=!running && providers.isNotEmpty(),onClick={
                         providers.values.firstOrNull()?.let { provider ->
-                            targets=targets+TeamComparisonTarget(provider.modelId.take(120).ifBlank { provider.providerId },provider.providerId,provider.modelId)
+                            targetRows=targetRows+(java.util.UUID.randomUUID().toString() to TeamComparisonTarget(provider.modelId.take(120).ifBlank { provider.providerId },provider.providerId,provider.modelId))
                         }
                     }) { Text(stringResource(R.string.team_add_participant)) }
                     Row {
-                        Checkbox(useTools,{useTools=it},enabled=!running && settings.enableTools)
+                        Checkbox(useTools,{useTools=it},enabled=!running && !busy && (settings.enableTools || useTools))
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.team_use_tools))
                             Text(stringResource(R.string.team_use_tools_hint),style=MaterialTheme.typography.bodySmall)
@@ -190,7 +204,8 @@ private fun TeamTargetEditor(index: Int,target: TeamComparisonTarget,providers: 
                 OutlinedButton(enabled=enabled,onClick={providerMenu=true}) { Text(providers[target.providerId]?.customDisplayName?.ifBlank { target.providerId } ?: target.providerId) }
                 DropdownMenu(providerMenu,{providerMenu=false},modifier=Modifier.heightIn(max=300.dp)) {
                     providers.values.forEach { provider -> DropdownMenuItem(text={Text(provider.customDisplayName.ifBlank { provider.providerId })},onClick={
-                        onChange(target.copy(providerId=provider.providerId,modelId=provider.modelId));providerMenu=false
+                        val updatedRole = if (target.profileId == null) provider.modelId.take(120).ifBlank { provider.providerId } else target.role
+                        onChange(target.copy(providerId=provider.providerId,modelId=provider.modelId,role=updatedRole));providerMenu=false
                     }) }
                 }
             }

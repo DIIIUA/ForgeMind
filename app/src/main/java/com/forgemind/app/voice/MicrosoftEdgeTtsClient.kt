@@ -3,7 +3,10 @@ package com.forgemind.app.voice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -27,6 +30,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -201,9 +206,33 @@ object MicrosoftEdgeTtsClient {
 
     fun sanitizeAndEscapeForSsml(raw: String): String {
         val sb = StringBuilder(raw.length + 16)
-        for (ch in raw) {
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch.isHighSurrogate()) {
+                if (i + 1 < raw.length && raw[i + 1].isLowSurrogate()) {
+                    sb.append(ch).append(raw[i + 1])
+                    i += 2
+                    continue
+                }
+                sb.append(' ')
+                i++
+                continue
+            }
+            if (ch.isLowSurrogate()) {
+                sb.append(' ')
+                i++
+                continue
+            }
             val code = ch.code
-            val clean = if ((code in 0..8) || (code in 11..12) || (code in 14..31)) ' ' else ch
+            val clean = if (
+                (code in 0..8) ||
+                (code in 11..12) ||
+                (code in 14..31) ||
+                code == 0x7F ||
+                code == 0xFFFE ||
+                code == 0xFFFF
+            ) ' ' else ch
             when (clean) {
                 '&' -> sb.append("&amp;")
                 '<' -> sb.append("&lt;")
@@ -212,14 +241,25 @@ object MicrosoftEdgeTtsClient {
                 '"' -> sb.append("&quot;")
                 else -> sb.append(clean)
             }
+            i++
         }
         return sb.toString()
     }
 
+    private val VOICE_LOCALE_REGEX = Regex("^([a-zA-Z]{2,3}-[a-zA-Z]{2,4})(?:-|$)")
+
+    internal fun extractXmlLangFromVoice(voice: String): String =
+        VOICE_LOCALE_REGEX.find(voice.trim())?.groupValues?.getOrNull(1) ?: "en-US"
+
     fun buildSsml(voice: String, escapedText: String, rate: String = "+0%", pitch: String = "+0Hz", volume: String = "+0%"): String {
-        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
-            "<voice name='$voice'>" +
-            "<prosody pitch='$pitch' rate='$rate' volume='$volume'>" +
+        val safeVoice = sanitizeAndEscapeForSsml(voice.trim())
+        val safeLang = sanitizeAndEscapeForSsml(extractXmlLangFromVoice(voice))
+        val safeRate = sanitizeAndEscapeForSsml(rate.trim())
+        val safePitch = sanitizeAndEscapeForSsml(pitch.trim())
+        val safeVolume = sanitizeAndEscapeForSsml(volume.trim())
+        return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$safeLang'>" +
+            "<voice name='$safeVoice'>" +
+            "<prosody pitch='$safePitch' rate='$safeRate' volume='$safeVolume'>" +
             escapedText +
             "</prosody></voice></speak>"
     }
@@ -242,12 +282,13 @@ object MicrosoftEdgeTtsClient {
     private fun getUnixTimestamp(): Double =
         (System.currentTimeMillis().toDouble() / 1000.0) + clockSkewSeconds
 
+    @Synchronized
     private fun adjustClockSkewFromResponse(response: Response?): Boolean {
         val serverDate = response?.header("Date")?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val parsedMs = parseHttpDateMillis(serverDate) ?: return false
         val serverUnix = parsedMs.toDouble() / 1000.0
-        val clientUnix = getUnixTimestamp()
-        clockSkewSeconds += (serverUnix - clientUnix)
+        val wallUnix = System.currentTimeMillis().toDouble() / 1000.0
+        clockSkewSeconds = serverUnix - wallUnix
         return true
     }
 
@@ -343,6 +384,7 @@ object MicrosoftEdgeTtsClient {
                         return@withContext fullList
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     lastError = t
                 }
             }
@@ -389,7 +431,8 @@ object MicrosoftEdgeTtsClient {
 
         var lastError: Throwable? = null
         var cleanedRetryDone = false
-        val backoffsMs = longArrayOf(450L, 1100L, 2200L)
+        var timeoutRetries = 0
+        val backoffsMs = longArrayOf(250L, 600L, 1100L)
         for (attempt in 0..3) {
             if (!isStillActive()) return@withContext ByteArray(0)
             try {
@@ -409,13 +452,22 @@ object MicrosoftEdgeTtsClient {
                 // TimeoutCancellationException from withTimeout is a CancellationException subclass — treat as retryable timeout.
                 if (cancelled is kotlinx.coroutines.TimeoutCancellationException) {
                     lastError = IllegalStateException("Microsoft Edge TTS WebSocket timeout (${WS_SYNTH_TIMEOUT_MS / 1000}s)", cancelled)
-                    if (attempt < backoffsMs.size) {
+                    timeoutRetries++
+                    if (timeoutRetries <= MAX_TIMEOUT_RETRIES && attempt < backoffsMs.size) {
                         delay(backoffsMs[attempt])
                         continue
                     }
                     break
                 }
                 throw cancelled
+            } catch (timeout: EdgeTimeoutException) {
+                lastError = timeout
+                timeoutRetries++
+                if (timeoutRetries <= MAX_TIMEOUT_RETRIES && attempt < backoffsMs.size) {
+                    delay(backoffsMs[attempt])
+                    continue
+                }
+                break
             } catch (skew: EdgeClockSkewRetryException) {
                 lastError = skew
                 if (attempt < backoffsMs.size) delay(250L)
@@ -431,7 +483,7 @@ object MicrosoftEdgeTtsClient {
                     currentText = simplified
                     escaped = sanitizeAndEscapeForSsml(currentText).trim()
                     if (escaped.isEmpty()) return@withContext ByteArray(0)
-                    delay(350L)
+                    delay(250L)
                     continue
                 }
                 // A paragraph with words must not silently disappear from successful playback.
@@ -450,10 +502,14 @@ object MicrosoftEdgeTtsClient {
         throw (lastError ?: IllegalStateException("Microsoft Edge TTS synthesis failed"))
     }
 
-    private const val WS_SYNTH_TIMEOUT_MS = 22_000L
+    private const val WS_FIRST_AUDIO_TIMEOUT_MS = 7_500L
+    private const val WS_IDLE_FRAME_TIMEOUT_MS = 5_500L
+    private const val WS_SYNTH_TIMEOUT_MS = 16_000L
+    private const val MAX_TIMEOUT_RETRIES = 2
 
     private class EdgeClockSkewRetryException(message: String) : RuntimeException(message)
     private class EdgeEmptyAudioException(message: String) : RuntimeException(message)
+    private class EdgeTimeoutException(message: String) : RuntimeException(message)
 
     private suspend fun synthesizeSingleAttempt(
         httpClient: OkHttpClient,
@@ -480,6 +536,9 @@ object MicrosoftEdgeTtsClient {
 
         val out = ByteArrayOutputStream(32 * 1024)
         val resultDeferred = CompletableDeferred<ByteArray>()
+        val startedAtMs = System.currentTimeMillis()
+        val lastActivityAtMs = AtomicLong(startedAtMs)
+        val receivedAnyAudio = AtomicBoolean(false)
 
         val ws = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -488,19 +547,20 @@ object MicrosoftEdgeTtsClient {
                     resultDeferred.complete(ByteArray(0))
                     return
                 }
+                lastActivityAtMs.set(System.currentTimeMillis())
                 val ts = jsUtcDateString()
                 val configFrame =
                     "X-Timestamp:$ts\r\n" +
                         "Content-Type:application/json; charset=utf-8\r\n" +
                         "Path:speech.config\r\n\r\n" +
                         "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{" +
-                        "\"sentenceBoundaryEnabled\":\"true\",\"wordBoundaryEnabled\":\"false\"" +
+                        "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"" +
                         "},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n"
                 val ssml = buildSsml(voice = voice, escapedText = escapedText, rate = rate, pitch = pitch)
                 val ssmlFrame =
                     "X-RequestId:${randomConnectId()}\r\n" +
                         "Content-Type:application/ssml+xml\r\n" +
-                        "X-Timestamp:${jsUtcDateString()}Z\r\n" +
+                        "X-Timestamp:${jsUtcDateString()}\r\n" +
                         "Path:ssml\r\n\r\n" +
                         ssml
                 webSocket.send(configFrame)
@@ -513,6 +573,7 @@ object MicrosoftEdgeTtsClient {
                     if (!resultDeferred.isCompleted) resultDeferred.complete(ByteArray(0))
                     return
                 }
+                lastActivityAtMs.set(System.currentTimeMillis())
                 val headerEnd = text.indexOf("\r\n\r\n")
                 val headerBlock = if (headerEnd >= 0) text.substring(0, headerEnd) else text
                 if (headerBlock.lines().any { it.trim().equals("Path:turn.end", ignoreCase = true) }) {
@@ -534,6 +595,7 @@ object MicrosoftEdgeTtsClient {
                     if (!resultDeferred.isCompleted) resultDeferred.complete(ByteArray(0))
                     return
                 }
+                lastActivityAtMs.set(System.currentTimeMillis())
                 val raw = bytes.toByteArray()
                 if (raw.size < 2) return
                 val headerLen = ((raw[0].toInt() and 0xFF) shl 8) or (raw[1].toInt() and 0xFF)
@@ -555,6 +617,7 @@ object MicrosoftEdgeTtsClient {
                 }
                 val payloadLen = raw.size - audioOffset
                 if (isAudioPath && isMpeg && payloadLen > 0) {
+                    receivedAnyAudio.set(true)
                     synchronized(out) {
                         out.write(raw, audioOffset, payloadLen)
                     }
@@ -591,9 +654,45 @@ object MicrosoftEdgeTtsClient {
         })
 
         onWebSocketOpened(ws)
+        if (!isStillActive()) {
+            onWebSocketClosed(ws)
+            runCatching { ws.cancel() }
+            return ByteArray(0)
+        }
         try {
             return withTimeout(WS_SYNTH_TIMEOUT_MS) {
-                resultDeferred.await()
+                coroutineScope {
+                    val watchdog = launch {
+                        while (isActive && !resultDeferred.isCompleted) {
+                            delay(400L)
+                            if (!isStillActive()) {
+                                resultDeferred.complete(ByteArray(0))
+                                runCatching { ws.cancel() }
+                                break
+                            }
+                            val now = System.currentTimeMillis()
+                            if (!receivedAnyAudio.get() && now - startedAtMs >= WS_FIRST_AUDIO_TIMEOUT_MS) {
+                                resultDeferred.completeExceptionally(
+                                    EdgeTimeoutException("Microsoft Edge TTS timed out waiting for first audio (${WS_FIRST_AUDIO_TIMEOUT_MS / 1000}s)")
+                                )
+                                runCatching { ws.cancel() }
+                                break
+                            }
+                            if (receivedAnyAudio.get() && now - lastActivityAtMs.get() >= WS_IDLE_FRAME_TIMEOUT_MS) {
+                                resultDeferred.completeExceptionally(
+                                    EdgeTimeoutException("Microsoft Edge TTS stalled mid-stream (${WS_IDLE_FRAME_TIMEOUT_MS / 1000}s idle)")
+                                )
+                                runCatching { ws.cancel() }
+                                break
+                            }
+                        }
+                    }
+                    try {
+                        resultDeferred.await()
+                    } finally {
+                        watchdog.cancel()
+                    }
+                }
             }
         } finally {
             onWebSocketClosed(ws)

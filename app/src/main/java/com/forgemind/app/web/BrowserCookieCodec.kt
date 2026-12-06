@@ -79,7 +79,7 @@ object BrowserCookieCodec {
         val text = rawData.trim()
         if (text.isBlank()) return emptyList()
         val fallbackDomain = extractHost(fallbackUrl)
-        val fallbackSecure = extractScheme(fallbackUrl) == "https"
+        val fallbackSecure = !fallbackUrl.isNullOrBlank() && extractScheme(fallbackUrl) == "https"
 
         val fmt = format.trim().lowercase(Locale.ROOT)
         val effectiveFmt = when (fmt) {
@@ -90,7 +90,12 @@ object BrowserCookieCodec {
         }
 
         val parsed = when (effectiveFmt) {
-            "json" -> parseJson(text, fallbackDomain, fallbackSecure)
+            "json" -> if (fmt == "json") {
+                parseJson(text, fallbackDomain, fallbackSecure)
+            } else {
+                runCatching { parseJson(text, fallbackDomain, fallbackSecure) }
+                    .getOrElse { parseCookieHeader(text, fallbackDomain, fallbackSecure) }
+            }
             "netscape" -> parseNetscape(text, fallbackDomain)
             else -> parseCookieHeader(text, fallbackDomain, fallbackSecure)
         }
@@ -98,11 +103,12 @@ object BrowserCookieCodec {
         // Deduplicate by (domain.lowercase, path, name) keeping the last entry
         val deduped = LinkedHashMap<Triple<String, String, String>, BrowserCookieEntry>()
         for (c in parsed) {
-            val cleanName = c.name.trim()
-            val cleanDomain = c.domain.trim()
+            val cleanName = sanitizeCookieToken(c.name)
+            val cleanValue = sanitizeCookieValue(c.value)
+            val cleanDomain = sanitizeCookieDomain(c.domain)
             if (cleanName.isEmpty() || cleanDomain.isEmpty()) continue
-            val cleanPath = c.path.trim().ifBlank { "/" }
-            val entry = c.copy(name = cleanName, domain = cleanDomain, path = cleanPath)
+            val cleanPath = sanitizeCookiePath(c.path)
+            val entry = c.copy(name = cleanName, value = cleanValue, domain = cleanDomain, path = cleanPath)
             deduped[Triple(cleanDomain.lowercase(Locale.ROOT), cleanPath, cleanName)] = entry
         }
         return deduped.values.toList()
@@ -172,7 +178,7 @@ object BrowserCookieCodec {
         if (domain.isBlank()) return null
 
         val path = (obj["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "/" }
-        val secure = (obj["secure"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val secure = (obj["secure"] as? JsonPrimitive)?.booleanOrNull ?: fallbackSecure
         val httpOnly = (obj["httpOnly"] as? JsonPrimitive)?.booleanOrNull
             ?: (obj["httponly"] as? JsonPrimitive)?.booleanOrNull
             ?: false
@@ -342,16 +348,45 @@ object BrowserCookieCodec {
         return prettyJson.encodeToString(JsonArray.serializer(), arr)
     }
 
+    private fun stripCtl(raw: String, forbidSemicolon: Boolean = false, forbidTab: Boolean = false): String =
+        buildString(raw.length) {
+            for (ch in raw) {
+                if (ch == '\r' || ch == '\n') break
+                if (forbidSemicolon && ch == ';') break
+                if (ch.code < 0x20 || ch.code == 0x7F) {
+                    if (ch == '\t' && !forbidTab) append(ch)
+                    continue
+                }
+                append(ch)
+            }
+        }
+
+    private fun sanitizeCookieToken(raw: String): String =
+        stripCtl(raw, forbidSemicolon = true, forbidTab = true).replace("=", "").trim()
+
+    private fun sanitizeCookieValue(raw: String): String =
+        stripCtl(raw, forbidSemicolon = false, forbidTab = false)
+
+    private fun sanitizeCookieDomain(raw: String): String =
+        stripCtl(raw, forbidSemicolon = true, forbidTab = true).trim()
+
+    private fun sanitizeCookiePath(raw: String): String =
+        stripCtl(raw, forbidSemicolon = true, forbidTab = true).trim().ifBlank { "/" }
+
     fun formatAsNetscape(cookies: List<BrowserCookieEntry>): String = buildString {
         appendLine("# Netscape HTTP Cookie File")
         appendLine("# Exported by ForgeMind Agent Browser")
         for (c in cookies) {
+            val cleanDomain = sanitizeCookieDomain(c.domain)
+            val cleanName = sanitizeCookieToken(c.name)
+            if (cleanDomain.isEmpty() || cleanName.isEmpty()) continue
             val prefix = if (c.httpOnly) "#HttpOnly_" else ""
-            val includeSubdomains = if (c.domain.startsWith(".")) "TRUE" else "FALSE"
-            val path = c.path.ifBlank { "/" }
+            val includeSubdomains = if (cleanDomain.startsWith(".")) "TRUE" else "FALSE"
+            val path = sanitizeCookiePath(c.path)
             val secure = if (c.secure) "TRUE" else "FALSE"
             val expiry = c.expiresEpochSec ?: 0L
-            appendLine("$prefix${c.domain}\t$includeSubdomains\t$path\t$secure\t$expiry\t${c.name}\t${c.value}")
+            val cleanVal = stripCtl(c.value, forbidSemicolon = false, forbidTab = true)
+            appendLine("$prefix$cleanDomain\t$includeSubdomains\t$path\t$secure\t$expiry\t$cleanName\t$cleanVal")
         }
     }.trimEnd()
 
@@ -359,7 +394,7 @@ object BrowserCookieCodec {
      * Resolves the URL to pass to Android `CookieManager.setCookie(url, setCookieHeader)`.
      */
     fun resolveTargetUrl(entry: BrowserCookieEntry, fallbackUrl: String? = null): String {
-        val rawHost = entry.domain.trim().trimStart('.')
+        val rawHost = sanitizeCookieDomain(entry.domain).trimStart('.')
         if (rawHost.isBlank()) {
             val fb = fallbackUrl?.trim().orEmpty()
             return if (fb.contains("://")) fb else "https://$fb"
@@ -371,7 +406,7 @@ object BrowserCookieCodec {
             rawHost == "localhost" || rawHost == "127.0.0.1" -> "http"
             else -> "https"
         }
-        val path = entry.path.trim().ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+        val path = sanitizeCookiePath(entry.path).let { if (it.startsWith("/")) it else "/$it" }
         return "$scheme://$rawHost$path"
     }
 
@@ -379,10 +414,12 @@ object BrowserCookieCodec {
      * Formats an RFC-compliant `Set-Cookie` header value for Android `CookieManager.setCookie`.
      */
     fun toSetCookieHeader(entry: BrowserCookieEntry): String = buildString {
-        append(entry.name.trim()).append('=').append(entry.value)
-        val path = entry.path.trim().ifBlank { "/" }
+        val cleanName = sanitizeCookieToken(entry.name)
+        val cleanValue = stripCtl(entry.value, forbidSemicolon = true, forbidTab = false)
+        append(cleanName).append('=').append(cleanValue)
+        val path = sanitizeCookiePath(entry.path)
         append("; Path=").append(path)
-        val domain = entry.domain.trim()
+        val domain = sanitizeCookieDomain(entry.domain)
         if (domain.startsWith(".") && domain.length > 1) {
             append("; Domain=").append(domain)
         }
