@@ -16,10 +16,12 @@ import android.provider.OpenableColumns
 import com.forgemind.app.data.prefs.SettingsRepository
 import com.forgemind.app.llm.cancelCallWithCoroutine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -47,7 +51,10 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -83,6 +90,10 @@ class LocalAiModelManager(
     private val downloadMutex = Mutex()
     private val inferenceMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val openEngineExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ForgeMind-LiteRT-Open").apply { isDaemon = true }
+    }
+    private val inFlightEngineOpen = AtomicReference<CompletableDeferred<Unit>?>(null)
 
     @Volatile
     private var activeDownloadJob: Job? = null
@@ -989,7 +1000,10 @@ class LocalAiModelManager(
                 throw cancelled
             } catch (err: Throwable) {
                 closeLoadedEngineLocked()
-                val msg = err.message ?: err::class.java.simpleName
+                if (isOomOrCacheFailure(err)) {
+                    clearRuntimeCacheLocked()
+                }
+                val msg = formatLocalAiError(spec.title, err)
                 _state.value = _state.value.copy(busy = false)
                 refreshState(statusOverride = "Error: $msg", errorOverride = msg)
                 LocalAiBatchResult(
@@ -1228,11 +1242,81 @@ class LocalAiModelManager(
         }
     }
 
-    private fun ensureEngineLocked(
+    private suspend fun openEngineCancellable(
+        modelPath: String,
+        preferGpu: Boolean,
+        enableVision: Boolean,
+        preferCpuVision: Boolean,
+        maxEngineTokens: Int,
+        cacheDir: String
+    ): LiteRtLmBridge.EngineHandle {
+        coroutineContext.ensureActive()
+        val previous = inFlightEngineOpen.get()
+        if (previous != null && !previous.isCompleted) {
+            val finished = withTimeoutOrNull(PREVIOUS_ENGINE_OPEN_WAIT_MS) {
+                previous.await()
+                true
+            } ?: false
+            if (!finished) {
+                error("Previous local AI model initialization is still unwinding in background. Wait a moment or unload Local AI in Settings.")
+            }
+        }
+        coroutineContext.ensureActive()
+        val doneSignal = CompletableDeferred<Unit>()
+        val resultDeferred = CompletableDeferred<LiteRtLmBridge.EngineHandle>()
+        val discarded = AtomicBoolean(false)
+        inFlightEngineOpen.set(doneSignal)
+        try {
+            openEngineExecutor.execute {
+                try {
+                    val handle = LiteRtLmBridge.openEngine(
+                        modelPath,
+                        preferGpu,
+                        enableVision,
+                        preferCpuVision,
+                        maxEngineTokens,
+                        cacheDir
+                    )
+                    if (discarded.get() || !resultDeferred.complete(handle)) {
+                        runCatching { handle.close() }
+                    }
+                } catch (err: Throwable) {
+                    if (isOomOrCacheFailure(err)) {
+                        runCatching { LiteRtLmBridge.clearCacheFiles(cacheDir) }
+                    }
+                    resultDeferred.completeExceptionally(err)
+                } finally {
+                    doneSignal.complete(Unit)
+                    inFlightEngineOpen.compareAndSet(doneSignal, null)
+                }
+            }
+            return try {
+                withTimeout(ENGINE_LOAD_TIMEOUT_MS) {
+                    resultDeferred.await()
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                discarded.set(true)
+                runCatching { LiteRtLmBridge.clearCacheFiles(cacheDir) }
+                error("Local AI model initialization timed out after ${ENGINE_LOAD_TIMEOUT_MS / 1000}s (OpenCL/GPU init may have stalled). Try switching Local AI backend to CPU in Settings.")
+            } catch (ce: CancellationException) {
+                discarded.set(true)
+                throw ce
+            }
+        } catch (err: Throwable) {
+            discarded.set(true)
+            if (err !is CancellationException && resultDeferred.isCompleted && !resultDeferred.isCancelled) {
+                runCatching { resultDeferred.getCompleted().close() }
+            }
+            throw err
+        }
+    }
+
+    private suspend fun ensureEngineLocked(
         spec: LocalAiModelSpec,
         enableVision: Boolean,
         startedMs: Long
     ): Pair<LoadedEngine?, LocalAiInferenceResult?> {
+        coroutineContext.ensureActive()
         val cfg = settingsRepo.localAiSettings.value
         val modelFile = modelFileFor(spec)
         check(modelFile.isFile) { "Model file missing: ${modelFile.name}" }
@@ -1283,14 +1367,15 @@ class LocalAiModelManager(
         } else {
             closeLoadedEngineLocked()
             _state.value = _state.value.copy(statusText = "Loading ${spec.title} into RAM...")
-            val handle = LiteRtLmBridge.openEngine(
-                modelFile.absolutePath,
-                cfg.backendPref == LocalAiBackendPref.AUTO_GPU,
-                visionRequested,
-                spec.preferCpuVision,
-                maxEngineTokens,
-                runtimeCacheDir.absolutePath
+            val handle = openEngineCancellable(
+                modelPath = modelFile.absolutePath,
+                preferGpu = cfg.backendPref == LocalAiBackendPref.AUTO_GPU,
+                enableVision = visionRequested,
+                preferCpuVision = spec.preferCpuVision,
+                maxEngineTokens = maxEngineTokens,
+                cacheDir = runtimeCacheDir.absolutePath
             )
+            coroutineContext.ensureActive()
             LoadedEngine(
                 modelId = spec.id,
                 modelPath = modelFile.absolutePath,
@@ -1302,11 +1387,12 @@ class LocalAiModelManager(
         return active to null
     }
 
-    private fun fallbackEngineAfterGpuErrorLocked(
+    private suspend fun fallbackEngineAfterGpuErrorLocked(
         spec: LocalAiModelSpec,
         enableVision: Boolean,
         previousBackend: String
     ): LoadedEngine {
+        coroutineContext.ensureActive()
         val cfg = settingsRepo.localAiSettings.value
         val modelFile = modelFileFor(spec)
         val (totalRam, _) = readDeviceMemoryInfo()
@@ -1318,6 +1404,7 @@ class LocalAiModelManager(
             visionEnabled = visionRequested
         )
         closeLoadedEngineLocked()
+        clearRuntimeCacheLocked()
         // If full GPU vision failed, first try hybrid GPU text + CPU vision before falling back to full CPU.
         val tryHybridFirst = previousBackend == "GPU" && visionRequested && cfg.backendPref == LocalAiBackendPref.AUTO_GPU
         _state.value = _state.value.copy(
@@ -1329,13 +1416,13 @@ class LocalAiModelManager(
                 "GPU delegate unavailable, falling back to CPU for ${spec.title}..."
             }
         )
-        val fallbackHandle = LiteRtLmBridge.openEngine(
-            modelFile.absolutePath,
-            tryHybridFirst,
-            visionRequested,
-            true,
-            maxEngineTokens,
-            runtimeCacheDir.absolutePath
+        val fallbackHandle = openEngineCancellable(
+            modelPath = modelFile.absolutePath,
+            preferGpu = tryHybridFirst,
+            enableVision = visionRequested,
+            preferCpuVision = true,
+            maxEngineTokens = maxEngineTokens,
+            cacheDir = runtimeCacheDir.absolutePath
         )
         return LoadedEngine(
             modelId = spec.id,
@@ -1525,7 +1612,10 @@ class LocalAiModelManager(
             throw cancelled
         } catch (err: Throwable) {
             closeLoadedEngineLocked()
-            val msg = err.message ?: err::class.java.simpleName
+            if (isOomOrCacheFailure(err)) {
+                clearRuntimeCacheLocked()
+            }
+            val msg = formatLocalAiError(spec.title, err)
             _state.value = _state.value.copy(busy = false)
             refreshState(statusOverride = "Error: $msg", errorOverride = msg)
             LocalAiInferenceResult(
@@ -1845,6 +1935,40 @@ class LocalAiModelManager(
         loadedEngine = null
     }
 
+    private fun clearRuntimeCacheLocked() {
+        runCatching { LiteRtLmBridge.clearCacheFiles(runtimeCacheDir.absolutePath) }
+    }
+
+    private fun isOomOrCacheFailure(err: Throwable): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth++ < 8) {
+            if (cur is OutOfMemoryError) return true
+            val low = cur.message?.lowercase().orEmpty()
+            if (low.contains("out of memory") || low.contains("out_of_memory") ||
+                low.contains("resource_exhausted") || low.contains("data_loss") ||
+                low.contains("deserialization failed") || low.contains("oom")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun formatLocalAiError(modelTitle: String, err: Throwable): String {
+        val isOom = generateSequence(err) { it.cause }.take(8).any { t ->
+            t is OutOfMemoryError || t.message?.lowercase()?.let {
+                it.contains("out of memory") || it.contains("out_of_memory") || it.contains("resource_exhausted")
+            } == true
+        }
+        return if (isOom) {
+            "Local AI ran out of memory (OOM) while running $modelTitle. Close heavy apps, switch Local AI backend to CPU, or pick a smaller model in Settings -> Local AI Models."
+        } else {
+            err.message ?: err::class.java.simpleName
+        }
+    }
+
     private fun scheduleIdleUnloadLocked() {
         idleUnloadJob?.cancel()
         idleUnloadJob = scope.launch {
@@ -1904,6 +2028,8 @@ class LocalAiModelManager(
 
     companion object {
         private const val IDLE_UNLOAD_MS = 3 * 60_000L
+        private const val ENGINE_LOAD_TIMEOUT_MS = 90_000L
+        private const val PREVIOUS_ENGINE_OPEN_WAIT_MS = 5_000L
         const val DEFAULT_VISION_SYSTEM_PROMPT =
             "You are a precise, strictly factual on-device vision analyzer. Report ONLY what is clearly and unmistakably visible in the image. Never invent, guess, or embellish details (hair, clothing, background, objects, or text) that are blurry or absent; if something is unclear, say so explicitly. Write clean, grammatically correct prose in the language of the user's request."
         const val DEFAULT_VLM_IMAGE_EDGE = 1024

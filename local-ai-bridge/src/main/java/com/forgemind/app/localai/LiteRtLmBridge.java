@@ -10,10 +10,13 @@ import com.google.ai.edge.litertlm.EngineConfig;
 import com.google.ai.edge.litertlm.Message;
 import com.google.ai.edge.litertlm.SamplerConfig;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -183,6 +186,7 @@ public final class LiteRtLmBridge {
         Integer maxImages = enableVision ? 1 : null;
 
         if (preferGpu) {
+            AtomicBoolean gpuOom = new AtomicBoolean(false);
             // 1. Try full GPU (text + vision) when vision encoder supports GPU delegate.
             if (!enableVision || !preferCpuVision) {
                 EngineHandle fullGpu = tryInitEngine(
@@ -193,7 +197,8 @@ public final class LiteRtLmBridge {
                         maxImages,
                         cacheDir,
                         "GPU",
-                        enableVision
+                        enableVision,
+                        gpuOom
                 );
                 if (fullGpu != null) {
                     return fullGpu;
@@ -202,7 +207,8 @@ public final class LiteRtLmBridge {
 
             // 2. Hybrid GPU text decoder + CPU vision encoder (fast decode + rock-solid vision on
             // Arm Mali GPUs and models like InternVL3.5 whose vision ops require CPU XNNPACK).
-            if (enableVision) {
+            // Skip if full GPU already hit OOM so we don't trigger a second GPU memory spike / LMKD kill.
+            if (enableVision && !gpuOom.get()) {
                 EngineHandle hybridGpu = tryInitEngine(
                         modelPath,
                         new Backend.GPU(),
@@ -211,7 +217,8 @@ public final class LiteRtLmBridge {
                         maxImages,
                         cacheDir,
                         "GPU+CPU_VIS",
-                        true
+                        true,
+                        gpuOom
                 );
                 if (hybridGpu != null) {
                     return hybridGpu;
@@ -240,6 +247,9 @@ public final class LiteRtLmBridge {
                 cpuEngine.close();
             } catch (Throwable ignored) {
             }
+            if (isOomOrCacheCorruption(cpuErr)) {
+                clearCacheFiles(cacheDir);
+            }
             throw cpuErr;
         }
     }
@@ -252,7 +262,8 @@ public final class LiteRtLmBridge {
             Integer maxImages,
             String cacheDir,
             String label,
-            boolean enableVision
+            boolean enableVision,
+            AtomicBoolean oomFlag
     ) {
         try {
             EngineConfig config = new EngineConfig(
@@ -273,10 +284,75 @@ public final class LiteRtLmBridge {
                     engine.close();
                 } catch (Throwable ignored) {
                 }
+                if (isOom(initErr)) {
+                    oomFlag.set(true);
+                }
+                if (isOomOrCacheCorruption(initErr)) {
+                    clearCacheFiles(cacheDir);
+                }
                 return null;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable outerErr) {
+            if (isOom(outerErr)) {
+                oomFlag.set(true);
+            }
+            if (isOomOrCacheCorruption(outerErr)) {
+                clearCacheFiles(cacheDir);
+            }
             return null;
+        }
+    }
+
+    private static boolean isOom(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth++ < 8) {
+            if (cur instanceof OutOfMemoryError) return true;
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String low = msg.toLowerCase(Locale.US);
+                if (low.contains("out of memory") || low.contains("out_of_memory")
+                        || low.contains("resource_exhausted") || low.contains("oom")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isOomOrCacheCorruption(Throwable t) {
+        if (isOom(t)) return true;
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth++ < 8) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String low = msg.toLowerCase(Locale.US);
+                if (low.contains("data_loss") || low.contains("deserialization failed")
+                        || low.contains("corrupt")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    public static void clearCacheFiles(String cacheDir) {
+        if (cacheDir == null || cacheDir.trim().isEmpty()) return;
+        try {
+            File dir = new File(cacheDir);
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                if (f != null && f.isFile()) {
+                    // Remove potentially corrupted OpenCL / delegate serialized caches so next init starts clean.
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 

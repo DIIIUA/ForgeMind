@@ -45,11 +45,11 @@ enum class ProviderType(
     OPENAI(
         id = "openai",
         displayName = "OpenAI",
-        subtitle = "GPT-5 / GPT-4o / o-series",
+        subtitle = "GPT-6 / GPT-5 / GPT-4.1 / o-series",
         defaultBaseUrl = "https://api.openai.com/v1",
         defaultModel = "gpt-5.4",
         wireProtocol = WireProtocol.OPENAI_COMPAT,
-        defaultContextWindow = 200_000
+        defaultContextWindow = 400_000
     ),
     ANTHROPIC(
         id = "anthropic",
@@ -352,6 +352,7 @@ object ContextWindowResolver {
         131_072,
         200_000,
         262_144,
+        400_000,
         1_000_000
     )
 
@@ -407,14 +408,23 @@ object ContextWindowResolver {
 
         // 3) Cloud / Known model families
         return when {
-            m.contains("gemini-1.5") || m.contains("gemini-2.") || m.contains("gemini-3") -> 1_000_000
+            m.contains("gemini-1.5") || m.contains("gemini-2.") || m.contains("gemini-3") || m.contains("gemini-4") -> 1_000_000
+            m.contains("gpt-6") -> 1_050_000
+            m.contains("gpt-5.4") -> {
+                if (m.contains("mini") || m.contains("nano")) 400_000 else 1_050_000
+            }
+            m.startsWith("gpt-5") || m.contains("/gpt-5") -> {
+                if (m.contains("chat")) 128_000 else 400_000
+            }
             m.contains("gpt-4.1") -> 1_000_000
             m.contains("claude-3") || m.contains("claude-sonnet-4") || m.contains("claude-opus-4") || m.contains("claude-haiku-4") -> 200_000
-            m.startsWith("gpt-5") || m.contains("/gpt-5") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") ||
-                m.contains("/o3") || m.contains("/o4") -> 200_000
+            m.startsWith("o1-mini") || m.contains("/o1-mini") || m.startsWith("o1-preview") || m.contains("/o1-preview") -> 128_000
+            m.startsWith("o1") || m.contains("/o1") || m.startsWith("o3") || m.contains("/o3") ||
+                m.startsWith("o4") || m.contains("/o4") -> 200_000
             m.contains("grok-4") -> 256_000
             m.contains("grok-3") || m.contains("grok-2") -> 131_072
-            m.contains("gpt-4o") || m.contains("gpt-4-turbo") -> 128_000
+            m.contains("gpt-4o") || m.contains("gpt-4-turbo") || m.contains("gpt-4.5") -> 128_000
+            m.contains("gpt-3.5") -> 16_385
             m.contains("codestral") || m.contains("devstral") -> 256_000
             m.contains("mistral-large") || m.contains("ministral") || m.contains("pixtral") -> 128_000
             m.contains("deepseek-chat") || m.contains("deepseek-reasoner") || m.contains("deepseek-v3") ||

@@ -168,6 +168,9 @@ class AgentToolRegistry(
     }
 
     /** Fast, non-blocking live availability lever across Android subsystems (null in headless JVM tests without appContext). */
+    fun cancelActiveOperations() {
+        runCatching { localAiManager?.cancelActiveInference() }
+    }
     suspend fun liveCapabilityAvailability(): LiveCapabilityAvailability? {
         capabilityAvailabilityOverride?.let { return it() }
         if (appContext == null) return null

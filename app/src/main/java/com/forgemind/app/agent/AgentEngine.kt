@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -152,6 +153,7 @@ class AgentEngine(
     val compactionFailures by lazy {com.forgemind.app.llm.AndroidCompactionFailures.create(context)}
     private var activeJob: Job? = null
     private var cancellingJob: Job? = null
+    @Volatile private var activeToolBatchTarget: Pair<String, String>? = null
     private var storageRecoveryJob: Job? = null
     private var storageRecoveryMessage: ChatMessageEntity? = null
     private var activePauseGate: TaskPauseGate? = null
@@ -173,15 +175,16 @@ class AgentEngine(
         onReplyComplete: ((assistantText: String) -> Unit)? = null
     ): Boolean = immediateInputMutex.withLock {
         if(text.isBlank() && attachments.isEmpty())return@withLock false
-        val (previous,ticket)=synchronized(runStateLock) {
+        val (previous, prevToolTarget, ticket)=synchronized(runStateLock) {
             check(!maintenance) { "Дождитесь завершения изменения истории" }
             immediateHandoff=true
-            val old=activeJob
+            val old=activeJob ?: cancellingJob
+            val oldTarget=activeToolBatchTarget
             cancelRun()
-            old to stopEpoch
+            Triple(old, oldTarget, stopEpoch)
         }
         try {
-            previous?.join()
+            awaitCancellingJobBounded(previous, prevToolTarget)
             synchronized(runStateLock) {
                 if(stopEpoch!=ticket)return@synchronized false // an explicit newer Stop wins
                 immediateHandoff=false
@@ -194,6 +197,77 @@ class AgentEngine(
         } }
     }
 
+    private suspend fun awaitCancellingJobBounded(
+        job: Job?,
+        staleToolTarget: Pair<String, String>? = null,
+        timeoutMs: Long = CANCEL_JOIN_GRACE_MS
+    ) {
+        if (job == null) return
+        val completed = withTimeoutOrNull(timeoutMs) {
+            job.join()
+            true
+        } ?: false
+        synchronized(runStateLock) {
+            if (cancellingJob === job) cancellingJob = null
+        }
+        if (!completed) {
+            android.util.Log.w(
+                "ForgeMind",
+                "Previous agent job did not finish within ${timeoutMs}ms after cancel; detaching so chat remains responsive"
+            )
+            staleToolTarget?.let { (sid, msgId) ->
+                runCatching { finalizeStaleRunningToolCards(sessionId = sid, messageId = msgId) }
+            }
+        }
+    }
+
+    /**
+     * Marks any dangling `RUNNING` / `NEEDS_APPROVAL` tool cards in the database as `ERROR`
+     * (interrupted). Called both on process startup (after OOM/LMKD kills) and if a cancelled
+     * native tool fails to unwind within [CANCEL_JOIN_GRACE_MS].
+     */
+    suspend fun finalizeStaleRunningToolCards(
+        sessionId: String? = null,
+        messageId: String? = null
+    ) {
+        val candidates = when {
+            !sessionId.isNullOrBlank() && !messageId.isNullOrBlank() ->
+                listOfNotNull(messageDao.getMessage(sessionId, messageId))
+            !sessionId.isNullOrBlank() ->
+                messageDao.getForSession(sessionId)
+            else ->
+                messageDao.getMessagesWithActiveToolCards()
+        }
+        if (candidates.isEmpty()) return
+        val interruptedText = uiStr(R.string.agent_tool_interrupted, fallback = "Interrupted before completion")
+        for (msg in candidates) {
+            if (msg.toolCardsJson.isBlank() || msg.toolCardsJson == "[]") continue
+            val parsed = runCatching {
+                LlmHttpFactory.json.decodeFromString<List<ToolExecutionCard>>(msg.toolCardsJson)
+            }.getOrNull() ?: continue
+            var changed = false
+            val updated = parsed.map { card ->
+                if (card.status == ToolExecutionStatus.RUNNING || card.status == ToolExecutionStatus.NEEDS_APPROVAL) {
+                    changed = true
+                    card.copy(
+                        status = ToolExecutionStatus.ERROR,
+                        resultPreview = card.resultPreview.ifBlank { interruptedText }
+                    )
+                } else {
+                    card
+                }
+            }
+            if (changed || msg.isStreaming) {
+                messageDao.upsert(
+                    msg.copy(
+                        toolCardsJson = LlmHttpFactory.json.encodeToString(updated),
+                        isStreaming = false
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun <T> withMaintenance(block: suspend () -> T): T {
         val pendingCancel = synchronized(runStateLock) {
             if(_isRunning.value || maintenance || immediateHandoff)throw AgentMaintenanceBusy()
@@ -201,7 +275,7 @@ class AgentEngine(
             cancellingJob
         }
         return try {
-            pendingCancel?.join()
+            awaitCancellingJobBounded(pendingCancel)
             block()
         } finally {
             synchronized(runStateLock) { maintenance = storageRecoveryFrozen }
@@ -270,6 +344,7 @@ class AgentEngine(
             pendingModelFallback.value?.let { fallbackApproval.resolve(it.id,false) }
             true
         } else if (!_isRunning.value) {
+            if (maintenance || immediateHandoff) return false
             var removed: QueuedUserInput? = null
             _queuedInputs.update { list ->
                 removed = list.firstOrNull { it.id == id }
@@ -499,7 +574,9 @@ class AgentEngine(
     }
     suspend fun quiesceForStorageRecovery(): String = immediateInputMutex.withLock {
         freezeForStorageRecovery()
-        synchronized(runStateLock) { storageRecoveryJob }?.join()
+        withTimeoutOrNull(CANCEL_JOIN_GRACE_MS) {
+            synchronized(runStateLock) { storageRecoveryJob }?.join()
+        }
         capturedStorageRecoveryData()
     }
     fun capturedStorageRecoveryData(): String = buildJsonObject {
@@ -516,11 +593,15 @@ class AgentEngine(
         }.toString()
 
     fun cancelRun() {
+        var cancelledJob: Job? = null
+        var cancelledToolTarget: Pair<String, String>? = null
         synchronized(runStateLock) {
             stopEpoch++
             val prev = activeJob
             if (prev != null) {
                 cancellingJob = prev
+                cancelledJob = prev
+                cancelledToolTarget = activeToolBatchTarget
                 prev.cancel()
             }
             fallbackApproval.cancel()
@@ -537,9 +618,17 @@ class AgentEngine(
             approvalWaiters.clear()
             _pendingApprovals.value = emptyList()
         }
+        runCatching { toolRegistry.cancelActiveOperations() }
         streamingSpeech?.stop()
         _queuedInputs.update { list -> list.map { it.copy(mode = QueuedInputMode.AFTER_RUN) } }
         if(!immediateHandoff)AgentForegroundService.stop(context)
+        if (cancelledJob != null) {
+            val jobToWatch = cancelledJob
+            val targetToClean = cancelledToolTarget
+            scope.launch {
+                awaitCancellingJobBounded(jobToWatch, targetToClean)
+            }
+        }
     }
 
     fun sendUserTurn(
@@ -779,9 +868,10 @@ class AgentEngine(
             activePauseGate = pauseGate
             _taskPauseState.value = TaskPauseState.IDLE
             val pendingCancel = cancellingJob
+            val pendingToolTarget = activeToolBatchTarget
             lateinit var launched: Job
             launched = scope.launch {
-                pendingCancel?.join()
+                awaitCancellingJobBounded(pendingCancel, pendingToolTarget)
                 val thisJob = kotlinx.coroutines.currentCoroutineContext()[Job]
                 var finishedNormally = false
                 var taskResult = TaskRunStatus.STOPPED
@@ -804,6 +894,9 @@ class AgentEngine(
                     // Already finalized in stream catch
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
+                    if (t is OutOfMemoryError) {
+                        runCatching { toolRegistry.cancelActiveOperations() }
+                    }
                     taskResult = TaskRunStatus.FAILED
                     val sess = sessionDao.getById(sessionId)
                     if(sess==null) return@launch // A deleted chat must not be resurrected by the error handler.
@@ -868,7 +961,13 @@ class AgentEngine(
         val model = settings.compactModelId.ifBlank {
             if (settings.compactProviderId.isBlank()) active.modelId else configured.modelId
         }
-        return configured.copy(modelId = model, contextWindow = configured.resolveContextWindowForModel(model))
+        return configured.copy(
+            modelId = model,
+            contextWindow = configured.resolveContextWindowForModel(
+                targetModelId = model,
+                preferStoredCurrent = configured.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+            )
+        )
     }
 
     private suspend fun saveCompaction(session: ChatSessionEntity, outcome: com.forgemind.app.llm.CompactionOutcome, tokensAfter: Int,
@@ -1168,8 +1267,13 @@ class AgentEngine(
         val agentSettings = settingsRepo.agentSettings.value
         val configuredProvider = settingsRepo.getProviderConfig(session.providerId)
         val targetModel = session.modelId.ifBlank { configuredProvider.modelId }
-        var providerCfg = configuredProvider.copy(modelId = targetModel,
-            contextWindow = configuredProvider.resolveContextWindowForModel(targetModel))
+        var providerCfg = configuredProvider.copy(
+            modelId = targetModel,
+            contextWindow = configuredProvider.resolveContextWindowForModel(
+                targetModelId = targetModel,
+                preferStoredCurrent = configuredProvider.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+            )
+        )
         val generationPreset = session.assistantId?.let { assistantDao?.get(it) }?.let {
             com.forgemind.app.data.model.GenerationPreset.decode(it.generationConfigJson)
         }
@@ -1229,8 +1333,13 @@ class AgentEngine(
             val selectedConfig = settingsRepo.getProviderConfig(session.providerId)
             val selectedModel = session.modelId.ifBlank { selectedConfig.modelId }
             if (session.providerId != providerCfg.providerId || selectedModel != providerCfg.modelId) {
-                providerCfg = selectedConfig.copy(modelId = selectedModel,
-                    contextWindow = selectedConfig.resolveContextWindowForModel(selectedModel))
+                providerCfg = selectedConfig.copy(
+                    modelId = selectedModel,
+                    contextWindow = selectedConfig.resolveContextWindowForModel(
+                        targetModelId = selectedModel,
+                        preferStoredCurrent = selectedConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                    )
+                )
                 providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
                 allTools = toolRegistry.buildToolSpecs(settingsRepo.agentSettings.value)
                 tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, settingsRepo.agentSettings.value)
@@ -1440,7 +1549,10 @@ class AgentEngine(
                 reconnectBudget.reset()
                 providerCfg = nextConfig.copy(
                     modelId = step.to.modelId,
-                    contextWindow = nextConfig.resolveContextWindowForModel(step.to.modelId)
+                    contextWindow = nextConfig.resolveContextWindowForModel(
+                        targetModelId = step.to.modelId,
+                        preferStoredCurrent = nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                    )
                 )
                 providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
                 if (sessionDao.updateModelIfMatches(session.id, selectedNow.providerId, selectedNow.modelId,
@@ -2071,6 +2183,8 @@ class AgentEngine(
             isStreaming = false
         )
         messageDao.upsert(assistantMsg)
+        val batchTarget = session.id to assistantMsg.id
+        activeToolBatchTarget = batchTarget
 
         _statusBanner.value = uiStr(
             R.string.agent_status_running_tools_fmt,
@@ -2202,6 +2316,9 @@ class AgentEngine(
             persistedBatch = true
             persistCompletedBatch(interrupted = false)
         } finally {
+            if (activeToolBatchTarget == batchTarget) {
+                activeToolBatchTarget = null
+            }
             if (!persistedBatch) {
                 kotlinx.coroutines.withContext(NonCancellable) {
                     runCatching { persistCompletedBatch(interrupted = true) }
@@ -3399,6 +3516,7 @@ class AgentEngine(
 
         /** Content of an assistant turn that the user stopped before any answer text appeared. */
         const val STOPPED_BEFORE_ANSWER = "*(остановлено пользователем до ответа)*"
+        const val CANCEL_JOIN_GRACE_MS = 3_000L
 
         /** How many of the user's own messages from the compacted part are repeated verbatim. */
         const val PINNED_USER_TURNS = 3

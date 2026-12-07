@@ -1330,6 +1330,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             c.db.messageDao().resetStaleStreaming()
+            if (!c.agentEngine.isRunning.value) {
+                runCatching { c.agentEngine.finalizeStaleRunningToolCards() }
+            }
             val settingsAvailable=runCatching{c.settingsRepo.loadAll()}.isSuccess
             if(settingsAvailable)runCatching{c.licenseManager.refreshFromStorage()}
             c.settingsRepo.safTreeUri.value?.takeIf { it.isNotBlank() }?.let { uriStr ->
@@ -1807,7 +1810,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val scannedCtx = _scannedModels.value[providerId]
                 ?.firstOrNull { it.id == modelId }
                 ?.contextLength
-            val nextCtx = cfg.resolveContextWindowForModel(modelId, scannedCtx)
+            val preferStored = cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN && scannedCtx == null
+            val nextCtx = cfg.resolveContextWindowForModel(modelId, scannedCtx, preferStoredCurrent = preferStored)
             val updatedCfg = cfg.copy(modelId = modelId, contextWindow = nextCtx)
             c.settingsRepo.saveProviderConfig(updatedCfg)
             probeProvidersHealth(providerId)
@@ -3970,13 +3974,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (persistContextUpdate) {
                         val latest = c.settingsRepo.getProviderConfig(config.providerId)
                         val activeModelInfo = list.firstOrNull { it.id == latest.modelId }
-                        if (activeModelInfo?.contextLength != null &&
-                            activeModelInfo.contextLength >= 1_024 &&
-                            latest.autoContextWindow &&
-                            !latest.isManualContextForModel(latest.modelId) &&
-                            latest.contextWindow != activeModelInfo.contextLength
-                        ) {
-                            c.settingsRepo.saveProviderConfig(latest.copy(contextWindow = activeModelInfo.contextLength))
+                        if (latest.autoContextWindow && !latest.isManualContextForModel(latest.modelId)) {
+                            val preferStored = latest.effectiveCategory() == ProviderCategory.LOCAL_LAN &&
+                                activeModelInfo?.contextLength == null
+                            val resolvedCtx = latest.resolveContextWindowForModel(
+                                targetModelId = latest.modelId,
+                                scannedContextLength = activeModelInfo?.contextLength,
+                                preferStoredCurrent = preferStored
+                            )
+                            if (resolvedCtx >= 1_024 && latest.contextWindow != resolvedCtx) {
+                                c.settingsRepo.saveProviderConfig(latest.copy(contextWindow = resolvedCtx))
+                            }
                         }
                     }
                     val msg = str(R.string.scan_models_found_fmt, list.size)

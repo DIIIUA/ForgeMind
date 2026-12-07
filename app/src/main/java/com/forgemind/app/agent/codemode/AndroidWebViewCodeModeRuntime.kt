@@ -5,6 +5,7 @@ import android.content.Context
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -24,6 +25,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -79,45 +81,81 @@ class AndroidWebViewCodeModeRuntime(
             val idx = callCounter.incrementAndGet()
             bridgeScope.launch(Dispatchers.IO) {
                 val t0 = System.currentTimeMillis()
-                val res = if (idx > maxCalls) {
-                    CodeModeDispatchResult(
-                        ok = false,
-                        text = "Code Mode call limit exceeded (max $maxCalls tool calls per script).",
-                        isError = true
-                    )
-                } else {
-                    try {
-                        val argsJson = CodeModeSandboxJs.fromBase64Utf8(argsB64)
-                        dispatcher.dispatch(target, argsJson)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
+                try {
+                    val res = if (idx > maxCalls) {
                         CodeModeDispatchResult(
                             ok = false,
-                            text = "Tool bridge error for '$target': ${t.message ?: t::class.java.simpleName}",
+                            text = "Code Mode call limit exceeded (max $maxCalls tool calls per script).",
                             isError = true
+                        )
+                    } else {
+                        try {
+                            val argsJson = CodeModeSandboxJs.fromBase64Utf8(argsB64)
+                            dispatcher.dispatch(target, argsJson)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (oom: OutOfMemoryError) {
+                            Log.e("CodeModeV8", "OutOfMemoryError during Code Mode call '$target'", oom)
+                            CodeModeDispatchResult(
+                                ok = false,
+                                text = "Out of memory while executing '$target'. Free RAM or use a smaller local model/payload.",
+                                isError = true
+                            )
+                        } catch (t: Throwable) {
+                            CodeModeDispatchResult(
+                                ok = false,
+                                text = "Tool bridge error for '$target': ${t.message ?: t::class.java.simpleName}",
+                                isError = true
+                            )
+                        }
+                    }
+                    val safeText = if (res.text.length > MAX_BRIDGE_REPLY_TEXT_CHARS) {
+                        res.text.take(MAX_BRIDGE_REPLY_TEXT_CHARS) + "\n...[truncated for Code Mode memory safety]"
+                    } else {
+                        res.text
+                    }
+                    val dur = System.currentTimeMillis() - t0
+                    traceList.add(
+                        CodeModeCallTrace(
+                            index = idx,
+                            target = target,
+                            ok = res.ok,
+                            durationMs = dur,
+                            preview = safeText.replace('\n', ' ').take(120)
+                        )
+                    )
+                    val responseJson = buildJsonObject {
+                        put("ok", JsonPrimitive(res.ok))
+                        put("isError", JsonPrimitive(res.isError))
+                        put("text", JsonPrimitive(safeText))
+                        res.diffText?.let { put("diff", JsonPrimitive(it.take(MAX_BRIDGE_DIFF_CHARS))) }
+                        res.snapshotId?.let { put("snapshotId", JsonPrimitive(it)) }
+                        res.mcpServerName?.let { put("mcpServerName", JsonPrimitive(it)) }
+                    }.toString()
+                    onReplyToJs(callId, CodeModeSandboxJs.toBase64Utf8(responseJson))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (fatal: Throwable) {
+                    Log.e("CodeModeV8", "Fatal error delivering Code Mode reply for '$target'", fatal)
+                    val delivered = runCatching {
+                        val fallbackJson = if (fatal is OutOfMemoryError) {
+                            """{"ok":false,"isError":true,"text":"Out of memory while returning result from Code Mode tool."}"""
+                        } else {
+                            buildJsonObject {
+                                put("ok", JsonPrimitive(false))
+                                put("isError", JsonPrimitive(true))
+                                put("text", JsonPrimitive("Bridge reply error: ${fatal.message ?: fatal::class.java.simpleName}"))
+                            }.toString()
+                        }
+                        onReplyToJs(callId, CodeModeSandboxJs.toBase64Utf8(fallbackJson))
+                    }.isSuccess
+                    if (!delivered) {
+                        onFinish(
+                            false,
+                            """{"ok":false,"error":"Code Mode tool bridge failed fatally (${fatal::class.java.simpleName})."}"""
                         )
                     }
                 }
-                val dur = System.currentTimeMillis() - t0
-                traceList.add(
-                    CodeModeCallTrace(
-                        index = idx,
-                        target = target,
-                        ok = res.ok,
-                        durationMs = dur,
-                        preview = res.text.replace('\n', ' ').take(120)
-                    )
-                )
-                val responseJson = buildJsonObject {
-                    put("ok", JsonPrimitive(res.ok))
-                    put("isError", JsonPrimitive(res.isError))
-                    put("text", JsonPrimitive(res.text))
-                    res.diffText?.let { put("diff", JsonPrimitive(it)) }
-                    res.snapshotId?.let { put("snapshotId", JsonPrimitive(it)) }
-                    res.mcpServerName?.let { put("mcpServerName", JsonPrimitive(it)) }
-                }.toString()
-                onReplyToJs(callId, CodeModeSandboxJs.toBase64Utf8(responseJson))
             }
         }
 
@@ -249,6 +287,32 @@ class AndroidWebViewCodeModeRuntime(
                                     }
                                 }
                             }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                val didCrash = detail?.didCrash() == true
+                                Log.e("CodeModeV8", "Sandbox WebView render process gone (didCrash=$didCrash)")
+                                if (!pageReady.isCompleted) pageReady.complete(Unit)
+                                if (!resultDeferred.isCompleted) {
+                                    val errJson = buildJsonObject {
+                                        put("ok", JsonPrimitive(false))
+                                        put(
+                                            "error",
+                                            JsonPrimitive(
+                                                if (didCrash) {
+                                                    "Code Mode sandbox WebView crashed during execution."
+                                                } else {
+                                                    "Code Mode sandbox WebView was terminated by Android (likely out of memory)."
+                                                }
+                                            )
+                                        )
+                                    }.toString()
+                                    resultDeferred.complete(false to errJson)
+                                }
+                                return true
+                            }
                         }
 
                         onResume()
@@ -290,20 +354,34 @@ class AndroidWebViewCodeModeRuntime(
                 durationMs = System.currentTimeMillis() - startedMs
             )
         } finally {
-            CodeModeBridgeLifecycle.close(bridgeScope)
+            val drained = CodeModeBridgeLifecycle.close(bridgeScope)
+            if (!drained) {
+                Log.w(
+                    "CodeModeV8",
+                    "Code Mode bridge still had non-cooperative in-flight work after ${CodeModeBridgeLifecycle.DEFAULT_CLOSE_GRACE_MS}ms; detaching and destroying sandbox WebView"
+                )
+            }
             val toDestroy = webViewRef.getAndSet(null)
             if (toDestroy != null) {
                 withContext(NonCancellable + Dispatchers.Main) {
-                    runCatching {
-                        toDestroy.stopLoading()
-                        toDestroy.removeJavascriptInterface("__fmHost")
-                        toDestroy.loadUrl("about:blank")
-                        toDestroy.clearHistory()
-                        toDestroy.destroy()
+                    withTimeoutOrNull(WEBVIEW_DESTROY_TIMEOUT_MS) {
+                        runCatching {
+                            toDestroy.stopLoading()
+                            toDestroy.removeJavascriptInterface("__fmHost")
+                            toDestroy.loadUrl("about:blank")
+                            toDestroy.clearHistory()
+                            toDestroy.destroy()
+                        }
                     }
                 }
             }
         }
+    }
+
+    companion object {
+        private const val MAX_BRIDGE_REPLY_TEXT_CHARS = 1_500_000
+        private const val MAX_BRIDGE_DIFF_CHARS = 250_000
+        private const val WEBVIEW_DESTROY_TIMEOUT_MS = 2_000L
     }
 
     private fun parseJsPayload(

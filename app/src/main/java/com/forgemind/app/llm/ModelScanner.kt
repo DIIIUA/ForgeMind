@@ -492,15 +492,46 @@ class ModelScanner(
             }
 
             WireProtocol.OPENAI_COMPAT, WireProtocol.OPENAI_RESPONSES -> {
-                if (config.effectiveCategory() == ProviderCategory.LOCAL_LAN || LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) {
+                if (config.effectiveCategory() == ProviderCategory.LOCAL_LAN) {
                     val map = probeLocalExtraContextMap(fastClient, config, firstKey)
-                    map[cleanModel] ?: map["*"]
+                    (map[cleanModel] ?: map["*"])
+                        ?: probeOpenAiModelDetailContextLength(fastClient, config, firstKey, cleanModel)
                 } else {
-                    null
+                    probeOpenAiModelDetailContextLength(fastClient, config, firstKey, cleanModel)
+                        ?: if (LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) {
+                            val map = probeLocalExtraContextMap(fastClient, config, firstKey)
+                            map[cleanModel] ?: map["*"]
+                        } else {
+                            null
+                        }
                 }
             }
 
             else -> null
+        }
+    }
+
+    private suspend fun probeOpenAiModelDetailContextLength(
+        httpClient: OkHttpClient,
+        config: ProviderConfig,
+        firstKey: String,
+        modelId: String
+    ): Int? {
+        val type = ProviderType.fromId(config.providerId)
+        val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, type.defaultBaseUrl)
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/responses")
+        val modelsBase = buildOpenAiModelsBaseUrl(base)
+        val encodedId = runCatching { URLEncoder.encode(modelId, "UTF-8").replace("+", "%20") }.getOrDefault(modelId)
+        val detailUrl = "$modelsBase/$encodedId"
+        return try {
+            val body = executeAuthedGet(httpClient, detailUrl, config, firstKey, ProviderAuthMode.BEARER)
+            val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject ?: return null
+            extractContextLength(obj)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -807,7 +838,12 @@ class ModelScanner(
                                     ?: (item["displayName"] as? JsonPrimitive)?.contentOrNull
                                     ?: (item["name"] as? JsonPrimitive)?.contentOrNull
                                     ?: id
-                                ModelInfo(id = id, name = name, capabilities = ModelCapabilities.fromCatalog(item))
+                                ModelInfo(
+                                    id = id,
+                                    name = name,
+                                    contextLength = extractContextLength(item),
+                                    capabilities = ModelCapabilities.fromCatalog(item)
+                                )
                             }
                             else -> null
                         }
@@ -832,15 +868,71 @@ class ModelScanner(
                         ModelInfo(
                             id = id,
                             name = name,
-                            contextLength = (m["inputTokenLimit"] as? JsonPrimitive)?.intOrNull
-                                ?: (m["context_length"] as? JsonPrimitive)?.intOrNull
-                                ?: (m["native_context_length"] as? JsonPrimitive)?.intOrNull,
+                            contextLength = extractContextLength(m),
                             capabilities = ModelCapabilities.fromCatalog(m)
                         )
                     }
                 )
             }
             return defaultPresets(type)
+        }
+
+        fun extractContextLength(obj: JsonObject): Int? {
+            fun JsonObject?.intField(vararg keys: String): Int? {
+                if (this == null) return null
+                for (k in keys) {
+                    val v = (this[k] as? JsonPrimitive)?.intOrNull
+                    if (v != null && v >= 1024) return v
+                }
+                return null
+            }
+            obj.intField(
+                "loaded_context_length",
+                "context_length",
+                "context_window",
+                "max_model_len",
+                "max_context_length",
+                "native_context_length",
+                "n_ctx",
+                "num_ctx",
+                "max_input_tokens",
+                "input_token_limit",
+                "inputTokenLimit",
+                "max_context_tokens",
+                "max_prompt_tokens",
+                "context_size",
+                "max_seq_len"
+            )?.let { return it }
+
+            val spec = obj["model_spec"] as? JsonObject
+            spec.intField("availableContextTokens", "maxInputTokens", "context_length", "context_window")?.let { return it }
+
+            val topProvider = obj["top_provider"] as? JsonObject
+            topProvider.intField("context_length", "context_window", "max_input_tokens")?.let { return it }
+
+            val arch = obj["architecture"] as? JsonObject
+            arch.intField("context_length", "context_window")?.let { return it }
+
+            val limits = obj["limits"] as? JsonObject
+            limits.intField(
+                "context",
+                "context_window",
+                "context_length",
+                "max_input_tokens",
+                "max_context_window_tokens",
+                "max_prompt_tokens"
+            )?.let { return it }
+
+            val capLimits = (obj["capabilities"] as? JsonObject)?.get("limits") as? JsonObject
+            capLimits.intField(
+                "max_context_window_tokens",
+                "max_prompt_tokens",
+                "max_input_tokens",
+                "context_window",
+                "context_length"
+            )?.let { return it }
+
+            return null
         }
 
         fun parseOpenAiModelsJson(raw: String, type: ProviderType, sourceUrl: String = "models"): List<ModelInfo> {
@@ -853,16 +945,7 @@ class ModelScanner(
                 val obj = el as? JsonObject ?: continue
                 val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 val spec = obj["model_spec"] as? JsonObject
-                val ctx = (obj["loaded_context_length"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["context_length"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["max_model_len"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["max_context_length"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["native_context_length"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["n_ctx"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["context_window"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["num_ctx"] as? JsonPrimitive)?.intOrNull
-                    ?: (spec?.get("availableContextTokens") as? JsonPrimitive)?.intOrNull
-                    ?: (spec?.get("maxInputTokens") as? JsonPrimitive)?.intOrNull
+                val ctx = extractContextLength(obj)
                 val name = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
                     ?: (obj["name"] as? JsonPrimitive)?.contentOrNull
                     ?: (spec?.get("name") as? JsonPrimitive)?.contentOrNull
@@ -912,7 +995,8 @@ class ModelScanner(
 
         fun defaultPresets(type: ProviderType): List<ModelInfo> = when (type) {
             ProviderType.OPENAI -> listOf(
-                ModelInfo("gpt-5.4", "GPT-5.4", 200_000),
+                ModelInfo("gpt-5.4", "GPT-5.4", 1_050_000),
+                ModelInfo("gpt-5", "GPT-5", 400_000),
                 ModelInfo("gpt-4.1", "GPT-4.1", 1_000_000),
                 ModelInfo("gpt-4o", "GPT-4o", 128_000),
                 ModelInfo("o3-mini", "o3-mini", 200_000)

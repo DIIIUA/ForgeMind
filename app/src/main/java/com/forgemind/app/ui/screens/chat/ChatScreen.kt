@@ -367,7 +367,15 @@ fun ChatScreen(
         ?: (providerConfigs[rawProvId] ?: ProviderConfig(rawProvId))
     val activeProvId = activeProvCfg.providerId
     val activeProvType = ProviderType.fromId(activeProvId)
-    val contextWindow = activeProvCfg.contextWindow
+    val activeSessionModel = session?.modelId?.takeIf { it.isNotBlank() } ?: activeProvCfg.modelId
+    val scannedCtxForSession = scannedModels[activeProvId]
+        ?.firstOrNull { it.id == activeSessionModel.trim() }
+        ?.contextLength
+    val contextWindow = activeProvCfg.resolveContextWindowForModel(
+        targetModelId = activeSessionModel,
+        scannedContextLength = scannedCtxForSession,
+        preferStoredCurrent = activeProvCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN
+    )
 
     val visibleMessages = remember(branchView.activeMessages) {
         branchView.activeMessages.filter {
@@ -375,6 +383,13 @@ fun ChatScreen(
                 it.toolName in com.forgemind.app.agent.ModelFallbackSequence.UI_EVENT_TOOL_NAMES)
         }
     }
+    val displayTurns = remember(visibleMessages, branchView.switchInfoByMessageId) {
+        com.forgemind.app.ui.components.AssistantTurnGrouping.group(
+            visibleMessages = visibleMessages,
+            switchByMessageId = branchView.switchInfoByMessageId
+        )
+    }
+    val displayMessages = remember(displayTurns) { displayTurns.map { it.displayMessage } }
     val mcpServers by vm.mcpServers.collectAsState()
     val sshProfiles by vm.sshProfiles.collectAsState()
     val connectedSshIds by vm.connectedSshProfileIds.collectAsState()
@@ -389,7 +404,7 @@ fun ChatScreen(
     val pageHasNewer = pageReady && historyPage.hasNewer
     val reading = rememberChatReadingState(
         sessionId = session?.id,
-        messages = visibleMessages,
+        messages = displayMessages,
         running = isAgentRunning,
         autoFollow = readingSettings.chatAutoFollow,
         pinStart = readingSettings.chatPinAnswerStart,
@@ -400,10 +415,10 @@ fun ChatScreen(
     )
     val listState = reading.listState
     val isAtBottom = reading.atBottom
-    val searchTargetIndex = visibleMessages.indexOfFirst { it.id == chatTarget?.messageId }
+    val searchTargetIndex = displayTurns.indexOfFirst { it.containsMessageId(chatTarget?.messageId) }
     LaunchedEffect(session?.id,chatTarget?.messageId) {
         val target=chatTarget?.messageId
-        if(target!=null && visibleMessages.none {it.id==target}) vm.focusHistoryTarget(target)
+        if(target!=null && displayTurns.none { it.containsMessageId(target) }) vm.focusHistoryTarget(target)
     }
     LaunchedEffect(historyPage,jumpToFirstHistory) {
         if(jumpToFirstHistory && historyPage.sessionId==session?.id && !historyPage.loading && !historyPage.hasOlder) {
@@ -971,8 +986,8 @@ fun ChatScreen(
                         }
                     }
                 } else {
-                    val lastAssistantId = remember(visibleMessages) {
-                        visibleMessages.lastOrNull { it.role == LlmRole.ASSISTANT.name }?.id
+                    val lastAssistantKey = remember(displayTurns) {
+                        displayTurns.lastOrNull { it.displayMessage.role == LlmRole.ASSISTANT.name }?.stableKey
                     }
                     Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -987,7 +1002,13 @@ fun ChatScreen(
                                 Text(stringResource(R.string.history_older,historyPage.start))
                             }
                         }
-                        itemsIndexed(visibleMessages, key = { _, it -> it.id }, contentType = { _, it -> it.role }) { idx, msg ->
+                        itemsIndexed(
+                            displayTurns,
+                            key = { _, it -> it.stableKey },
+                            contentType = { _, it -> it.displayMessage.role }
+                        ) { idx, turn ->
+                            val msg = turn.displayMessage
+                            val tail = turn.tailMessage
                             val isUserMsg = msg.role == LlmRole.USER.name
                             val hasCards = msg.toolCardsJson.isNotBlank() && msg.toolCardsJson != "[]"
                             val isAssistantInterrupted = !isUserMsg && !msg.isStreaming && (
@@ -997,39 +1018,43 @@ fun ChatScreen(
                                     msg.content.trim() == com.forgemind.app.agent.AgentEngine.STOPPED_BEFORE_ANSWER ||
                                     (msg.content.isBlank() && !hasCards)
                                 )
-                            val isLastUserWithoutReply = isUserMsg && idx == visibleMessages.lastIndex
+                            val isLastUserWithoutReply = isUserMsg && idx == displayTurns.lastIndex
                             val isFinalAssistantInTurn = !isUserMsg && !msg.isStreaming && (
-                                idx == visibleMessages.lastIndex ||
-                                    visibleMessages[idx + 1].role == LlmRole.USER.name
+                                idx == displayTurns.lastIndex ||
+                                    displayTurns[idx + 1].displayMessage.role == LlmRole.USER.name
                                 )
                             val canRetry = !isAgentRunning && (isFinalAssistantInTurn || isAssistantInterrupted || isLastUserWithoutReply)
-                            val canEdit = !isAgentRunning && (isUserMsg || (isFinalAssistantInTurn && msg.toolCallsJson == "[]"))
-                            val switchInfo = branchView.switchInfoByMessageId[msg.id]
+                            val canEdit = !isAgentRunning && (isUserMsg || (isFinalAssistantInTurn && !turn.isMergedTurn && tail.toolCallsJson == "[]"))
+                            val switchInfo = turn.resolveBranchSwitch(branchView.switchInfoByMessageId)
+                            val turnUsage = remember(turn.messageIds, usageByMessage) {
+                                turn.messages.flatMap { usageByMessage[it.id].orEmpty() }
+                            }
 
                             CompositionLocalProvider(LocalChatSearchQuery provides (if(showChatSearch) chatQuery else ""),
-                                LocalChatSearchFocus provides (if(showChatSearch && chatTarget?.messageId == msg.id) chatTarget else null)) {
+                                LocalChatSearchFocus provides (if(showChatSearch && turn.containsMessageId(chatTarget?.messageId)) chatTarget else null)) {
                             if (msg.excludedFromContext) Text(stringResource(R.string.chat_excluded_badge), color = ForgeColors.AccentAmber, fontSize = ForgeType.Caption)
                             ChatMessageBubble(
                                 message = msg,
-                                isSpeakingThis = isSpeakingTts && speakingMessageId == msg.id,
+                                preambleContent = turn.preambleContent,
+                                isSpeakingThis = isSpeakingTts && (speakingMessageId == msg.id || turn.containsMessageId(speakingMessageId)),
                                 canRetry = canRetry,
                                 canEdit = canEdit,
                                 branchSwitch = switchInfo,
                                 showActions = !msg.isStreaming,
-                                isLastAssistant = msg.id == lastAssistantId,
+                                isLastAssistant = turn.stableKey == lastAssistantKey,
                                 providerLabel = msg.providerId?.let { providerLabels[it] },
                                 onChangeModel = { showModelSheet = true },
                                 onOpenApiJournal = { vm.openApiJournal(msg.sessionId) },
-                                usageRecords=usageByMessage[msg.id].orEmpty(),
-                                onOpenUsage={usageMessage=msg.id;showUsage=true},
+                                usageRecords = turnUsage,
+                                onOpenUsage = { usageMessage = tail.id; showUsage = true },
                                 onSelectBranch = { pKey, childId -> vm.selectMessageBranch(pKey, childId) },
-                                onRetryClick = { vm.prepareRegeneration(msg) },
-                                onBranchText = { text -> vm.prepareFragmentBranch(msg, text) },
+                                onRetryClick = { vm.prepareRegeneration(tail) },
+                                onBranchText = { text -> vm.prepareFragmentBranch(tail, text) },
                                 onQuoteText = vm::quoteFragment,
-                                onOpenThinking = {reading.follow=false;thinkingMessage=msg},
-                                onExcludeContext = if(!msg.isStreaming && msg.role in setOf("USER", "ASSISTANT")) ({ vm.exclusionRequest.value = msg }) else null,
-                                onEditClick = { editingMessage = msg },
-                                onSpeakClick = { vm.speakMessage(msg.id, msg.content) },
+                                onOpenThinking = { reading.follow = false; thinkingMessage = msg },
+                                onExcludeContext = if(!msg.isStreaming && msg.role in setOf("USER", "ASSISTANT")) ({ vm.exclusionRequest.value = tail }) else null,
+                                onEditClick = { editingMessage = tail },
+                                onSpeakClick = { vm.speakMessage(tail.id, msg.content) },
                                 onCopyText = { vm.showToast(it) },
                                 onSaveAttachment = onSaveAttachment,
                                 onRestoreSnapshot = { vm.restoreSnapshot(it) },
@@ -2765,11 +2790,11 @@ private fun ModelPickerBottomSheet(
                 .ifBlank { cfg.modelId }
             val scannedCtxForActive = catalog.byId[activeModelForProv.trim()]?.contextLength
             val isManualCtx = cfg.isManualContextForModel(activeModelForProv)
-            val effectiveCtxTokens = if (selectedProv == currentProviderId && cfg.modelId == activeModelForProv) {
-                cfg.contextWindow
-            } else {
-                cfg.resolveContextWindowForModel(activeModelForProv, scannedCtxForActive)
-            }
+            val effectiveCtxTokens = cfg.resolveContextWindowForModel(
+                targetModelId = activeModelForProv,
+                scannedContextLength = scannedCtxForActive,
+                preferStoredCurrent = cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN
+            )
             var showCustomCtxInput by remember(selectedProv) { mutableStateOf(false) }
             var customCtxDigits by remember(selectedProv, effectiveCtxTokens) {
                 mutableStateOf(effectiveCtxTokens.toString())

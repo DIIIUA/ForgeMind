@@ -548,7 +548,8 @@ fun ChatMessageBubble(
     onRestoreSnapshot: (String) -> Unit,
     onError: (String) -> Unit,
     onOpenSourceSession: ((String) -> Unit)? = null,
-    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
+    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null,
+    preambleContent: String = ""
 ) {
     val context = LocalContext.current
     val searchFocus = com.forgemind.app.ui.screens.chat.LocalChatSearchFocus.current
@@ -754,6 +755,20 @@ fun ChatMessageBubble(
 
             if (cards.isNotEmpty()) {
                 ToolCardsGroup(cards = cards, onRestoreSnapshot = onRestoreSnapshot, onToolQuickJump = onToolQuickJump)
+            }
+
+            if (preambleContent.isNotBlank() && message.isError && searchFocus == null) {
+                com.forgemind.app.ui.screens.chat.BranchableSelection(onBranchText, onQuoteText) {
+                    RichMarkdownText(
+                        markdown = preambleContent,
+                        onCopyCode = { code ->
+                            runCatching { copyToClipboard(context, "Code", code) }
+                                .onSuccess { onCopyText(context.getString(R.string.code_copied)) }
+                                .onFailure { onError(context.getString(R.string.chat_msg_copy_failed)) }
+                        },
+                        onFeedback = onCopyText
+                    )
+                }
             }
 
             if (message.isError && searchFocus == null) {
@@ -1026,8 +1041,8 @@ private fun ToolCardsGroup(
             }
         }
         if (groupOpen || cards.size == 1) {
-            cards.forEach { card ->
-                key(card.callId) {
+            cards.forEachIndexed { idx, card ->
+                key("${idx}_${card.callId}") {
                     ToolExecutionCardView(
                         card = card,
                         onRestoreSnapshot = onRestoreSnapshot,

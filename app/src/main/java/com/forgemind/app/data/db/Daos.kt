@@ -251,6 +251,9 @@ interface ChatMessageDao {
 
     @Query("UPDATE chat_messages SET isStreaming = 0 WHERE isStreaming = 1")
     suspend fun resetStaleStreaming()
+
+    @Query("SELECT * FROM chat_messages WHERE toolCardsJson LIKE '%\"RUNNING\"%' OR toolCardsJson LIKE '%\"NEEDS_APPROVAL\"%'")
+    suspend fun getMessagesWithActiveToolCards(): List<ChatMessageEntity>
 }
 
 data class MessageSearchRecord(val id: String, val sessionId: String, val content: String, val thinking: String)
