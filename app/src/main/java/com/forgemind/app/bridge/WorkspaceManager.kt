@@ -584,6 +584,21 @@ class WorkspaceManager(
             }
     }
 
+    data class FileReadPage(
+        val text: String,
+        val path: String,
+        val sizeBytes: Long,
+        val sha256: String,
+        val totalLines: Int,
+        val offsetLine: Int,
+        val endLine: Int,
+        val returnedLines: Int,
+        val hasMore: Boolean,
+        val nextOffsetLine: Int?,
+        val truncatedByCharBudget: Boolean,
+        val lineTruncated: Boolean = false
+    )
+
     suspend fun readFile(
         env: WorkspaceEnvType,
         path: String,
@@ -591,11 +606,44 @@ class WorkspaceManager(
         limitLines: Int = 300,
         internalProject: String = "default",
         sshServer: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = readFilePaged(
+        env = env,
+        path = path,
+        offsetLine = offsetLine,
+        limitLines = limitLines,
+        maxChars = 60_000,
+        internalProject = internalProject,
+        sshServer = sshServer
+    ).map { it.text }
+
+    suspend fun readFilePaged(
+        env: WorkspaceEnvType,
+        path: String,
+        offsetLine: Int = 1,
+        limitLines: Int = 300,
+        maxChars: Int = 24_000,
+        internalProject: String = "default",
+        sshServer: String? = null
+    ): Result<FileReadPage> = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = readRawBytes(env, path, internalProject, sshServer).getOrThrow()
+            val sha = sha256Hex(bytes)
             if (path.lowercase().endsWith(".pdf")) {
-                return@runCatching extractPdfText(bytes, path)
+                val pdfText = extractPdfText(bytes, path)
+                val pdfLines = splitLogicalLines(pdfText)
+                return@runCatching FileReadPage(
+                    text = pdfText,
+                    path = path,
+                    sizeBytes = bytes.size.toLong(),
+                    sha256 = sha,
+                    totalLines = pdfLines.size,
+                    offsetLine = if (pdfLines.isEmpty()) 0 else 1,
+                    endLine = pdfLines.size,
+                    returnedLines = pdfLines.size,
+                    hasMore = false,
+                    nextOffsetLine = null,
+                    truncatedByCharBudget = false
+                )
             }
             if (isLikelyBinary(path) || looksBinaryBytes(bytes)) {
                 error("File '$path' is binary (${bytes.size} bytes). Use send_file_to_chat or a specialized tool.")
@@ -603,15 +651,95 @@ class WorkspaceManager(
             val text = bytes.toString(Charsets.UTF_8)
             val lines = splitLogicalLines(text)
             if (lines.isEmpty()) {
-                return@runCatching "File: $path (lines 0..0 of 0)"
+                return@runCatching FileReadPage(
+                    text = "File: $path (lines 0..0 of 0)",
+                    path = path,
+                    sizeBytes = bytes.size.toLong(),
+                    sha256 = sha,
+                    totalLines = 0,
+                    offsetLine = 0,
+                    endLine = 0,
+                    returnedLines = 0,
+                    hasMore = false,
+                    nextOffsetLine = null,
+                    truncatedByCharBudget = false
+                )
             }
             val start = (offsetLine - 1).coerceAtLeast(0)
             if (start >= lines.size) {
-                return@runCatching "File '$path' has ${lines.size} lines, offset $offsetLine is out of bounds."
+                return@runCatching FileReadPage(
+                    text = "File '$path' has ${lines.size} lines, offset $offsetLine is out of bounds.",
+                    path = path,
+                    sizeBytes = bytes.size.toLong(),
+                    sha256 = sha,
+                    totalLines = lines.size,
+                    offsetLine = offsetLine,
+                    endLine = lines.size,
+                    returnedLines = 0,
+                    hasMore = false,
+                    nextOffsetLine = null,
+                    truncatedByCharBudget = false
+                )
             }
-            val end = (start + limitLines.coerceIn(1, 1500)).coerceAtMost(lines.size)
-            val slice = (start until end).joinToString("\n") { i -> "${i + 1}| ${lines[i]}" }
-            "File: $path (lines ${start + 1}..$end of ${lines.size})\n$slice"
+            val hardEnd = (start + limitLines.coerceIn(1, 1500)).coerceAtMost(lines.size)
+            val budget = maxChars.coerceIn(500, 60_000)
+            val outLines = ArrayList<String>(hardEnd - start)
+            var usedChars = 0
+            var end = start
+            var truncatedByBudget = false
+            var lineTruncated = false
+            for (i in start until hardEnd) {
+                val formatted = "${i + 1}| ${lines[i]}"
+                val addLen = formatted.length + if (outLines.isEmpty()) 0 else 1
+                if (outLines.isNotEmpty() && usedChars + addLen > budget) {
+                    truncatedByBudget = true
+                    break
+                }
+                if (outLines.isEmpty() && formatted.length > budget) {
+                    outLines += formatted.take(budget)
+                    usedChars = budget
+                    end = i + 1
+                    truncatedByBudget = true
+                    lineTruncated = true
+                    break
+                }
+                outLines += formatted
+                usedChars += addLen
+                end = i + 1
+            }
+            val hasMore = end < lines.size
+            val nextOff = if (hasMore) end + 1 else null
+            val body = buildString {
+                append("File: $path (lines ${start + 1}..$end of ${lines.size})")
+                if (outLines.isNotEmpty()) {
+                    append('\n')
+                    append(outLines.joinToString("\n"))
+                }
+                if (lineTruncated) {
+                    append("\n[line ${start + 1} truncated at $budget chars; increase max_chars if needed]")
+                }
+                if (nextOff != null) {
+                    if (truncatedByBudget) {
+                        append("\n[page capped at $budget chars; continue with offset_line=$nextOff]")
+                    } else {
+                        append("\n[more lines available; continue with offset_line=$nextOff]")
+                    }
+                }
+            }
+            FileReadPage(
+                text = body,
+                path = path,
+                sizeBytes = bytes.size.toLong(),
+                sha256 = sha,
+                totalLines = lines.size,
+                offsetLine = start + 1,
+                endLine = end,
+                returnedLines = (end - start).coerceAtLeast(0),
+                hasMore = hasMore,
+                nextOffsetLine = nextOff,
+                truncatedByCharBudget = truncatedByBudget,
+                lineTruncated = lineTruncated
+            )
         }
     }
 

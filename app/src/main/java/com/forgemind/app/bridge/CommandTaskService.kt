@@ -76,10 +76,13 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                 val effectiveOutput = if (useChrono) chronoOut.takeLast(32_768) else (stdoutStr + stderrStr).takeLast(32_768)
                 val effectiveOrder = if (useChrono) "chronological" else "stdout_then_stderr"
                 val warnings = result.getStringArrayList("offsetWarnings")?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
+                val rawExit = if (result.containsKey("exitCode")) result.getInt("exitCode") else null
+                val normalizedExit = if (state == CommandTaskState.CANCELLED && (rawExit == null || rawExit == 0)) 130 else rawExit
+                val termReason = result.getString("terminationReason")
                 CommandTaskSnapshot(
                     taskId = task.id,
                     state = state,
-                    exitCode = if (result.containsKey("exitCode")) result.getInt("exitCode") else null,
+                    exitCode = normalizedExit,
                     output = effectiveOutput,
                     detail = result.getString("error"),
                     workDir = task.workDir,
@@ -96,7 +99,9 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                     outputOrder = effectiveOrder,
                     events = parsedEvents,
                     eventOffset = nextEventOff,
-                    offsetWarnings = warnings
+                    offsetWarnings = warnings,
+                    cancelled = state == CommandTaskState.CANCELLED,
+                    terminationReason = termReason
                 )
             }
             CommandTaskBackend.EMBEDDED -> CommandTaskProcess.localSnapshot(task, lines, sinceOffset = stdoutOffset)

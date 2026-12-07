@@ -1556,6 +1556,47 @@ class AgentToolRegistry(
         )
     }
 
+    private suspend fun executeFileReadTool(
+        str: (String) -> String?,
+        int: (String, Int) -> Int,
+        resolveEnv: () -> WorkspaceEnvType,
+        internalProject: String
+    ): ToolRunOutput {
+        val env = resolveEnv()
+        val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true, errorCode = "MISSING_PATH")
+        val off = int("offset_line", 1)
+        val lim = int("limit_lines", 300)
+        val maxChars = int("max_chars", 24_000).coerceIn(500, 60_000)
+        val server = str("server")
+        return workspaceManager.readFilePaged(env, path, off, lim, maxChars, internalProject, sshServer = server).fold(
+            onSuccess = { page ->
+                ToolRunOutput(
+                    text = page.text,
+                    structuredData = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("env", JsonPrimitive(env.id))
+                        put("path", JsonPrimitive(page.path))
+                        put("size_bytes", JsonPrimitive(page.sizeBytes))
+                        put("sha256", JsonPrimitive(page.sha256))
+                        put("total_lines", JsonPrimitive(page.totalLines))
+                        put("offset_line", JsonPrimitive(page.offsetLine))
+                        put("end_line", JsonPrimitive(page.endLine))
+                        put("returned_lines", JsonPrimitive(page.returnedLines))
+                        put("has_more", JsonPrimitive(page.hasMore))
+                        if (page.nextOffsetLine != null) {
+                            put("next_offset_line", JsonPrimitive(page.nextOffsetLine))
+                        } else {
+                            put("next_offset_line", JsonNull)
+                        }
+                        put("truncated_by_char_budget", JsonPrimitive(page.truncatedByCharBudget))
+                        put("line_truncated", JsonPrimitive(page.lineTruncated))
+                    }
+                )
+            },
+            onFailure = { ToolRunOutput("Ошибка file_read: ${it.message}", isError = true, errorCode = "FILE_READ_FAILED") }
+        )
+    }
+
     private suspend fun executeBuiltIn(
         toolName: String,
         @Suppress("UNUSED_PARAMETER") args: JsonObject,
@@ -1699,17 +1740,7 @@ class AgentToolRegistry(
                 )
             }
 
-            "file_read" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val off = int("offset_line", 1)
-                val lim = int("limit_lines", 300)
-                val server = str("server")
-                workspaceManager.readFile(env, path, off, lim, internalProject, sshServer = server).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("Ошибка file_read: ${it.message}", isError = true) }
-                )
-            }
+            "file_read" -> executeFileReadTool(str, int, { resolveEnv() }, internalProject)
 
             "file_write", "file_edit", "file_patch", "file_append", "file_delete" -> executeFileMutationTool(
                 toolName = toolName,
@@ -3265,12 +3296,13 @@ class AgentToolRegistry(
         ),
         spec(
             "file_read",
-            "Прочитать текстовый файл, код или PDF по строкам.",
+            "Прочитать текстовый файл, код или PDF по строкам с однозначной пагинацией (total_lines, offset_line, end_line, has_more, next_offset_line, sha256) и остановкой по целой границе строки в пределах max_chars.",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу"),
                     "offset_line" to intProp("Стартовая строка (с 1)"),
-                    "limit_lines" to intProp("Сколько строк прочитать (по умолчанию 300)"),
+                    "limit_lines" to intProp("Сколько строк прочитать (1–1500, по умолчанию 300)"),
+                    "max_chars" to intProp("Бюджет символов на страницу (500–60000, по умолчанию 24000; режет строго по границе целой строки и возвращает next_offset_line)"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
                 ),

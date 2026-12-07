@@ -438,12 +438,14 @@ internal class AppLeverTools(
         ),
         spec(
             "terminal_open_tab",
-            "Open a new independent background terminal tab without switching the user's screen. Defaults to the connected local Termux bridge; local explicitly selects the app's private Android shell.",
+            "Open a new independent background terminal tab (action='open', default) or close an existing interactive terminal tab (action='close', tab_id=...) without switching the user's screen. Defaults to the connected local Termux bridge when opening.",
             objSchema(
                 mapOf(
-                    "mode" to strProp("termux | local | ssh. Default: an independent Termux session when the direct bridge is ready, otherwise local. Existing server sessions are never reused."),
+                    "action" to strProp("open (default) | close"),
+                    "tab_id" to strProp("Interactive terminal tab ID from terminal_list_tabs or terminal_open_tab (required when action='close'; cannot close 'embedded')"),
+                    "mode" to strProp("termux | local | ssh (for action='open'). Default: an independent Termux session when the direct bridge is ready, otherwise local."),
                     "server" to strProp("Existing SSH profile name or ID (when mode='ssh')"),
-                    "title" to strProp("Optional tab title")
+                    "title" to strProp("Optional tab title (for action='open')")
                 )
             )
         ),
@@ -582,13 +584,14 @@ internal class AppLeverTools(
         ),
         spec(
             "agent_workspace_status",
-            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Also supports unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, cleanup_dry_run).",
+            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Also supports unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, close_terminal_tab_ids, cleanup_dry_run).",
             objSchema(
                 mapOf(
                     "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)"),
                     "cleanup_scope" to strProp("Optional relative subfolder under '_temp/' (e.g. 'audit_round2') to remove in one call, or 'all_temp' to empty '_temp/'"),
                     "stop_preview" to boolProp("Stop the local HTTP preview server and clear its proxy routes (default false)"),
                     "reset_browser_tabs" to boolProp("Navigate the active Agent Browser tab to about:blank (default false)"),
+                    "close_terminal_tab_ids" to strArrayProp("Optional interactive terminal tab IDs to close (closes managed Termux tmux sessions and local/SSH tabs; never touches 'embedded')"),
                     "cleanup_dry_run" to boolProp("Preview cleanup actions without deleting files or stopping services (default false)")
                 )
             )
@@ -1644,44 +1647,82 @@ internal class AppLeverTools(
 
             "terminal_open_tab" -> {
                 val tm = terminalManager ?: return ToolRunOutput("Terminal manager is unavailable", isError = true)
-                val defaultMode = when {
-                    defaultEnv == WorkspaceEnvType.TERMUX_SSH ->
-                        if (termuxBridge.isLocalSshTarget(str("server")) && termuxBridge.hasDirectTerminal()) "termux" else "ssh"
-                    termuxBridge.hasUnifiedTermux() ||
-                        (termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)) -> "termux"
-                    else -> "local"
-                }
-                val modeStr = str("mode")?.lowercase() ?: defaultMode
-                if (modeStr !in setOf("termux", "local", "ssh")) {
-                    return ToolRunOutput("Unknown terminal mode '$modeStr'; use termux, local or ssh.", isError = true)
-                }
-                val title = str("title")
-                val tabId = if (modeStr == "termux") {
-                    tm.openManagedTermux(newSession = true)
-                } else if (modeStr == "ssh") {
-                    val hint = str("server")
-                    val profiles = termuxBridge.getAllProfiles()
-                    val profile = if (!hint.isNullOrBlank()) {
-                        val found = profiles.firstOrNull {
-                            it.id.equals(hint, ignoreCase = true) || it.name.equals(hint, ignoreCase = true)
-                        } ?: return ToolRunOutput("SSH profile '$hint' was not found among configured profiles.", isError = true)
-                        if (!found.enabled) {
-                            return ToolRunOutput("SSH profile '${found.name}' is disabled in Settings.", isError = true)
+                val act = (str("action") ?: "open").trim().lowercase()
+                if (act == "close") {
+                    val targetTabId = str("tab_id")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: return ToolRunOutput("Missing required parameter: tab_id for terminal_open_tab(action='close')", isError = true, errorCode = "MISSING_TAB_ID")
+                    if (targetTabId.equals("embedded", ignoreCase = true)) {
+                        return ToolRunOutput("Cannot close the built-in 'embedded' AI shell.", isError = true, errorCode = "INVALID_TAB_ID")
+                    }
+                    val existingTab = tm.tabs.value.firstOrNull { it.id == targetTabId }
+                        ?: return ToolRunOutput("Terminal tab '$targetTabId' is not open.", isError = true, errorCode = "TAB_NOT_FOUND")
+                    runCatching { tm.closeManagedTermux(targetTabId) }.fold(
+                        onSuccess = {
+                            val remaining = tm.tabs.value.size
+                            ToolRunOutput(
+                                text = "Closed interactive terminal tab id=$targetTabId (${existingTab.title}, mode=${existingTab.mode.name}). Remaining tabs: $remaining.",
+                                structuredData = buildJsonObject {
+                                    put("ok", JsonPrimitive(true))
+                                    put("action", JsonPrimitive("close"))
+                                    put("closed_tab_id", JsonPrimitive(targetTabId))
+                                    put("remaining_tabs", JsonPrimitive(remaining))
+                                }
+                            )
+                        },
+                        onFailure = {
+                            ToolRunOutput("Failed to close terminal tab '$targetTabId': ${it.message}", isError = true, errorCode = "TERMINAL_CLOSE_FAILED")
                         }
-                        found
-                    } else {
-                        termuxBridge.activeProfile.takeIf { it.enabled }
-                            ?: return ToolRunOutput("No enabled SSH profile is available.", isError = true)
-                    }
-                    tm.openSshTerminal(profile, title ?: profile.name)
+                    )
+                } else if (act != "open") {
+                    ToolRunOutput("Unknown terminal_open_tab action '$act'. Use 'open' or 'close'.", isError = true, errorCode = "INVALID_ACTION")
                 } else {
-                    val dir = workspaceManager.getInternalProjectDir(internalProject)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        tm.openLocalShell(dir, title ?: "Local Shell")
+                    val defaultMode = when {
+                        defaultEnv == WorkspaceEnvType.TERMUX_SSH ->
+                            if (termuxBridge.isLocalSshTarget(str("server")) && termuxBridge.hasDirectTerminal()) "termux" else "ssh"
+                        termuxBridge.hasUnifiedTermux() ||
+                            (termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)) -> "termux"
+                        else -> "local"
                     }
+                    val modeStr = str("mode")?.lowercase() ?: defaultMode
+                    if (modeStr !in setOf("termux", "local", "ssh")) {
+                        return ToolRunOutput("Unknown terminal mode '$modeStr'; use termux, local or ssh.", isError = true)
+                    }
+                    val title = str("title")
+                    val tabId = if (modeStr == "termux") {
+                        tm.openManagedTermux(newSession = true)
+                    } else if (modeStr == "ssh") {
+                        val hint = str("server")
+                        val profiles = termuxBridge.getAllProfiles()
+                        val profile = if (!hint.isNullOrBlank()) {
+                            val found = profiles.firstOrNull {
+                                it.id.equals(hint, ignoreCase = true) || it.name.equals(hint, ignoreCase = true)
+                            } ?: return ToolRunOutput("SSH profile '$hint' was not found among configured profiles.", isError = true)
+                            if (!found.enabled) {
+                                return ToolRunOutput("SSH profile '${found.name}' is disabled in Settings.", isError = true)
+                            }
+                            found
+                        } else {
+                            termuxBridge.activeProfile.takeIf { it.enabled }
+                                ?: return ToolRunOutput("No enabled SSH profile is available.", isError = true)
+                        }
+                        tm.openSshTerminal(profile, title ?: profile.name)
+                    } else {
+                        val dir = workspaceManager.getInternalProjectDir(internalProject)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            tm.openLocalShell(dir, title ?: "Local Shell")
+                        }
+                    }
+                    delay(350)
+                    ToolRunOutput(
+                        text = "Opened background terminal tab id=$tabId (mode=$modeStr).",
+                        structuredData = buildJsonObject {
+                            put("ok", JsonPrimitive(true))
+                            put("action", JsonPrimitive("open"))
+                            put("tab_id", JsonPrimitive(tabId))
+                            put("mode", JsonPrimitive(modeStr))
+                        }
+                    )
                 }
-                delay(350)
-                ToolRunOutput("Opened background terminal tab id=$tabId (mode=$modeStr).")
             }
 
             "terminal_send" -> {
@@ -2013,11 +2054,13 @@ internal class AppLeverTools(
                 val cleanupScope = str("cleanup_scope")?.trim()?.takeIf { it.isNotEmpty() }
                 val stopPreview = bool("stop_preview", false)
                 val resetBrowser = bool("reset_browser_tabs", false)
+                val closeTerminalIds = parseStringListArg(args["close_terminal_tab_ids"])
                 val cleanupDryRun = bool("cleanup_dry_run", false)
                 val cleanupNotes = mutableListOf<String>()
                 var removedTempEntries = 0
                 var previewStopped = false
                 var browserReset = false
+                val closedTerminalTabs = mutableListOf<String>()
 
                 if (cleanupScope != null) {
                     val tempRoot = File(workspaceManager.getInternalProjectDir(internalProject), WorkspaceManager.TEMP_ROOT_REL).canonicalFile
@@ -2079,6 +2122,27 @@ internal class AppLeverTools(
                             runCatching { ctrl.navigate("about:blank", waitFinishMs = 2_000L) }
                         }
                         cleanupNotes += if (cleanupDryRun) "[DRY RUN] would reset active browser tab to about:blank" else "reset active browser tab to about:blank"
+                    }
+                }
+                if (closeTerminalIds.isNotEmpty()) {
+                    val tm = terminalManager
+                    if (tm != null) {
+                        val openIds = tm.tabs.value.map { it.id }.toSet()
+                        for (tid in closeTerminalIds) {
+                            if (tid.equals("embedded", ignoreCase = true)) {
+                                cleanupNotes += "skipped protected 'embedded' shell"
+                                continue
+                            }
+                            if (tid !in openIds) {
+                                cleanupNotes += "terminal tab '$tid' already absent"
+                                continue
+                            }
+                            closedTerminalTabs += tid
+                            if (!cleanupDryRun) {
+                                runCatching { tm.closeManagedTermux(tid) }
+                            }
+                            cleanupNotes += if (cleanupDryRun) "[DRY RUN] would close terminal tab '$tid'" else "closed terminal tab '$tid'"
+                        }
                     }
                 }
 
@@ -2201,6 +2265,7 @@ internal class AppLeverTools(
                                 put("removed_temp_entries", JsonPrimitive(removedTempEntries))
                                 put("preview_stopped", JsonPrimitive(previewStopped))
                                 put("browser_reset", JsonPrimitive(browserReset))
+                                put("closed_terminal_tabs", buildJsonArray { closedTerminalTabs.forEach { add(JsonPrimitive(it)) } })
                                 put("notes", buildJsonArray { cleanupNotes.forEach { add(JsonPrimitive(it)) } })
                             })
                         }

@@ -451,5 +451,74 @@ class Round2AuditAndContextSyncTests {
         assertEquals(100, rejected.structuredData?.get("limit")?.jsonPrimitive?.int)
         assertEquals(0, rejected.structuredData?.get("executed")?.jsonPrimitive?.int)
         assertEquals(101, rejected.structuredData?.get("skipped")?.jsonPrimitive?.int)
+
+        // Verify terminal_open_tab close action & agent_workspace_status close_terminal_tab_ids
+        val termSpec = specs.first { it.name == "terminal_open_tab" }
+        val termProps = termSpec.parametersSchema["properties"]?.jsonObject
+        assertNotNull(termProps?.get("action"))
+        assertNotNull(termProps?.get("tab_id"))
+        val wsSpec = specs.first { it.name == "agent_workspace_status" }
+        assertNotNull(wsSpec.parametersSchema["properties"]?.jsonObject?.get("close_terminal_tab_ids"))
+    }
+
+    @Test
+    fun cancelledCommandTaskNeverReportsExitCodeZero() = runTest {
+        val store = CommandTaskStore(tempFolder.newFolder("cmd-cancel-norm"))
+        val rec = store.create(CommandTaskBackend.EMBEDDED, "999", "/tmp/log", "/tmp")
+        store.markCancelled(rec.id)
+        val controller = com.forgemind.app.bridge.CommandTaskController(
+            store = store,
+            inspect = { t, _ ->
+                com.forgemind.app.bridge.CommandTaskSnapshot(
+                    taskId = t.id,
+                    state = com.forgemind.app.bridge.CommandTaskState.CANCELLED,
+                    exitCode = 0, // raw status=0 despite cancel
+                    output = "KeyboardInterrupt",
+                    backend = t.backend,
+                    workDir = t.workDir
+                )
+            },
+            stop = { com.forgemind.app.bridge.CommandTaskStopResult.STOPPED }
+        )
+        val snap = controller.status(rec.id)
+        assertEquals(com.forgemind.app.bridge.CommandTaskState.CANCELLED, snap.state)
+        assertEquals(130, snap.exitCode)
+        assertTrue(snap.cancelled)
+        assertEquals("cancelled", snap.terminationReason)
+    }
+
+    @Test
+    fun fileReadPaginatesLargeFilesOnCompleteLineBoundariesWithCursors() = runTest {
+        val (_, _, _, reg) = buildRegistryHarness()
+        val lines = (1..25).map { i -> "line-${i.toString().padStart(2, '0')}: " + "a".repeat(55) }
+        val fullContent = lines.joinToString("\n")
+        val written = reg.runInternal("file_write", """{"path":"big.txt","content":"$fullContent"}""")
+        assertFalse(written.text, written.isError)
+        val expectedSha = written.structuredData?.get("sha256")?.jsonPrimitive?.content!!
+
+        val collectedLines = mutableListOf<String>()
+        var nextOffset: Int? = 1
+        var pages = 0
+        var sawCharCap = false
+        while (nextOffset != null && pages < 20) {
+            pages++
+            val res = reg.runInternal("file_read", """{"path":"big.txt","offset_line":$nextOffset,"limit_lines":100,"max_chars":500}""")
+            assertFalse(res.text, res.isError)
+            val data = res.structuredData!!
+            assertEquals(expectedSha, data["sha256"]?.jsonPrimitive?.content)
+            assertEquals(25, data["total_lines"]?.jsonPrimitive?.int)
+            if (data["truncated_by_char_budget"]?.jsonPrimitive?.boolean == true) sawCharCap = true
+            val bodyLines = res.text.lineSequence()
+                .filter { it.matches(Regex("^\\d+\\| .*")) }
+                .map { it.substringAfter("| ") }
+                .toList()
+            assertEquals(data["returned_lines"]?.jsonPrimitive?.int, bodyLines.size)
+            collectedLines += bodyLines
+            val hasMore = data["has_more"]?.jsonPrimitive?.boolean == true
+            nextOffset = if (hasMore) data["next_offset_line"]?.jsonPrimitive?.int else null
+        }
+        assertTrue("Expected multi-page read under max_chars=500", pages >= 3)
+        assertTrue("Expected char budget cap marker", sawCharCap)
+        assertEquals(lines, collectedLines)
     }
 }

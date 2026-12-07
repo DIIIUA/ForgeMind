@@ -311,6 +311,44 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
             self.assertEqual(len(prefix) + len(emoji) + 2, part2['stdoutOffset'])
             self.assertNotIn('\ufffd', part2['stdout'])
 
+    def test_cancelled_task_never_reports_exit_code_zero(self):
+        import json
+        import tempfile
+        import uuid
+        source_path = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        source_text = source_path.read_text(encoding='utf-8')
+        self.assertIn('trap "exit 130" INT', source_text)
+        self.assertIn('[[ "$rc" -eq 0 ]]; then rc=130', source_text)
+        tree = ast.parse(source_text)
+        nodes = [node for node in tree.body if
+                 isinstance(node, ast.FunctionDef) and node.name in {
+                     'fail', 'task_dir', '_trailing_incomplete_utf8_len',
+                     '_read_stream_utf8_safe', 'snapshot'
+                 }]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'forgemind-helper'
+            task_id = str(uuid.uuid4())
+            folder = root / 'tasks' / task_id
+            folder.mkdir(parents=True)
+            (folder / 'request.json').write_text(json.dumps({'cwd': '/tmp'}), encoding='utf-8')
+            (folder / 'cancelled').write_text('cancel', encoding='utf-8')
+            # Reproduce Python KeyboardInterrupt exiting with status=0 after cancel
+            (folder / 'status').write_text('0', encoding='utf-8')
+            (folder / 'stderr').write_text('KeyboardInterrupt\n', encoding='utf-8')
+            ns = dict(
+                json=json,
+                uuid=uuid,
+                ROOT=root,
+                LIMIT=262144,
+                pane_owned=lambda f, i: None,
+            )
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source_path), 'exec'), ns)
+            snap = ns['snapshot'](task_id)
+            self.assertEqual('CANCELLED', snap['state'])
+            self.assertEqual(130, snap['exitCode'])
+            self.assertTrue(snap['cancelled'])
+            self.assertEqual('cancelled', snap['terminationReason'])
+
 
 if __name__ == '__main__':
     unittest.main()

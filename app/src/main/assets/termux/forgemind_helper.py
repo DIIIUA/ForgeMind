@@ -9,7 +9,7 @@ import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
 import select, shlex, signal, socket, socketserver, struct, subprocess, sys, termios
 import threading, time, uuid
 
-VERSION = '1.0.4'
+VERSION = '1.0.5'
 HOME = pathlib.Path(os.environ['HOME']).resolve()
 PREFIX = pathlib.Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr')).resolve()
 BASH = str(PREFIX / 'bin/bash')
@@ -390,7 +390,18 @@ def snapshot(identifier, stdout_offset=None, stderr_offset=None, event_offset=No
     cancelled=(folder/'cancelled').exists()
     state=('CANCELLED' if cancelled else 'COMPLETED') if code is not None else ('RUNNING' if owned_pane and owned_pane[1] else 'LOST')
     is_running = (state == 'RUNNING')
-    result=dict(id=identifier,state=state,executionState=state,transportState='connected',cwd=record['cwd'],outputTruncated=False)
+    if state == 'CANCELLED' and (code is None or code == 0):
+        code = 130
+    result=dict(
+        id=identifier,
+        state=state,
+        executionState=state,
+        transportState='connected',
+        cwd=record['cwd'],
+        outputTruncated=False,
+        cancelled=(state == 'CANCELLED'),
+        terminationReason=('cancelled' if state == 'CANCELLED' else ('exited' if state == 'COMPLETED' else state.lower()))
+    )
     if code is not None: result['exitCode']=code
     last_output_at=0
     warnings=[]
@@ -514,8 +525,8 @@ def tasks(req):
         q=lambda item:shlex.quote(str(folder/item))
         (folder/'command.sh').write_text(command+'\n')
         exports='\n'.join('export '+k+'='+shlex.quote(v) for k,v in environment.items())
-        finish='rc=$?; trap - EXIT; exec 1>&3 2>&4; wait; printf "%s" "$rc" > '+q('status.tmp')+'; mv '+q('status.tmp')+' '+q('status')
-        driver='exec 3>&1 4>&2\ntrap '+shlex.quote(finish)+' EXIT\n'
+        finish='rc=$?; if [[ -f '+q('cancelled')+' ]] && [[ "$rc" -eq 0 ]]; then rc=130; fi; trap - EXIT INT TERM; exec 1>&3 2>&4; wait; printf "%s" "$rc" > '+q('status.tmp')+'; mv '+q('status.tmp')+' '+q('status')
+        driver='exec 3>&1 4>&2\ntrap '+shlex.quote(finish)+' EXIT\ntrap "exit 130" INT\ntrap "exit 143" TERM\n'
         driver+='for ((i=0;i<300;i++)); do [[ -f '+q('ready')+' ]] && break; sleep 0.1; done\n[[ -f '+q('ready')+' ]] || exit 130\n'
         driver+=exports+'\nunset TMUX TMUX_PANE SHLVL OLDPWD\n'
         py_bin=shlex.quote(sys.executable or str(PREFIX/'bin/python'))

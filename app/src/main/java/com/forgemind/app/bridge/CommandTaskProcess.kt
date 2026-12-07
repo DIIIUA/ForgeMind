@@ -40,10 +40,11 @@ object CommandTaskProcess {
         } else {
             SafeChunkRead(tail(log, lines), fileLen, fileLen > 32_768L, warning = null)
         }
+        val normalizedExit = if (state == CommandTaskState.CANCELLED && (exit == null || exit == 0)) 130 else exit
         return CommandTaskSnapshot(
             taskId = task.id,
             state = state,
-            exitCode = exit,
+            exitCode = normalizedExit,
             output = readRes.text,
             detail = when (state) {
                 CommandTaskState.LOST -> "The original process disappeared without a recorded exit code"
@@ -60,7 +61,15 @@ object CommandTaskProcess {
             executionState = state.name,
             transportState = "local",
             outputOrder = "chronological",
-            offsetWarnings = readRes.warning?.let { listOf(it) }
+            offsetWarnings = readRes.warning?.let { listOf(it) },
+            cancelled = state == CommandTaskState.CANCELLED,
+            terminationReason = when (state) {
+                CommandTaskState.CANCELLED -> "cancelled"
+                CommandTaskState.COMPLETED -> "exited"
+                CommandTaskState.RUNNING -> "running"
+                CommandTaskState.LOST -> "lost"
+                CommandTaskState.UNKNOWN -> "unknown"
+            }
         )
     }
 

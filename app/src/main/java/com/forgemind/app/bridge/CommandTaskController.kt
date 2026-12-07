@@ -41,7 +41,9 @@ data class CommandTaskSnapshot(
     @SerialName("output_order") val outputOrder: String = "stdout_then_stderr",
     val events: List<CommandOutputEvent>? = null,
     @SerialName("event_offset") val eventOffset: Int? = null,
-    @SerialName("offset_warnings") val offsetWarnings: List<String>? = null
+    @SerialName("offset_warnings") val offsetWarnings: List<String>? = null,
+    val cancelled: Boolean = false,
+    @SerialName("termination_reason") val terminationReason: String? = null
 ) {
     val finished: Boolean get() = state in setOf(CommandTaskState.COMPLETED, CommandTaskState.CANCELLED, CommandTaskState.LOST)
 }
@@ -117,11 +119,23 @@ class CommandTaskController(
             inspect(task, lines.coerceIn(1, 100))
         }
         val boundedOut = if (incremental) raw.output.take(8000) else raw.output.takeLast(8000)
+        val isCancelled = raw.state == CommandTaskState.CANCELLED
+        val normalizedExit = if (isCancelled && (raw.exitCode == null || raw.exitCode == 0)) 130 else raw.exitCode
+        val termReason = raw.terminationReason ?: when (raw.state) {
+            CommandTaskState.CANCELLED -> "cancelled"
+            CommandTaskState.COMPLETED -> "exited"
+            CommandTaskState.RUNNING -> "running"
+            CommandTaskState.LOST -> "lost"
+            CommandTaskState.UNKNOWN -> "unknown"
+        }
         raw.copy(
+            exitCode = normalizedExit,
             output = boundedOut,
             outputTruncated = raw.outputTruncated || raw.output.length > 8000,
             executionState = raw.executionState ?: raw.state.name,
-            transportState = raw.transportState ?: if (raw.state == CommandTaskState.UNKNOWN) "unavailable" else "connected"
+            transportState = raw.transportState ?: if (raw.state == CommandTaskState.UNKNOWN) "unavailable" else "connected",
+            cancelled = isCancelled,
+            terminationReason = termReason
         )
     } catch (cancelled: CancellationException) {
         throw cancelled
