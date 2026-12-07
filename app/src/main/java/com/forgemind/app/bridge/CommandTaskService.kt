@@ -76,9 +76,15 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                 val effectiveOutput = if (useChrono) chronoOut.takeLast(32_768) else (stdoutStr + stderrStr).takeLast(32_768)
                 val effectiveOrder = if (useChrono) "chronological" else "stdout_then_stderr"
                 val warnings = result.getStringArrayList("offsetWarnings")?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
-                val rawExit = if (result.containsKey("exitCode")) result.getInt("exitCode") else null
-                val normalizedExit = if (state == CommandTaskState.CANCELLED && (rawExit == null || rawExit == 0)) 130 else rawExit
+                val rawExit = when {
+                    result.containsKey("processExitCode") -> result.getInt("processExitCode")
+                    result.containsKey("exitCode") -> result.getInt("exitCode")
+                    else -> null
+                }
+                val normalizedExit = if (state == CommandTaskState.CANCELLED && rawExit == 0) null else rawExit
                 val termReason = result.getString("terminationReason")
+                val termSignal = result.getString("terminationSignal")
+                val opOk = if (result.containsKey("operationOk")) result.getBoolean("operationOk") else null
                 CommandTaskSnapshot(
                     taskId = task.id,
                     state = state,
@@ -101,7 +107,10 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                     eventOffset = nextEventOff,
                     offsetWarnings = warnings,
                     cancelled = state == CommandTaskState.CANCELLED,
-                    terminationReason = termReason
+                    terminationReason = termReason,
+                    terminationSignal = termSignal,
+                    processExitCode = normalizedExit,
+                    operationOk = opOk
                 )
             }
             CommandTaskBackend.EMBEDDED -> CommandTaskProcess.localSnapshot(task, lines, sinceOffset = stdoutOffset)

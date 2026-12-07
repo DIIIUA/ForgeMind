@@ -30,9 +30,10 @@ class Feature13AccessibilityAndSchedulesTests {
     fun `withOverlaysHiddenForCapture restores overlays on cancellation and serializes concurrent captures`() = runBlocking {
         var hidden = false
         var restoreCalls = 0
+        val hideEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
         val job = launch(Dispatchers.Default) {
             ForgeOverlayShield.withOverlaysHiddenForCapture(
-                hide = { hidden = true; true },
+                hide = { hidden = true; hideEntered.complete(Unit); true },
                 restore = { hidden = false; restoreCalls++ },
                 settleDelayMs = 200L,
                 dispatcher = Dispatchers.Default
@@ -40,7 +41,7 @@ class Feature13AccessibilityAndSchedulesTests {
                 delay(5_000L)
             }
         }
-        delay(50L)
+        kotlinx.coroutines.withTimeout(5_000L) { hideEntered.await() }
         job.cancel()
         job.join()
         assertFalse("Overlays must never remain hidden after caller cancellation", hidden)

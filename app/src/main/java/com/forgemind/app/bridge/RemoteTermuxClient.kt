@@ -141,6 +141,17 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { false }
 
+    /** Returns live handshake metadata (version, pid, scriptSha256, startedAtMs) of the running helper daemon. */
+    suspend fun infoOrNull(): Bundle? = withContext(Dispatchers.IO) {
+        try {
+            connect().info()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun start(command: String, cwd: String, env: Map<String, String> = emptyMap(), recordTask: Boolean = true): AsyncCommandStart {
         val service = connect()
         val id = UUID.randomUUID().toString()

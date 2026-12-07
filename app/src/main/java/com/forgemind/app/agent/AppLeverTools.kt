@@ -2148,6 +2148,16 @@ internal class AppLeverTools(
 
                 val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
                 val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
+                val helperInfo = if (bridgeReady) runCatching { termuxBridge.remote.infoOrNull() }.getOrNull() else null
+                val expectedHelperSha = runCatching { com.forgemind.app.setup.TermuxHelperSetup.expectedScriptSha256(termuxBridge.appContext) }.getOrDefault("")
+                val runningHelperVer = helperInfo?.getString("version").orEmpty()
+                val runningHelperSha = helperInfo?.getString("scriptSha256").orEmpty()
+                val runningHelperPid = helperInfo?.takeIf { it.containsKey("pid") }?.getInt("pid")
+                val runningHelperStartedAtMs = helperInfo?.takeIf { it.containsKey("startedAtMs") }?.getLong("startedAtMs")
+                val runningHelperPath = helperInfo?.getString("scriptPath").orEmpty()
+                val runningHelperRoot = helperInfo?.getString("root").orEmpty()
+                val helperUpToDate = helperInfo != null && com.forgemind.app.setup.TermuxHelperSetup.isDaemonUpToDate(helperInfo, expectedHelperSha)
+                val appPackageName = runCatching { termuxBridge.appContext.packageName }.getOrDefault("unknown")
                 val tabs = reconcileOpenTabsWithDisk(internalProject)
                 val snapshots = workspaceManager.listSessionSnapshots(sessionId, 8)
                 val savedTasks = runCatching { summarizeCommandTasks(10) }.getOrDefault(emptyList())
@@ -2160,6 +2170,15 @@ internal class AppLeverTools(
                         appendLine()
                     }
                     appendLine("=== UNIFIED AGENT WORKSPACE STATUS ===")
+                    appendLine("Runtime: package=$appPackageName, version=${com.forgemind.app.BuildConfig.VERSION_NAME} (code=${com.forgemind.app.BuildConfig.VERSION_CODE}), demo=${com.forgemind.app.BuildConfig.DEMO_BUILD}, play=${com.forgemind.app.BuildConfig.PLAY_STORE_BUILD}")
+                    appendLine(
+                        "Termux helper daemon: expected=${com.forgemind.app.setup.TermuxHelperSetup.VERSION} (sha256=${expectedHelperSha.take(12)}), " +
+                            if (helperInfo != null) {
+                                "running=${runningHelperVer.ifBlank { "?" }} (pid=${runningHelperPid ?: "?"}, sha256=${runningHelperSha.take(12).ifBlank { "?" }}, started_at_ms=${runningHelperStartedAtMs ?: 0L}, matches_expected=$helperUpToDate)"
+                            } else {
+                                "running=disconnected"
+                            }
+                    )
                     appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
                     termuxPackageInventory?.let { inv ->
                         appendLine("Termux packages snapshot: ${inv.formatStatusLine(internalProject)}")
@@ -2256,9 +2275,28 @@ internal class AppLeverTools(
                 }.trimEnd()
                 ToolRunOutput(
                     text = out,
-                    structuredData = if (cleanupNotes.isNotEmpty()) {
-                        buildJsonObject {
-                            put("ok", JsonPrimitive(true))
+                    structuredData = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("runtime_identity", buildJsonObject {
+                            put("package_name", JsonPrimitive(appPackageName))
+                            put("app_version", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_NAME))
+                            put("version_code", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_CODE))
+                            put("demo_build", JsonPrimitive(com.forgemind.app.BuildConfig.DEMO_BUILD))
+                            put("play_store_build", JsonPrimitive(com.forgemind.app.BuildConfig.PLAY_STORE_BUILD))
+                            put("expected_helper_version", JsonPrimitive(com.forgemind.app.setup.TermuxHelperSetup.VERSION))
+                            put("expected_helper_sha256", JsonPrimitive(expectedHelperSha))
+                            put("running_helper", buildJsonObject {
+                                put("connected", JsonPrimitive(helperInfo != null))
+                                if (runningHelperVer.isNotBlank()) put("version", JsonPrimitive(runningHelperVer))
+                                if (runningHelperSha.isNotBlank()) put("script_sha256", JsonPrimitive(runningHelperSha))
+                                runningHelperPid?.let { put("pid", JsonPrimitive(it)) }
+                                runningHelperStartedAtMs?.let { put("started_at_ms", JsonPrimitive(it)) }
+                                if (runningHelperPath.isNotBlank()) put("script_path", JsonPrimitive(runningHelperPath))
+                                if (runningHelperRoot.isNotBlank()) put("root", JsonPrimitive(runningHelperRoot))
+                                put("matches_expected", JsonPrimitive(helperUpToDate))
+                            })
+                        })
+                        if (cleanupNotes.isNotEmpty()) {
                             put("cleanup", buildJsonObject {
                                 put("dry_run", JsonPrimitive(cleanupDryRun))
                                 cleanupScope?.let { put("scope", JsonPrimitive(it)) }
@@ -2269,7 +2307,7 @@ internal class AppLeverTools(
                                 put("notes", buildJsonArray { cleanupNotes.forEach { add(JsonPrimitive(it)) } })
                             })
                         }
-                    } else null
+                    }
                 )
             }
 

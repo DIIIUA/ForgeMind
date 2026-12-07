@@ -43,7 +43,10 @@ data class CommandTaskSnapshot(
     @SerialName("event_offset") val eventOffset: Int? = null,
     @SerialName("offset_warnings") val offsetWarnings: List<String>? = null,
     val cancelled: Boolean = false,
-    @SerialName("termination_reason") val terminationReason: String? = null
+    @SerialName("termination_reason") val terminationReason: String? = null,
+    @SerialName("termination_signal") val terminationSignal: String? = null,
+    @SerialName("process_exit_code") val processExitCode: Int? = null,
+    @SerialName("operation_ok") val operationOk: Boolean? = null
 ) {
     val finished: Boolean get() = state in setOf(CommandTaskState.COMPLETED, CommandTaskState.CANCELLED, CommandTaskState.LOST)
 }
@@ -76,10 +79,10 @@ class CommandTaskController(
     suspend fun cancel(id: String, lines: Int = 60): CommandTaskSnapshot {
         val task = store.get(id)
         val before = probe(task, lines)
-        if (before.finished) return before
+        if (before.finished) return before.copy(operationOk = true)
         check(before.state == CommandTaskState.RUNNING) { "Cannot verify this task's process; cancellation was not attempted. ${before.detail.orEmpty()}" }
         if (stop(task) == CommandTaskStopResult.STOPPED) store.markCancelled(id)
-        return probe(store.get(id), lines)
+        return probe(store.get(id), lines).copy(operationOk = true)
     }
 
     suspend fun waitFor(ids: List<String>, timeoutMillis: Long, any: Boolean = false, lines: Int = 30): CommandTaskWaitResult {
@@ -120,22 +123,26 @@ class CommandTaskController(
         }
         val boundedOut = if (incremental) raw.output.take(8000) else raw.output.takeLast(8000)
         val isCancelled = raw.state == CommandTaskState.CANCELLED
-        val normalizedExit = if (isCancelled && (raw.exitCode == null || raw.exitCode == 0)) 130 else raw.exitCode
+        // Never report exit code 0 on a cancelled task (0 may reflect signal dispatch or a wrapper).
+        val rawEffectiveExit = raw.processExitCode ?: raw.exitCode
+        val normalizedExit = if (isCancelled && rawEffectiveExit == 0) null else rawEffectiveExit
         val termReason = raw.terminationReason ?: when (raw.state) {
-            CommandTaskState.CANCELLED -> "cancelled"
-            CommandTaskState.COMPLETED -> "exited"
+            CommandTaskState.CANCELLED -> "owner_cancel"
+            CommandTaskState.COMPLETED -> "normal_exit"
             CommandTaskState.RUNNING -> "running"
             CommandTaskState.LOST -> "lost"
             CommandTaskState.UNKNOWN -> "unknown"
         }
         raw.copy(
             exitCode = normalizedExit,
+            processExitCode = normalizedExit,
             output = boundedOut,
             outputTruncated = raw.outputTruncated || raw.output.length > 8000,
             executionState = raw.executionState ?: raw.state.name,
             transportState = raw.transportState ?: if (raw.state == CommandTaskState.UNKNOWN) "unavailable" else "connected",
             cancelled = isCancelled,
-            terminationReason = termReason
+            terminationReason = termReason,
+            terminationSignal = raw.terminationSignal
         )
     } catch (cancelled: CancellationException) {
         throw cancelled

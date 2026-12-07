@@ -32,7 +32,8 @@ class ApiJournal(
     private val _storageError = MutableStateFlow(false)
     val storageError = _storageError.asStateFlow()
     private data class Write(val record: ApiRequestRecord? = null, val epoch: Long = 0, val clear: Boolean = false, val interrupt: Boolean = false)
-    private val writes = Channel<Write>(256)
+    private val pendingWrites = ArrayDeque<Write>()
+    private val writeSignal = Channel<Unit>(Channel.CONFLATED)
     private val callEpochs = mutableMapOf<String, Long>()
     val records = dao.observe().map { rows -> rows.map(ApiRequestLogEntity::record) }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -40,17 +41,54 @@ class ApiJournal(
         if (record.outcome == "RUNNING") callEpochs[record.id] = if (_enabled.value) epoch else -1L
         val born = callEpochs[record.id] ?: -1L
         if (record.outcome != "RUNNING") callEpochs.remove(record.id)
-        if (_enabled.value && born == epoch && !writes.trySend(Write(record, epoch)).isSuccess) _storageError.value = true
+        if (_enabled.value && born == epoch) {
+            enqueueWriteLocked(Write(record, epoch))
+        }
     } }
+
+    private fun enqueueWriteLocked(write: Write) {
+        if (write.clear) {
+            // A clear supersedes any earlier pending record writes.
+            pendingWrites.removeAll { it.record != null }
+            pendingWrites.addLast(write)
+        } else if (write.record != null) {
+            // Coalesce an earlier pending write for the same request ID, and rotate oldest out if queue hits MAX_ROWS.
+            val existingIdx = pendingWrites.indexOfFirst { it.record?.id == write.record.id }
+            if (existingIdx >= 0) {
+                pendingWrites.removeAt(existingIdx)
+            } else {
+                var recordCount = pendingWrites.count { it.record != null }
+                while (recordCount >= ApiRequestLogDao.MAX_ROWS) {
+                    val oldestIdx = pendingWrites.indexOfFirst { it.record != null }
+                    if (oldestIdx < 0) break
+                    pendingWrites.removeAt(oldestIdx)
+                    recordCount--
+                }
+            }
+            pendingWrites.addLast(write)
+        } else {
+            pendingWrites.addLast(write)
+        }
+        writeSignal.trySend(Unit)
+    }
+
+    private fun pollWrite(): Write? = synchronized(lock) {
+        if (pendingWrites.isEmpty()) null else pendingWrites.removeFirst()
+    }
+
     init {
         scope.launch {
             safely { dao.interruptStale() }
-            for (write in writes) safely {
-                if (write.clear) dao.clear()
-                else if (write.interrupt) dao.stopTracking()
-                else if (synchronized(lock) { _enabled.value && write.epoch == epoch }) {
-                    dao.upsert(ApiRequestLogEntity.from(requireNotNull(write.record)))
-                    dao.prune()
+            for (ignored in writeSignal) {
+                while (true) {
+                    val write = pollWrite() ?: break
+                    safely {
+                        if (write.clear) dao.clear()
+                        else if (write.interrupt) dao.stopTracking()
+                        else if (synchronized(lock) { _enabled.value && write.epoch == epoch }) {
+                            dao.upsertAndPrune(ApiRequestLogEntity.from(requireNotNull(write.record)))
+                        }
+                    }
                 }
             }
         }
@@ -59,11 +97,11 @@ class ApiJournal(
         epoch++
         _enabled.value = value
         runCatching { persistEnabled(value) }.onFailure { _storageError.value = true }
-        if (!value && !writes.trySend(Write(interrupt = true)).isSuccess) _storageError.value = true
+        if (!value) enqueueWriteLocked(Write(interrupt = true))
     }
     fun clear() = synchronized(lock) {
         epoch++
-        _storageError.value = !writes.trySend(Write(clear = true)).isSuccess
+        enqueueWriteLocked(Write(clear = true))
     }
     private suspend fun safely(block: suspend () -> Unit) {
         try {

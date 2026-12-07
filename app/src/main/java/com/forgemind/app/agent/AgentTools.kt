@@ -2444,8 +2444,14 @@ class AgentToolRegistry(
             "kill_command" -> {
                 str("task_id")?.let { id ->
                     val status = commandTasks.controller.cancel(id)
-                    return ToolRunOutput(LlmHttpFactory.json.encodeToString(status),
-                        isError = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST, CommandTaskState.RUNNING))
+                    val jsonEl = LlmHttpFactory.json.encodeToJsonElement(status)
+                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST, CommandTaskState.RUNNING)
+                    return ToolRunOutput(
+                        text = jsonEl.toString(),
+                        isError = isErr,
+                        structuredData = jsonEl as? JsonObject,
+                        errorCode = if (isErr) "TASK_${status.state.name}" else null
+                    )
                 }
                 val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старый pid с исходной средой.", isError = true)
                 val server = str("server")

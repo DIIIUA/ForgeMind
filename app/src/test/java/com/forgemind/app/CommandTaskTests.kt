@@ -205,4 +205,25 @@ class CommandTaskTests {
         assertTrue(runCatching { CommandTaskProcess.stopScript(record.copy(pid = "-1")) }.isFailure)
         assertTrue(runCatching { CommandTaskProcess.stopScript(record.copy(processIdentity = null)) }.isFailure)
     }
+
+    @Test fun cancelledTaskNeverReportsSpuriousZeroExitCodeAndMarksOperationOk() = runBlocking {
+        val store = store()
+        val rec = task(store)
+        val controller = CommandTaskController(
+            store,
+            inspect = { t, _ ->
+                if (t.cancelled) snapshot(t, CommandTaskState.CANCELLED, exit = 0).copy(terminationSignal = "SIGINT")
+                else snapshot(t, CommandTaskState.RUNNING)
+            },
+            stop = { CommandTaskStopResult.STOPPED }
+        )
+        val cancelled = controller.cancel(rec.id)
+        assertEquals(CommandTaskState.CANCELLED, cancelled.state)
+        assertEquals(true, cancelled.operationOk)
+        assertTrue(cancelled.cancelled)
+        assertNull("Cancelled task must never expose exitCode=0", cancelled.exitCode)
+        assertNull("Cancelled task must never expose processExitCode=0", cancelled.processExitCode)
+        assertEquals("owner_cancel", cancelled.terminationReason)
+        assertEquals("SIGINT", cancelled.terminationSignal)
+    }
 }

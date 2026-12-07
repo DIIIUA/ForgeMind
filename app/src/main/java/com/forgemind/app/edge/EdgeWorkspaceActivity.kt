@@ -76,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,9 +131,11 @@ import kotlin.math.roundToInt
 import com.forgemind.app.ui.theme.ForgeType
 import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.graphicsLayer
@@ -823,34 +826,36 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 }
                         )
 
-                        // Render every open frameless window in Z-order
+                        // Render every open frameless window in Z-order (keyed by trigger id so bringToFront never resets drag state)
                         openTriggers.forEach { trig ->
-                            EdgeFloatingWindowCard(
-                                trigger = trig,
-                                globalLocked = edgeConfig.layoutLocked,
-                                stageWidthPx = stageW,
-                                stageHeightPx = stageH,
-                                visibleStageHeightPx = visibleStageH,
-                                stageWidthDp = stageWDp,
-                                stageHeightDp = stageHDp,
-                                vm = vm,
-                                callbacks = callbacks,
-                                onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
-                                onUpdateTrigger = { updated ->
-                                    val norm = updated.normalized()
-                                    vm.updateEdgeWorkspaceConfig { cur ->
-                                        cur.copy(
-                                            triggers = cur.triggers.map { if (it.id == norm.id) norm else it }
-                                        )
-                                    }
-                                },
-                                onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
-                                onOpenEditor = {
-                                    isCreatingNew = false
-                                    editingTrigger = trig
-                                },
-                                onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
-                            )
+                            key(trig.id) {
+                                EdgeFloatingWindowCard(
+                                    trigger = trig,
+                                    globalLocked = edgeConfig.layoutLocked,
+                                    stageWidthPx = stageW,
+                                    stageHeightPx = stageH,
+                                    visibleStageHeightPx = visibleStageH,
+                                    stageWidthDp = stageWDp,
+                                    stageHeightDp = stageHDp,
+                                    vm = vm,
+                                    callbacks = callbacks,
+                                    onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
+                                    onUpdateTrigger = { updated ->
+                                        val norm = updated.normalized()
+                                        vm.updateEdgeWorkspaceConfig { cur ->
+                                            cur.copy(
+                                                triggers = cur.triggers.map { if (it.id == norm.id) norm else it }
+                                            )
+                                        }
+                                    },
+                                    onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
+                                    onOpenEditor = {
+                                        isCreatingNew = false
+                                        editingTrigger = trig
+                                    },
+                                    onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
+                                )
+                            }
                         }
 
                         // Setup Wizard right inside the windowed / floating stage!
@@ -1148,22 +1153,36 @@ private fun EdgeFloatingWindowCard(
     val (minWDp, minHDp) = remember(trigger.modules, trigger.windowLayout, trigger.customButtonColumns, trigger.showWindowHeader, stageWidthDp, stageHeightDp) {
         EdgeTriggerConfig.computeMinWindowDp(trigger, stageWidthDp, stageHeightDp)
     }
-    val minWPx = with(density) { minWDp.dp.toPx() }.coerceAtMost(stageWidthPx.toFloat())
-    val minHPx = with(density) { minHDp.dp.toPx() }.coerceAtMost(stageHeightPx.toFloat())
+    val minWPx = maxOf(
+        with(density) { minWDp.dp.toPx() },
+        stageWidthPx * 0.30f
+    ).coerceAtMost(stageWidthPx.toFloat())
+    val minHPx = maxOf(
+        with(density) { minHDp.dp.toPx() },
+        stageHeightPx * 0.22f
+    ).coerceAtMost(stageHeightPx.toFloat())
+    val maxHPx = (stageHeightPx * 0.98f).coerceAtLeast(minHPx)
 
     val initialW = (stageWidthPx * trigger.windowWidthPercent / 100f).coerceIn(minWPx, stageWidthPx.toFloat())
-    val initialH = (stageHeightPx * trigger.windowHeightPercent / 100f).coerceIn(minHPx, stageHeightPx.toFloat())
+    val initialH = (stageHeightPx * trigger.windowHeightPercent / 100f).coerceIn(minHPx, maxHPx)
     val initialX = (stageWidthPx * trigger.windowXFraction).coerceIn(0f, (stageWidthPx - initialW).coerceAtLeast(0f))
     val initialY = (stageHeightPx * trigger.windowYFraction).coerceIn(0f, (stageHeightPx - initialH).coerceAtLeast(0f))
 
-    // The box state belongs to this window on this stage. It used to be keyed on the saved percents and on
-    // boxW/boxH: every resize frame then recreated boxX/boxY from the saved fractions (the bottom-left
-    // corner fought itself) and every drop snapped the window by the whole-percent rounding.
+    // The box state belongs to this window on this stage. Keeping exact pixel position across drops
+    // prevents any grid-like snapping or spring-back when our own async save echoes back.
     var boxW by remember(trigger.id, stageWidthPx) { mutableFloatStateOf(initialW) }
     var boxH by remember(trigger.id, stageHeightPx) { mutableFloatStateOf(initialH) }
     var boxX by remember(trigger.id, stageWidthPx) { mutableFloatStateOf(initialX) }
     var boxY by remember(trigger.id, stageHeightPx) { mutableFloatStateOf(initialY) }
     var interacting by remember(trigger.id) { mutableStateOf(false) }
+    val currentGeom = EdgeWindowGeometrySnapshot(
+        widthPercent = trigger.windowWidthPercent,
+        heightPercent = trigger.windowHeightPercent,
+        xFraction = trigger.windowXFraction,
+        yFraction = trigger.windowYFraction
+    )
+    var lastObservedGeom by remember(trigger.id, stageWidthPx, stageHeightPx) { mutableStateOf(currentGeom) }
+    var pendingSelfGeom by remember(trigger.id, stageWidthPx, stageHeightPx) { mutableStateOf<EdgeWindowGeometrySnapshot?>(null) }
     var splitRatio by remember(trigger.id, trigger.splitRatio) { mutableFloatStateOf(trigger.splitRatio) }
     var selectedTabIndex by rememberSaveable(trigger.id, trigger.modules.size) { mutableIntStateOf(0) }
     val pendingSettingsTab by vm.pendingSettingsTab.collectAsState()
@@ -1178,16 +1197,21 @@ private fun EdgeFloatingWindowCard(
         }
     }
 
-    // Geometry saved elsewhere (the editor, another device size) is adopted when it differs by more than
-    // the rounding of our own save.
-    LaunchedEffect(trigger.windowWidthPercent, trigger.windowHeightPercent, trigger.windowXFraction, trigger.windowYFraction, minWPx, minHPx) {
+    // Adopt geometry saved externally (e.g. via the editor dialog), never snapping back on our own save echo.
+    LaunchedEffect(currentGeom, minWPx, minHPx) {
         if (interacting) return@LaunchedEffect
-        val tolX = stageWidthPx / 100f + 1f
-        val tolY = stageHeightPx / 100f + 1f
-        if (abs(boxW - initialW) > tolX) boxW = initialW
-        if (abs(boxH - initialH) > tolY) boxH = initialH
-        if (abs(boxX - initialX) > tolX) boxX = initialX
-        if (abs(boxY - initialY) > tolY) boxY = initialY
+        if (currentGeom == lastObservedGeom) return@LaunchedEffect
+        lastObservedGeom = currentGeom
+        val self = pendingSelfGeom
+        if (self != null && currentGeom.matches(self)) {
+            pendingSelfGeom = null
+            return@LaunchedEffect
+        }
+        pendingSelfGeom = null
+        boxW = initialW
+        boxH = initialH
+        boxX = initialX
+        boxY = initialY
     }
 
     // Read only inside layout lambdas and gesture callbacks: moving or resizing a window re-places and
@@ -1215,12 +1239,26 @@ private fun EdgeFloatingWindowCard(
     // Windows switch modules through header tabs only, so a window with several modules keeps its header.
     val showFramelessChrome = trigger.frameless && isLocked && !trigger.showWindowHeader && trigger.modules.size <= 1
 
-    fun persistGeometry() {
+    fun persistGeometry(sizeChanged: Boolean = true) {
         interacting = false
-        val nextWPct = ((boxW / stageWidthPx.toFloat()) * 100f).roundToInt().coerceIn(30, 100)
-        val nextHPct = ((boxH / stageHeightPx.toFloat()) * 100f).roundToInt().coerceIn(22, 98)
+        val nextWPct = if (sizeChanged) {
+            ((boxW / stageWidthPx.toFloat()) * 100f).roundToInt().coerceIn(30, 100)
+        } else {
+            latestTrigger.windowWidthPercent
+        }
+        val nextHPct = if (sizeChanged) {
+            ((boxH / stageHeightPx.toFloat()) * 100f).roundToInt().coerceIn(22, 98)
+        } else {
+            latestTrigger.windowHeightPercent
+        }
         val nextXFrac = (boxX / stageWidthPx.toFloat()).coerceIn(0f, 0.92f)
         val nextYFrac = (boxY / stageHeightPx.toFloat()).coerceIn(0f, 0.88f)
+        pendingSelfGeom = EdgeWindowGeometrySnapshot(
+            widthPercent = nextWPct,
+            heightPercent = nextHPct,
+            xFraction = nextXFrac,
+            yFraction = nextYFrac
+        )
         latestOnUpdateTrigger(
             latestTrigger.copy(
                 windowWidthPercent = nextWPct,
@@ -1283,18 +1321,46 @@ private fun EdgeFloatingWindowCard(
             Column(modifier = Modifier.fillMaxSize().padding(contentInset)) {
                 // Ultra-sleek top bar (drag handle in edit mode, minimal controls when locked)
                 if (!showFramelessChrome) {
+                    var headerCoords by remember(trigger.id) { mutableStateOf<LayoutCoordinates?>(null) }
                     val dragModifier = if (!isLocked && !isFullscreen) {
-                        Modifier.pointerInput(trigger.id, stageWidthPx, stageHeightPx, minWPx, minHPx) {
-                            detectDragGestures(
-                                onDragStart = { interacting = true; onBringToFront() },
-                                onDragEnd = { persistGeometry() },
-                                onDragCancel = { persistGeometry() }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                boxX = (boxX + dragAmount.x).coerceIn(0f, (stageWidthPx - curW()).coerceAtLeast(0f))
-                                boxY = (boxY + dragAmount.y).coerceIn(0f, (stageHeightPx - curH()).coerceAtLeast(0f))
+                        Modifier
+                            .onGloballyPositioned { headerCoords = it }
+                            .pointerInput(trigger.id, stageWidthPx, stageHeightPx, visibleStageHeightPx, minWPx, minHPx) {
+                                var startRoot = Offset.Zero
+                                var startX = 0f
+                                var startY = 0f
+                                var hasRootAnchor = false
+                                detectDragGestures(
+                                    onDragStart = { startLocal ->
+                                        interacting = true
+                                        onBringToFront()
+                                        startX = boxX
+                                        startY = boxY
+                                        val c = headerCoords
+                                        if (c != null && c.isAttached) {
+                                            startRoot = c.localToRoot(startLocal)
+                                            hasRootAnchor = true
+                                        } else {
+                                            hasRootAnchor = false
+                                        }
+                                    },
+                                    onDragEnd = { persistGeometry(sizeChanged = false) },
+                                    onDragCancel = { persistGeometry(sizeChanged = false) }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    val maxX = (stageWidthPx - curW()).coerceAtLeast(0f)
+                                    val maxY = (visibleStageHeightPx - curH()).coerceAtLeast(0f)
+                                    val c = headerCoords
+                                    if (hasRootAnchor && c != null && c.isAttached) {
+                                        val curRoot = c.localToRoot(change.position)
+                                        boxX = (startX + (curRoot.x - startRoot.x)).coerceIn(0f, maxX)
+                                        boxY = (startY + (curRoot.y - startRoot.y)).coerceIn(0f, maxY)
+                                    } else {
+                                        boxX = (boxX + dragAmount.x).coerceIn(0f, maxX)
+                                        boxY = (boxY + dragAmount.y).coerceIn(0f, maxY)
+                                    }
+                                }
                             }
-                        }
                     } else Modifier
 
                     Row(
@@ -1478,23 +1544,48 @@ private fun EdgeFloatingWindowCard(
                     )
                 }
 
-                // Bottom-right: grows to the right and down.
+                // Bottom-right: grows to the right and down (tracked in root coordinates so offset/layout never oscillates).
+                var brCoords by remember(trigger.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .size(44.dp)
+                        .onGloballyPositioned { brCoords = it }
                         .touchZone("resize_br")
-                        .pointerInput(trigger.id, minWPx, minHPx, stageWidthPx, stageHeightPx) {
+                        .pointerInput(trigger.id, minWPx, minHPx, maxHPx, stageWidthPx, stageHeightPx) {
+                            var startRoot = Offset.Zero
+                            var startW = 0f
+                            var startH = 0f
+                            var hasRootAnchor = false
                             detectDragGestures(
-                                onDragStart = { interacting = true; onBringToFront() },
-                                onDragEnd = { persistGeometry() },
-                                onDragCancel = { persistGeometry() }
+                                onDragStart = { startLocal ->
+                                    interacting = true
+                                    onBringToFront()
+                                    startW = boxW
+                                    startH = boxH
+                                    val c = brCoords
+                                    if (c != null && c.isAttached) {
+                                        startRoot = c.localToRoot(startLocal)
+                                        hasRootAnchor = true
+                                    } else {
+                                        hasRootAnchor = false
+                                    }
+                                },
+                                onDragEnd = { persistGeometry(sizeChanged = true) },
+                                onDragCancel = { persistGeometry(sizeChanged = true) }
                             ) { change, drag ->
                                 change.consume()
                                 val maxW = (stageWidthPx - boxX).coerceAtLeast(minWPx)
-                                val maxH = (stageHeightPx - boxY).coerceAtLeast(minHPx)
-                                boxW = (boxW + drag.x).coerceIn(minWPx, maxW)
-                                boxH = (boxH + drag.y).coerceIn(minHPx, maxH)
+                                val maxH = (stageHeightPx - boxY).coerceAtMost(maxHPx).coerceAtLeast(minHPx)
+                                val c = brCoords
+                                if (hasRootAnchor && c != null && c.isAttached) {
+                                    val curRoot = c.localToRoot(change.position)
+                                    boxW = (startW + (curRoot.x - startRoot.x)).coerceIn(minWPx, maxW)
+                                    boxH = (startH + (curRoot.y - startRoot.y)).coerceIn(minHPx, maxH)
+                                } else {
+                                    boxW = (boxW + drag.x).coerceIn(minWPx, maxW)
+                                    boxH = (boxH + drag.y).coerceIn(minHPx, maxH)
+                                }
                             }
                         },
                     contentAlignment = Alignment.BottomEnd
@@ -1515,25 +1606,55 @@ private fun EdgeFloatingWindowCard(
                     }
                 }
 
-                // Bottom-left: moves the left edge, keeps the right edge in place, grows down.
+                // Bottom-left: moves the left edge, keeps the right edge in place, grows down (root-coordinate anchored).
+                var blCoords by remember(trigger.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .size(44.dp)
+                        .onGloballyPositioned { blCoords = it }
                         .touchZone("resize_bl")
-                        .pointerInput(trigger.id, minWPx, minHPx, stageWidthPx, stageHeightPx) {
+                        .pointerInput(trigger.id, minWPx, minHPx, maxHPx, stageWidthPx, stageHeightPx) {
+                            var startRoot = Offset.Zero
+                            var startX = 0f
+                            var fixedRightEdge = 0f
+                            var startH = 0f
+                            var hasRootAnchor = false
                             detectDragGestures(
-                                onDragStart = { interacting = true; onBringToFront() },
-                                onDragEnd = { persistGeometry() },
-                                onDragCancel = { persistGeometry() }
+                                onDragStart = { startLocal ->
+                                    interacting = true
+                                    onBringToFront()
+                                    startX = boxX
+                                    fixedRightEdge = boxX + boxW
+                                    startH = boxH
+                                    val c = blCoords
+                                    if (c != null && c.isAttached) {
+                                        startRoot = c.localToRoot(startLocal)
+                                        hasRootAnchor = true
+                                    } else {
+                                        hasRootAnchor = false
+                                    }
+                                },
+                                onDragEnd = { persistGeometry(sizeChanged = true) },
+                                onDragCancel = { persistGeometry(sizeChanged = true) }
                             ) { change, drag ->
                                 change.consume()
-                                val rightEdge = boxX + boxW
-                                val nextX = (boxX + drag.x).coerceIn(0f, (rightEdge - minWPx).coerceAtLeast(0f))
-                                boxW = (rightEdge - nextX).coerceIn(minWPx, stageWidthPx.toFloat())
-                                boxX = nextX
-                                val maxH = (stageHeightPx - boxY).coerceAtLeast(minHPx)
-                                boxH = (boxH + drag.y).coerceIn(minHPx, maxH)
+                                val maxH = (stageHeightPx - boxY).coerceAtMost(maxHPx).coerceAtLeast(minHPx)
+                                val c = blCoords
+                                if (hasRootAnchor && c != null && c.isAttached) {
+                                    val curRoot = c.localToRoot(change.position)
+                                    val nextX = (startX + (curRoot.x - startRoot.x))
+                                        .coerceIn(0f, (fixedRightEdge - minWPx).coerceAtLeast(0f))
+                                    boxW = (fixedRightEdge - nextX).coerceIn(minWPx, stageWidthPx.toFloat())
+                                    boxX = nextX
+                                    boxH = (startH + (curRoot.y - startRoot.y)).coerceIn(minHPx, maxH)
+                                } else {
+                                    val rightEdge = boxX + boxW
+                                    val nextX = (boxX + drag.x).coerceIn(0f, (rightEdge - minWPx).coerceAtLeast(0f))
+                                    boxW = (rightEdge - nextX).coerceIn(minWPx, stageWidthPx.toFloat())
+                                    boxX = nextX
+                                    boxH = (boxH + drag.y).coerceIn(minHPx, maxH)
+                                }
                             }
                         },
                     contentAlignment = Alignment.BottomStart
@@ -1556,6 +1677,19 @@ private fun EdgeFloatingWindowCard(
             }
         }
     }
+}
+
+private data class EdgeWindowGeometrySnapshot(
+    val widthPercent: Int,
+    val heightPercent: Int,
+    val xFraction: Float,
+    val yFraction: Float
+) {
+    fun matches(other: EdgeWindowGeometrySnapshot): Boolean =
+        widthPercent == other.widthPercent &&
+            heightPercent == other.heightPercent &&
+            abs(xFraction - other.xFraction) < 0.0005f &&
+            abs(yFraction - other.yFraction) < 0.0005f
 }
 
 @Composable

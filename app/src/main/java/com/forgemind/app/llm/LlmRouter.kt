@@ -58,7 +58,14 @@ class LlmRouter(
                 emit(LlmStreamEvent.Error(msg, retryable = TransportRecoveryPolicy.transientException(failure)))
             }
         val hub = diagnostics
-        if(hub==null && usageRecorder==null) return@budgetedModelRequest safe
+        if (hub == null && usageRecorder == null) {
+            if (sessionId.isBlank()) return@budgetedModelRequest safe
+            return@budgetedModelRequest channelFlow {
+                withContext(RequestSessionContext(sessionId)) {
+                    safe.collect { send(it) }
+                }
+            }
+        }
         channelFlow {
             val owner = sessionId.ifBlank { kotlinx.coroutines.currentCoroutineContext()[RequestSessionContext]?.sessionId.orEmpty() }
             val inherited=kotlinx.coroutines.currentCoroutineContext()[UsageOwnerContext]
@@ -68,7 +75,8 @@ class LlmRouter(
                 (wireMessages.sumOf { m -> m.content.length.toLong()+m.toolCalls.sumOf { t -> t.argumentsJson.length.toLong() } }+
                     wireTools.sumOf { t -> t.description.length.toLong()+t.parametersSchema.toString().length })/3) }
             val trace = hub?.let { RequestBinding(it, RequestLabels(config), owner, purpose) }
-            withContext(RequestDiagnostics.binding.asContextElement(trace)+ModelUsageTracking.binding.asContextElement(meter)) {
+            val sessionCtx = if (owner.isNotBlank()) RequestSessionContext(owner) else kotlin.coroutines.EmptyCoroutineContext
+            withContext(sessionCtx + RequestDiagnostics.binding.asContextElement(trace)+ModelUsageTracking.binding.asContextElement(meter)) {
                 safe.collect { send(it) }
             }
         }

@@ -64,7 +64,7 @@ class TermuxDaemonApi(private val config: Config, private val readTimeoutMs: Int
                     }
                 }
                 is Boolean -> putBoolean(key, value)
-                is Number -> if (key in setOf("size", "modified", "created", "lastOutputAt", "stdoutOffset", "stderrOffset", "stdoutSize", "stderrSize", "timeMs")) putLong(key, value.toLong()) else putInt(key, value.toInt())
+                is Number -> if (key in setOf("size", "modified", "created", "lastOutputAt", "stdoutOffset", "stderrOffset", "stdoutSize", "stderrSize", "timeMs", "startedAtMs")) putLong(key, value.toLong()) else putInt(key, value.toInt())
                 is String -> putString(key, value)
             } }
         }

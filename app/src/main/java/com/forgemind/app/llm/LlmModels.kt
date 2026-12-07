@@ -743,6 +743,24 @@ object LlmHttpFactory {
         (provider == ProviderType.OPENAI && config.isBuiltInProvider()) ||
             config.baseUrl.contains("api.openai.com", ignoreCase = true)
 
+    /**
+     * Stable, opaque per-session routing key for OpenAI Prompt Caching (`prompt_cache_key`)
+     * so repeated turns of the same conversation land on the same warm KV-cache shard instead
+     * of cold-prefilling after prefix hash collisions across chats.
+     */
+    fun buildOpenAiPromptCacheKey(sessionId: String?, modelId: String): String? {
+        val sid = sessionId?.trim().orEmpty()
+        if (sid.isEmpty()) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$sid|${modelId.trim().lowercase()}".toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(27)
+        sb.append("fm-")
+        for (i in 0 until 12) {
+            sb.append(String.format(java.util.Locale.US, "%02x", digest[i].toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
+
     fun prefersMaxCompletionTokens(config: ProviderConfig, provider: ProviderType): Boolean {
         if (isOpenRouterConfig(config, provider)) return false
         if (isDirectOpenAiEndpoint(config, provider)) return true

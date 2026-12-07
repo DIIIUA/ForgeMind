@@ -13,7 +13,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
 object TermuxHelperSetup {
-    const val VERSION = "1.0.5"
+    const val VERSION = "1.0.6"
     fun helperRoot(demo: Boolean): String = if (demo)
         "/data/data/com.termux/files/home/.local/share/forgemind-demo/forgemind-helper"
     else "/data/data/com.termux/files/home/.local/share/forgemind-helper"
@@ -22,6 +22,21 @@ object TermuxHelperSetup {
     private val ensureMutex = Mutex()
     private val lastEnsureAttemptMs = AtomicLong(0L)
     private const val ENSURE_COOLDOWN_MS = 45_000L
+    @Volatile private var cachedExpectedSha: String? = null
+
+    fun expectedScriptSha256(context: Context): String {
+        cachedExpectedSha?.let { return it }
+        val payload = context.assets.open("termux/forgemind_helper.py").use { it.readBytes() }
+        val sha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+        cachedExpectedSha = sha
+        return sha
+    }
+
+    fun isDaemonUpToDate(info: android.os.Bundle, expectedSha: String): Boolean {
+        if (info.getString("version") != VERSION) return false
+        val runningSha = info.getString("scriptSha256").orEmpty()
+        return runningSha.isNotBlank() && runningSha.equals(expectedSha, ignoreCase = true)
+    }
 
     /**
      * Silently ensures the already-configured Termux helper daemon is alive when ForgeMind launches
@@ -34,19 +49,20 @@ object TermuxHelperSetup {
             return@withContext false
         }
         val config = runCatching { TermuxDaemonApi.config(context) }.getOrNull() ?: return@withContext false
+        val expectedSha = runCatching { expectedScriptSha256(context) }.getOrDefault("")
         val api = TermuxDaemonApi(config, readTimeoutMs = 1000)
-        val runningVersion = runCatching { api.info().getString("version") }.getOrNull()
-        if (runningVersion == VERSION) return@withContext true
+        val runningInfo = runCatching { api.info() }.getOrNull()
+        if (runningInfo != null && isDaemonUpToDate(runningInfo, expectedSha)) return@withContext true
 
         ensureMutex.withLock {
-            val recheck = runCatching { api.info().getString("version") }.getOrNull()
-            if (recheck == VERSION) return@withLock true
+            val recheckInfo = runCatching { api.info() }.getOrNull()
+            if (recheckInfo != null && isDaemonUpToDate(recheckInfo, expectedSha)) return@withLock true
             val now = System.currentTimeMillis()
             if (!force && now - lastEnsureAttemptMs.get() < ENSURE_COOLDOWN_MS) return@withLock false
             lastEnsureAttemptMs.set(now)
 
-            if (recheck != null) {
-                // Running an older helper version -> safe hot-upgrade
+            if (recheckInfo != null) {
+                // Running an older helper version or stale script hash -> safe hot-upgrade
                 return@withLock runCatching { prepare(context); true }.getOrDefault(false)
             }
 
@@ -71,7 +87,7 @@ object TermuxHelperSetup {
             if (dispatched) {
                 repeat(10) {
                     delay(350)
-                    if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) {
+                    if (runCatching { isDaemonUpToDate(api.info(), expectedSha) }.getOrDefault(false)) {
                         return@withLock true
                     }
                 }
@@ -87,9 +103,10 @@ object TermuxHelperSetup {
             return@withContext false
         }
         val config = TermuxDaemonApi.config(context)
+        val expectedSha = expectedScriptSha256(context)
         val api = TermuxDaemonApi(config, readTimeoutMs = 1500)
-        val runningVersion = runCatching { api.info().getString("version") }.getOrNull()
-        if (runningVersion == VERSION) return@withContext false
+        val runningInfo = runCatching { api.info() }.getOrNull()
+        if (runningInfo != null && isDaemonUpToDate(runningInfo, expectedSha)) return@withContext false
         prepare(context)
         true
     }
@@ -97,10 +114,11 @@ object TermuxHelperSetup {
     suspend fun prepare(context: Context) = withContext(Dispatchers.IO) {
         val existing = runCatching { TermuxDaemonApi.existingConfig(context) }.getOrNull()
         val config = existing ?: TermuxDaemonApi.newCandidateConfig()
-        val api = TermuxDaemonApi(config, readTimeoutMs = 2000)
-        if (existing != null && runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) return@withContext
         val payload = context.assets.open("termux/forgemind_helper.py").use { it.readBytes() }
         val sha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+        cachedExpectedSha = sha
+        val api = TermuxDaemonApi(config, readTimeoutMs = 2000)
+        if (existing != null && runCatching { isDaemonUpToDate(api.info(), sha) }.getOrDefault(false)) return@withContext
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
         val script = """
             set -eu
@@ -153,6 +171,12 @@ object TermuxHelperSetup {
                                     if not cmd_path.exists():
                                         break
                                     time.sleep(0.1)
+                                if cmd_path.exists():
+                                    os.kill(pid, signal.SIGKILL)
+                                    for _ in range(15):
+                                        if not cmd_path.exists():
+                                            break
+                                        time.sleep(0.1)
                 except Exception:
                     pass
             PYSTOP
@@ -175,7 +199,7 @@ object TermuxHelperSetup {
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "ForgeMind helper")
         })
         repeat(30) {
-            if (runCatching { api.info().getString("version") == VERSION }.getOrDefault(false)) {
+            if (runCatching { isDaemonUpToDate(api.info(), sha) }.getOrDefault(false)) {
                 if (existing == null) {
                     TermuxDaemonApi.saveConfig(context, config)
                 }

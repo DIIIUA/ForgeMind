@@ -945,6 +945,7 @@ class AgentEngine(
                                 fallback = "Unexpected agent error: ${t.message ?: t::class.java.simpleName}"
                             ),
                             isError = true,
+                            excludedFromContext = true,
                             parentMessageId = activeLeaf
                         )
                     )

@@ -331,8 +331,9 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
             folder = root / 'tasks' / task_id
             folder.mkdir(parents=True)
             (folder / 'request.json').write_text(json.dumps({'cwd': '/tmp'}), encoding='utf-8')
-            (folder / 'cancelled').write_text('cancel', encoding='utf-8')
-            # Reproduce Python KeyboardInterrupt exiting with status=0 after cancel
+            (folder / 'cancelled').write_text('SIGINT', encoding='utf-8')
+            # Reproduce Python KeyboardInterrupt exiting with spurious status=0 after cancel:
+            # must NOT expose exitCode=0; omit/null processExitCode while keeping CANCELLED metadata.
             (folder / 'status').write_text('0', encoding='utf-8')
             (folder / 'stderr').write_text('KeyboardInterrupt\n', encoding='utf-8')
             ns = dict(
@@ -345,9 +346,28 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
             exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source_path), 'exec'), ns)
             snap = ns['snapshot'](task_id)
             self.assertEqual('CANCELLED', snap['state'])
-            self.assertEqual(130, snap['exitCode'])
+            self.assertNotIn('exitCode', snap)
+            self.assertNotIn('processExitCode', snap)
             self.assertTrue(snap['cancelled'])
-            self.assertEqual('cancelled', snap['terminationReason'])
+            self.assertEqual('owner_cancel', snap['terminationReason'])
+            self.assertEqual('SIGINT', snap['terminationSignal'])
+
+            # Real non-zero signal exit code (130 / 137) is preserved explicitly.
+            (folder / 'status').write_text('130', encoding='utf-8')
+            snap_130 = ns['snapshot'](task_id)
+            self.assertEqual(130, snap_130['exitCode'])
+            self.assertEqual(130, snap_130['processExitCode'])
+            self.assertEqual('SIGINT', snap_130['terminationSignal'])
+
+    def test_info_handshake_exposes_live_script_sha256_pid_and_started_at(self):
+        source_path = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        source_text = source_path.read_text(encoding='utf-8')
+        self.assertIn("VERSION = '1.0.6'", source_text)
+        self.assertIn('SCRIPT_SHA256 = hashlib.sha256', source_text)
+        self.assertIn('STARTED_AT_MS = int(time.time() * 1000)', source_text)
+        self.assertIn('scriptSha256=SCRIPT_SHA256', source_text)
+        self.assertIn('startedAtMs=STARTED_AT_MS', source_text)
+        self.assertIn('pid=os.getpid()', source_text)
 
 
 if __name__ == '__main__':

@@ -9,7 +9,13 @@ import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
 import select, shlex, signal, socket, socketserver, struct, subprocess, sys, termios
 import threading, time, uuid
 
-VERSION = '1.0.5'
+VERSION = '1.0.6'
+SCRIPT_PATH = str(pathlib.Path(__file__).resolve())
+try:
+    SCRIPT_SHA256 = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
+except OSError:
+    SCRIPT_SHA256 = ''
+STARTED_AT_MS = int(time.time() * 1000)
 HOME = pathlib.Path(os.environ['HOME']).resolve()
 PREFIX = pathlib.Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr')).resolve()
 BASH = str(PREFIX / 'bin/bash')
@@ -388,10 +394,20 @@ def snapshot(identifier, stdout_offset=None, stderr_offset=None, event_offset=No
         # Sample exit again after the pane probe to avoid racing task completion.
         if status.exists(): code=int(status.read_text())
     cancelled=(folder/'cancelled').exists()
+    cancel_signal=None
+    if cancelled:
+        try:
+            raw_cancel=(folder/'cancelled').read_text(encoding='utf-8').strip()
+            if raw_cancel in ('SIGINT','SIGTERM','SIGKILL'):
+                cancel_signal=raw_cancel
+            else:
+                cancel_signal='SIGINT'
+        except OSError:
+            cancel_signal='SIGINT'
     state=('CANCELLED' if cancelled else 'COMPLETED') if code is not None else ('RUNNING' if owned_pane and owned_pane[1] else 'LOST')
     is_running = (state == 'RUNNING')
-    if state == 'CANCELLED' and (code is None or code == 0):
-        code = 130
+    # Never report exit code 0 for a cancelled task (0 may reflect signal dispatch or a wrapper).
+    process_exit_code = None if (state == 'CANCELLED' and (code is None or code == 0)) else code
     result=dict(
         id=identifier,
         state=state,
@@ -400,9 +416,13 @@ def snapshot(identifier, stdout_offset=None, stderr_offset=None, event_offset=No
         cwd=record['cwd'],
         outputTruncated=False,
         cancelled=(state == 'CANCELLED'),
-        terminationReason=('cancelled' if state == 'CANCELLED' else ('exited' if state == 'COMPLETED' else state.lower()))
+        terminationReason=('owner_cancel' if state == 'CANCELLED' else ('normal_exit' if state == 'COMPLETED' else state.lower()))
     )
-    if code is not None: result['exitCode']=code
+    if cancel_signal is not None and state == 'CANCELLED':
+        result['terminationSignal'] = cancel_signal
+    if process_exit_code is not None:
+        result['exitCode'] = process_exit_code
+        result['processExitCode'] = process_exit_code
     last_output_at=0
     warnings=[]
     offsets={'stdout':stdout_offset,'stderr':stderr_offset}
@@ -494,18 +514,23 @@ def tasks(req):
             )
         if req['action']=='cancel':
             state=snapshot(identifier)
-            if state['state'] in ('COMPLETED','CANCELLED'): return state
+            if state['state'] in ('COMPLETED','CANCELLED'):
+                state['operationOk'] = True
+                return state
             pane=pane_owned(folder,identifier)
             if not pane: fail('Cancellation not confirmed: task pane is unavailable')
-            (folder/'cancelled').write_text('cancel')
+            (folder/'cancelled').write_text('SIGINT', encoding='utf-8')
             tmux('send-keys','-t',pane[0],'C-c')
             for _ in range(10):
                 if (folder/'status').exists(): break
                 time.sleep(.05)
             if not (folder/'status').exists():
                 if pane_owned(folder,identifier)!=pane: fail('Task ownership changed')
-                tmux('kill-pane','-t',pane[0]); (folder/'status').write_text('130')
-            return snapshot(identifier)
+                (folder/'cancelled').write_text('SIGKILL', encoding='utf-8')
+                tmux('kill-pane','-t',pane[0]); (folder/'status').write_text('137')
+            res=snapshot(identifier)
+            res['operationOk'] = True
+            return res
         if req['action']!='start': fail('Unsupported task action')
         command=req['command']; cwd=path(req.get('cwd') or str(HOME)); extra=req.get('env') or {}
         if not command.strip() or len(command)>64000 or '\0' in command or not cwd.is_dir(): fail('Invalid command or working directory')
@@ -588,7 +613,7 @@ class Handler(socketserver.StreamRequestHandler):
             req=json.loads(line)
             if not hmac.compare_digest(str(req.pop('token','')),TOKEN): fail('Unauthorized')
             method=req.pop('method')
-            if method=='info': result=dict(protocol=1,version=VERSION,termuxReady=True,tmuxReady=(PREFIX/'bin/tmux').is_file(),debug=False,uid=os.getuid(),socket=SOCKET_NAME,shell=user_shell())
+            if method=='info': result=dict(protocol=1,version=VERSION,pid=os.getpid(),scriptPath=SCRIPT_PATH,scriptSha256=SCRIPT_SHA256,startedAtMs=STARTED_AT_MS,root=str(ROOT),termuxReady=True,tmuxReady=(PREFIX/'bin/tmux').is_file(),debug=False,uid=os.getuid(),socket=SOCKET_NAME,shell=user_shell())
             elif method=='shutdown':
                 self.reply({'stopping': True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -694,7 +719,7 @@ def main():
     if not meta.exists(): atomic(meta,{'agent':'fm-agent-'+str(uuid.uuid4())})
     AGENT=json.loads(meta.read_text())['agent']
     with Server(('127.0.0.1',args.port),Handler) as server:
-        atomic(ROOT/'running.json',dict(pid=os.getpid(),port=server.server_address[1],version=VERSION))
+        atomic(ROOT/'running.json',dict(pid=os.getpid(),port=server.server_address[1],version=VERSION,scriptSha256=SCRIPT_SHA256,startedAtMs=STARTED_AT_MS,scriptPath=SCRIPT_PATH))
         server.serve_forever(poll_interval=.5)
 
 if __name__=='__main__': main()

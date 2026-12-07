@@ -242,6 +242,56 @@ class RequestDiagnosticsTests {
         assertEquals("INTERRUPTED", dao.rows["stale"]?.outcome)
         repeat(1005) { n -> journal.hub.updateForTest(record("r$n").copy(startedAt = n.toLong())); runCurrent() }
         assertEquals(1000, dao.rows.size)
+        assertFalse(dao.rows.containsKey("r0"))
+        assertTrue(dao.rows.containsKey("r1004"))
+    }
+
+    @Test fun burstOver1000RotatesOldestWithoutOverflowError() = runTest {
+        val dao = MemoryLogDao()
+        val journal = ApiJournal(dao, backgroundScope)
+        runCurrent()
+        // Burst 1200 distinct requests before draining the writer coroutine — oldest pending entries rotate out cleanly.
+        repeat(1200) { n ->
+            journal.hub.updateForTest(record("burst_$n").copy(startedAt = n.toLong()))
+        }
+        runCurrent()
+        assertFalse("Burst rotation must not flag storage error", journal.storageError.value)
+        assertEquals(1000, dao.rows.size)
+        assertFalse("Oldest entries should be evicted", dao.rows.containsKey("burst_0"))
+        assertTrue("Newest entry must be retained", dao.rows.containsKey("burst_1199"))
+    }
+
+    @Test fun formatApiJournalRecordLinesIncludesCopyableMetadata() {
+        val rec = ApiRequestRecord(
+            id = "req-42",
+            groupId = "grp-1",
+            sessionId = "chat-1",
+            purpose = "chat",
+            provider = "openai",
+            model = "gpt-5",
+            origin = "https://api.openai.com:443",
+            startedAt = 1_700_000_000_000L,
+            durationMs = 1450L,
+            firstByteMs = 320L,
+            bytesRead = 4096L,
+            httpCode = 200,
+            exchanges = 1,
+            outcome = "SUCCEEDED",
+            failure = ""
+        )
+        val formatted = com.forgemind.app.ui.components.formatApiJournalRecordLines(
+            row = rec,
+            nowMs = 1_700_000_005_000L,
+            formattedTimestamp = "12:00:00",
+            stateLabel = "HTTP completed",
+            firstByteLabel = "First body data: 320 ms"
+        )
+        assertTrue(formatted.contains("openai · gpt-5"))
+        assertTrue(formatted.contains("HTTP 200"))
+        assertTrue(formatted.contains("1450 ms"))
+        assertTrue(formatted.contains("First body data: 320 ms"))
+        assertTrue(formatted.contains("https://api.openai.com:443"))
+        assertTrue(formatted.contains("ID: req-42"))
     }
 
     private fun RequestDiagnosticsHub.updateForTest(row: ApiRequestRecord) =

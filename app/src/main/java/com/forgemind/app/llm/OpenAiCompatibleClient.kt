@@ -56,6 +56,25 @@ class OpenAiCompatibleClient(
         }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
+        val isDirectOpenAi = LlmHttpFactory.isDirectOpenAiEndpoint(config, provider)
+        val rawEndpointForCache = runCatching {
+            LlmHttpFactory.resolveEndpointUrl(config, provider.defaultBaseUrl) { normalized ->
+                normalizeChatEndpoint(normalized)
+            }
+        }.getOrNull()
+        val endpointModelCacheKey = rawEndpointForCache?.let { "$it|${config.modelId.trim().lowercase()}" }
+        if (endpointModelCacheKey != null && !config.rawEndpointUrl && !config.baseUrl.trim().endsWith("#") &&
+            responsesOnlyCache.containsKey(endpointModelCacheKey)
+        ) {
+            OpenAiResponsesClient(client).streamChat(config, messages, tools).collect { emit(it) }
+            return@flow
+        }
+        val sessionId = kotlinx.coroutines.currentCoroutineContext()[RequestSessionContext]?.sessionId
+        val sessionPromptCacheKey = if (isDirectOpenAi) {
+            LlmHttpFactory.buildOpenAiPromptCacheKey(sessionId, config.modelId)
+        } else null
+        var includePromptCacheKey = sessionPromptCacheKey != null &&
+            (endpointModelCacheKey == null || !promptCacheKeyUnsupportedCache.containsKey(endpointModelCacheKey))
         var includeStreamOptions = isOpenRouter || (config.isBuiltInProvider() && provider in setOf(
             ProviderType.OPENAI, ProviderType.OPENROUTER, ProviderType.GROQ,
             ProviderType.XAI_GROK, ProviderType.VENICE
@@ -109,7 +128,8 @@ class OpenAiCompatibleClient(
                     includeReasoning = includeReasoning,
                     stripImages = stripImages,
                     useMaxCompletionTokensOverride = useMaxCompletionTokens,
-                    includeTemperature = includeTemperature
+                    includeTemperature = includeTemperature,
+                    promptCacheKey = if (includePromptCacheKey) sessionPromptCacheKey else null
                 )
 
                 var bodyJson = ContextBudgetRecovery.capped(uncappedBody, recoveredOutput, false)
@@ -202,6 +222,17 @@ class OpenAiCompatibleClient(
                                     return@use
                                 }
                             }
+                            // Graceful fallback if endpoint rejects prompt_cache_key
+                            if (code in listOf(400, 422) && includePromptCacheKey && errText.contains("prompt_cache_key", ignoreCase = true)) {
+                                includePromptCacheKey = false
+                                if (endpointModelCacheKey != null) {
+                                    if (promptCacheKeyUnsupportedCache.size > 256) promptCacheKeyUnsupportedCache.clear()
+                                    promptCacheKeyUnsupportedCache[endpointModelCacheKey] = true
+                                }
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                shouldRetrySameKey = true
+                                return@use
+                            }
                             // Graceful fallback if endpoint rejects stream_options
                             if (code == 400 && includeStreamOptions && errText.contains("stream_options", ignoreCase = true)) {
                                 includeStreamOptions = false
@@ -261,6 +292,10 @@ class OpenAiCompatibleClient(
                                 if (lowerErr.contains("v1/responses") || lowerErr.contains("responses api") ||
                                     (lowerErr.contains("not a chat model") && LlmHttpFactory.isDirectOpenAiEndpoint(config, provider))
                                 ) {
+                                    if (endpointModelCacheKey != null) {
+                                        if (responsesOnlyCache.size > 256) responsesOnlyCache.clear()
+                                        responsesOnlyCache[endpointModelCacheKey] = true
+                                    }
                                     fallbackToResponses = true
                                     return@use
                                 }
@@ -541,6 +576,13 @@ class OpenAiCompatibleClient(
 
     companion object {
         private val VERSIONED_SUFFIX_REGEX = Regex(""".*/v\d+$""", RegexOption.IGNORE_CASE)
+        private val responsesOnlyCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val promptCacheKeyUnsupportedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        internal fun clearEndpointCachesForTest() {
+            responsesOnlyCache.clear()
+            promptCacheKeyUnsupportedCache.clear()
+        }
 
         fun normalizeChatEndpoint(baseUrl: String): String {
             val clean = LlmHttpFactory.normalizeBaseUrl(baseUrl, "https://api.openai.com/v1")
@@ -639,7 +681,8 @@ class OpenAiCompatibleClient(
             stripImages: Boolean = false,
             compactImages: Boolean = false,
             useMaxCompletionTokensOverride: Boolean? = null,
-            includeTemperature: Boolean = true
+            includeTemperature: Boolean = true,
+            promptCacheKey: String? = null
         ): JsonObject {
             val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
             val isDirectOpenAi = LlmHttpFactory.isDirectOpenAiEndpoint(config, provider)
@@ -654,6 +697,9 @@ class OpenAiCompatibleClient(
             val core = buildJsonObject {
                 put("model", JsonPrimitive(config.modelId.trim()))
                 put("stream", JsonPrimitive(true))
+                if (!promptCacheKey.isNullOrBlank()) {
+                    put("prompt_cache_key", JsonPrimitive(promptCacheKey))
+                }
                 if (includeStreamOptions) {
                     put("stream_options", buildJsonObject { put("include_usage", JsonPrimitive(true)) })
                 }

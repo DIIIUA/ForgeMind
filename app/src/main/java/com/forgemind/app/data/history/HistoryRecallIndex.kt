@@ -80,23 +80,40 @@ class HistoryRecallIndex(context:Context,private val source:ChatHistorySource,sc
         val storedSessions=db.rawQuery("SELECT DISTINCT sessionId FROM indexed_messages",null).use {c ->buildList {while(c.moveToNext()) add(c.getString(0))}}
         storedSessions.filter {it !in liveSessions}.forEach {removeSession(db,it)}
         val live=source.snapshot(sid) ?: run {removeSession(db,sid);return}
-        val current=live.headers.associateBy {it.graph.id}
+        var current=live.headers.associateBy {it.graph.id}
         val indexed=db.rawQuery("SELECT messageId FROM indexed_messages WHERE sessionId=?",arrayOf(sid)).use {c ->buildList {while(c.moveToNext()) add(c.getString(0))}}
         for(id in indexed) if(id !in current) remove(db,sid,id)
         for(header in work.headers.asReversed()) {
             currentCoroutineContext().ensureActive()
             if(pending.containsKey(sid)) break
-            if(header!=current[header.graph.id]) continue
-            val m=header.graph;val fingerprint=fingerprint(header)
-            val old=db.rawQuery("SELECT fingerprint FROM indexed_messages WHERE sessionId=? AND messageId=?",arrayOf(sid,m.id)).use {if(it.moveToFirst()) it.getString(0) else null}
-            if(old==fingerprint) continue
-            val text=source.content(header)
+            var activeHeader = current[header.graph.id] ?: continue
+            if(activeHeader.graph.id != header.graph.id) continue
+            var text: String? = null
+            var staleAttempt = 0
+            while (text == null) {
+                staleAttempt++
+                val m = activeHeader.graph
+                val fp = fingerprint(activeHeader)
+                val old = db.rawQuery("SELECT fingerprint FROM indexed_messages WHERE sessionId=? AND messageId=?",arrayOf(sid,m.id)).use {if(it.moveToFirst()) it.getString(0) else null}
+                if (old == fp) break
+                try {
+                    text = source.content(activeHeader)
+                } catch (stale: StaleHistorySnapshotException) {
+                    if (staleAttempt >= 3) throw stale
+                    val refreshed = source.snapshot(sid) ?: return
+                    current = refreshed.headers.associateBy { it.graph.id }
+                    activeHeader = current[header.graph.id] ?: break
+                }
+            }
+            val resolvedText = text ?: continue
+            val m = activeHeader.graph
+            val fingerprint = fingerprint(activeHeader)
             db.beginTransaction()
             try {
                 removeRows(db,sid,m.id)
-                for((offset,fragment) in HistoryRecallPolicy.fragments(text)) {
+                for((offset,fragment) in HistoryRecallPolicy.fragments(resolvedText)) {
                     currentCoroutineContext().ensureActive()
-                    db.execSQL("INSERT INTO history_fragments(sessionId,messageId,role,orderIndex,offsetChar,sourceChars) VALUES(?,?,?,?,?,?)",arrayOf(sid,m.id,m.role,m.orderIndex,offset,text.length))
+                    db.execSQL("INSERT INTO history_fragments(sessionId,messageId,role,orderIndex,offsetChar,sourceChars) VALUES(?,?,?,?,?,?)",arrayOf(sid,m.id,m.role,m.orderIndex,offset,resolvedText.length))
                     val rowId=db.rawQuery("SELECT last_insert_rowid()",null).use {it.moveToFirst();it.getLong(0)}
                     db.execSQL("INSERT INTO history_fts(rowid,text) VALUES(?,?)",arrayOf(rowId,fragment))
                 }

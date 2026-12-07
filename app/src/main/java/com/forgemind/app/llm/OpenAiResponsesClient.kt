@@ -58,10 +58,26 @@ class OpenAiResponsesClient(
         }
         val keyPool = if (rawKeys.isEmpty()) listOf("") else rawKeys
         val isOpenRouter = LlmHttpFactory.isOpenRouterConfig(config, provider)
+        val isDirectOpenAi = LlmHttpFactory.isDirectOpenAiEndpoint(config, provider)
+        val endpointModelCacheKey = runCatching {
+            LlmHttpFactory.resolveEndpointUrl(
+                config = config,
+                defaultBaseUrl = provider.defaultBaseUrl,
+                buildStandardEndpoint = { normalized -> normalizeResponsesEndpoint(normalized) }
+            )
+        }.getOrNull()?.let { "$it|${config.modelId.trim().lowercase()}" }
+        val sessionId = kotlinx.coroutines.currentCoroutineContext()[RequestSessionContext]?.sessionId
+        val sessionPromptCacheKey = if (isDirectOpenAi) {
+            LlmHttpFactory.buildOpenAiPromptCacheKey(sessionId, config.modelId)
+        } else null
+        var includePromptCacheKey = sessionPromptCacheKey != null &&
+            (endpointModelCacheKey == null || !promptCacheKeyUnsupportedCache.containsKey(endpointModelCacheKey))
         var includeTools = tools.isNotEmpty()
         var includeReasoning = config.enableThinking &&
             config.reasoningEffort() != com.forgemind.app.data.model.ReasoningEffort.OFF &&
             isResponsesReasoningCapable(config.modelId)
+        var includeReasoningSummary = isDirectOpenAi && includeReasoning &&
+            (endpointModelCacheKey == null || !reasoningSummaryUnsupportedCache.containsKey(endpointModelCacheKey))
         var includeTemperature = !LlmHttpFactory.isOpenAiReasoningModel(config.modelId)
         var triedDropTemperature = false
         var relaxProviderRouting = false
@@ -102,7 +118,9 @@ class OpenAiResponsesClient(
                     tools = if (includeTools) tools else emptyList(),
                     includeReasoning = includeReasoning,
                     stripImages = stripImages,
-                    includeTemperature = includeTemperature
+                    includeTemperature = includeTemperature,
+                    promptCacheKey = if (includePromptCacheKey) sessionPromptCacheKey else null,
+                    includeReasoningSummary = includeReasoningSummary
                 )
 
                 var bodyJson = ContextBudgetRecovery.capped(uncappedBody, recoveredOutput, true)
@@ -189,10 +207,36 @@ class OpenAiResponsesClient(
                                     return@use
                                 }
                             }
+                            if (code in listOf(400, 422) && includePromptCacheKey &&
+                                errText.contains("prompt_cache_key", ignoreCase = true)
+                            ) {
+                                includePromptCacheKey = false
+                                if (endpointModelCacheKey != null) {
+                                    if (promptCacheKeyUnsupportedCache.size > 256) promptCacheKeyUnsupportedCache.clear()
+                                    promptCacheKeyUnsupportedCache[endpointModelCacheKey] = true
+                                }
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySameKey = true
+                                return@use
+                            }
+                            if (code in listOf(400, 422) && includeReasoningSummary &&
+                                (errText.contains("summary", ignoreCase = true) ||
+                                    errText.contains("verified", ignoreCase = true))
+                            ) {
+                                includeReasoningSummary = false
+                                if (endpointModelCacheKey != null) {
+                                    if (reasoningSummaryUnsupportedCache.size > 256) reasoningSummaryUnsupportedCache.clear()
+                                    reasoningSummaryUnsupportedCache[endpointModelCacheKey] = true
+                                }
+                                attempts = (attempts - 1).coerceAtLeast(0)
+                                retrySameKey = true
+                                return@use
+                            }
                             if (code in listOf(400, 422) && includeReasoning &&
                                 errText.contains("reasoning", ignoreCase = true)
                             ) {
                                 includeReasoning = false
+                                includeReasoningSummary = false
                                 attempts = (attempts - 1).coerceAtLeast(0)
                                 retrySameKey = true
                                 return@use
@@ -248,6 +292,7 @@ class OpenAiResponsesClient(
                         val emittedCallIds = HashSet<String>()
                         var finishReason = "stop"
                         var terminal=false
+                        var emittedReasoningSummary = false
                         val dataLines = mutableListOf<String>()
 
                         suspend fun processSse() {
@@ -269,11 +314,19 @@ class OpenAiResponsesClient(
                                         emitTracked(LlmStreamEvent.TextDelta(delta))
                                     }
                                 }
+                                "response.reasoning_summary_part.added" -> {
+                                    if (emittedReasoningSummary) {
+                                        emitTracked(LlmStreamEvent.ThinkingDelta("\n\n"))
+                                    }
+                                }
                                 "response.reasoning_summary_text.delta",
                                 "response.reasoning_text.delta" -> {
                                     val delta = (root["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                                     if (delta.isNotEmpty()) {
                                         emittedAny = true
+                                        if (type == "response.reasoning_summary_text.delta") {
+                                            emittedReasoningSummary = true
+                                        }
                                         emitTracked(LlmStreamEvent.ThinkingDelta(delta))
                                     }
                                 }
@@ -477,6 +530,13 @@ class OpenAiResponsesClient(
 
     companion object {
         private val VERSIONED_SUFFIX_REGEX = Regex(""".*/v\d+$""", RegexOption.IGNORE_CASE)
+        private val promptCacheKeyUnsupportedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val reasoningSummaryUnsupportedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        internal fun clearEndpointCachesForTest() {
+            promptCacheKeyUnsupportedCache.clear()
+            reasoningSummaryUnsupportedCache.clear()
+        }
 
         fun normalizeResponsesEndpoint(normalizedBase: String): String = when {
             normalizedBase.endsWith("/responses") -> normalizedBase
@@ -498,7 +558,9 @@ class OpenAiResponsesClient(
             includeReasoning: Boolean,
             stripImages: Boolean = false,
             compactImages: Boolean = false,
-            includeTemperature: Boolean = true
+            includeTemperature: Boolean = true,
+            promptCacheKey: String? = null,
+            includeReasoningSummary: Boolean = false
         ): JsonObject {
             val sysText = messages.filter { it.role == LlmRole.SYSTEM && it.content.isNotBlank() }
                 .joinToString("\n\n") { it.content }
@@ -510,6 +572,9 @@ class OpenAiResponsesClient(
             val core = buildJsonObject {
                 put("model", JsonPrimitive(config.modelId.trim()))
                 put("stream", JsonPrimitive(true))
+                if (!promptCacheKey.isNullOrBlank()) {
+                    put("prompt_cache_key", JsonPrimitive(promptCacheKey))
+                }
                 if (config.maxTokens > 0) {
                     put("max_output_tokens", JsonPrimitive(config.maxTokens))
                 }
@@ -519,6 +584,9 @@ class OpenAiResponsesClient(
                 if (effectiveReasoning) {
                     put("reasoning", buildJsonObject {
                         put("effort", JsonPrimitive(effort.id))
+                        if (includeReasoningSummary) {
+                            put("summary", JsonPrimitive("auto"))
+                        }
                     })
                 } else if (includeTemperature && !LlmHttpFactory.isOpenAiReasoningModel(config.modelId)) {
                     put("temperature", JsonPrimitive(config.temperature))

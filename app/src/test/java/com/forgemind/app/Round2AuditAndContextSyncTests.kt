@@ -482,9 +482,34 @@ class Round2AuditAndContextSyncTests {
         )
         val snap = controller.status(rec.id)
         assertEquals(com.forgemind.app.bridge.CommandTaskState.CANCELLED, snap.state)
-        assertEquals(130, snap.exitCode)
+        assertNull("Spurious raw exitCode=0 on CANCELLED must become null", snap.exitCode)
+        assertNull("Spurious raw processExitCode=0 on CANCELLED must become null", snap.processExitCode)
         assertTrue(snap.cancelled)
-        assertEquals("cancelled", snap.terminationReason)
+        assertEquals("owner_cancel", snap.terminationReason)
+
+        // Real non-zero signal exit code (e.g. 130/137) is preserved cleanly
+        val realSignalController = com.forgemind.app.bridge.CommandTaskController(
+            store = store,
+            inspect = { t, _ ->
+                com.forgemind.app.bridge.CommandTaskSnapshot(
+                    taskId = t.id,
+                    state = com.forgemind.app.bridge.CommandTaskState.CANCELLED,
+                    exitCode = 130,
+                    processExitCode = 130,
+                    terminationSignal = "SIGINT",
+                    terminationReason = "owner_cancel",
+                    output = "KeyboardInterrupt",
+                    backend = t.backend,
+                    workDir = t.workDir
+                )
+            },
+            stop = { com.forgemind.app.bridge.CommandTaskStopResult.STOPPED }
+        )
+        val signalSnap = realSignalController.status(rec.id)
+        assertEquals(130, signalSnap.exitCode)
+        assertEquals(130, signalSnap.processExitCode)
+        assertEquals("SIGINT", signalSnap.terminationSignal)
+        assertEquals("owner_cancel", signalSnap.terminationReason)
     }
 
     @Test

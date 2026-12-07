@@ -1,18 +1,24 @@
 package com.forgemind.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.forgemind.app.R
+import com.forgemind.app.data.db.ApiRequestLogDao
 import com.forgemind.app.llm.ApiRequestRecord
 import com.forgemind.app.ui.MainViewModel
+import com.forgemind.app.ui.theme.FmIcons
 import java.text.DateFormat
 import java.util.Date
 
@@ -21,6 +27,7 @@ import java.util.Date
 fun ApiJournalDialog(vm: MainViewModel) {
     val visible by vm.apiJournalVisible.collectAsState()
     if (!visible) return
+    val context = LocalContext.current
     val rows by vm.apiRequestRecords.collectAsState()
     val active by vm.activeApiRequests.collectAsState()
     val enabled by vm.apiJournalEnabled.collectAsState()
@@ -38,7 +45,7 @@ fun ApiJournalDialog(vm: MainViewModel) {
                 if (live.record.id !in persistedIds) add(live.record)
             }
             rows.forEach { add(activeRecords[it.id] ?: it) }
-        }
+        }.take(ApiRequestLogDao.MAX_ROWS)
         merged.filter {
             (!onlyChat || it.sessionId == session) && (outcome == null || it.outcome == outcome) &&
                 listOf(it.provider, it.model, it.origin, it.purpose, it.httpCode?.toString().orEmpty(), it.id)
@@ -54,11 +61,17 @@ fun ApiJournalDialog(vm: MainViewModel) {
             kotlinx.coroutines.delay(250)
         }
     }
+    fun copyTextToClipboard(label: String, text: String) {
+        if (text.isBlank()) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        vm.showToast(context.getString(R.string.copied_to_clipboard))
+    }
     CompactFeatureDialog(stringResource(R.string.api_journal_title), vm::closeApiJournal,scrollable=false) {
                 Text(stringResource(R.string.api_journal_privacy), style = MaterialTheme.typography.bodySmall)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Switch(checked = enabled, onCheckedChange = vm::setApiJournalEnabled)
                     Text(stringResource(R.string.api_journal_enabled))
@@ -75,10 +88,42 @@ fun ApiJournalDialog(vm: MainViewModel) {
                 Text(stringResource(R.string.api_journal_count, filtered.size), style = MaterialTheme.typography.labelSmall)
                 LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (filtered.isEmpty()) item { Text(stringResource(R.string.api_journal_empty)) }
-                    items(filtered, key = { it.id }) { row -> ApiJournalRow(row, nowMs) }
+                    items(filtered, key = { it.id }) { row ->
+                        ApiJournalRow(
+                            row = row,
+                            nowMs = nowMs,
+                            onCopy = {
+                                copyTextToClipboard(
+                                    label = "API Journal Entry",
+                                    text = formatApiJournalRecordForCopy(context, row, nowMs)
+                                )
+                            }
+                        )
+                    }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     TextButton(onClick = { confirmClear = true }) { Text(stringResource(R.string.api_journal_clear)) }
+                    TextButton(
+                        enabled = filtered.isNotEmpty(),
+                        onClick = {
+                            val allText = filtered.joinToString("\n\n---\n\n") { row ->
+                                formatApiJournalRecordForCopy(context, row, nowMs)
+                            }
+                            copyTextToClipboard(label = "API Journal", text = allText)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = FmIcons.Copy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_copy))
+                    }
                 }
     }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
@@ -89,30 +134,95 @@ fun ApiJournalDialog(vm: MainViewModel) {
 }
 
 @Composable
-private fun ApiJournalRow(row: ApiRequestRecord, nowMs: Long) {
-    val state = when (row.outcome) {
-        "RUNNING" -> R.string.api_journal_running
-        "SUCCEEDED" -> R.string.api_journal_success
-        "CANCELLED" -> R.string.api_journal_cancelled
-        "INTERRUPTED" -> R.string.api_journal_interrupted
-        "UNTRACKED" -> R.string.api_journal_untracked
-        else -> R.string.api_journal_failed
-    }
+private fun ApiJournalRow(row: ApiRequestRecord, nowMs: Long, onCopy: () -> Unit) {
+    val state = apiOutcomeLabel(row.outcome)
     val shownDurationMs = if (row.outcome == "RUNNING") {
         (nowMs - row.startedAt).coerceAtLeast(row.durationMs).coerceAtLeast(0L)
     } else row.durationMs
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text("${row.provider} · ${row.model}", style = MaterialTheme.typography.titleSmall)
-        Text("${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(row.startedAt))} · ${row.purpose}",
-            style = MaterialTheme.typography.bodySmall)
-        Text("${stringResource(state)} · HTTP ${row.httpCode ?: "—"} · ${shownDurationMs} ms · ${row.bytesRead} B · ${row.exchanges}",
-            style = MaterialTheme.typography.bodySmall)
-        if (row.failure.isNotBlank()) Text(stringResource(apiFailureLabel(row.failure)), color = MaterialTheme.colorScheme.error)
-        row.firstByteMs?.let { Text(stringResource(R.string.api_journal_first_byte, it), style = MaterialTheme.typography.bodySmall) }
-        Text(row.origin, style = MaterialTheme.typography.bodySmall)
-        Text("ID: ${row.id}", style = MaterialTheme.typography.labelSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text("${row.provider} · ${row.model}", style = MaterialTheme.typography.titleSmall)
+            }
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = FmIcons.Copy,
+                    contentDescription = stringResource(R.string.action_copy),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(row.startedAt))} · ${row.purpose}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "${stringResource(state)} · HTTP ${row.httpCode ?: "—"} · ${shownDurationMs} ms · ${row.bytesRead} B · ${row.exchanges}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (row.failure.isNotBlank()) Text(stringResource(apiFailureLabel(row.failure)), color = MaterialTheme.colorScheme.error)
+                row.firstByteMs?.let { Text(stringResource(R.string.api_journal_first_byte, it), style = MaterialTheme.typography.bodySmall) }
+                Text(row.origin, style = MaterialTheme.typography.bodySmall)
+                Text("ID: ${row.id}", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         HorizontalDivider()
     }
+}
+
+private fun formatApiJournalRecordForCopy(context: Context, row: ApiRequestRecord, nowMs: Long): String {
+    val stateText = context.getString(apiOutcomeLabel(row.outcome))
+    val failureText = row.failure.takeIf { it.isNotBlank() }?.let { context.getString(apiFailureLabel(it)) }
+    val firstByteText = row.firstByteMs?.let { context.getString(R.string.api_journal_first_byte, it) }
+    val timestamp = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(row.startedAt))
+    return formatApiJournalRecordLines(
+        row = row,
+        nowMs = nowMs,
+        formattedTimestamp = timestamp,
+        stateLabel = stateText,
+        failureLabel = failureText,
+        firstByteLabel = firstByteText
+    )
+}
+
+internal fun formatApiJournalRecordLines(
+    row: ApiRequestRecord,
+    nowMs: Long,
+    formattedTimestamp: String,
+    stateLabel: String,
+    failureLabel: String? = null,
+    firstByteLabel: String? = null
+): String {
+    val shownDurationMs = if (row.outcome == "RUNNING") {
+        (nowMs - row.startedAt).coerceAtLeast(row.durationMs).coerceAtLeast(0L)
+    } else row.durationMs
+    return buildString {
+        appendLine("${row.provider} · ${row.model}")
+        appendLine("$formattedTimestamp · ${row.purpose}")
+        appendLine("$stateLabel · HTTP ${row.httpCode ?: "—"} · ${shownDurationMs} ms · ${row.bytesRead} B · ${row.exchanges}")
+        if (!failureLabel.isNullOrBlank()) appendLine(failureLabel)
+        if (!firstByteLabel.isNullOrBlank()) appendLine(firstByteLabel)
+        if (row.origin.isNotBlank()) appendLine(row.origin)
+        append("ID: ${row.id}")
+    }
+}
+
+private fun apiOutcomeLabel(outcome: String): Int = when (outcome) {
+    "RUNNING" -> R.string.api_journal_running
+    "SUCCEEDED" -> R.string.api_journal_success
+    "CANCELLED" -> R.string.api_journal_cancelled
+    "INTERRUPTED" -> R.string.api_journal_interrupted
+    "UNTRACKED" -> R.string.api_journal_untracked
+    else -> R.string.api_journal_failed
 }
 
 private fun apiFailureLabel(failure: String): Int = when (failure) {

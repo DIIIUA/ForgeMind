@@ -297,4 +297,96 @@ class LlmProtocolsPolishTests {
         assertNotNull(limit)
         assertTrue(limit!! <= 4096)
     }
+
+    @Test
+    fun `OpenAiCompatibleClient caches responses-only fallback to skip repeated chat-completions roundtrips`() = runBlocking {
+        OpenAiCompatibleClient.clearEndpointCachesForTest()
+        OpenAiResponsesClient.clearEndpointCachesForTest()
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("""{"error":{"message":"This model is only supported in v1/responses and not in v1/chat/completions."}}""")
+            )
+            val okResponsesBody = "event: response.output_text.delta\n" +
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n" +
+                "event: response.completed\n" +
+                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(okResponsesBody))
+            server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "text/event-stream").setBody(okResponsesBody))
+            server.start()
+
+            val cfg = ProviderConfig(
+                providerId = ProviderType.OPENAI.id,
+                baseUrl = server.url("/v1").toString(),
+                apiKeysRaw = "sk-test",
+                modelId = "gpt-5-pro-cached",
+                maxTokens = 1024
+            ).withReasoningEffort(ReasoningEffort.OFF)
+            val client = OpenAiCompatibleClient(OkHttpClient())
+            val first = client.streamChat(cfg, simpleMessages(), emptyList()).toList()
+            assertEquals("OK", first.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text })
+            assertEquals(2, server.requestCount)
+            assertEquals("/v1/chat/completions", server.takeRequest().path)
+            assertEquals("/v1/responses", server.takeRequest().path)
+
+            // Second turn goes directly to /v1/responses without re-sending context to /v1/chat/completions
+            val second = client.streamChat(cfg, simpleMessages(), emptyList()).toList()
+            assertEquals("OK", second.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text })
+            assertEquals(3, server.requestCount)
+            assertEquals("/v1/responses", server.takeRequest().path)
+        }
+    }
+
+    @Test
+    fun `OpenAiResponsesClient attaches deterministic prompt_cache_key and falls back cleanly if reasoning summary is rejected`() = runBlocking {
+        OpenAiResponsesClient.clearEndpointCachesForTest()
+        val keyA = LlmHttpFactory.buildOpenAiPromptCacheKey("session-123", "gpt-5")
+        val keyB = LlmHttpFactory.buildOpenAiPromptCacheKey("session-123", "gpt-5")
+        val keyC = LlmHttpFactory.buildOpenAiPromptCacheKey("session-456", "gpt-5")
+        assertNotNull(keyA)
+        assertEquals(keyA, keyB)
+        assertTrue(keyA != keyC)
+
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("""{"error":{"message":"Your organization must be verified to generate reasoning summaries."}}""")
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        "event: response.output_text.delta\n" +
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Answer\"}\n\n" +
+                            "event: response.completed\n" +
+                            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+                    )
+            )
+            server.start()
+
+            val cfg = ProviderConfig(
+                providerId = ProviderType.OPENAI.id,
+                baseUrl = server.url("/v1").toString(),
+                apiKeysRaw = "sk-test",
+                modelId = "gpt-5",
+                maxTokens = 1024
+            ).withReasoningEffort(ReasoningEffort.HIGH)
+            val events = kotlinx.coroutines.withContext(RequestSessionContext("session-123")) {
+                OpenAiResponsesClient(OkHttpClient()).streamChat(cfg, simpleMessages(), emptyList()).toList()
+            }
+            assertEquals("Answer", events.filterIsInstance<LlmStreamEvent.TextDelta>().joinToString("") { it.text })
+            assertEquals(2, server.requestCount)
+
+            val req1 = LlmHttpFactory.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val req2 = LlmHttpFactory.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(keyA, req1["prompt_cache_key"]?.jsonPrimitive?.contentOrNull)
+            assertEquals("auto", req1["reasoning"]?.jsonObject?.get("summary")?.jsonPrimitive?.contentOrNull)
+            assertEquals("high", req2["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.contentOrNull)
+            assertNull("Retry after summary rejection must drop summary while preserving effort", req2["reasoning"]?.jsonObject?.get("summary"))
+            assertEquals(keyA, req2["prompt_cache_key"]?.jsonPrimitive?.contentOrNull)
+        }
+    }
 }
