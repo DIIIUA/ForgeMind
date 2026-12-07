@@ -113,6 +113,113 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
         self.assertIn('if not self.replied:', source)
         self.assertIn('slots=threading.BoundedSemaphore(96)', source)
 
+    def test_driver_uses_unbuffered_tee_limit_not_head(self):
+        source = (Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py').read_text(encoding='utf-8')
+        self.assertIn('--tee-limit', source)
+        self.assertNotIn('head -c 1048576', source)
+
+    def test_tee_limit_streams_live_output_before_eof_and_enforces_cap(self):
+        import tempfile
+        import threading
+        import time
+        source = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'tee_limit']
+        ns = dict(os=os)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / 'stdout'
+            in_r, in_w = os.pipe()
+            mir_r, mir_w = os.pipe()
+            worker = threading.Thread(
+                target=ns['tee_limit'],
+                args=(str(out_path), 20, in_r, mir_w),
+                daemon=True,
+            )
+            worker.start()
+            try:
+                # Write a single line while keeping the pipe open (process still RUNNING).
+                os.write(in_w, b'PORT=8765\n')
+                seen = b''
+                deadline = time.time() + 2.0
+                while time.time() < deadline:
+                    if out_path.exists():
+                        seen = out_path.read_bytes()
+                        if seen == b'PORT=8765\n':
+                            break
+                    time.sleep(0.02)
+                self.assertEqual(b'PORT=8765\n', seen, 'Live output must flush to disk while writer is still open')
+
+                # Exceed the 20-byte capture cap; writer must not block and mirror receives everything.
+                os.write(in_w, b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n')
+            finally:
+                os.close(in_w)
+                worker.join(timeout=3.0)
+                os.close(in_r)
+                os.close(mir_w)
+            mirrored = b''
+            while True:
+                chunk = os.read(mir_r, 4096)
+                if not chunk:
+                    break
+                mirrored += chunk
+            os.close(mir_r)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(20, len(out_path.read_bytes()))
+            self.assertEqual(b'PORT=8765\n0123456789', out_path.read_bytes())
+            self.assertEqual(b'PORT=8765\n0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n', mirrored)
+
+    def test_snapshot_incremental_offsets_and_live_metadata(self):
+        import json
+        import tempfile
+        import uuid
+        source = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        nodes = [node for node in tree.body if
+                 isinstance(node, ast.FunctionDef) and node.name in {'fail', 'task_dir', 'snapshot'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'forgemind-helper'
+            task_id = str(uuid.uuid4())
+            folder = root / 'tasks' / task_id
+            folder.mkdir(parents=True)
+            (folder / 'request.json').write_text(json.dumps({'cwd': '/tmp'}), encoding='utf-8')
+            (folder / 'stdout').write_bytes(b'PORT=8765\n')
+            ns = dict(
+                json=json,
+                uuid=uuid,
+                ROOT=root,
+                LIMIT=262144,
+                pane_owned=lambda f, i: ('%1', True),
+            )
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
+
+            first = ns['snapshot'](task_id, stdout_offset=0, stderr_offset=0)
+            self.assertEqual('RUNNING', first['state'])
+            self.assertEqual('RUNNING', first['executionState'])
+            self.assertEqual('connected', first['transportState'])
+            self.assertEqual('PORT=8765\n', first['stdout'])
+            self.assertEqual(10, first['stdoutOffset'])
+            self.assertEqual(0, first['stderrOffset'])
+            self.assertGreater(first['lastOutputAt'], 0)
+
+            with (folder / 'stdout').open('ab') as fh:
+                fh.write(b'READY\n')
+            with (folder / 'stderr').open('ab') as fh:
+                fh.write(b'warn\n')
+            second = ns['snapshot'](task_id, stdout_offset=first['stdoutOffset'], stderr_offset=first['stderrOffset'])
+            self.assertEqual('READY\n', second['stdout'])
+            self.assertEqual(16, second['stdoutOffset'])
+            self.assertEqual('warn\n', second['stderr'])
+            self.assertEqual(5, second['stderrOffset'])
+
+            # Polling again with no new output yields empty strings and unchanged offsets.
+            third = ns['snapshot'](task_id, stdout_offset=second['stdoutOffset'], stderr_offset=second['stderrOffset'])
+            self.assertEqual('', third['stdout'])
+            self.assertEqual(16, third['stdoutOffset'])
+            self.assertEqual('', third['stderr'])
+            self.assertEqual(5, third['stderrOffset'])
+
 
 if __name__ == '__main__':
     unittest.main()

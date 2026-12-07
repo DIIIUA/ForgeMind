@@ -72,7 +72,11 @@ data class ToolRunOutput(
     val snapshotId: String? = null,
     val outgoingAttachments: List<ChatAttachment> = emptyList(),
     val mcpServerName: String? = null,
-    val refreshToolSchemas: Boolean = false
+    val refreshToolSchemas: Boolean = false,
+    val structuredData: JsonObject? = null,
+    val errorCode: String? = null,
+    val retryable: Boolean? = null,
+    val warnings: List<String> = emptyList()
 )
 
 class AgentToolRegistry(
@@ -97,6 +101,21 @@ class AgentToolRegistry(
     private val onNavigateSection: (String) -> Boolean = { false },
     private val onOpenEditorTab: (WorkspaceEnvType, String, String, String?) -> String = { _, path, _, _ -> path },
     private val onListEditorTabs: () -> List<EditorTabSnapshot> = { emptyList() },
+    private val onSyncEditorTabFromDisk: (
+        env: WorkspaceEnvType,
+        path: String,
+        diskContent: String?,
+        diskSha256: String?,
+        sshServerId: String?,
+        deleted: Boolean,
+        forceReload: Boolean
+    ) -> String? = { _, _, _, _, _, _, _ -> null },
+    private val onCloseEditorTab: (
+        tabId: String?,
+        env: WorkspaceEnvType?,
+        path: String?,
+        sshServerId: String?
+    ) -> Boolean = { _, _, _, _ -> false },
     private val onPreviewPortChanged: (Int) -> Unit = {},
     private val onCompactContext: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
@@ -107,8 +126,14 @@ class AgentToolRegistry(
     private val credentialVault: com.forgemind.app.data.credentials.CredentialVault? = null,
     private val skillRepository: com.forgemind.app.data.skills.SkillRepository? = null,
     private val storageAvailable: () -> Boolean = { true },
-    private val capabilityAvailabilityOverride: (() -> LiveCapabilityAvailability)? = null
+    private val capabilityAvailabilityOverride: (() -> LiveCapabilityAvailability)? = null,
+    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null
 ) {
+    private val effectiveCodeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? by lazy {
+        codeModeAuditStore ?: appContext?.let {
+            com.forgemind.app.agent.codemode.CodeModeAuditStore(File(it.filesDir, "codemode-audit"))
+        }
+    }
     private val dynamicMcpLookup = ConcurrentHashMap<String, Pair<String, String>>() // exposedName -> (serverId, realToolName)
     private val dynamicSchemas = ConcurrentHashMap<String, JsonObject>()
     private val dynamicServerIdentities = ConcurrentHashMap<String, String>()
@@ -129,6 +154,18 @@ class AgentToolRegistry(
 
     private fun startedTask(pid: String, logFile: String, workDir: String, save: () -> CommandTaskRecord): ToolRunOutput {
         val saved = runCatching(save)
+        val taskObj = saved.getOrNull()
+        val data = buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            taskObj?.let { t ->
+                put("task_id", JsonPrimitive(t.id))
+                put("backend", JsonPrimitive(t.backend.name))
+                put("server_id", JsonPrimitive(t.serverId ?: "local"))
+            }
+            put("workdir", JsonPrimitive(workDir))
+            put("pid", JsonPrimitive(pid))
+            put("log_file", JsonPrimitive(logFile))
+        }
         return ToolRunOutput(buildString {
             appendLine("Command launched; completion has not been checked.")
             saved.onSuccess { task ->
@@ -141,7 +178,7 @@ class AgentToolRegistry(
             appendLine("Workdir: $workDir")
             appendLine("PID: $pid")
             append("Log file: $logFile")
-        })
+        }, structuredData = data)
     }
 
     private val downloadClient: OkHttpClient by lazy {
@@ -163,7 +200,8 @@ class AgentToolRegistry(
                     ?: appContext?.let { AndroidWebViewCodeModeRuntime(it) }
                     ?: error("Code Mode JavaScript runtime is unavailable (no Android Context or custom runtime provided).")
             },
-            capabilityAvailabilityProvider = { liveCapabilityAvailability() }
+            capabilityAvailabilityProvider = { liveCapabilityAvailability() },
+            auditStore = effectiveCodeModeAuditStore
         )
     }
 
@@ -224,6 +262,34 @@ class AgentToolRegistry(
     private fun withDiffForModel(message: String, diff: String?, dryRun: Boolean): String =
         if (dryRun && !diff.isNullOrBlank()) "$message\n\n$diff" else message
 
+    private suspend fun syncEditorTabAfterFileMutation(
+        env: WorkspaceEnvType,
+        path: String,
+        internalProject: String,
+        sshServer: String?,
+        deleted: Boolean = false
+    ): String? {
+        val openTabs = onListEditorTabs()
+        if (openTabs.isEmpty()) return null
+        val norm = EditorTabSyncPolicy.normalizePath(path)
+        val hasMatchingTab = openTabs.any { tab ->
+            tab.env == env &&
+                tab.sshServerId.orEmpty().trim() == sshServer.orEmpty().trim() &&
+                EditorTabSyncPolicy.normalizePath(tab.path) == norm
+        }
+        if (!hasMatchingTab) return null
+        if (deleted) {
+            return onSyncEditorTabFromDisk(env, path, null, null, sshServer, true, false)
+        }
+        val bytes = runCatching {
+            workspaceManager.readRawBytes(env, path, internalProject, sshServer).getOrNull()
+        }.getOrNull() ?: return null
+        if (WorkspaceManager.looksBinaryBytes(bytes)) return null
+        val text = bytes.toString(Charsets.UTF_8)
+        val sha = workspaceManager.sha256Hex(bytes)
+        return onSyncEditorTabFromDisk(env, path, text, sha, sshServer, false, false)
+    }
+
     private fun knownToolNames(): List<String> =
         (builtInSpecs() + appLeverTools.specs()).map { it.name } + dynamicMcpLookup.keys
 
@@ -240,6 +306,8 @@ class AgentToolRegistry(
         onNavigateSection = onNavigateSection,
         onOpenEditorTab = onOpenEditorTab,
         onListEditorTabs = onListEditorTabs,
+        onSyncEditorTabFromDisk = onSyncEditorTabFromDisk,
+        onCloseEditorTab = onCloseEditorTab,
         onPreviewPortChanged = onPreviewPortChanged,
         onCompactContext = onCompactContext,
         onManageSchedule = onManageSchedule,
@@ -253,7 +321,8 @@ class AgentToolRegistry(
                     "task_id=${task.id} (${task.backend.name}, cwd=${task.workDir}$srvPart$cancelPart)"
                 }
             }
-        }
+        },
+        codeModeAuditStore = effectiveCodeModeAuditStore
     )
 
     /** Bounded catalog from current built-in specs only; MCP servers are queried strictly on demand. */
@@ -883,7 +952,9 @@ class AgentToolRegistry(
                     code = code,
                     timeoutSeconds = timeoutSec,
                     innerToolInvoker = innerInvoker,
-                    allowedBuiltInNames = codeModeAllowedBuiltIns
+                    allowedBuiltInNames = codeModeAllowedBuiltIns,
+                    sessionId = sessionId,
+                    parentExecutionId = messageId.takeIf { it.isNotBlank() }
                 )
             }
 
@@ -1097,6 +1168,235 @@ class AgentToolRegistry(
                 }
     }
 
+    private suspend fun executeFileMutationTool(
+        toolName: String,
+        str: (String) -> String?,
+        bool: (String, Boolean) -> Boolean,
+        resolveEnv: () -> WorkspaceEnvType,
+        internalProject: String,
+        sessionId: String,
+        messageId: String,
+        agentSettings: AgentSettings,
+        userConfirmed: Boolean
+    ): ToolRunOutput {
+        val env = resolveEnv()
+        val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true, errorCode = "MISSING_PATH")
+        val server = str("server")
+
+        suspend fun finishWriteOrEdit(
+            res: com.forgemind.app.bridge.WriteOrEditResult,
+            dry: Boolean
+        ): ToolRunOutput {
+            val editorSync = if (!dry) syncEditorTabAfterFileMutation(env, path, internalProject, server) else null
+            val warnings = if (editorSync == "conflict") {
+                listOf("Open editor buffer for '$path' has unsaved edits and is now marked externalChanged/conflict.")
+            } else emptyList()
+            val msg = withDiffForModel(res.message, res.diffText, dry) +
+                if (editorSync == "conflict") "\n[editor_sync=conflict: открытая вкладка содержит несохранённые правки и не перезаписана]" else ""
+            return ToolRunOutput(
+                text = msg,
+                diffText = res.diffText,
+                snapshotId = res.snapshotId,
+                warnings = warnings,
+                structuredData = buildJsonObject {
+                    put("ok", JsonPrimitive(true))
+                    put("env", JsonPrimitive(env.id))
+                    put("path", JsonPrimitive(path))
+                    put("dry_run", JsonPrimitive(dry))
+                    res.newSha256?.let { put("sha256", JsonPrimitive(it)) }
+                    res.snapshotId?.let { put("snapshot_id", JsonPrimitive(it)) }
+                    editorSync?.let { put("editor_sync", JsonPrimitive(it)) }
+                }
+            )
+        }
+
+        return when (toolName) {
+            "file_write" -> {
+                val content = str("content") ?: return ToolRunOutput("Отсутствует content", isError = true, errorCode = "MISSING_CONTENT")
+                val dry = bool("dry_run", false)
+                workspaceManager.writeFile(
+                    env = env,
+                    path = path,
+                    content = content,
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
+                    internalProject = internalProject,
+                    sshServer = server,
+                    dryRun = dry
+                ).fold(
+                    onSuccess = { finishWriteOrEdit(it, dry) },
+                    onFailure = { ToolRunOutput("Ошибка file_write: ${it.message}", isError = true, errorCode = "FILE_WRITE_FAILED") }
+                )
+            }
+            "file_edit" -> {
+                val oldS = str("old_string") ?: return ToolRunOutput("Отсутствует old_string", isError = true, errorCode = "MISSING_OLD_STRING")
+                val newS = str("new_string") ?: return ToolRunOutput("Отсутствует new_string", isError = true, errorCode = "MISSING_NEW_STRING")
+                val dry = bool("dry_run", false)
+                workspaceManager.editFile(
+                    env = env,
+                    path = path,
+                    oldString = oldS,
+                    newString = newS,
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
+                    internalProject = internalProject,
+                    sshServer = server,
+                    dryRun = dry,
+                    expectedSha256 = str("expected_sha256")
+                ).fold(
+                    onSuccess = { finishWriteOrEdit(it, dry) },
+                    onFailure = {
+                        val isShaMismatch = it.message.orEmpty().contains("sha256", ignoreCase = true)
+                        ToolRunOutput(
+                            "Ошибка file_edit: ${it.message}",
+                            isError = true,
+                            errorCode = if (isShaMismatch) "SHA256_MISMATCH" else "FILE_EDIT_FAILED"
+                        )
+                    }
+                )
+            }
+            "file_patch" -> {
+                val diff = str("diff") ?: return ToolRunOutput("Отсутствует diff (unified diff с заголовками @@ -a,b +c,d @@)", isError = true, errorCode = "MISSING_DIFF")
+                val dry = bool("dry_run", false)
+                workspaceManager.patchFile(
+                    env = env,
+                    path = path,
+                    unifiedDiff = diff,
+                    expectedSha256 = str("expected_sha256"),
+                    dryRun = dry,
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
+                    internalProject = internalProject,
+                    sshServer = server
+                ).fold(
+                    onSuccess = { finishWriteOrEdit(it, dry) },
+                    onFailure = {
+                        val isShaMismatch = it.message.orEmpty().contains("sha256", ignoreCase = true)
+                        ToolRunOutput(
+                            "Ошибка file_patch: ${it.message}",
+                            isError = true,
+                            errorCode = if (isShaMismatch) "SHA256_MISMATCH" else "FILE_PATCH_FAILED"
+                        )
+                    }
+                )
+            }
+            "file_append" -> {
+                val text = str("text") ?: return ToolRunOutput("Отсутствует text", isError = true, errorCode = "MISSING_TEXT")
+                workspaceManager.appendFile(
+                    env = env,
+                    path = path,
+                    text = text,
+                    ensureNewline = bool("ensure_newline", true),
+                    internalProject = internalProject,
+                    sshServer = server,
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit
+                ).fold(
+                    onSuccess = { msg ->
+                        val editorSync = syncEditorTabAfterFileMutation(env, path, internalProject, server)
+                        ToolRunOutput(
+                            text = msg,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("env", JsonPrimitive(env.id))
+                                put("path", JsonPrimitive(path))
+                                editorSync?.let { put("editor_sync", JsonPrimitive(it)) }
+                            }
+                        )
+                    },
+                    onFailure = { ToolRunOutput("Ошибка file_append: ${it.message}", isError = true, errorCode = "FILE_APPEND_FAILED") }
+                )
+            }
+            else -> {
+                workspaceManager.deleteFile(env, path, internalProject, sshServer = server, userConfirmed = userConfirmed).fold(
+                    onSuccess = { msg ->
+                        val editorSync = syncEditorTabAfterFileMutation(env, path, internalProject, server, deleted = true)
+                        ToolRunOutput(
+                            text = msg,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("env", JsonPrimitive(env.id))
+                                put("path", JsonPrimitive(path))
+                                editorSync?.let { put("editor_sync", JsonPrimitive(it)) }
+                            }
+                        )
+                    },
+                    onFailure = { ToolRunOutput("Ошибка file_delete: ${it.message}", isError = true, errorCode = "FILE_DELETE_FAILED") }
+                )
+            }
+        }
+    }
+
+    private suspend fun executeScreenBatchTool(
+        args: JsonObject,
+        str: (String) -> String?,
+        int: (String, Int) -> Int,
+        bool: (String, Boolean) -> Boolean
+    ): ToolRunOutput {
+        val svc = ForgeAccessibilityService.ensureConnectedOrSelfHeal()
+            ?: return ToolRunOutput(
+                ForgeAccessibilityService.describeUnavailableMessage(english = false),
+                isError = true,
+                errorCode = "ACCESSIBILITY_UNAVAILABLE"
+            )
+        val stepsArray: JsonArray = when (val rawSteps = args["steps"]) {
+            is JsonArray -> rawSteps
+            is JsonPrimitive -> {
+                val txt = rawSteps.contentOrNull?.trim().orEmpty()
+                runCatching { LlmHttpFactory.json.parseToJsonElement(txt) as? JsonArray }.getOrNull()
+                    ?: return ToolRunOutput("Параметр steps должен быть JSON-массивом объектов шагов.", isError = true, errorCode = "INVALID_STEPS")
+            }
+            else -> {
+                val fallbackJson = str("steps_json")?.trim().orEmpty()
+                if (fallbackJson.isEmpty()) {
+                    return ToolRunOutput("Отсутствует массив steps для screen_act_batch.", isError = true, errorCode = "MISSING_STEPS")
+                }
+                runCatching { LlmHttpFactory.json.parseToJsonElement(fallbackJson) as? JsonArray }.getOrNull()
+                    ?: return ToolRunOutput("Некорректный JSON-массив в steps_json.", isError = true, errorCode = "INVALID_STEPS")
+            }
+        }
+        val batch = svc.executeBatchDetailed(
+            steps = stepsArray,
+            stopOnError = bool("stop_on_error", true),
+            returnDom = bool("return_dom", true),
+            includeSelf = false,
+            onlyInteractive = bool("only_interactive", false),
+            windowFilter = str("window_filter"),
+            maxNodes = int("max_nodes", 220)
+        )
+        val structured = buildJsonObject {
+            put("ok", JsonPrimitive(batch.ok))
+            put("requested", JsonPrimitive(batch.requested))
+            put("executed", JsonPrimitive(batch.executed))
+            put("succeeded", JsonPrimitive(batch.succeeded))
+            put("failed", JsonPrimitive(batch.failed))
+            put("skipped", JsonPrimitive(batch.skipped))
+            if (batch.stoppedAt != null) put("stopped_at", JsonPrimitive(batch.stoppedAt)) else put("stopped_at", JsonNull)
+            put("duration_ms", JsonPrimitive(batch.totalMs))
+            put("steps", buildJsonArray {
+                batch.steps.forEach { st ->
+                    add(buildJsonObject {
+                        put("step", JsonPrimitive(st.step))
+                        put("action", JsonPrimitive(st.action))
+                        put("ok", JsonPrimitive(st.ok))
+                        put("duration_ms", JsonPrimitive(st.durationMs))
+                        put("detail", JsonPrimitive(st.detail))
+                    })
+                }
+            })
+        }
+        return ToolRunOutput(
+            text = batch.reportText,
+            isError = !batch.ok,
+            structuredData = structured,
+            errorCode = if (!batch.ok) "SCREEN_BATCH_FAILED" else null
+        )
+    }
+
     private suspend fun executeBuiltIn(
         toolName: String,
         @Suppress("UNUSED_PARAMETER") args: JsonObject,
@@ -1213,107 +1513,17 @@ class AgentToolRegistry(
                 )
             }
 
-            "file_write" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val content = str("content") ?: return ToolRunOutput("Отсутствует content", isError = true)
-                val server = str("server")
-                workspaceManager.writeFile(
-                    env = env,
-                    path = path,
-                    content = content,
-                    sessionId = sessionId,
-                    messageId = messageId,
-                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
-                    internalProject = internalProject,
-                    sshServer = server,
-                    dryRun = bool("dry_run", false)
-                ).fold(
-                    onSuccess = { res ->
-                        ToolRunOutput(withDiffForModel(res.message, res.diffText, bool("dry_run", false)), diffText = res.diffText, snapshotId = res.snapshotId)
-                    },
-                    onFailure = { ToolRunOutput("Ошибка file_write: ${it.message}", isError = true) }
-                )
-            }
-
-            "file_edit" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val oldS = str("old_string") ?: return ToolRunOutput("Отсутствует old_string", isError = true)
-                val newS = str("new_string") ?: return ToolRunOutput("Отсутствует new_string", isError = true)
-                val server = str("server")
-                workspaceManager.editFile(
-                    env = env,
-                    path = path,
-                    oldString = oldS,
-                    newString = newS,
-                    sessionId = sessionId,
-                    messageId = messageId,
-                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
-                    internalProject = internalProject,
-                    sshServer = server,
-                    dryRun = bool("dry_run", false)
-                ).fold(
-                    onSuccess = { res ->
-                        ToolRunOutput(withDiffForModel(res.message, res.diffText, bool("dry_run", false)), diffText = res.diffText, snapshotId = res.snapshotId)
-                    },
-                    onFailure = { ToolRunOutput("Ошибка file_edit: ${it.message}", isError = true) }
-                )
-            }
-
-            "file_patch" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val diff = str("diff") ?: return ToolRunOutput("Отсутствует diff (unified diff с заголовками @@ -a,b +c,d @@)", isError = true)
-                val dry = bool("dry_run", false)
-                workspaceManager.patchFile(
-                    env = env,
-                    path = path,
-                    unifiedDiff = diff,
-                    expectedSha256 = str("expected_sha256"),
-                    dryRun = dry,
-                    sessionId = sessionId,
-                    messageId = messageId,
-                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
-                    internalProject = internalProject,
-                    sshServer = str("server")
-                ).fold(
-                    onSuccess = { res ->
-                        ToolRunOutput(withDiffForModel(res.message, res.diffText, dry), diffText = res.diffText, snapshotId = res.snapshotId)
-                    },
-                    onFailure = { ToolRunOutput("Ошибка file_patch: ${it.message}", isError = true) }
-                )
-            }
-
-            "file_append" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val text = str("text") ?: return ToolRunOutput("Отсутствует text", isError = true)
-                workspaceManager.appendFile(
-                    env = env,
-                    path = path,
-                    text = text,
-                    ensureNewline = bool("ensure_newline", true),
-                    internalProject = internalProject,
-                    sshServer = str("server"),
-                    sessionId = sessionId,
-                    messageId = messageId,
-                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit
-                ).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("Ошибка file_append: ${it.message}", isError = true) }
-                )
-            }
-
-            "file_delete" -> {
-                val env = resolveEnv()
-                val path = str("path") ?: return ToolRunOutput("Отсутствует path", isError = true)
-                val server = str("server")
-                workspaceManager.deleteFile(env, path, internalProject, sshServer = server, userConfirmed = userConfirmed).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("Ошибка file_delete: ${it.message}", isError = true) }
-                )
-            }
+            "file_write", "file_edit", "file_patch", "file_append", "file_delete" -> executeFileMutationTool(
+                toolName = toolName,
+                str = str,
+                bool = bool,
+                resolveEnv = resolveEnv,
+                internalProject = internalProject,
+                sessionId = sessionId,
+                messageId = messageId,
+                agentSettings = agentSettings,
+                userConfirmed = userConfirmed
+            )
 
             "create_folder" -> {
                 val env = resolveEnv()
@@ -1360,8 +1570,14 @@ class AgentToolRegistry(
                     move = moveFlag,
                     userConfirmed = userConfirmed
                 ).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("Ошибка transfer_file: ${it.message}", isError = true) }
+                    onSuccess = { msg ->
+                        syncEditorTabAfterFileMutation(dstEnv, dstPath, internalProject, dstServer)
+                        if (moveFlag) {
+                            syncEditorTabAfterFileMutation(srcEnv, srcPath, internalProject, srcServer, deleted = true)
+                        }
+                        ToolRunOutput(msg)
+                    },
+                    onFailure = { ToolRunOutput("Ошибка transfer_file: ${it.message}", isError = true, errorCode = "TRANSFER_FAILED") }
                 )
             }
 
@@ -2014,9 +2230,19 @@ class AgentToolRegistry(
 
             "check_command_status" -> {
                 str("task_id")?.let { id ->
-                    val status = commandTasks.controller.status(id, int("lines", 60))
-                    return ToolRunOutput(LlmHttpFactory.json.encodeToString(status),
-                        isError = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST))
+                    val stdoutOff = (args["stdout_offset"] as? JsonPrimitive)?.longOrNull
+                        ?: (args["since_offset"] as? JsonPrimitive)?.longOrNull
+                    val stderrOff = (args["stderr_offset"] as? JsonPrimitive)?.longOrNull
+                    val status = commandTasks.controller.status(id, int("lines", 60), stdoutOff, stderrOff)
+                    val jsonEl = LlmHttpFactory.json.encodeToJsonElement(status)
+                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST)
+                    return ToolRunOutput(
+                        text = jsonEl.toString(),
+                        isError = isErr,
+                        structuredData = jsonEl as? JsonObject,
+                        errorCode = if (isErr) "TASK_${status.state.name}" else null,
+                        retryable = status.state == CommandTaskState.UNKNOWN
+                    )
                 }
                 val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старые pid и log_file.", isError = true)
                 val logFile = str("log_file") ?: return ToolRunOutput("Для старого pid нужен log_file. Для новой задачи достаточно task_id.", isError = true)
@@ -2079,13 +2305,20 @@ class AgentToolRegistry(
             "wait_command_tasks" -> {
                 val ids = (args["task_ids"] as? JsonArray)?.map {
                     (it as? JsonPrimitive)?.contentOrNull ?: error("task_ids must contain strings")
-                } ?: return ToolRunOutput("Provide task_ids: an array of 1 to 8 task IDs", isError = true)
+                } ?: return ToolRunOutput("Provide task_ids: an array of 1 to 8 task IDs", isError = true, errorCode = "MISSING_TASK_IDS")
                 val mode = str("mode") ?: "all"
                 require(mode == "all" || mode == "any") { "mode must be all or any" }
                 val result = commandTasks.controller.waitFor(ids,
                     int("timeout_seconds", 10).coerceIn(0, 30) * 1000L,
                     any = mode == "any", lines = int("lines", 30))
-                ToolRunOutput(LlmHttpFactory.json.encodeToString(result), isError = result.reason == "unavailable")
+                val jsonEl = LlmHttpFactory.json.encodeToJsonElement(result)
+                ToolRunOutput(
+                    text = jsonEl.toString(),
+                    isError = result.reason == "unavailable",
+                    structuredData = jsonEl as? JsonObject,
+                    errorCode = if (result.reason == "unavailable") "TASK_STATUS_UNAVAILABLE" else null,
+                    retryable = result.reason == "unavailable" || result.timedOut
+                )
             }
 
             "web_search" -> {
@@ -2308,39 +2541,7 @@ class AgentToolRegistry(
                 )
             }
 
-            "screen_act_batch" -> {
-                val svc = ForgeAccessibilityService.ensureConnectedOrSelfHeal()
-                    ?: return ToolRunOutput(
-                        ForgeAccessibilityService.describeUnavailableMessage(english = false),
-                        isError = true
-                    )
-                val stepsArray: JsonArray = when (val rawSteps = args["steps"]) {
-                    is JsonArray -> rawSteps
-                    is JsonPrimitive -> {
-                        val txt = rawSteps.contentOrNull?.trim().orEmpty()
-                        runCatching { LlmHttpFactory.json.parseToJsonElement(txt) as? JsonArray }.getOrNull()
-                            ?: return ToolRunOutput("Параметр steps должен быть JSON-массивом объектов шагов.", isError = true)
-                    }
-                    else -> {
-                        val fallbackJson = str("steps_json")?.trim().orEmpty()
-                        if (fallbackJson.isEmpty()) {
-                            return ToolRunOutput("Отсутствует массив steps для screen_act_batch.", isError = true)
-                        }
-                        runCatching { LlmHttpFactory.json.parseToJsonElement(fallbackJson) as? JsonArray }.getOrNull()
-                            ?: return ToolRunOutput("Некорректный JSON-массив в steps_json.", isError = true)
-                    }
-                }
-                val (ok, report) = svc.executeBatch(
-                    steps = stepsArray,
-                    stopOnError = bool("stop_on_error", true),
-                    returnDom = bool("return_dom", true),
-                    includeSelf = false,
-                    onlyInteractive = bool("only_interactive", false),
-                    windowFilter = str("window_filter"),
-                    maxNodes = int("max_nodes", 220)
-                )
-                ToolRunOutput(report, isError = !ok)
-            }
+            "screen_act_batch" -> executeScreenBatchTool(args, str, int, bool)
 
             "screen_capture" -> {
                 val svc = ForgeAccessibilityService.ensureConnectedOrSelfHeal()
@@ -2938,12 +3139,13 @@ class AgentToolRegistry(
         ),
         spec(
             "file_edit",
-            "Точечная замена фрагмента old_string на new_string в существующем файле (с Diff и снэпшотом). Прощает разницу в переводах строк и отступах; если фрагмент не найден, покажет ближайший похожий с номерами строк. Для правок из нескольких мест сразу — file_patch.",
+            "Точечная замена фрагмента old_string на new_string в существующем файле (с Diff и снэпшотом). Прощает разницу в переводах строк и отступах; expected_sha256 (из file_info) защищает от правки устаревшей версии. Если фрагмент не найден, покажет ближайший похожий с номерами строк. Для правок из нескольких мест сразу — file_patch.",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу"),
                     "old_string" to strProp("Исходный фрагмент текста (лучше скопировать из file_read)"),
                     "new_string" to strProp("Новый фрагмент текста"),
+                    "expected_sha256" to strProp("SHA-256 текущего содержимого (из file_info); если файл изменился — ошибка вместо порчи"),
                     "dry_run" to boolProp("true — ничего не записывать, вернуть unified diff"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
@@ -3183,13 +3385,16 @@ class AgentToolRegistry(
         ),
         spec(
             "check_command_status",
-            "Статус и вывод фоновой задачи по task_id; среда и путь лога восстановятся автоматически. Старые вызовы pid + log_file + target_env/server также поддерживаются.",
+            "Статус и живой вывод (включая stdout/stderr во время RUNNING, байтовые курсоры stdout_offset/stderr_offset, last_output_at_ms и раздельные execution_state/transport_state) фоновой задачи по task_id; среда и путь лога восстановятся автоматически. Старые вызовы pid + log_file + target_env/server также поддерживаются.",
             objSchema(
                 mapOf(
                     "task_id" to strProp("ID из run_command_async или list_command_tasks; достаточно одного этого ID"),
                     "pid" to strProp("PID процесса"),
                     "log_file" to strProp("Путь к лог-файлу"),
                     "lines" to intProp("Количество последних строк (по умолчанию 60)"),
+                    "stdout_offset" to intProp("Байтовый курсор для инкрементального чтения новых байт stdout без дубликатов (из предыдущего stdout_offset)"),
+                    "stderr_offset" to intProp("Байтовый курсор для инкрементального чтения новых байт stderr (из предыдущего stderr_offset)"),
+                    "since_offset" to intProp("Алиас stdout_offset для инкрементального чтения вывода"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (опционально)")
                 ),

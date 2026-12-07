@@ -124,14 +124,10 @@ class AndroidWebViewCodeModeRuntime(
                             preview = safeText.replace('\n', ' ').take(120)
                         )
                     )
-                    val responseJson = buildJsonObject {
-                        put("ok", JsonPrimitive(res.ok))
-                        put("isError", JsonPrimitive(res.isError))
-                        put("text", JsonPrimitive(safeText))
-                        res.diffText?.let { put("diff", JsonPrimitive(it.take(MAX_BRIDGE_DIFF_CHARS))) }
-                        res.snapshotId?.let { put("snapshotId", JsonPrimitive(it)) }
-                        res.mcpServerName?.let { put("mcpServerName", JsonPrimitive(it)) }
-                    }.toString()
+                    val responseJson = res.toBridgeResponseJson(
+                        safeText = safeText,
+                        maxDiffChars = MAX_BRIDGE_DIFF_CHARS
+                    )
                     onReplyToJs(callId, CodeModeSandboxJs.toBase64Utf8(responseJson))
                 } catch (ce: CancellationException) {
                     throw ce

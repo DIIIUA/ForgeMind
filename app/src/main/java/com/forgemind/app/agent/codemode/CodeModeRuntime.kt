@@ -2,7 +2,9 @@ package com.forgemind.app.agent.codemode
 
 import com.forgemind.app.agent.ToolRunOutput
 import com.forgemind.app.data.model.ChatAttachment
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import java.util.Base64
 
@@ -22,8 +24,27 @@ data class CodeModeDispatchResult(
     val snapshotId: String? = null,
     val mcpServerName: String? = null,
     val outgoingAttachments: List<ChatAttachment> = emptyList(),
-    val refreshToolSchemas: Boolean = false
+    val refreshToolSchemas: Boolean = false,
+    val structuredData: JsonObject? = null,
+    val errorCode: String? = null,
+    val retryable: Boolean? = null,
+    val warnings: List<String> = emptyList()
 ) {
+    fun toBridgeResponseJson(safeText: String = text, maxDiffChars: Int = 16_000): String = buildJsonObject {
+        put("ok", JsonPrimitive(ok))
+        put("isError", JsonPrimitive(isError))
+        put("text", JsonPrimitive(safeText))
+        diffText?.let { put("diff", JsonPrimitive(it.take(maxDiffChars))) }
+        snapshotId?.let { put("snapshotId", JsonPrimitive(it)) }
+        mcpServerName?.let { put("mcpServerName", JsonPrimitive(it)) }
+        structuredData?.let { put("data", it) }
+        errorCode?.let { put("errorCode", JsonPrimitive(it)) }
+        retryable?.let { put("retryable", JsonPrimitive(it)) }
+        if (warnings.isNotEmpty()) {
+            put("warnings", buildJsonArray { warnings.forEach { add(JsonPrimitive(it)) } })
+        }
+    }.toString()
+
     companion object {
         fun fromToolOutput(out: ToolRunOutput): CodeModeDispatchResult = CodeModeDispatchResult(
             ok = !out.isError,
@@ -33,7 +54,11 @@ data class CodeModeDispatchResult(
             snapshotId = out.snapshotId,
             mcpServerName = out.mcpServerName,
             outgoingAttachments = out.outgoingAttachments,
-            refreshToolSchemas = out.refreshToolSchemas
+            refreshToolSchemas = out.refreshToolSchemas,
+            structuredData = out.structuredData,
+            errorCode = out.errorCode,
+            retryable = out.retryable,
+            warnings = out.warnings
         )
     }
 }
@@ -239,7 +264,14 @@ object CodeModeSandboxJs {
       get: function (_target, prop) {
         if (typeof prop !== "string" || prop === "then") return undefined;
         return async function (args) {
-          return await invoke("tool:" + prop, args || {});
+          const res = await invoke("tool:" + prop, args || {});
+          if (res && res.data === undefined && typeof res.text === "string") {
+            const parsed = smartParseText(res.text);
+            if (parsed !== res.text && parsed !== null && typeof parsed === "object") {
+              res.data = parsed;
+            }
+          }
+          return res;
         };
       }
     });

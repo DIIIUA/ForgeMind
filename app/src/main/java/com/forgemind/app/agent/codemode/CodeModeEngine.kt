@@ -36,7 +36,8 @@ class CodeModeEngine(
     private val mcpManager: McpClientManager,
     private val semanticSearch: LocalSemanticSearch? = null,
     private val jsRuntimeProvider: () -> CodeModeJsRuntime,
-    private val capabilityAvailabilityProvider: suspend () -> com.forgemind.app.agent.LiveCapabilityAvailability? = { null }
+    private val capabilityAvailabilityProvider: suspend () -> com.forgemind.app.agent.LiveCapabilityAvailability? = { null },
+    private val auditStore: CodeModeAuditStore? = null
 ) {
     private data class UnifiedEntry(
         val id: String,
@@ -248,13 +249,51 @@ class CodeModeEngine(
         code: String,
         timeoutSeconds: Int,
         innerToolInvoker: CodeModeInnerToolInvoker,
-        allowedBuiltInNames: Set<String>? = null
+        allowedBuiltInNames: Set<String>? = null,
+        sessionId: String? = null,
+        parentExecutionId: String? = null
     ): ToolRunOutput {
         val trimmedCode = code.trim()
         if (trimmedCode.isEmpty()) {
-            return ToolRunOutput("codemode_execute: parameter 'code' must be a non-empty JavaScript snippet.", isError = true)
+            return ToolRunOutput(
+                "codemode_execute: parameter 'code' must be a non-empty JavaScript snippet.",
+                isError = true,
+                errorCode = "EMPTY_CODE"
+            )
         }
         val timeoutMs = timeoutSeconds.coerceIn(5, (MAX_TIMEOUT_MS / 1000L).toInt()) * 1000L
+        val effectiveParentId = parentExecutionId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ("cm_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12))
+        val auditCallSeq = java.util.concurrent.atomic.AtomicInteger(0)
+        val recordedChildEvents = Collections.synchronizedList(mutableListOf<CodeModeAuditEvent>())
+
+        fun recordChildAudit(
+            toolName: String,
+            category: String,
+            out: ToolRunOutput,
+            durationMs: Long
+        ) {
+            val callIdx = auditCallSeq.incrementAndGet()
+            val ev = CodeModeAuditEvent(
+                id = "${effectiveParentId}_c${callIdx}",
+                sessionId = sessionId.orEmpty(),
+                parentExecutionId = effectiveParentId,
+                callIndex = callIdx,
+                toolName = toolName,
+                category = category,
+                ok = !out.isError,
+                isError = out.isError,
+                errorCode = out.errorCode,
+                durationMs = durationMs,
+                createdAt = System.currentTimeMillis(),
+                snapshotId = out.snapshotId,
+                preview = CodeModeAuditStore.redactPreview(out.text)
+            )
+            recordedChildEvents.add(ev)
+            if (!sessionId.isNullOrBlank()) {
+                auditStore?.append(ev)
+            }
+        }
 
         val initialServers = runCatching { mcpManager.getAllServers() }.getOrDefault(emptyList())
         val serverSlugs = buildUniqueServerSlugs(initialServers)
@@ -295,20 +334,27 @@ class CodeModeEngine(
                 target.startsWith("tool:") -> {
                     val toolName = target.removePrefix("tool:").trim()
                     if (toolName == TOOL_EXECUTE) {
-                        return@CodeModeHostDispatcher CodeModeDispatchResult(
-                            ok = false,
-                            text = "Nested codemode_execute calls are not allowed.",
-                            isError = true
+                        val denied = ToolRunOutput(
+                            "Nested codemode_execute calls are not allowed.",
+                            isError = true,
+                            errorCode = "NESTED_CODEMODE_FORBIDDEN"
                         )
+                        recordChildAudit(toolName, "codemode", denied, 0L)
+                        return@CodeModeHostDispatcher CodeModeDispatchResult.fromToolOutput(denied)
                     }
                     if (allowedBuiltInNames != null && toolName !in allowedBuiltInNames) {
-                        return@CodeModeHostDispatcher CodeModeDispatchResult(
-                            ok = false,
-                            text = "Tool '$toolName' is disabled in this Code Mode context.",
-                            isError = true
+                        val denied = ToolRunOutput(
+                            "Tool '$toolName' is disabled in this Code Mode context.",
+                            isError = true,
+                            errorCode = "TOOL_DISABLED"
                         )
+                        recordChildAudit(toolName, com.forgemind.app.agent.AppLeverTools.classifyAuditTool(toolName), denied, 0L)
+                        return@CodeModeHostDispatcher CodeModeDispatchResult.fromToolOutput(denied)
                     }
+                    val t0 = System.currentTimeMillis()
                     val out = innerToolInvoker.invoke(toolName, argsJson)
+                    val dur = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    recordChildAudit(toolName, com.forgemind.app.agent.AppLeverTools.classifyAuditTool(toolName), out, dur)
                     if (out.outgoingAttachments.isNotEmpty()) attachments.addAll(out.outgoingAttachments)
                     out.diffText?.takeIf { it.isNotBlank() }?.let { diffs.add(it) }
                     out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId.set(it) }
@@ -319,11 +365,13 @@ class CodeModeEngine(
 
                 target.startsWith("mcp_call:") -> {
                     if (allowedBuiltInNames != null && "mcp_call_tool" !in allowedBuiltInNames) {
-                        return@CodeModeHostDispatcher CodeModeDispatchResult(
-                            ok = false,
-                            text = "Tool 'mcp_call_tool' is disabled in this Code Mode context.",
-                            isError = true
+                        val denied = ToolRunOutput(
+                            "Tool 'mcp_call_tool' is disabled in this Code Mode context.",
+                            isError = true,
+                            errorCode = "TOOL_DISABLED"
                         )
+                        recordChildAudit("mcp_call_tool", "other", denied, 0L)
+                        return@CodeModeHostDispatcher CodeModeDispatchResult.fromToolOutput(denied)
                     }
                     val rest = target.removePrefix("mcp_call:")
                     val sep = rest.lastIndexOf(':')
@@ -331,7 +379,8 @@ class CodeModeEngine(
                         return@CodeModeHostDispatcher CodeModeDispatchResult(
                             ok = false,
                             text = "Invalid MCP target '$target'. Expected mcp.<server>.<tool>(args).",
-                            isError = true
+                            isError = true,
+                            errorCode = "INVALID_MCP_TARGET"
                         )
                     }
                     val serverRef = rest.substring(0, sep)
@@ -343,7 +392,11 @@ class CodeModeEngine(
                         put("tool_name", JsonPrimitive(mcpToolName))
                         put("arguments_json", JsonPrimitive(argsJson.ifBlank { "{}" }))
                     }.toString()
+                    val t0 = System.currentTimeMillis()
                     val out = innerToolInvoker.invoke("mcp_call_tool", wrappedArgs)
+                    val dur = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    val mcpAuditName = "mcp:${resolvedServer?.name ?: serverRef}:$mcpToolName"
+                    recordChildAudit(mcpAuditName, "other", out, dur)
                     if (out.outgoingAttachments.isNotEmpty()) attachments.addAll(out.outgoingAttachments)
                     out.diffText?.takeIf { it.isNotBlank() }?.let { diffs.add(it) }
                     out.snapshotId?.takeIf { it.isNotBlank() }?.let { latestSnapshotId.set(it) }
@@ -355,7 +408,8 @@ class CodeModeEngine(
                 else -> CodeModeDispatchResult(
                     ok = false,
                     text = "Unknown Code Mode bridge target: '$target'",
-                    isError = true
+                    isError = true,
+                    errorCode = "UNKNOWN_TARGET"
                 )
             }
         }
@@ -371,6 +425,27 @@ class CodeModeEngine(
         val formattedText = formatExecutionReport(runResult)
         val combinedDiff = diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n\n")
+        val childSnapshot = synchronized(recordedChildEvents) { recordedChildEvents.toList() }
+        val structured = buildJsonObject {
+            put("ok", JsonPrimitive(runResult.ok))
+            put("parent_execution_id", JsonPrimitive(effectiveParentId))
+            put("duration_ms", JsonPrimitive(runResult.durationMs))
+            put("calls_count", JsonPrimitive(childSnapshot.size))
+            put("failed_calls_count", JsonPrimitive(childSnapshot.count { it.isError }))
+            put("calls", buildJsonArray {
+                childSnapshot.forEach { ev ->
+                    add(buildJsonObject {
+                        put("call_index", JsonPrimitive(ev.callIndex))
+                        put("tool", JsonPrimitive(ev.toolName))
+                        put("category", JsonPrimitive(ev.category))
+                        put("ok", JsonPrimitive(ev.ok))
+                        put("duration_ms", JsonPrimitive(ev.durationMs))
+                        ev.errorCode?.let { put("error_code", JsonPrimitive(it)) }
+                        ev.snapshotId?.let { put("snapshot_id", JsonPrimitive(it)) }
+                    })
+                }
+            })
+        }
         return ToolRunOutput(
             text = formattedText,
             isError = !runResult.ok,
@@ -378,7 +453,9 @@ class CodeModeEngine(
             snapshotId = latestSnapshotId.get(),
             outgoingAttachments = attachments.toList(),
             mcpServerName = latestMcpServer.get(),
-            refreshToolSchemas = refreshSchemas.get()
+            refreshToolSchemas = refreshSchemas.get(),
+            structuredData = structured,
+            errorCode = if (!runResult.ok) "CODEMODE_EXECUTION_ERROR" else null
         )
     }
 

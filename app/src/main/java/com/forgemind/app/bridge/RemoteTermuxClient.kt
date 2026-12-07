@@ -27,6 +27,14 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         const val PACKAGE = "com.forgemind.termuxbridge"
         const val TERMUX_CERT = "b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1"
         const val HOME = "/data/data/com.termux/files/home"
+        fun canonicalTaskId(rawId: String): String {
+            val trimmed = rawId.trim()
+            return when {
+                trimmed.startsWith("task-") -> trimmed
+                trimmed.startsWith("bridge:") -> "task-" + trimmed.removePrefix("bridge:")
+                else -> "task-$trimmed"
+            }
+        }
         @Volatile private var instance: RemoteTermuxClient? = null
         fun get(context: Context): RemoteTermuxClient = instance ?: synchronized(this) {
             instance ?: RemoteTermuxClient(context.applicationContext).also { instance = it }
@@ -151,19 +159,32 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         }
         catch (failure: android.os.RemoteException) {
             // Persist this handle in CommandTaskStore even if the start response was lost.
-            _status.value = l10n().getString(R.string.remote_bridge_launch_lost_fmt, id)
+            _status.value = l10n().getString(R.string.remote_bridge_launch_lost_fmt, canonicalTaskId(id))
         }
         catch (failure: Exception) {
-            throw AsyncCommandLaunchUncertain("Bridge task $id was submitted. Inspect its status before retrying. " + failure.message)
+            val taskId = canonicalTaskId(id)
+            throw AsyncCommandLaunchUncertain("Bridge task $taskId was submitted. Inspect its status with check_command_status(task_id='$taskId') before retrying. " + failure.message)
         }
         return AsyncCommandStart("bridge:$id", "bridge:$id", cwd.ifBlank { HOME }, backend = CommandTaskBackend.REMOTE_BRIDGE)
     }
 
-    suspend fun task(id: String, action: String = "status"): Bundle = withContext(Dispatchers.IO) {
-        connect().tasks(Bundle().apply { putString("action", action); putString("id", id.removePrefix("bridge:")) })
+    suspend fun task(
+        id: String,
+        action: String = "status",
+        stdoutOffset: Long? = null,
+        stderrOffset: Long? = null
+    ): Bundle = withContext(Dispatchers.IO) {
+        val rawId = id.removePrefix("bridge:").removePrefix("task-")
+        connect().tasks(Bundle().apply {
+            putString("action", action)
+            putString("id", rawId)
+            stdoutOffset?.let { putLong("stdoutOffset", it.coerceAtLeast(0L)) }
+            stderrOffset?.let { putLong("stderrOffset", it.coerceAtLeast(0L)) }
+        })
     }
     suspend fun execute(command: String, cwd: String, timeoutSeconds: Int, recordTask: Boolean = true): CommandExecResult {
         val started = start(command, cwd, recordTask = recordTask)
+        val taskId = canonicalTaskId(started.pid)
         try {
             val end = System.currentTimeMillis() + timeoutSeconds.coerceIn(1,600) * 1000L
             while (true) {
@@ -172,7 +193,7 @@ class RemoteTermuxClient private constructor(private val context: Context) {
                     "COMPLETED", "CANCELLED" -> return CommandExecResult(result.getString("stdout").orEmpty(), result.getString("stderr").orEmpty(), result.getInt("exitCode", -1),
                         outputTruncated = result.getBoolean("outputTruncated"))
                     "UNKNOWN", "LOST" -> return CommandExecResult(result.getString("stdout").orEmpty(), result.getString("stderr").orEmpty(), -1,
-                        error = "Task " + started.pid + ": " + (result.getString("error") ?: result.getString("state")))
+                        error = "Task $taskId: " + (result.getString("error") ?: result.getString("state")))
                 }
                 if (System.currentTimeMillis() >= end) {
                     val resultAfterStop = task(started.pid, "cancel")
@@ -184,8 +205,7 @@ class RemoteTermuxClient private constructor(private val context: Context) {
             withContext(NonCancellable) { runCatching { task(started.pid, "cancel") } }
             throw cancelled
         } catch (failure: Exception) {
-            return CommandExecResult("", "", -1, error = "Bridge task " + started.pid +
-                " outcome is unknown. Inspect it before retrying. " + failure.message)
+            return CommandExecResult("", "", -1, error = "Bridge task $taskId outcome is unknown. Inspect it with check_command_status(task_id='$taskId') before retrying. " + failure.message)
         }
     }
 

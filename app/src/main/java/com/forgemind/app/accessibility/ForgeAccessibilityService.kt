@@ -851,13 +851,46 @@ class ForgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    data class ScreenBatchStepOutcome(
+        val step: Int,
+        val action: String,
+        val ok: Boolean,
+        val durationMs: Long,
+        val detail: String
+    )
+
+    data class ScreenBatchSummary(
+        val ok: Boolean,
+        val requested: Int,
+        val executed: Int,
+        val succeeded: Int,
+        val failed: Int,
+        val skipped: Int,
+        val stoppedAt: Int?,
+        val totalMs: Long,
+        val steps: List<ScreenBatchStepOutcome>,
+        val reportText: String
+    )
+
     /**
      * Executes a multi-step UI sequence in RAM without network round-trip latency between steps.
      */
     suspend fun executeBatch(steps: JsonArray, stopOnError: Boolean = true, returnDom: Boolean = true,
         includeSelf: Boolean = false, onlyInteractive: Boolean = false, windowFilter: String? = null,
-        maxNodes: Int = 220): Pair<Boolean, String> = screenActionMutex.withLock {
-        executeBatchInternal(steps,stopOnError,returnDom,includeSelf,onlyInteractive,windowFilter,maxNodes)
+        maxNodes: Int = 220): Pair<Boolean, String> =
+        executeBatchDetailed(steps, stopOnError, returnDom, includeSelf, onlyInteractive, windowFilter, maxNodes)
+            .let { it.ok to it.reportText }
+
+    suspend fun executeBatchDetailed(
+        steps: JsonArray,
+        stopOnError: Boolean = true,
+        returnDom: Boolean = true,
+        includeSelf: Boolean = false,
+        onlyInteractive: Boolean = false,
+        windowFilter: String? = null,
+        maxNodes: Int = 220
+    ): ScreenBatchSummary = screenActionMutex.withLock {
+        executeBatchInternal(steps, stopOnError, returnDom, includeSelf, onlyInteractive, windowFilter, maxNodes)
     }
 
     private suspend fun executeBatchInternal(
@@ -868,53 +901,108 @@ class ForgeAccessibilityService : AccessibilityService() {
         onlyInteractive: Boolean = false,
         windowFilter: String? = null,
         maxNodes: Int = 220
-    ): Pair<Boolean, String> {
+    ): ScreenBatchSummary {
         if (steps.isEmpty()) {
-            return true to "Передан пустой список шагов steps=[]."
+            return ScreenBatchSummary(
+                ok = true,
+                requested = 0,
+                executed = 0,
+                succeeded = 0,
+                failed = 0,
+                skipped = 0,
+                stoppedAt = null,
+                totalMs = 0L,
+                steps = emptyList(),
+                reportText = "Передан пустой список шагов steps=[]."
+            )
         }
-        if (steps.size > MAX_BATCH_STEPS) return false to "Too many screen steps: ${steps.size}; maximum $MAX_BATCH_STEPS. No steps were executed. Split into sequential batches."
+        if (steps.size > MAX_BATCH_STEPS) {
+            val msg = "Too many screen steps: ${steps.size}; maximum $MAX_BATCH_STEPS. No steps were executed. Split into sequential batches."
+            return ScreenBatchSummary(
+                ok = false,
+                requested = steps.size,
+                executed = 0,
+                succeeded = 0,
+                failed = 0,
+                skipped = steps.size,
+                stoppedAt = null,
+                totalMs = 0L,
+                steps = emptyList(),
+                reportText = msg
+            )
+        }
         FloatingChatService.yieldWindowFocusForScreenAction()
         val cappedSteps = steps.toList()
         val batchStart = SystemClock.elapsedRealtime()
         val report = StringBuilder()
+        val stepOutcomes = mutableListOf<ScreenBatchStepOutcome>()
         var hadError = false
+        var executed = 0
+        var succeeded = 0
+        var failed = 0
+        var stoppedAt: Int? = null
+        var lastExecutedAction = ""
 
         for ((idx, el) in cappedSteps.withIndex()) {
             val stepNum = idx + 1
+            executed++
             val stepObj = el as? JsonObject
             if (stepObj == null) {
                 hadError = true
-                report.appendLine("[$stepNum/${cappedSteps.size}] ERROR: шаг должен быть JSON-объектом.")
-                if (stopOnError) break else continue
+                failed++
+                val errMsg = "шаг должен быть JSON-объектом."
+                stepOutcomes += ScreenBatchStepOutcome(stepNum, "invalid", false, 0L, errMsg)
+                report.appendLine("[$stepNum/${cappedSteps.size}] ERROR: $errMsg")
+                if (stopOnError) {
+                    stoppedAt = stepNum
+                    break
+                } else continue
             }
 
+            val actionName = (stepObj["action"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            lastExecutedAction = actionName
             val stepStart = SystemClock.elapsedRealtime()
             val stepRes = executeSingleBatchStep(stepObj, includeSelf, onlyInteractive, windowFilter, maxNodes)
             val dt = SystemClock.elapsedRealtime() - stepStart
 
             stepRes.fold(
                 onSuccess = { msg ->
+                    succeeded++
+                    stepOutcomes += ScreenBatchStepOutcome(stepNum, actionName, true, dt, msg)
                     report.appendLine("[$stepNum/${cappedSteps.size}] OK (${dt}ms): $msg")
                 },
                 onFailure = { err ->
                     hadError = true
-                    report.appendLine("[$stepNum/${cappedSteps.size}] ERROR (${dt}ms): ${err.message}")
+                    failed++
+                    val errMsg = err.message ?: "unknown error"
+                    stepOutcomes += ScreenBatchStepOutcome(stepNum, actionName, false, dt, errMsg)
+                    report.appendLine("[$stepNum/${cappedSteps.size}] ERROR (${dt}ms): $errMsg")
                 }
             )
             if (stepRes.isFailure && stopOnError) {
+                stoppedAt = stepNum
                 break
             }
         }
 
+        val skipped = (cappedSteps.size - executed).coerceAtLeast(0)
         val totalMs = SystemClock.elapsedRealtime() - batchStart
-        report.insert(0, "=== ПАКЕТ ДЕЙСТВИЙ ВЫПОЛНЕН (${totalMs}ms, шагов: ${cappedSteps.size}) ===\n")
+        report.insert(
+            0,
+            formatBatchHeader(
+                totalMs = totalMs,
+                requested = cappedSteps.size,
+                executed = executed,
+                succeeded = succeeded,
+                failed = failed,
+                skipped = skipped,
+                stoppedAt = stoppedAt
+            ) + "\n"
+        )
 
         if (returnDom) {
-            // Brief settle pause if the last step was an interactive UI mutation
-            val lastAction = (cappedSteps.lastOrNull() as? JsonObject)
-                ?.let { (it["action"] as? JsonPrimitive)?.contentOrNull?.lowercase() }
-                .orEmpty()
-            if (lastAction !in setOf("wait_ms", "sleep", "read_windows", "refresh_dom")) {
+            // Brief settle pause if the last executed step was an interactive UI mutation
+            if (lastExecutedAction !in setOf("", "wait_ms", "sleep", "read_windows", "refresh_dom")) {
                 delay(90L)
             }
             report.appendLine()
@@ -927,7 +1015,18 @@ class ForgeAccessibilityService : AccessibilityService() {
                 )
             )
         }
-        return (!hadError) to report.toString().trimEnd()
+        return ScreenBatchSummary(
+            ok = !hadError,
+            requested = cappedSteps.size,
+            executed = executed,
+            succeeded = succeeded,
+            failed = failed,
+            skipped = skipped,
+            stoppedAt = stoppedAt,
+            totalMs = totalMs,
+            steps = stepOutcomes,
+            reportText = report.toString().trimEnd()
+        )
     }
 
     private suspend fun executeSingleBatchStep(
@@ -2023,6 +2122,23 @@ class ForgeAccessibilityService : AccessibilityService() {
                     "Служба Window-Tag DOM ещё не включена в Спецвозможностях Android. Подскажите пользователю открыть «Настройки -> Подключения -> Управление экраном» и включить службу ForgeMind."
                 }
             }
+        }
+
+        fun formatBatchHeader(
+            totalMs: Long,
+            requested: Int,
+            executed: Int,
+            succeeded: Int,
+            failed: Int,
+            skipped: Int,
+            stoppedAt: Int?
+        ): String = when {
+            failed == 0 && skipped == 0 ->
+                "=== ПАКЕТ ДЕЙСТВИЙ ВЫПОЛНЕН (${totalMs}ms, выполнено: $executed/$requested, успешно: $succeeded) ==="
+            stoppedAt != null && skipped > 0 ->
+                "=== ПАКЕТ ДЕЙСТВИЙ ОСТАНОВЛЕН НА ШАГЕ $stoppedAt (${totalMs}ms, выполнено: $executed/$requested, успешно: $succeeded, ошибок: $failed, пропущено: $skipped) ==="
+            else ->
+                "=== ПАКЕТ ДЕЙСТВИЙ ЗАВЕРШЁН С ОШИБКАМИ (${totalMs}ms, выполнено: $executed/$requested, успешно: $succeeded, ошибок: $failed, пропущено: $skipped) ==="
         }
 
         fun openAccessibilitySettings(context: Context) {

@@ -20,7 +20,7 @@ object CommandTaskProcess {
         return "$boot:${fields[19]}"
     }
 
-    fun localSnapshot(task: CommandTaskRecord, lines: Int): CommandTaskSnapshot {
+    fun localSnapshot(task: CommandTaskRecord, lines: Int, sinceOffset: Long? = null): CommandTaskSnapshot {
         val exit = task.statusFile?.let { path -> runCatching { File(path).readText().trim().toIntOrNull() }.getOrNull() }
         val current = identity(task.pid)
         val state = when {
@@ -31,13 +31,50 @@ object CommandTaskProcess {
             current != task.processIdentity -> CommandTaskState.LOST
             else -> CommandTaskState.RUNNING
         }
-        return CommandTaskSnapshot(task.id, state, exit, tail(File(task.logFile), lines),
+        val log = File(task.logFile)
+        val fileExists = log.isFile
+        val fileLen = if (fileExists) log.length() else 0L
+        val lastOutMs = if (fileExists && fileLen > 0L) log.lastModified().takeIf { it > 0L } else null
+        val (outText, nextOffset, truncated) = if (sinceOffset != null) {
+            readSince(log, sinceOffset, maxBytes = 8000)
+        } else {
+            Triple(tail(log, lines), fileLen, fileLen > 32_768L)
+        }
+        return CommandTaskSnapshot(
+            taskId = task.id,
+            state = state,
+            exitCode = exit,
+            output = outText,
             detail = when (state) {
                 CommandTaskState.LOST -> "The original process disappeared without a recorded exit code"
                 CommandTaskState.UNKNOWN -> "Process identity was unavailable at launch; it cannot be safely controlled"
                 else -> null
-            }, workDir = task.workDir, backend = task.backend, serverId = task.serverId)
+            },
+            workDir = task.workDir,
+            backend = task.backend,
+            serverId = task.serverId,
+            outputTruncated = truncated,
+            stdout = outText,
+            stdoutOffset = nextOffset,
+            lastOutputAtMs = lastOutMs,
+            executionState = state.name,
+            transportState = "local"
+        )
     }
+
+    internal fun readSince(file: File, offset: Long, maxBytes: Int = 8000): Triple<String, Long, Boolean> = runCatching {
+        if (!file.isFile) return@runCatching Triple("", 0L, false)
+        RandomAccessFile(file, "r").use { input ->
+            val len = input.length()
+            val start = offset.coerceIn(0L, len)
+            val remaining = (len - start).coerceAtMost(maxBytes.toLong()).toInt()
+            input.seek(start)
+            val bytes = ByteArray(remaining)
+            input.readFully(bytes)
+            val nextOff = start + remaining
+            Triple(String(bytes, Charsets.UTF_8), nextOff, nextOff < len)
+        }
+    }.getOrDefault(Triple("", 0L, false))
 
     internal fun tail(file: File, lines: Int): String = runCatching {
         RandomAccessFile(file, "r").use { input ->

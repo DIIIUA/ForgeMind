@@ -46,8 +46,15 @@ data class EditorTabSnapshot(
     val env: WorkspaceEnvType,
     val isDirty: Boolean,
     val isActive: Boolean,
-    val content: String
-)
+    val content: String,
+    val sshServerId: String? = null,
+    val diskSha256: String? = null,
+    val bufferRevision: Long = 1L,
+    val diskRevision: Long = 1L,
+    val externalChanged: Boolean = false
+) {
+    val hasConflict: Boolean get() = isDirty && externalChanged
+}
 
 internal class AppLeverTools(
     private val workspaceManager: WorkspaceManager,
@@ -62,13 +69,91 @@ internal class AppLeverTools(
     private val onNavigateSection: (String) -> Boolean,
     private val onOpenEditorTab: (WorkspaceEnvType, String, String, String?) -> String,
     private val onListEditorTabs: () -> List<EditorTabSnapshot>,
+    private val onSyncEditorTabFromDisk: (
+        env: WorkspaceEnvType,
+        path: String,
+        diskContent: String?,
+        diskSha256: String?,
+        sshServerId: String?,
+        deleted: Boolean,
+        forceReload: Boolean
+    ) -> String? = { _, _, _, _, _, _, _ -> null },
+    private val onCloseEditorTab: (
+        tabId: String?,
+        env: WorkspaceEnvType?,
+        path: String?,
+        sshServerId: String?
+    ) -> Boolean = { _, _, _, _ -> false },
     private val onPreviewPortChanged: (Int) -> Unit,
     private val onCompactContext: suspend (String) -> Result<String>,
     private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
     private val mcpManager: com.forgemind.app.mcp.McpClientManager? = null,
     private val termuxPackageInventory: com.forgemind.app.bridge.TermuxPackageInventoryManager? = null,
-    private val summarizeCommandTasks: suspend (Int) -> List<String> = { emptyList() }
+    private val summarizeCommandTasks: suspend (Int) -> List<String> = { emptyList() },
+    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null
 ) {
+
+    private suspend fun reconcileOpenTabsWithDisk(internalProject: String): List<EditorTabSnapshot> {
+        val initialTabs = onListEditorTabs()
+        if (initialTabs.isEmpty()) return initialTabs
+        for (tab in initialTabs) {
+            if (tab.path.isBlank()) continue
+            if (tab.env == WorkspaceEnvType.TERMUX_SSH) {
+                val sshReachable = runCatching {
+                    val targetId = tab.sshServerId ?: termuxBridge.activeProfile.id
+                    termuxBridge.isSshConnected(targetId) || termuxBridge.usesRemoteBridge(targetId)
+                }.getOrDefault(false)
+                if (!sshReachable) continue
+            }
+            val readRes = runCatching {
+                workspaceManager.readRawBytes(
+                    env = tab.env,
+                    path = tab.path,
+                    internalProject = internalProject,
+                    sshServer = tab.sshServerId
+                )
+            }.getOrNull() ?: continue
+            readRes.fold(
+                onSuccess = { bytes ->
+                    if (!WorkspaceManager.looksBinaryBytes(bytes)) {
+                        val text = bytes.toString(Charsets.UTF_8)
+                        val sha = workspaceManager.sha256Hex(bytes)
+                        onSyncEditorTabFromDisk(tab.env, tab.path, text, sha, tab.sshServerId, false, false)
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message.orEmpty()
+                    val looksMissing = msg.contains("не найден", ignoreCase = true) ||
+                        msg.contains("not found", ignoreCase = true) ||
+                        msg.contains("No such file", ignoreCase = true) ||
+                        msg.contains("does not exist", ignoreCase = true)
+                    if (looksMissing) {
+                        onSyncEditorTabFromDisk(tab.env, tab.path, null, null, tab.sshServerId, true, false)
+                    }
+                }
+            )
+        }
+        return onListEditorTabs()
+    }
+
+    private fun editorTabToJson(t: EditorTabSnapshot, includeContent: Boolean): JsonObject = buildJsonObject {
+        put("id", JsonPrimitive(t.id))
+        put("title", JsonPrimitive(t.title))
+        put("path", JsonPrimitive(t.path))
+        put("env", JsonPrimitive(t.env.id))
+        t.sshServerId?.let { put("ssh_server_id", JsonPrimitive(it)) }
+        put("is_active", JsonPrimitive(t.isActive))
+        put("is_dirty", JsonPrimitive(t.isDirty))
+        put("external_changed", JsonPrimitive(t.externalChanged))
+        put("has_conflict", JsonPrimitive(t.hasConflict))
+        put("buffer_revision", JsonPrimitive(t.bufferRevision))
+        put("disk_revision", JsonPrimitive(t.diskRevision))
+        if (t.diskSha256 != null) put("disk_sha256", JsonPrimitive(t.diskSha256)) else put("disk_sha256", JsonNull)
+        put("size_bytes", JsonPrimitive(t.content.toByteArray(Charsets.UTF_8).size.toLong()))
+        if (includeContent) {
+            put("content", JsonPrimitive(t.content.take(16_000)))
+        }
+    }
 
     /** Current text of a terminal tab; native PTY tabs are read straight from the emulator on the main thread. */
     private suspend fun terminalSnapshot(tm: com.forgemind.app.bridge.TerminalSessionManager, tabId: String): String {
@@ -139,19 +224,21 @@ internal class AppLeverTools(
         ),
         spec(
             "editor_open_file",
-            "Open a file in the built-in code editor background buffer (does not switch the user's screen or disturb their active tab).",
+            "Open, reload, or close a file tab in the built-in code editor background buffer (does not switch the user's screen or disturb their active tab). Clean buffers auto-refresh on disk changes; dirty buffers preserve unsaved edits and report external_changed/has_conflict unless force_reload=true.",
             objSchema(
                 mapOf(
-                    "path" to strProp("Path to the text file"),
+                    "action" to strProp("open (default) | reload | close"),
+                    "path" to strProp("Path to the text file (required for open; optional for reload/close if tab_id is given)"),
+                    "tab_id" to strProp("Open tab ID from editor_list_tabs (for reload or close)"),
+                    "force_reload" to boolProp("For open/reload: discard unsaved edits and replace buffer with latest disk content (default false)"),
                     "target_env" to envProp(),
                     "server" to strProp("SSH server name or ID (for termux_ssh)")
-                ),
-                listOf("path")
+                )
             )
         ),
         spec(
             "editor_list_tabs",
-            "List currently open code editor tabs and (optionally) their unsaved buffer text.",
+            "List currently open code editor tabs, automatically checking disk sync status (clean tabs auto-refresh; dirty diverged tabs report EXTERNAL_CHANGED/CONFLICT with buffer/disk revisions and disk_sha256) and optionally returning buffer text.",
             objSchema(mapOf("include_content" to boolProp("Include open tab text content (default false)")))
         ),
         spec(
@@ -499,12 +586,14 @@ internal class AppLeverTools(
         ),
         spec(
             "session_audit_log",
-            "Chronological audit log of persisted TOOL results and file rollback snapshots in the calling chat. Optional session_id reads another chat. Global background tasks are reported separately by agent_workspace_status, not mixed into a chat log.",
+            "Chronological audit log of persisted TOOL results, inner Code Mode tool calls (indexed by their true category such as files/browser/commands/local_ai with parent_execution_id and snapshot links), and file rollback snapshots in the calling chat. Optional session_id reads another chat.",
             objSchema(
                 mapOf(
                     "session_id" to strProp("Optional; omitted or current means the calling chat"),
                     "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
                     "category" to strProp("all | files | commands | browser | codemode | local_ai | other | snapshots (default all)"),
+                    "only_errors" to boolProp("Return only failed tool calls including handled inner Code Mode errors (default false)"),
+                    "include_codemode_children" to boolProp("Include inner tool calls executed inside codemode_execute on the first page (default true)"),
                     "before_message_id" to strProp("Continue older tool results using next_cursor. Must name a TOOL result in this chat; never restarts on an unknown/foreign cursor"),
                     "include_snapshots" to boolProp("Include latest rollback snapshots on the first page (default true). Continuation cursors read tool results only; use category=snapshots for snapshots")
                 )
@@ -548,19 +637,48 @@ internal class AppLeverTools(
                 }
             }
             "file_info" -> {
-                val path = str("path") ?: return ToolRunOutput("Missing required parameter: path", isError = true)
-                workspaceManager.getFileInfo(resolveEnv(), path, internalProject, str("server")).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("file_info error: ${it.message}", isError = true) }
+                val path = str("path") ?: return ToolRunOutput("Missing required parameter: path", isError = true, errorCode = "MISSING_PATH")
+                val env = resolveEnv()
+                workspaceManager.getFileInfo(env, path, internalProject, str("server")).fold(
+                    onSuccess = { infoText ->
+                        val parsed = parseFileInfoStructured(infoText, env.id, path)
+                        ToolRunOutput(infoText, structuredData = parsed)
+                    },
+                    onFailure = { ToolRunOutput("file_info error: ${it.message}", isError = true, errorCode = "FILE_INFO_FAILED") }
                 )
             }
 
             "file_move" -> {
-                val src = str("source_path") ?: return ToolRunOutput("Missing required parameter: source_path", isError = true)
-                val dst = str("target_path") ?: return ToolRunOutput("Missing required parameter: target_path", isError = true)
-                workspaceManager.moveOrRenameFile(resolveEnv(), src, dst, internalProject, str("server")).fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("file_move error: ${it.message}", isError = true) }
+                val src = str("source_path") ?: return ToolRunOutput("Missing required parameter: source_path", isError = true, errorCode = "MISSING_SOURCE_PATH")
+                val dst = str("target_path") ?: return ToolRunOutput("Missing required parameter: target_path", isError = true, errorCode = "MISSING_TARGET_PATH")
+                val env = resolveEnv()
+                val server = str("server")
+                workspaceManager.moveOrRenameFile(env, src, dst, internalProject, server).fold(
+                    onSuccess = { msg ->
+                        val openTabs = onListEditorTabs()
+                        val srcNorm = EditorTabSyncPolicy.normalizePath(src)
+                        val dstNorm = EditorTabSyncPolicy.normalizePath(dst)
+                        if (openTabs.any { it.env == env && EditorTabSyncPolicy.normalizePath(it.path) == srcNorm }) {
+                            onSyncEditorTabFromDisk(env, src, null, null, server, true, false)
+                        }
+                        if (openTabs.any { it.env == env && EditorTabSyncPolicy.normalizePath(it.path) == dstNorm }) {
+                            workspaceManager.readRawBytes(env, dst, internalProject, server).onSuccess { bytes ->
+                                if (!WorkspaceManager.looksBinaryBytes(bytes)) {
+                                    onSyncEditorTabFromDisk(env, dst, bytes.toString(Charsets.UTF_8), workspaceManager.sha256Hex(bytes), server, false, false)
+                                }
+                            }
+                        }
+                        ToolRunOutput(
+                            text = msg,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("env", JsonPrimitive(env.id))
+                                put("source_path", JsonPrimitive(src))
+                                put("target_path", JsonPrimitive(dst))
+                            }
+                        )
+                    },
+                    onFailure = { ToolRunOutput("file_move error: ${it.message}", isError = true, errorCode = "FILE_MOVE_FAILED") }
                 )
             }
 
@@ -603,46 +721,173 @@ internal class AppLeverTools(
                     workspaceManager.restoreSnapshotsBatch(targetIds, internalProject, userConfirmed, dryRun, requiredSessionId = sessionId)
                 }
                 result.fold(
-                    onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("snapshot_restore error: ${it.message}", isError = true) }
+                    onSuccess = { msg ->
+                        if (!dryRun) {
+                            reconcileOpenTabsWithDisk(internalProject)
+                        }
+                        ToolRunOutput(
+                            text = msg,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("dry_run", JsonPrimitive(dryRun))
+                                put("snapshot_ids", buildJsonArray { targetIds.forEach { add(JsonPrimitive(it)) } })
+                            }
+                        )
+                    },
+                    onFailure = { ToolRunOutput("snapshot_restore error: ${it.message}", isError = true, errorCode = "SNAPSHOT_RESTORE_FAILED") }
                 )
             }
 
             "editor_open_file" -> {
-                val path = str("path") ?: return ToolRunOutput("Missing required parameter: path", isError = true)
-                val env = resolveEnv()
+                val act = (str("action") ?: "open").trim().lowercase()
+                val tabId = str("tab_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val rawPath = str("path")?.trim()?.takeIf { it.isNotEmpty() }
                 val server = str("server")
-                workspaceManager.readRawBytes(env, path, internalProject, server).fold(
-                    onSuccess = { bytes ->
-                        if (WorkspaceManager.looksBinaryBytes(bytes)) {
-                            return ToolRunOutput("File '$path' is binary (${bytes.size} B) and cannot be opened as text.", isError = true)
+                when (act) {
+                    "close" -> {
+                        if (tabId == null && rawPath == null) {
+                            return ToolRunOutput(
+                                "Missing required parameter: tab_id or path for editor_open_file(action='close')",
+                                isError = true,
+                                errorCode = "MISSING_TARGET"
+                            )
                         }
-                        val title = onOpenEditorTab(env, path, bytes.toString(Charsets.UTF_8), server)
-                        ToolRunOutput("File '$title' (${env.id}:$path) opened in the background editor buffer (without switching the user's screen).")
-                    },
-                    onFailure = { ToolRunOutput("editor_open_file error: ${it.message}", isError = true) }
-                )
+                        val explicitEnv = str("target_env")?.let { WorkspaceEnvType.fromId(it) }
+                        var closed = onCloseEditorTab(tabId, explicitEnv ?: if (tabId == null && rawPath != null) resolveEnv() else null, rawPath, server)
+                        if (!closed && tabId == null && explicitEnv == null && rawPath != null) {
+                            closed = onCloseEditorTab(null, null, rawPath, null)
+                        }
+                        val remaining = onListEditorTabs().size
+                        if (closed) {
+                            ToolRunOutput(
+                                text = "Editor tab closed (${tabId ?: rawPath}). Remaining open tabs: $remaining.",
+                                structuredData = buildJsonObject {
+                                    put("action", JsonPrimitive("close"))
+                                    put("closed", JsonPrimitive(true))
+                                    tabId?.let { put("tab_id", JsonPrimitive(it)) }
+                                    rawPath?.let { put("path", JsonPrimitive(it)) }
+                                    put("remaining_tabs", JsonPrimitive(remaining))
+                                }
+                            )
+                        } else {
+                            ToolRunOutput(
+                                text = "Editor tab not found for close (${tabId ?: rawPath}).",
+                                isError = true,
+                                errorCode = "TAB_NOT_FOUND",
+                                structuredData = buildJsonObject {
+                                    put("action", JsonPrimitive("close"))
+                                    put("closed", JsonPrimitive(false))
+                                    tabId?.let { put("tab_id", JsonPrimitive(it)) }
+                                    rawPath?.let { put("path", JsonPrimitive(it)) }
+                                    put("remaining_tabs", JsonPrimitive(remaining))
+                                }
+                            )
+                        }
+                    }
+                    "open", "reload" -> {
+                        val existingTabs = onListEditorTabs()
+                        val existingById = tabId?.let { id -> existingTabs.firstOrNull { it.id == id } }
+                        val path = rawPath ?: existingById?.path
+                            ?: return ToolRunOutput("Missing required parameter: path", isError = true, errorCode = "MISSING_PATH")
+                        val env = if (str("target_env") != null) resolveEnv() else existingById?.env ?: resolveEnv()
+                        val effectiveServer = server ?: existingById?.sshServerId
+                        val forceReload = bool("force_reload", false)
+                        workspaceManager.readRawBytes(env, path, internalProject, effectiveServer).fold(
+                            onSuccess = { bytes ->
+                                if (WorkspaceManager.looksBinaryBytes(bytes)) {
+                                    return ToolRunOutput(
+                                        "File '$path' is binary (${bytes.size} B) and cannot be opened as text.",
+                                        isError = true,
+                                        errorCode = "BINARY_FILE"
+                                    )
+                                }
+                                val text = bytes.toString(Charsets.UTF_8)
+                                val sha = workspaceManager.sha256Hex(bytes)
+                                val existingMatch = existingById ?: existingTabs.firstOrNull {
+                                    it.env == env &&
+                                        it.sshServerId.orEmpty().trim() == effectiveServer.orEmpty().trim() &&
+                                        EditorTabSyncPolicy.normalizePath(it.path) == EditorTabSyncPolicy.normalizePath(path)
+                                }
+                                var syncOutcome: String? = null
+                                val title = if (existingMatch != null) {
+                                    syncOutcome = onSyncEditorTabFromDisk(env, path, text, sha, effectiveServer, false, forceReload)
+                                    if (syncOutcome == null) {
+                                        onOpenEditorTab(env, path, text, effectiveServer)
+                                    } else {
+                                        existingMatch.title
+                                    }
+                                } else {
+                                    onOpenEditorTab(env, path, text, effectiveServer)
+                                }
+                                val finalTab = onListEditorTabs().firstOrNull {
+                                    (existingMatch != null && it.id == existingMatch.id) ||
+                                        (it.env == env &&
+                                            it.sshServerId.orEmpty().trim() == effectiveServer.orEmpty().trim() &&
+                                            EditorTabSyncPolicy.normalizePath(it.path) == EditorTabSyncPolicy.normalizePath(path))
+                                }
+                                val resolvedOutcome = syncOutcome ?: if (existingMatch == null) "opened" else "updated"
+                                val warnings = if (resolvedOutcome == "conflict" || finalTab?.hasConflict == true) {
+                                    listOf("Open editor buffer has unsaved edits that conflict with disk content; pass force_reload=true to adopt disk content.")
+                                } else emptyList()
+                                val msg = when (resolvedOutcome) {
+                                    "conflict" -> "File '$title' (${env.id}:$path) has unsaved edits in the editor buffer that conflict with newer disk content (sha256=${sha.take(12)}). Buffer kept intact; pass force_reload=true to discard unsaved edits."
+                                    "reloaded" -> "File '$title' (${env.id}:$path) force-reloaded from disk in the background editor buffer (sha256=${sha.take(12)})."
+                                    "updated" -> "File '$title' (${env.id}:$path) refreshed from disk in the background editor buffer (sha256=${sha.take(12)})."
+                                    "unchanged" -> "File '$title' (${env.id}:$path) is already open and up-to-date with disk (sha256=${sha.take(12)})."
+                                    else -> "File '$title' (${env.id}:$path) opened in the background editor buffer (without switching the user's screen)."
+                                }
+                                ToolRunOutput(
+                                    text = msg,
+                                    warnings = warnings,
+                                    structuredData = buildJsonObject {
+                                        put("action", JsonPrimitive(act))
+                                        put("outcome", JsonPrimitive(resolvedOutcome))
+                                        put("title", JsonPrimitive(title))
+                                        put("path", JsonPrimitive(path))
+                                        put("env", JsonPrimitive(env.id))
+                                        put("disk_sha256", JsonPrimitive(sha))
+                                        finalTab?.let { put("tab", editorTabToJson(it, includeContent = false)) }
+                                    }
+                                )
+                            },
+                            onFailure = { ToolRunOutput("editor_open_file error: ${it.message}", isError = true, errorCode = "EDITOR_OPEN_FAILED") }
+                        )
+                    }
+                    else -> ToolRunOutput(
+                        "Unknown editor_open_file action '$act'. Use open, reload, or close.",
+                        isError = true,
+                        errorCode = "INVALID_ACTION"
+                    )
+                }
             }
 
             "editor_list_tabs" -> {
                 val includeContent = bool("include_content", false)
-                val tabs = onListEditorTabs()
+                val tabs = reconcileOpenTabsWithDisk(internalProject)
+                val data = buildJsonObject {
+                    put("count", JsonPrimitive(tabs.size))
+                    put("tabs", buildJsonArray { tabs.forEach { add(editorTabToJson(it, includeContent)) } })
+                }
                 if (tabs.isEmpty()) {
-                    ToolRunOutput("No editor tabs are currently open.")
+                    ToolRunOutput("No editor tabs are currently open.", structuredData = data)
                 } else {
                     val out = buildString {
                         tabs.forEach { t ->
                             val flags = listOfNotNull(
                                 if (t.isActive) "ACTIVE" else null,
-                                if (t.isDirty) "UNSAVED" else null
+                                if (t.isDirty) "UNSAVED" else null,
+                                if (t.externalChanged) "EXTERNAL_CHANGED" else null,
+                                if (t.hasConflict) "CONFLICT" else null
                             ).joinToString(", ")
-                            appendLine("- [${t.id}] ${t.title} (${t.env.id}:${t.path}) ${if (flags.isNotBlank()) "[$flags]" else ""}")
+                            val revInfo = "bufRev=${t.bufferRevision}, diskRev=${t.diskRevision}" +
+                                (t.diskSha256?.let { ", diskSha=${it.take(12)}" } ?: ", diskSha=missing")
+                            appendLine("- [${t.id}] ${t.title} (${t.env.id}:${t.path}) ($revInfo) ${if (flags.isNotBlank()) "[$flags]" else ""}".trimEnd())
                             if (includeContent) {
                                 appendLine("```text\n${t.content.take(4000)}\n```")
                             }
                         }
                     }
-                    ToolRunOutput(out.trimEnd())
+                    ToolRunOutput(out.trimEnd(), structuredData = data)
                 }
             }
 
@@ -1625,7 +1870,7 @@ internal class AppLeverTools(
                 val includeEditorContent = bool("include_editor_content", false)
                 val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
                 val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
-                val tabs = onListEditorTabs()
+                val tabs = reconcileOpenTabsWithDisk(internalProject)
                 val snapshots = workspaceManager.listSessionSnapshots(sessionId, 8)
                 val savedTasks = runCatching { summarizeCommandTasks(10) }.getOrDefault(emptyList())
                 val mcpServers = runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList())
@@ -1667,8 +1912,13 @@ internal class AppLeverTools(
                         appendLine("No editor tabs open.")
                     } else {
                         tabs.forEach { t ->
-                            val flags = listOfNotNull(if (t.isActive) "ACTIVE" else null, if (t.isDirty) "UNSAVED" else null).joinToString(",")
-                            appendLine("  - [${t.id}] ${t.title} (${t.env.id}:${t.path}) ${if (flags.isNotBlank()) "[$flags]" else ""}")
+                            val flags = listOfNotNull(
+                                if (t.isActive) "ACTIVE" else null,
+                                if (t.isDirty) "UNSAVED" else null,
+                                if (t.externalChanged) "EXTERNAL_CHANGED" else null,
+                                if (t.hasConflict) "CONFLICT" else null
+                            ).joinToString(",")
+                            appendLine("  - [${t.id}] ${t.title} (${t.env.id}:${t.path}) (bufRev=${t.bufferRevision},diskRev=${t.diskRevision}) ${if (flags.isNotBlank()) "[$flags]" else ""}".trimEnd())
                             if (includeEditorContent) {
                                 appendLine("    preview: ${t.content.take(300).replace('\n', ' ')}")
                             }
@@ -1725,35 +1975,110 @@ internal class AppLeverTools(
             }
 
             "session_audit_log" -> {
-                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
+                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true, errorCode = "DB_UNAVAILABLE")
                 val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
                 if (!database.openHelper.readableDatabase.query("SELECT 1 FROM chat_sessions WHERE id=?",arrayOf(targetSid)).use {it.moveToFirst()})
-                    return ToolRunOutput("Chat session '$targetSid' not found", isError = true)
+                    return ToolRunOutput("Chat session '$targetSid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 val limit = int("limit", 40).coerceIn(1, 100)
                 val category = (str("category") ?: "all").trim().lowercase()
+                val onlyErrors = bool("only_errors", false)
                 val before = str("before_message_id")
                 val includeSnapshots = before == null && bool("include_snapshots",true)
+                val includeCodeModeChildren = before == null && bool("include_codemode_children", true)
                 require(category in com.forgemind.app.data.history.ActionJournalSql.categories || category=="snapshots") { "Unknown audit category '$category'" }
                 require(category!="snapshots" || before==null) { "before_message_id continues tool results, not snapshots" }
                 val store=com.forgemind.app.data.history.RoomActionJournalStore(database)
                 val journal=com.forgemind.app.data.history.SessionActionJournal(store)
-                val page=if(category=="snapshots") null else journal.page(targetSid,before,limit,category=category)
+                val page=if(category=="snapshots") null else journal.page(targetSid,before,limit,onlyErrors=onlyErrors,category=category)
                 val fmt = SimpleDateFormat("HH:mm:ss dd.MM", Locale.getDefault())
                 val events=mutableListOf<com.forgemind.app.data.history.ActionAuditEntry>()
+                val structuredById = linkedMapOf<String, JsonObject>()
                 for (row in page?.rows.orEmpty().asReversed()) {
                     val snippet=formatAuditSnippet(row.tool,journal.preview(targetSid,row.messageId))
-                    events+=com.forgemind.app.data.history.ActionAuditEntry(row.createdAt,row.orderIndex,row.messageId,"[${fmt.format(Date(row.createdAt))}] [${classifyAuditTool(row.tool)}/${if(row.isError) "ERR" else "OK"}] ${row.tool} message_id=${row.messageId} -> $snippet",row.messageId)
+                    val cat = classifyAuditTool(row.tool)
+                    val line = "[${fmt.format(Date(row.createdAt))}] [$cat/${if(row.isError) "ERR" else "OK"}] ${row.tool} message_id=${row.messageId} -> $snippet"
+                    events+=com.forgemind.app.data.history.ActionAuditEntry(row.createdAt,row.orderIndex,row.messageId,line,row.messageId)
+                    structuredById[row.messageId] = buildJsonObject {
+                        put("kind", JsonPrimitive("tool"))
+                        put("id", JsonPrimitive(row.messageId))
+                        put("message_id", JsonPrimitive(row.messageId))
+                        put("tool", JsonPrimitive(row.tool))
+                        put("category", JsonPrimitive(cat))
+                        put("ok", JsonPrimitive(!row.isError))
+                        put("is_error", JsonPrimitive(row.isError))
+                        put("created_at", JsonPrimitive(row.createdAt))
+                        put("preview", JsonPrimitive(snippet))
+                    }
                 }
-                if (includeSnapshots && category in setOf("all","snapshots","files")) {
+                if (includeCodeModeChildren && category != "snapshots" && codeModeAuditStore != null) {
+                    val childEvents = codeModeAuditStore.query(
+                        sessionId = targetSid,
+                        category = category,
+                        onlyErrors = onlyErrors,
+                        limit = limit
+                    )
+                    for (ev in childEvents) {
+                        val snapPart = ev.snapshotId?.let { " snapshot=$it" }.orEmpty()
+                        val errPart = ev.errorCode?.let { " error_code=$it" }.orEmpty()
+                        val line = "[${fmt.format(Date(ev.createdAt))}] [codemode-child/${ev.category}/${if (ev.isError) "ERR" else "OK"}] ${ev.toolName} parent=${ev.parentExecutionId} call=#${ev.callIndex} (${ev.durationMs}ms)$snapPart$errPart -> ${ev.preview}"
+                        events += com.forgemind.app.data.history.ActionAuditEntry(
+                            time = ev.createdAt,
+                            order = 1_000_000 + ev.callIndex,
+                            id = ev.id,
+                            text = line,
+                            messageId = null
+                        )
+                        structuredById[ev.id] = buildJsonObject {
+                            put("kind", JsonPrimitive("codemode_child"))
+                            put("id", JsonPrimitive(ev.id))
+                            put("parent_execution_id", JsonPrimitive(ev.parentExecutionId))
+                            put("call_index", JsonPrimitive(ev.callIndex))
+                            put("tool", JsonPrimitive(ev.toolName))
+                            put("category", JsonPrimitive(ev.category))
+                            put("ok", JsonPrimitive(ev.ok))
+                            put("is_error", JsonPrimitive(ev.isError))
+                            ev.errorCode?.let { put("error_code", JsonPrimitive(it)) }
+                            put("duration_ms", JsonPrimitive(ev.durationMs))
+                            put("created_at", JsonPrimitive(ev.createdAt))
+                            ev.snapshotId?.let { put("snapshot_id", JsonPrimitive(it)) }
+                            put("preview", JsonPrimitive(ev.preview))
+                        }
+                    }
+                }
+                if (includeSnapshots && !onlyErrors && category in setOf("all","snapshots","files")) {
                     for (snap in store.snapshotHeaders(targetSid,limit)) {
-                        events+=com.forgemind.app.data.history.ActionAuditEntry(snap.createdAt,Int.MAX_VALUE,snap.id,"[${fmt.format(Date(snap.createdAt))}] [snapshot/${if(snap.restored) "restored" else "ready"}] id=${snap.id} ${snap.envType}:${snap.filePath} (existedBefore=${snap.fileExistedBefore})",null)
+                        val line = "[${fmt.format(Date(snap.createdAt))}] [snapshot/${if(snap.restored) "restored" else "ready"}] id=${snap.id} ${snap.envType}:${snap.filePath} (existedBefore=${snap.fileExistedBefore})"
+                        events+=com.forgemind.app.data.history.ActionAuditEntry(snap.createdAt,Int.MAX_VALUE,snap.id,line,null)
+                        structuredById[snap.id] = buildJsonObject {
+                            put("kind", JsonPrimitive("snapshot"))
+                            put("id", JsonPrimitive(snap.id))
+                            put("snapshot_id", JsonPrimitive(snap.id))
+                            put("env", JsonPrimitive(snap.envType))
+                            put("path", JsonPrimitive(snap.filePath))
+                            put("restored", JsonPrimitive(snap.restored))
+                            put("existed_before", JsonPrimitive(snap.fileExistedBefore))
+                            put("created_at", JsonPrimitive(snap.createdAt))
+                        }
                     }
                 }
                 val view=com.forgemind.app.data.history.ActionAuditPaging.merge(page,events,limit)
                 val sorted=view.rows
                 val next=if(!view.hasMoreTools) null else buildJsonObject {
                     put("session_id",targetSid);put("category",category);put("limit",limit);put("include_snapshots",false)
+                    if (onlyErrors) put("only_errors", true)
                     view.nextBeforeId?.let {put("before_message_id",it)}
+                }
+                val structured = buildJsonObject {
+                    put("session_id", JsonPrimitive(targetSid))
+                    put("category", JsonPrimitive(category))
+                    put("only_errors", JsonPrimitive(onlyErrors))
+                    put("count", JsonPrimitive(sorted.size))
+                    put("entries", buildJsonArray {
+                        sorted.forEach { entry ->
+                            structuredById[entry.id]?.let { add(it) }
+                        }
+                    })
+                    if (next != null) put("next_cursor", next) else put("next_cursor", JsonNull)
                 }
                 ToolRunOutput(buildString {
                     appendLine("=== SESSION AUDIT LOG (session_id=$targetSid, category=$category, entries=${sorted.size}) ===")
@@ -1762,7 +2087,7 @@ internal class AppLeverTools(
                     appendLine("Results are previews. Read a full result with chat_read_session(session_id='$targetSid', message_id=..., field='content').")
                     if(next!=null) appendLine("next_cursor=$next")
                     if(includeSnapshots) appendLine("Rollback snapshots are limited to the latest saved entries; continuation reads older tool results only.")
-                }.trimEnd())
+                }.trimEnd(), structuredData = structured)
             }
 
             else -> null
@@ -1826,6 +2151,41 @@ internal class AppLeverTools(
     }
 
     companion object {
+        internal fun parseFileInfoStructured(text: String, fallbackEnv: String, fallbackPath: String): JsonObject {
+            val fields = linkedMapOf<String, String>()
+            for (line in text.lineSequence()) {
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    val key = line.substring(0, idx).trim().lowercase()
+                    val value = line.substring(idx + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) {
+                        fields[key] = value
+                    }
+                }
+            }
+            val sizeBytes = fields["size"]?.removeSuffix("bytes")?.trim()?.toLongOrNull()
+                ?: fields["bytes"]?.toLongOrNull()
+            val linesCount = fields["lines"]?.toIntOrNull()
+            val itemsInside = fields["items inside"]?.toIntOrNull()
+            val sha = fields["sha-256"]?.takeUnless { it.equals("n/a", ignoreCase = true) }
+            val typeStr = fields["type"] ?: when (fields["directory"]?.lowercase()) {
+                "true" -> "directory"
+                "false" -> "file"
+                else -> null
+            }
+            return buildJsonObject {
+                put("env", JsonPrimitive(fields["environment"] ?: fallbackEnv))
+                put("path", JsonPrimitive(fields["path"] ?: fallbackPath))
+                fields["absolute path"]?.let { put("absolute_path", JsonPrimitive(it)) }
+                typeStr?.let { put("type", JsonPrimitive(it)) }
+                sizeBytes?.let { put("size_bytes", JsonPrimitive(it)) }
+                sha?.let { put("sha256", JsonPrimitive(it)) }
+                linesCount?.let { put("lines", JsonPrimitive(it)) }
+                itemsInside?.let { put("items_inside", JsonPrimitive(it)) }
+                fields["modified"]?.let { put("modified", JsonPrimitive(it)) }
+            }
+        }
+
         internal fun classifyAuditTool(tool: String): String = when {
             tool.startsWith("codemode_") -> "codemode"
             tool.startsWith("local_") -> "local_ai"

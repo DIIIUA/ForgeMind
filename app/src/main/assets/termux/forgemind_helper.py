@@ -6,10 +6,10 @@ Wire v1: one authenticated JSON request/reply per socket, with a dedicated raw
 socket for each PTY. Stable task IDs make a lost start reply inspectable.
 """
 import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
-import select, shlex, signal, socket, socketserver, struct, subprocess, termios
+import select, shlex, signal, socket, socketserver, struct, subprocess, sys, termios
 import threading, time, uuid
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 HOME = pathlib.Path(os.environ['HOME']).resolve()
 PREFIX = pathlib.Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr')).resolve()
 BASH = str(PREFIX / 'bin/bash')
@@ -222,9 +222,42 @@ def pane_owned(folder,identifier):
     rc,text=tmux('display-message','-p','-t',pane,'#{session_name}\t#{@forgemind-owner}\t#{@forgemind-task}\t#{pane_dead}',check=False)
     return (pane,text.endswith('\t0')) if rc==0 and text.startswith(AGENT+'\t'+OWNER+'\t'+identifier+'\t') else None
 
-def snapshot(identifier):
+def tee_limit(out_path, max_bytes, in_fd=0, mirror_fd=1):
+    """Unbuffered tee with byte cap so stdout/stderr appear immediately while a task is RUNNING."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0)
+    out_fd = os.open(out_path, flags, 0o600)
+    remaining = max(0, int(max_bytes))
+    try:
+        while True:
+            chunk = os.read(in_fd, 8192)
+            if not chunk:
+                break
+            if mirror_fd is not None and mirror_fd >= 0:
+                mv = memoryview(chunk)
+                while mv:
+                    try:
+                        n = os.write(mirror_fd, mv)
+                        if n <= 0:
+                            break
+                        mv = mv[n:]
+                    except OSError:
+                        break
+            if remaining > 0:
+                part = chunk[:remaining]
+                pmv = memoryview(part)
+                while pmv:
+                    n = os.write(out_fd, pmv)
+                    if n <= 0:
+                        break
+                    pmv = pmv[n:]
+                remaining -= len(part)
+    finally:
+        os.close(out_fd)
+
+def snapshot(identifier, stdout_offset=None, stderr_offset=None):
     folder=task_dir(identifier)
-    if not (folder/'request.json').exists(): return dict(id=identifier,state='UNKNOWN',error='No task record; never replay automatically')
+    if not (folder/'request.json').exists():
+        return dict(id=identifier,state='UNKNOWN',executionState='UNKNOWN',transportState='connected',error='No task record; never replay automatically')
     record=json.loads((folder/'request.json').read_text())
     status=folder/'status'
     code=int(status.read_text()) if status.exists() else None
@@ -235,15 +268,44 @@ def snapshot(identifier):
         if status.exists(): code=int(status.read_text())
     cancelled=(folder/'cancelled').exists()
     state=('CANCELLED' if cancelled else 'COMPLETED') if code is not None else ('RUNNING' if owned_pane and owned_pane[1] else 'LOST')
-    result=dict(id=identifier,state=state,cwd=record['cwd'],outputTruncated=False)
+    result=dict(id=identifier,state=state,executionState=state,transportState='connected',cwd=record['cwd'],outputTruncated=False)
     if code is not None: result['exitCode']=code
+    last_output_at=0
+    offsets={'stdout':stdout_offset,'stderr':stderr_offset}
     for kind in ('stdout','stderr'):
         capture=folder/kind
+        req_off=offsets[kind]
         if capture.exists():
-            result['outputTruncated'] |= capture.stat().st_size >= LIMIT
-            with capture.open('rb') as stream:
-                stream.seek(max(0,capture.stat().st_size-32768)); result[kind]=stream.read().decode(errors='replace')
-        else: result[kind]=''
+            st=capture.stat()
+            size=st.st_size
+            mtime_ms=int(st.st_mtime*1000)
+            if size>0 and mtime_ms>last_output_at:
+                last_output_at=mtime_ms
+            result['outputTruncated'] |= size >= LIMIT
+            result[kind+'Size']=size
+            if req_off is not None:
+                start=max(0,min(int(req_off),size))
+                to_read=min(8000,size-start)
+                with capture.open('rb') as stream:
+                    stream.seek(start)
+                    chunk=stream.read(to_read)
+                result[kind]=chunk.decode(errors='replace')
+                result[kind+'Offset']=start+len(chunk)
+                if start+len(chunk)<size:
+                    result['outputTruncated']=True
+            else:
+                start=max(0,size-32768)
+                with capture.open('rb') as stream:
+                    stream.seek(start)
+                    chunk=stream.read()
+                result[kind]=chunk.decode(errors='replace')
+                result[kind+'Offset']=start+len(chunk)
+        else:
+            result[kind]=''
+            result[kind+'Size']=0
+            result[kind+'Offset']=0
+    if last_output_at>0:
+        result['lastOutputAt']=last_output_at
     return result
 
 def prune_finished_tasks(max_completed=64):
@@ -268,7 +330,8 @@ def prune_finished_tasks(max_completed=64):
 def tasks(req):
     identifier=req['id']; folder=task_dir(identifier)
     with LOCK:
-        if req['action']=='status': return snapshot(identifier)
+        if req['action']=='status':
+            return snapshot(identifier, stdout_offset=req.get('stdoutOffset'), stderr_offset=req.get('stderrOffset'))
         if req['action']=='cancel':
             state=snapshot(identifier)
             if state['state'] in ('COMPLETED','CANCELLED'): return state
@@ -306,7 +369,9 @@ def tasks(req):
         driver='exec 3>&1 4>&2\ntrap '+shlex.quote(finish)+' EXIT\n'
         driver+='for ((i=0;i<300;i++)); do [[ -f '+q('ready')+' ]] && break; sleep 0.1; done\n[[ -f '+q('ready')+' ]] || exit 130\n'
         driver+=exports+'\nunset TMUX TMUX_PANE SHLVL OLDPWD\n'
-        driver+='exec > >(tee /dev/fd/3 | { head -c 1048576 > '+q('stdout')+'; cat >/dev/null; }) 2> >(tee /dev/fd/4 | { head -c 1048576 > '+q('stderr')+'; cat >/dev/null; })\n'
+        py_bin=shlex.quote(sys.executable or str(PREFIX/'bin/python'))
+        helper_py=shlex.quote(os.path.abspath(__file__))
+        driver+='exec > >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stdout')+' '+str(LIMIT)+' >&3) 2> >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stderr')+' '+str(LIMIT)+' >&4)\n'
         driver+='cd -- '+shlex.quote(str(cwd))+' || exit\n'+BASH+' --noprofile --norc '+q('command.sh')+'\n'
         (folder/'driver.sh').write_text(driver)
         atomic(folder/'request.json',dict(fingerprint=fingerprint,cwd=str(cwd),created=time.time()))
@@ -451,6 +516,9 @@ class Server(socketserver.ThreadingTCPServer):
         finally: self.slots.release()
 
 def main():
+    if len(sys.argv)>=4 and sys.argv[1]=='--tee-limit':
+        tee_limit(sys.argv[2], int(sys.argv[3]))
+        return
     global ROOT,TOKEN,SOCKET_NAME,AGENT
     parser=argparse.ArgumentParser(); parser.add_argument('--root',required=True); parser.add_argument('--port',type=int,required=True)
     args=parser.parse_args(); ROOT=pathlib.Path(args.root).resolve()

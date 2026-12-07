@@ -22,7 +22,14 @@ data class CommandTaskSnapshot(
     @SerialName("workdir") val workDir: String = "",
     val backend: CommandTaskBackend,
     @SerialName("server_id") val serverId: String? = null,
-    @SerialName("output_truncated") val outputTruncated: Boolean = false
+    @SerialName("output_truncated") val outputTruncated: Boolean = false,
+    val stdout: String? = null,
+    val stderr: String? = null,
+    @SerialName("stdout_offset") val stdoutOffset: Long? = null,
+    @SerialName("stderr_offset") val stderrOffset: Long? = null,
+    @SerialName("last_output_at_ms") val lastOutputAtMs: Long? = null,
+    @SerialName("execution_state") val executionState: String? = null,
+    @SerialName("transport_state") val transportState: String? = null
 ) {
     val finished: Boolean get() = state in setOf(CommandTaskState.COMPLETED, CommandTaskState.CANCELLED, CommandTaskState.LOST)
 }
@@ -41,9 +48,15 @@ enum class CommandTaskStopResult { STOPPED, ALREADY_FINISHED }
 class CommandTaskController(
     val store: CommandTaskStore,
     private val inspect: suspend (CommandTaskRecord, Int) -> CommandTaskSnapshot,
-    private val stop: suspend (CommandTaskRecord) -> CommandTaskStopResult
+    private val stop: suspend (CommandTaskRecord) -> CommandTaskStopResult,
+    private val inspectIncremental: (suspend (CommandTaskRecord, Int, Long?, Long?) -> CommandTaskSnapshot)? = null
 ) {
-    suspend fun status(id: String, lines: Int = 60): CommandTaskSnapshot = probe(store.get(id), lines)
+    suspend fun status(
+        id: String,
+        lines: Int = 60,
+        stdoutOffset: Long? = null,
+        stderrOffset: Long? = null
+    ): CommandTaskSnapshot = probe(store.get(id), lines, stdoutOffset, stderrOffset)
 
     suspend fun cancel(id: String, lines: Int = 60): CommandTaskSnapshot {
         val task = store.get(id)
@@ -77,11 +90,25 @@ class CommandTaskController(
         }
     }
 
-    private suspend fun probe(task: CommandTaskRecord, lines: Int): CommandTaskSnapshot = try {
-        inspect(task, lines.coerceIn(1, 100)).let { result ->
-            result.copy(output = result.output.takeLast(8000),
-                outputTruncated = result.outputTruncated || result.output.length > 8000)
+    private suspend fun probe(
+        task: CommandTaskRecord,
+        lines: Int,
+        stdoutOffset: Long? = null,
+        stderrOffset: Long? = null
+    ): CommandTaskSnapshot = try {
+        val incremental = stdoutOffset != null || stderrOffset != null
+        val raw = if (incremental && inspectIncremental != null) {
+            inspectIncremental.invoke(task, lines.coerceIn(1, 100), stdoutOffset, stderrOffset)
+        } else {
+            inspect(task, lines.coerceIn(1, 100))
         }
+        val boundedOut = if (incremental) raw.output.take(8000) else raw.output.takeLast(8000)
+        raw.copy(
+            output = boundedOut,
+            outputTruncated = raw.outputTruncated || raw.output.length > 8000,
+            executionState = raw.executionState ?: raw.state.name,
+            transportState = raw.transportState ?: if (raw.state == CommandTaskState.UNKNOWN) "unavailable" else "connected"
+        )
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
@@ -90,6 +117,7 @@ class CommandTaskController(
 
     private fun unknown(task: CommandTaskRecord, detail: String) = CommandTaskSnapshot(
         task.id, CommandTaskState.UNKNOWN, detail = detail, workDir = task.workDir,
-        backend = task.backend, serverId = task.serverId
+        backend = task.backend, serverId = task.serverId,
+        executionState = CommandTaskState.UNKNOWN.name, transportState = "unavailable"
     )
 }

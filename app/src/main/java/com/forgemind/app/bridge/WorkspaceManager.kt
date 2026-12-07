@@ -42,7 +42,8 @@ import java.util.concurrent.TimeUnit
 data class WriteOrEditResult(
     val message: String,
     val diffText: String,
-    val snapshotId: String? = null
+    val snapshotId: String? = null,
+    val newSha256: String? = null
 )
 
 data class FolderImportResult(
@@ -434,9 +435,12 @@ class WorkspaceManager(
                 error("File '$path' is binary (${bytes.size} bytes). Use send_file_to_chat or a specialized tool.")
             }
             val text = bytes.toString(Charsets.UTF_8)
-            val lines = text.lines()
+            val lines = splitLogicalLines(text)
+            if (lines.isEmpty()) {
+                return@runCatching "File: $path (lines 0..0 of 0)"
+            }
             val start = (offsetLine - 1).coerceAtLeast(0)
-            if (start >= lines.size && lines.isNotEmpty()) {
+            if (start >= lines.size) {
                 return@runCatching "File '$path' has ${lines.size} lines, offset $offsetLine is out of bounds."
             }
             val end = (start + limitLines.coerceIn(1, 1500)).coerceAtMost(lines.size)
@@ -577,7 +581,8 @@ class WorkspaceManager(
                 )
             }
 
-            writeRawBytes(env, path, content.toByteArray(Charsets.UTF_8), internalProject, sshServer).getOrThrow()
+            val newBytes = content.toByteArray(Charsets.UTF_8)
+            writeRawBytes(env, path, newBytes, internalProject, sshServer).getOrThrow()
 
             val diff = DiffUtils.generateUnifiedDiff(path, prevText, content)
             var snapId: String? = null
@@ -602,7 +607,8 @@ class WorkspaceManager(
             WriteOrEditResult(
                 message = "File '$path' ${if (existed) "updated" else "created"} (${content.length} chars).",
                 diffText = diff,
-                snapshotId = snapId
+                snapshotId = snapId,
+                newSha256 = sha256Hex(newBytes)
             )
         }
     }
@@ -617,10 +623,16 @@ class WorkspaceManager(
         saveSnapshot: Boolean = true,
         internalProject: String = "default",
         sshServer: String? = null,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        expectedSha256: String? = null
     ): Result<WriteOrEditResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val current = readRawText(env, path, internalProject, sshServer).getOrThrow()
+            val currentBytes = readRawBytes(env, path, internalProject, sshServer).getOrThrow()
+            val currentSha = sha256Hex(currentBytes)
+            if (!expectedSha256.isNullOrBlank() && !expectedSha256.trim().equals(currentSha, ignoreCase = true)) {
+                error("'$path' changed since you read it: sha256 is now $currentSha, expected ${expectedSha256.trim()}. Re-read the file before editing.")
+            }
+            val current = currentBytes.toString(Charsets.UTF_8)
             val match = TolerantEdit.apply(current, oldString, newString, path)
             val updated = match.updated
             if (dryRun) {
@@ -630,7 +642,8 @@ class WorkspaceManager(
                     snapshotId = null
                 )
             }
-            writeRawBytes(env, path, updated.toByteArray(Charsets.UTF_8), internalProject, sshServer).getOrThrow()
+            val newBytes = updated.toByteArray(Charsets.UTF_8)
+            writeRawBytes(env, path, newBytes, internalProject, sshServer).getOrThrow()
             val diff = DiffUtils.generateUnifiedDiff(path, current, updated)
             var snapId: String? = null
             if (saveSnapshot && sessionId != null && messageId != null) {
@@ -654,7 +667,8 @@ class WorkspaceManager(
             WriteOrEditResult(
                 message = "Edit applied to '$path'." + match.note,
                 diffText = diff,
-                snapshotId = snapId
+                snapshotId = snapId,
+                newSha256 = sha256Hex(newBytes)
             )
         }
     }
@@ -715,10 +729,12 @@ class WorkspaceManager(
                     )
                 )
             }
+            val newSha = sha256Hex(newBytes)
             WriteOrEditResult(
-                message = "Patched '$path': ${applied.hunks} hunk(s), new sha256 ${sha256Hex(newBytes)}.$noteText",
+                message = "Patched '$path': ${applied.hunks} hunk(s), new sha256 $newSha.$noteText",
                 diffText = diff,
-                snapshotId = snapId
+                snapshotId = snapId,
+                newSha256 = newSha
             )
         }
     }
@@ -1458,7 +1474,7 @@ class WorkspaceManager(
                     if (!target.exists()) error("Object not found: $path")
                     val kind = if (target.isDirectory) "directory" else "file"
                     val lines = if (target.isFile && !isLikelyBinary(target.name) && target.length() < 2 * 1024 * 1024) {
-                        runCatching { target.readLines().size }.getOrNull()
+                        runCatching { splitLogicalLines(target.readText(Charsets.UTF_8)).size }.getOrNull()
                     } else null
                     buildString {
                         appendLine("Environment: ${env.id}")
@@ -2834,6 +2850,17 @@ class WorkspaceManager(
                 raw.substringAfter('@').trim().takeIf { it.isNotEmpty() }
             } else null
             return env to ssh
+        }
+
+        /**
+         * Splits text into logical lines matching standard POSIX/editor line counting:
+         * a trailing newline terminates the last line rather than creating a phantom extra line.
+         * Shared by `file_read` and `file_info` so both always report the exact same line count.
+         */
+        fun splitLogicalLines(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            val raw = text.lines()
+            return if (text.endsWith("\n") || text.endsWith("\r")) raw.dropLast(1) else raw
         }
 
         fun escapeSftpGlob(path: String): String {

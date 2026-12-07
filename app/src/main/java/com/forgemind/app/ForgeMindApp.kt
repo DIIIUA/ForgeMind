@@ -288,20 +288,23 @@ class AppContainer(app: Application) {
             },
             onOpenEditorTab = { env, path, content, sshId ->
                 val cleanName = path.substringAfterLast('/').ifBlank { path }
+                val sha = workspaceManager.sha256Hex(content.toByteArray(Charsets.UTF_8))
                 synchronized(editorTabs) {
                     val existing = editorTabs.value.firstOrNull {
-                        it.path == path && it.env == env && it.sshServerId == sshId
+                        com.forgemind.app.agent.EditorTabSyncPolicy.matchesTab(it, env, path, sshId)
                     }
                     if (existing != null) {
-                        if (!existing.isDirty) {
-                            val updated = existing.copy(
-                                content = content,
-                                isDirty = false,
-                                version = existing.version + 1
-                            )
-                            editorTabs.value = editorTabs.value.map { if (it.id == existing.id) updated else it }
-                        }
-                        // Keep user's current active tab and unsaved edits untouched when updating files in the background
+                        val res = com.forgemind.app.agent.EditorTabSyncPolicy.syncFromDisk(
+                            tabs = editorTabs.value,
+                            env = env,
+                            path = path,
+                            diskContent = content,
+                            diskSha256 = sha,
+                            sshServerId = sshId,
+                            deleted = false,
+                            forceReload = false
+                        )
+                        editorTabs.value = res.tabs
                     } else {
                         val tab = OpenEditorTab(
                             id = java.util.UUID.randomUUID().toString(),
@@ -309,7 +312,12 @@ class AppContainer(app: Application) {
                             path = path,
                             env = env,
                             content = content,
-                            sshServerId = sshId
+                            sshServerId = sshId,
+                            sizeBytes = content.toByteArray(Charsets.UTF_8).size.toLong(),
+                            diskSha256 = sha,
+                            bufferRevision = 1L,
+                            diskRevision = 1L,
+                            externalChanged = false
                         )
                         addOrGetEditorTab(tab)
                         // Never steal or hijack user's active view/tab when agent opens a file in the background
@@ -327,8 +335,53 @@ class AppContainer(app: Application) {
                         env = tab.env,
                         isDirty = tab.isDirty,
                         isActive = tab.id == activeId,
-                        content = tab.content
+                        content = tab.content,
+                        sshServerId = tab.sshServerId,
+                        diskSha256 = tab.diskSha256,
+                        bufferRevision = tab.bufferRevision,
+                        diskRevision = tab.diskRevision,
+                        externalChanged = tab.externalChanged
                     )
+                }
+            },
+            onSyncEditorTabFromDisk = { env, path, diskContent, diskSha256, sshId, deleted, forceReload ->
+                synchronized(editorTabs) {
+                    val res = com.forgemind.app.agent.EditorTabSyncPolicy.syncFromDisk(
+                        tabs = editorTabs.value,
+                        env = env,
+                        path = path,
+                        diskContent = diskContent,
+                        diskSha256 = diskSha256,
+                        sshServerId = sshId,
+                        deleted = deleted,
+                        forceReload = forceReload
+                    )
+                    if (res.tabs !== editorTabs.value) {
+                        editorTabs.value = res.tabs
+                    }
+                    when (res.outcome) {
+                        com.forgemind.app.agent.EditorTabSyncPolicy.SyncOutcome.NOT_OPEN -> null
+                        else -> res.outcome.name.lowercase()
+                    }
+                }
+            },
+            onCloseEditorTab = { tabId, env, path, sshId ->
+                synchronized(editorTabs) {
+                    val res = com.forgemind.app.agent.EditorTabSyncPolicy.close(
+                        tabs = editorTabs.value,
+                        activeTabId = activeEditorTabId.value,
+                        tabId = tabId,
+                        env = env,
+                        path = path,
+                        sshServerId = sshId
+                    )
+                    if (res.closedTab != null) {
+                        editorTabs.value = res.tabs
+                        activeEditorTabId.value = res.nextActiveTabId
+                        true
+                    } else {
+                        false
+                    }
                 }
             },
             onPreviewPortChanged = { port -> previewPort.value = port },

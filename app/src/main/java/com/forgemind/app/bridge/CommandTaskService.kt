@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 /** The same task API for the shared Termux session, embedded shell, SSH and RUN_COMMAND. */
 class CommandTaskService(private val bridge: TermuxBridge) {
     val store = CommandTaskStore(File(bridge.appContext.filesDir, "command-tasks"))
-    val controller = CommandTaskController(store, ::inspect, ::stop)
+    val controller = CommandTaskController(store, ::inspect, ::stop, ::inspectWithOffsets)
 
     fun track(start: AsyncCommandStart): CommandTaskRecord = store.create(
         backend = if (start.pid.startsWith("tmux:")) CommandTaskBackend.SHARED_TERMUX
@@ -24,17 +24,46 @@ class CommandTaskService(private val bridge: TermuxBridge) {
         statusFile = start.statusFile?.absolutePath, processIdentity = start.processIdentity
     )
 
-    private suspend fun inspect(task: CommandTaskRecord, lines: Int): CommandTaskSnapshot = withContext(Dispatchers.IO) {
+    private suspend fun inspect(task: CommandTaskRecord, lines: Int): CommandTaskSnapshot =
+        inspectWithOffsets(task, lines, null, null)
+
+    private suspend fun inspectWithOffsets(
+        task: CommandTaskRecord,
+        lines: Int,
+        stdoutOffset: Long?,
+        stderrOffset: Long?
+    ): CommandTaskSnapshot = withContext(Dispatchers.IO) {
         when (task.backend) {
             CommandTaskBackend.REMOTE_BRIDGE -> {
-                val result = bridge.remote.task(task.pid)
+                val result = bridge.remote.task(task.pid, stdoutOffset = stdoutOffset, stderrOffset = stderrOffset)
                 val state = runCatching { CommandTaskState.valueOf(result.getString("state").orEmpty()) }.getOrDefault(CommandTaskState.UNKNOWN)
-                CommandTaskSnapshot(task.id, state, if (result.containsKey("exitCode")) result.getInt("exitCode") else null,
-                    (result.getString("stdout").orEmpty() + result.getString("stderr").orEmpty()).takeLast(32_768),
-                    result.getString("error"), task.workDir, task.backend, task.serverId,
-                    outputTruncated = result.getBoolean("outputTruncated"))
+                val stdoutStr = result.getString("stdout").orEmpty()
+                val stderrStr = result.getString("stderr").orEmpty()
+                val outOff = if (result.containsKey("stdoutOffset")) result.getLong("stdoutOffset") else null
+                val errOff = if (result.containsKey("stderrOffset")) result.getLong("stderrOffset") else null
+                val lastOut = if (result.containsKey("lastOutputAt")) result.getLong("lastOutputAt") else null
+                val execState = result.getString("executionState") ?: state.name
+                val transState = result.getString("transportState") ?: "connected"
+                CommandTaskSnapshot(
+                    taskId = task.id,
+                    state = state,
+                    exitCode = if (result.containsKey("exitCode")) result.getInt("exitCode") else null,
+                    output = (stdoutStr + stderrStr).takeLast(32_768),
+                    detail = result.getString("error"),
+                    workDir = task.workDir,
+                    backend = task.backend,
+                    serverId = task.serverId,
+                    outputTruncated = result.getBoolean("outputTruncated"),
+                    stdout = stdoutStr,
+                    stderr = stderrStr,
+                    stdoutOffset = outOff,
+                    stderrOffset = errOff,
+                    lastOutputAtMs = lastOut,
+                    executionState = execState,
+                    transportState = transState
+                )
             }
-            CommandTaskBackend.EMBEDDED -> CommandTaskProcess.localSnapshot(task, lines)
+            CommandTaskBackend.EMBEDDED -> CommandTaskProcess.localSnapshot(task, lines, sinceOffset = stdoutOffset)
             CommandTaskBackend.SHARED_TERMUX -> {
                 val raw = bridge.checkCommandStatus(task.pid, task.logFile, lines)
                 val header = raw.lineSequence().firstOrNull().orEmpty()

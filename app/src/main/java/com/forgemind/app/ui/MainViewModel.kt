@@ -115,8 +115,14 @@ data class OpenEditorTab(
     val localCachePath: String? = null,
     val sizeBytes: Long = 0L,
     val mimeType: String = "application/octet-stream",
-    val subtitle: String? = null
-)
+    val subtitle: String? = null,
+    val diskSha256: String? = null,
+    val bufferRevision: Long = 1L,
+    val diskRevision: Long = 1L,
+    val externalChanged: Boolean = false
+) {
+    val hasConflict: Boolean get() = isDirty && externalChanged
+}
 
 enum class AppSection(val label: String) {
     CHAT("Chat"),
@@ -3459,7 +3465,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     kind = EditorTabKind.TEXT_CODE,
                                     localCachePath = null,
                                     sizeBytes = bytes.size.toLong(),
-                                    mimeType = mime
+                                    mimeType = mime,
+                                    diskSha256 = c.workspaceManager.sha256Hex(bytes)
                                 )
                             }
                         }
@@ -3508,7 +3515,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEditorContent(tabId: String, newText: String) {
         c.editorTabs.value = c.editorTabs.value.map { t ->
-            if (t.id == tabId && t.content != newText) t.copy(content = newText, isDirty = true) else t
+            if (t.id == tabId && t.content != newText) {
+                t.copy(content = newText, isDirty = true, bufferRevision = t.bufferRevision + 1L)
+            } else t
+        }
+    }
+
+    fun reloadEditorTabFromDisk(tabId: String) {
+        val tab = c.editorTabs.value.firstOrNull { it.id == tabId } ?: return
+        val proj = currentSession.value?.workspacePath ?: "default"
+        viewModelScope.launch {
+            c.workspaceManager.readRawBytes(tab.env, tab.path, proj, tab.sshServerId).fold(
+                onSuccess = { bytes ->
+                    val freshText = bytes.toString(Charsets.UTF_8)
+                    val freshSha = c.workspaceManager.sha256Hex(bytes)
+                    synchronized(c.editorTabs) {
+                        val res = com.forgemind.app.agent.EditorTabSyncPolicy.syncFromDisk(
+                            tabs = c.editorTabs.value,
+                            env = tab.env,
+                            path = tab.path,
+                            diskContent = freshText,
+                            diskSha256 = freshSha,
+                            sshServerId = tab.sshServerId,
+                            deleted = false,
+                            forceReload = true
+                        )
+                        c.editorTabs.value = res.tabs
+                    }
+                },
+                onFailure = { _toastMessage.value = str(R.string.toast_open_err_fmt, it.message.orEmpty()) }
+            )
         }
     }
 
@@ -3527,8 +3563,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sshServer = tab.sshServerId
             ).fold(
                 onSuccess = {
+                    val savedSha = c.workspaceManager.sha256Hex(savedContent.toByteArray(Charsets.UTF_8))
                     c.editorTabs.value = c.editorTabs.value.map {
-                        if (it.id == tab.id && it.content == savedContent) it.copy(isDirty = false) else it
+                        if (it.id == tab.id && it.content == savedContent) {
+                            it.copy(
+                                isDirty = false,
+                                externalChanged = false,
+                                diskSha256 = savedSha,
+                                diskRevision = it.diskRevision + 1L
+                            )
+                        } else it
                     }
                     _toastMessage.value = str(R.string.toast_saved_name_fmt, tab.title)
                     refreshExplorer()
