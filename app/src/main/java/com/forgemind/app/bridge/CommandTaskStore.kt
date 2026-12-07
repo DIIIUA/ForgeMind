@@ -51,8 +51,17 @@ class CommandTaskStore(private val directory: File) {
         val taskId = if (backend == CommandTaskBackend.REMOTE_BRIDGE) "task-" + pid.removePrefix("bridge:") else "task-" + UUID.randomUUID()
         require(validId(taskId))
         if (File(directory, "$taskId.json").isFile) {
-            return@synchronized get(taskId).also {
-                require(it.backend == backend && it.pid == pid && it.logFile == logFile) { "Task identity mismatch" }
+            val existing = get(taskId)
+            require(existing.backend == backend && existing.pid == pid && existing.logFile == logFile) { "Task identity mismatch" }
+            val mergedOpId = existing.operationId ?: cleanOpId
+            val mergedFp = existing.commandFingerprint ?: commandFingerprint
+            if (existing.operationId != null && cleanOpId != null && existing.operationId != cleanOpId) {
+                throw IllegalArgumentException("Task operation_id mismatch")
+            }
+            return@synchronized if (mergedOpId != existing.operationId || mergedFp != existing.commandFingerprint) {
+                existing.copy(operationId = mergedOpId, commandFingerprint = mergedFp).also(::write)
+            } else {
+                existing
             }
         }
         val record = CommandTaskRecord(taskId, backend, pid, logFile,

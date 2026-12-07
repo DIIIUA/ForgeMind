@@ -317,8 +317,8 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
         import uuid
         source_path = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
         source_text = source_path.read_text(encoding='utf-8')
-        self.assertIn('trap "exit 130" INT', source_text)
-        self.assertIn('[[ "$rc" -eq 0 ]]; then rc=130', source_text)
+        self.assertIn('signal.signal(signal.SIGINT, _on_signal)', source_text)
+        self.assertIn('rc = 128 + (received_sig[0] or signal.SIGINT)', source_text)
         tree = ast.parse(source_text)
         nodes = [node for node in tree.body if
                  isinstance(node, ast.FunctionDef) and node.name in {
@@ -362,12 +362,64 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
     def test_info_handshake_exposes_live_script_sha256_pid_and_started_at(self):
         source_path = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
         source_text = source_path.read_text(encoding='utf-8')
-        self.assertIn("VERSION = '1.0.6'", source_text)
+        self.assertIn("VERSION = '1.0.7'", source_text)
         self.assertIn('SCRIPT_SHA256 = hashlib.sha256', source_text)
         self.assertIn('STARTED_AT_MS = int(time.time() * 1000)', source_text)
         self.assertIn('scriptSha256=SCRIPT_SHA256', source_text)
         self.assertIn('startedAtMs=STARTED_AT_MS', source_text)
         self.assertIn('pid=os.getpid()', source_text)
+
+    def test_run_task_preserves_chronological_stdout_then_stderr_order(self):
+        source_path = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        tree = ast.parse(source_path.read_text(encoding='utf-8'), filename=str(source_path))
+        wanted = {
+            '_trailing_incomplete_utf8_len',
+            '_append_event_chunk',
+            '_flush_utf8_stream_event',
+            '_write_all_fd',
+            'run_task',
+            'task_dir',
+            '_read_stream_utf8_safe',
+            'snapshot',
+        }
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+        import json, select, signal, subprocess, sys, tempfile, threading, time, uuid
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            task_id = str(uuid.uuid4())
+            folder = root / 'tasks' / task_id
+            folder.mkdir(parents=True)
+            (folder / 'request.json').write_text(json.dumps({'cwd': str(root)}), encoding='utf-8')
+            ns = dict(
+                json=json, os=os, pathlib=Path.mro()[1], select=select, signal=signal,
+                subprocess=subprocess, threading=threading, time=time, uuid=uuid,
+                ROOT=root, LIMIT=262144, BASH='sh', pane_owned=lambda f, i: None,
+            )
+            import pathlib as _pathlib
+            ns['pathlib'] = _pathlib
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source_path), 'exec'), ns)
+            script = "import sys, time; print('A'); time.sleep(0.2); print('B', file=sys.stderr)"
+            rc = ns['run_task'](
+                folder,
+                262144,
+                argv=[sys.executable, '-c', script],
+                cwd=str(root),
+                child_env=dict(os.environ),
+                mirror=False,
+            )
+            self.assertEqual(0, rc)
+            self.assertEqual('0', (folder / 'status').read_text(encoding='utf-8'))
+            snap = ns['snapshot'](task_id)
+            self.assertEqual('COMPLETED', snap['state'])
+            self.assertEqual('chronological', snap['outputOrder'])
+            events = snap['events']
+            self.assertGreaterEqual(len(events), 2)
+            idx_a = next(i for i, e in enumerate(events) if e['stream'] == 'stdout' and 'A' in e['text'])
+            idx_b = next(i for i, e in enumerate(events) if e['stream'] == 'stderr' and 'B' in e['text'])
+            self.assertLess(idx_a, idx_b, f'Expected stdout A before stderr B, got events={events}')
+            self.assertIn('A', snap['chronologicalOutput'])
+            self.assertIn('B', snap['chronologicalOutput'])
+            self.assertLess(snap['chronologicalOutput'].index('A'), snap['chronologicalOutput'].index('B'))
 
 
 if __name__ == '__main__':

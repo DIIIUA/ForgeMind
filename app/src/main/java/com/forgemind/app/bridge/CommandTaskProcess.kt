@@ -40,12 +40,13 @@ object CommandTaskProcess {
         } else {
             SafeChunkRead(tail(log, lines), fileLen, fileLen > 32_768L, warning = null)
         }
+        val cleanText = stripInternalExitMarkers(readRes.text)
         val normalizedExit = if (state == CommandTaskState.CANCELLED && (exit == null || exit == 0)) 130 else exit
         return CommandTaskSnapshot(
             taskId = task.id,
             state = state,
             exitCode = normalizedExit,
-            output = readRes.text,
+            output = cleanText,
             detail = when (state) {
                 CommandTaskState.LOST -> "The original process disappeared without a recorded exit code"
                 CommandTaskState.UNKNOWN -> "Process identity was unavailable at launch; it cannot be safely controlled"
@@ -55,7 +56,7 @@ object CommandTaskProcess {
             backend = task.backend,
             serverId = task.serverId,
             outputTruncated = readRes.truncated,
-            stdout = readRes.text,
+            stdout = cleanText,
             stdoutOffset = readRes.nextOffset,
             lastOutputAtMs = lastOutMs,
             executionState = state.name,
@@ -159,6 +160,17 @@ object CommandTaskProcess {
             String(bytes, Charsets.UTF_8).lineSequence().toList().takeLast(lines.coerceIn(1, 100)).joinToString("\n")
         }
     }.getOrDefault("")
+
+    private val internalExitMarkerLineRegex = Regex("""(?m)^\s*__FORGEMIND_EXIT__:-?[0-9]+\r?\n?""")
+
+    /** Strips internal shell transport sentinel lines so user-visible stdout stays clean. */
+    fun stripInternalExitMarkers(text: String): String {
+        if (!text.contains("__FORGEMIND_EXIT__:")) return text
+        val stripped = internalExitMarkerLineRegex.replace(text, "")
+        return stripped.trimEnd('\r', '\n').let { core ->
+            if (core.isEmpty()) "" else if (text.endsWith("\n") && !core.endsWith("\n")) "$core\n" else core
+        }
+    }
 
     fun validPid(pid: String) = pid.matches(Regex("[0-9]+")) && (pid.toLongOrNull() ?: 0) > 1
 

@@ -100,9 +100,9 @@ class EdgeWorkspaceModelsTest {
         assertTrue(norm.id.isNotBlank())
         assertEquals("Panel", norm.title)
         assertEquals("●", norm.symbol)
-        assertEquals(0.95f, norm.edgeOffsetFraction, 0.0001f)
+        assertEquals(1.0f, norm.edgeOffsetFraction, 0.0001f)
         assertEquals(0.0f, norm.freeXFraction, 0.0001f)
-        assertEquals(0.94f, norm.freeYFraction, 0.0001f)
+        assertEquals(1.0f, norm.freeYFraction, 0.0001f)
         assertEquals(5, norm.widthDp)
         assertEquals(220, norm.heightDp)
         assertEquals(80, norm.cornerRadiusDp)
@@ -126,7 +126,7 @@ class EdgeWorkspaceModelsTest {
             tickerFontSizeSp = 2f,
             tickerAlpha = 5f
         ).normalized()
-        assertEquals(0.02f, cfgNorm.tickerYFraction, 0.0001f)
+        assertEquals(0.0f, cfgNorm.tickerYFraction, 0.0001f)
         assertEquals(110f, cfgNorm.tickerSpeedDpPerSec, 0.0001f)
         assertEquals(9f, cfgNorm.tickerFontSizeSp, 0.0001f)
         assertEquals(0.88f, cfgNorm.tickerAlpha, 0.0001f)

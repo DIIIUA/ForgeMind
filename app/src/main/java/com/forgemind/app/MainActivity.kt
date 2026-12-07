@@ -641,7 +641,8 @@ class MainActivity : ComponentActivity() {
                                     onPickAttachments = { pickChatAttachments.launch(arrayOf("*/*")) },
                                     onPickAttachmentSource = { source -> launchAttachmentPick(source, PickTarget.CHAT) },
                                     onRequestVoiceRecord = {
-                                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                                        if (vm.isRecording.value ||
+                                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
                                             == PackageManager.PERMISSION_GRANTED
                                         ) {
                                             vm.toggleVoiceRecording(isWindowed = false)

@@ -264,14 +264,14 @@ class EmbeddedAiShell(
             val logFile = File(logsDir, "$jobId.log")
             val statusFile = File(logsDir, "$jobId.status")
             val runnerScript = File(logsDir, "$jobId.run.sh")
-            val exitTag = "__FORGEMIND_EXIT__"
+            val statusTmp = File(logsDir, "$jobId.status.tmp")
             runnerScript.writeText(
                 buildString {
                     append("cd ").append(shellQuote(dir.absolutePath)).append(" || exit 1\n")
                     append("(\n").append(command).append("\n) >> ").append(shellQuote(logFile.absolutePath)).append(" 2>&1\n")
                     append("ec=\$?\n")
-                    append("printf '%s\\n' \"\$ec\" > ").append(shellQuote(statusFile.absolutePath)).append('\n')
-                    append("printf '\\n").append(exitTag).append(":%s\\n' \"\$ec\" >> ").append(shellQuote(logFile.absolutePath)).append('\n')
+                    append("printf '%s\\n' \"\$ec\" > ").append(shellQuote(statusTmp.absolutePath))
+                        .append(" && mv ").append(shellQuote(statusTmp.absolutePath)).append(' ').append(shellQuote(statusFile.absolutePath)).append('\n')
                     append("rm -f ").append(shellQuote(runnerScript.absolutePath)).append(" 2>/dev/null\n")
                 },
                 Charsets.UTF_8
@@ -308,7 +308,9 @@ class EmbeddedAiShell(
                 else -> null
             }
             val alive = pidNum != null && File("/proc/$pidNum").exists()
-            val lines = file?.takeIf { it.exists() }?.readLines()?.takeLast(tailLines.coerceIn(10, 300)).orEmpty()
+            val lines = file?.takeIf { it.exists() }?.readLines()
+                ?.filterNot { it.trim().startsWith("__FORGEMIND_EXIT__:") }
+                ?.takeLast(tailLines.coerceIn(10, 300)).orEmpty()
             buildString {
                 appendLine("Process PID=${pidNum ?: idOrPid}: ${if (alive) "RUNNING" else "FINISHED"}")
                 if (file != null) appendLine("Log: ${file.absolutePath}")

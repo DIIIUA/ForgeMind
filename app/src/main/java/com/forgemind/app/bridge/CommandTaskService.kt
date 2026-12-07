@@ -127,7 +127,7 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                 val exit = if (header == "__FINISHED__") raw.lineSequence().lastOrNull()
                     ?.removePrefix("__FORGEMIND_EXIT__:")?.toIntOrNull() else null
                 CommandTaskSnapshot(task.id, state, exit,
-                    if (state == CommandTaskState.UNKNOWN) "" else raw.substringAfter('\n', "").takeLast(32_768),
+                    if (state == CommandTaskState.UNKNOWN) "" else CommandTaskProcess.stripInternalExitMarkers(raw.substringAfter('\n', "")).takeLast(32_768),
                     if (state == CommandTaskState.UNKNOWN) raw.take(1000) else null,
                     task.workDir, task.backend, task.serverId)
             }

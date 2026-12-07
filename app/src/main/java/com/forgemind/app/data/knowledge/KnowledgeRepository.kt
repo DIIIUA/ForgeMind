@@ -21,6 +21,10 @@ class KnowledgeRepository(
         check(chat.folderId == context.folderId) { "Chat folder changed; repeat the operation" }
     }
     private fun allowed(context: MemoryContext, doc: KnowledgeDocumentEntity) = context.allows(doc.scopeType, doc.scopeKey)
+    suspend fun getDocument(context: MemoryContext, id: String, includeDisabled: Boolean = true): KnowledgeDocumentEntity? = db.withTransaction {
+        checkContext(context)
+        dao.document(id)?.takeIf { allowed(context, it) && (it.enabled || includeDisabled) }
+    }
     suspend fun list(context: MemoryContext, limit: Int = 100, offset: Int = 0, includeDisabled: Boolean = false) = db.withTransaction {
         checkContext(context)
         dao.visible(context.chatId, context.folderId, context.assistantId, context.modelKey,
@@ -74,11 +78,13 @@ class KnowledgeRepository(
             }
         }
     }
-    suspend fun setEnabled(context: MemoryContext, id: String, revision: Long, enabled: Boolean) = db.withTransaction {
+    suspend fun setEnabled(context: MemoryContext, id: String, revision: Long, enabled: Boolean): KnowledgeDocumentEntity = db.withTransaction {
         checkContext(context)
         val doc = dao.document(id) ?: error("Document removed")
         check(allowed(context, doc) && doc.revision == revision) { "Document changed; refresh the list" }
-        dao.update(doc.copy(enabled = enabled, revision = doc.revision + 1, updatedAt = System.currentTimeMillis()))
+        val updated = doc.copy(enabled = enabled, revision = doc.revision + 1, updatedAt = System.currentTimeMillis())
+        dao.update(updated)
+        updated
     }
     suspend fun remove(context: MemoryContext, id: String, revision: Long) = withContext(Dispatchers.IO) {
         KnowledgeSourceStore.mutationLock.withLock {

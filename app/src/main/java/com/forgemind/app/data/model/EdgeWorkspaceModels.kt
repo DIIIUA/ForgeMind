@@ -205,9 +205,9 @@ data class EdgeTriggerConfig(
         title = title.trim().ifBlank { "Panel" }.take(36),
         symbol = symbol.trim().take(6).ifBlank { "●" },
         iconId = iconId.trim().lowercase().ifBlank { "auto" }.take(24),
-        edgeOffsetFraction = edgeOffsetFraction.coerceIn(0.05f, 0.95f),
+        edgeOffsetFraction = edgeOffsetFraction.coerceIn(0.0f, 1.0f),
         freeXFraction = freeXFraction.coerceIn(0.0f, 1.0f),
-        freeYFraction = freeYFraction.coerceIn(0.04f, 0.94f),
+        freeYFraction = freeYFraction.coerceIn(0.0f, 1.0f),
         widthDp = widthDp.coerceIn(5, 180),
         heightDp = heightDp.coerceIn(5, 220),
         cornerRadiusDp = cornerRadiusDp.coerceIn(0, 80),
@@ -353,7 +353,7 @@ data class EdgeWorkspaceConfig(
             }
         }
         return copy(
-            tickerYFraction = tickerYFraction.coerceIn(0.02f, 0.92f),
+            tickerYFraction = tickerYFraction.coerceIn(0.0f, 1.0f),
             tickerSpeedDpPerSec = tickerSpeedDpPerSec.coerceIn(20f, 110f),
             tickerFontSizeSp = tickerFontSizeSp.coerceIn(9f, 24f),
             tickerAlpha = tickerAlpha.coerceIn(0.15f, 0.88f),

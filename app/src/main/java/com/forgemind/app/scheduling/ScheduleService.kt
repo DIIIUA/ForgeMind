@@ -6,13 +6,59 @@ import com.forgemind.app.data.prefs.ConversationFeatureStore
 import java.util.concurrent.TimeUnit
 
 class ScheduleService(private val context: Context, private val store: ConversationFeatureStore,
-    private val db: com.forgemind.app.data.db.ForgeMindDatabase) {
+    private val db: com.forgemind.app.data.db.ForgeMindDatabase,
+    private val isAgentRunningProvider: () -> Boolean = { false }) {
     suspend fun manage(sessionId: String, args: kotlinx.serialization.json.JsonObject): String {
         fun text(key: String) = (args[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
         val action = text("action").lowercase().ifBlank { "list" }
-        if (action == "list") return kotlinx.serialization.json.Json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(ScheduledPrompt.serializer()), store.schedules.value
-        )
+        if (action == "list") {
+            val filterId = text("id").takeIf { it.isNotBlank() }
+            val nowMs = System.currentTimeMillis()
+            val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
+            val rows = store.schedules.value.let { list ->
+                if (filterId != null) list.filter { it.id == filterId } else list
+            }
+            return kotlinx.serialization.json.buildJsonArray {
+                rows.forEach { task ->
+                    val recentRuns = store.runsForTask(task.id, limit = 5)
+                    val effectiveBlocked = SchedulePolicy.computeBlockedReason(task, agentRunning = agentBusy, nowMs = nowMs)
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("id", kotlinx.serialization.json.JsonPrimitive(task.id))
+                        put("sessionId", kotlinx.serialization.json.JsonPrimitive(task.sessionId))
+                        put("name", kotlinx.serialization.json.JsonPrimitive(task.name))
+                        put("prompt", kotlinx.serialization.json.JsonPrimitive(task.prompt))
+                        put("kind", kotlinx.serialization.json.JsonPrimitive(task.kind))
+                        put("dateTime", kotlinx.serialization.json.JsonPrimitive(task.dateTime))
+                        put("timeZone", kotlinx.serialization.json.JsonPrimitive(task.timeZone))
+                        put("enabled", kotlinx.serialization.json.JsonPrimitive(task.enabled))
+                        put("revision", kotlinx.serialization.json.JsonPrimitive(task.revision))
+                        put("nextRunAt", kotlinx.serialization.json.JsonPrimitive(task.nextRunAt))
+                        put("lastStatus", kotlinx.serialization.json.JsonPrimitive(task.lastStatus))
+                        put("lastError", kotlinx.serialization.json.JsonPrimitive(task.lastError))
+                        put("lastRunAt", kotlinx.serialization.json.JsonPrimitive(task.lastRunAt))
+                        put("lastRunId", kotlinx.serialization.json.JsonPrimitive(task.lastRunId))
+                        put("blockedReason", kotlinx.serialization.json.JsonPrimitive(effectiveBlocked))
+                        put("lastResultSessionId", kotlinx.serialization.json.JsonPrimitive(task.lastResultSessionId))
+                        put("lastResultMessageId", kotlinx.serialization.json.JsonPrimitive(task.lastResultMessageId))
+                        put("recentRuns", kotlinx.serialization.json.buildJsonArray {
+                            recentRuns.forEach { r ->
+                                add(kotlinx.serialization.json.buildJsonObject {
+                                    put("run_id", kotlinx.serialization.json.JsonPrimitive(r.id))
+                                    put("status", kotlinx.serialization.json.JsonPrimitive(r.status))
+                                    put("is_run_now", kotlinx.serialization.json.JsonPrimitive(r.isRunNow))
+                                    put("created_at", kotlinx.serialization.json.JsonPrimitive(r.createdAt))
+                                    if (r.finishedAt > 0) put("finished_at", kotlinx.serialization.json.JsonPrimitive(r.finishedAt))
+                                    if (r.blockedReason.isNotBlank()) put("blocked_reason", kotlinx.serialization.json.JsonPrimitive(r.blockedReason))
+                                    if (r.error.isNotBlank()) put("error", kotlinx.serialization.json.JsonPrimitive(r.error))
+                                    if (r.resultSessionId.isNotBlank()) put("result_session_id", kotlinx.serialization.json.JsonPrimitive(r.resultSessionId))
+                                    if (r.resultMessageId.isNotBlank()) put("result_message_id", kotlinx.serialization.json.JsonPrimitive(r.resultMessageId))
+                                })
+                            }
+                        })
+                    })
+                }
+            }.toString()
+        }
         val old = store.schedules.value.firstOrNull { it.id == text("id") }
         if (action != "create") require(old != null) { "Расписание не найдено" }
         when (action) {
@@ -24,7 +70,28 @@ class ScheduleService(private val context: Context, private val store: Conversat
             }
             "run_now" -> {
                 require(db.sessionDao().getById(old!!.sessionId) != null) { "Укажите существующий чат" }
-                enqueueRunNow(old)
+                val runId = enqueueRunNow(old)
+                val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
+                val blockedReason = if (agentBusy) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+                return kotlinx.serialization.json.buildJsonObject {
+                    put("ok", kotlinx.serialization.json.JsonPrimitive(true))
+                    put("action", kotlinx.serialization.json.JsonPrimitive("run_now"))
+                    put("id", kotlinx.serialization.json.JsonPrimitive(old.id))
+                    put("run_id", kotlinx.serialization.json.JsonPrimitive(runId))
+                    put("session_id", kotlinx.serialization.json.JsonPrimitive(old.sessionId))
+                    put("status", kotlinx.serialization.json.JsonPrimitive(SchedulePolicy.STATUS_QUEUED))
+                    put("blocked_reason", kotlinx.serialization.json.JsonPrimitive(blockedReason))
+                    put(
+                        "note",
+                        kotlinx.serialization.json.JsonPrimitive(
+                            if (agentBusy) {
+                                "run_now enqueued as $runId; execution will start via WorkManager retry once the current active chat turn finishes."
+                            } else {
+                                "run_now enqueued as $runId; WorkManager will execute once network/OS constraints allow."
+                            }
+                        )
+                    )
+                }.toString()
             }
             "create", "update" -> {
                 val target = text("session_id").ifBlank { old?.sessionId ?: sessionId }
@@ -108,8 +175,28 @@ class ScheduleService(private val context: Context, private val store: Conversat
     }
 
     /** Enqueues an immediate ephemeral run for an existing task without polluting the schedule list or Demo quota. */
-    fun enqueueRunNow(task: ScheduledPrompt) {
+    fun enqueueRunNow(task: ScheduledPrompt): String {
         val nonce = java.util.UUID.randomUUID().toString()
+        val runId = "${task.id}:now:$nonce"
+        val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
+        val reason = if (agentBusy) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+        store.upsertRunMeta(
+            ScheduledRun(
+                id = runId,
+                taskId = task.id,
+                status = SchedulePolicy.STATUS_QUEUED,
+                blockedReason = reason,
+                resultSessionId = task.sessionId,
+                isRunNow = true
+            )
+        )
+        store.updateScheduleObservability(
+            taskId = task.id,
+            expectedRevision = task.revision,
+            lastRunId = runId,
+            blockedReason = reason,
+            lastStatus = SchedulePolicy.STATUS_QUEUED
+        )
         val request = OneTimeWorkRequestBuilder<ScheduledPromptWorker>()
             .setInputData(
                 workDataOf(
@@ -125,7 +212,28 @@ class ScheduleService(private val context: Context, private val store: Conversat
             .addTag(tag(task.id))
             .addTag(TAG_ALL)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("${task.id}:now:$nonce", ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(runId, ExistingWorkPolicy.KEEP, request)
+        return runId
+    }
+
+    fun recordDeferredReason(task: ScheduledPrompt, runId: String, reason: String, isRunNow: Boolean) {
+        store.upsertRunMeta(
+            ScheduledRun(
+                id = runId,
+                taskId = task.id,
+                status = SchedulePolicy.STATUS_QUEUED,
+                blockedReason = reason,
+                resultSessionId = task.sessionId,
+                isRunNow = isRunNow
+            )
+        )
+        store.updateScheduleObservability(
+            taskId = task.id,
+            expectedRevision = task.revision,
+            lastRunId = runId,
+            blockedReason = reason,
+            lastStatus = if (isRunNow) SchedulePolicy.STATUS_QUEUED else task.lastStatus
+        )
     }
 
     fun disableOrphaned(task: ScheduledPrompt, error: String) {
@@ -154,21 +262,48 @@ class ScheduleService(private val context: Context, private val store: Conversat
         store.replaceSchedule(next, current.revision)
     }
 
-    fun recordRunNowResult(task: ScheduledPrompt, success: Boolean, error: String = "") {
+    fun recordRunNowResult(
+        task: ScheduledPrompt,
+        success: Boolean,
+        error: String = "",
+        runId: String = "",
+        resultSessionId: String = "",
+        resultMessageId: String = ""
+    ) {
         val current = store.schedules.value.firstOrNull { it.id == task.id } ?: return
         if (current.revision != task.revision) return
         val next = current.copy(
             lastStatus = if (success) SchedulePolicy.STATUS_DONE else SchedulePolicy.STATUS_FAILED,
             lastError = error,
-            lastRunAt = System.currentTimeMillis()
+            lastRunAt = System.currentTimeMillis(),
+            lastRunId = runId.ifBlank { current.lastRunId },
+            blockedReason = "",
+            lastResultSessionId = resultSessionId.ifBlank { current.lastResultSessionId },
+            lastResultMessageId = resultMessageId.ifBlank { current.lastResultMessageId }
         )
         store.replaceSchedule(next, current.revision)
     }
 
-    fun advance(task: ScheduledPrompt, success: Boolean, error: String = "", nowMs: Long = System.currentTimeMillis()) {
+    fun advance(
+        task: ScheduledPrompt,
+        success: Boolean,
+        error: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        runId: String = "",
+        resultSessionId: String = "",
+        resultMessageId: String = ""
+    ) {
         val current = store.schedules.value.firstOrNull { it.id == task.id } ?: return
         if (current.revision != task.revision || !current.enabled) return
-        val next = computeAdvancedSchedule(current, success, error, nowMs)
+        val next = computeAdvancedSchedule(
+            current = current,
+            success = success,
+            error = error,
+            nowMs = nowMs,
+            runId = runId,
+            resultSessionId = resultSessionId,
+            resultMessageId = resultMessageId
+        )
         if (store.replaceSchedule(next, current.revision) && next.enabled) enqueue(next)
     }
 
@@ -180,7 +315,10 @@ class ScheduleService(private val context: Context, private val store: Conversat
             current: ScheduledPrompt,
             success: Boolean,
             error: String = "",
-            nowMs: Long = System.currentTimeMillis()
+            nowMs: Long = System.currentTimeMillis(),
+            runId: String = "",
+            resultSessionId: String = "",
+            resultMessageId: String = ""
         ): ScheduledPrompt {
             val status = if (success) SchedulePolicy.STATUS_DONE else SchedulePolicy.STATUS_FAILED
             return if (current.kind == "daily") {
@@ -190,7 +328,11 @@ class ScheduleService(private val context: Context, private val store: Conversat
                     nextRunAt = SchedulePolicy.next(current, anchorNow),
                     lastStatus = status,
                     lastError = error,
-                    lastRunAt = nowMs
+                    lastRunAt = nowMs,
+                    lastRunId = runId.ifBlank { current.lastRunId },
+                    blockedReason = "",
+                    lastResultSessionId = resultSessionId.ifBlank { current.lastResultSessionId },
+                    lastResultMessageId = resultMessageId.ifBlank { current.lastResultMessageId }
                 )
             } else {
                 current.copy(
@@ -199,7 +341,11 @@ class ScheduleService(private val context: Context, private val store: Conversat
                     revision = current.revision + 1,
                     lastStatus = status,
                     lastError = error,
-                    lastRunAt = nowMs
+                    lastRunAt = nowMs,
+                    lastRunId = runId.ifBlank { current.lastRunId },
+                    blockedReason = "",
+                    lastResultSessionId = resultSessionId.ifBlank { current.lastResultSessionId },
+                    lastResultMessageId = resultMessageId.ifBlank { current.lastResultMessageId }
                 )
             }
         }

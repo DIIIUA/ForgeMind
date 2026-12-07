@@ -398,8 +398,8 @@ class FloatingChatService : Service() {
                         }
                         bubbleSnapAnimator?.cancel()
                         bubbleSnapAnimator = ValueAnimator.ofInt(bp.x, targetX).apply {
-                            duration = 260L
-                            interpolator = OvershootInterpolator(0.85f)
+                            duration = 200L
+                            interpolator = DecelerateInterpolator()
                             addUpdateListener { anim ->
                                 bp.x = anim.animatedValue as Int
                                 try {
@@ -1684,27 +1684,102 @@ class FloatingChatService : Service() {
 
     private fun toggleVoiceRecording() {
         val app = application as? ForgeMindApp ?: return
-        if (isTranscribingVoice) return
         val recorder = app.container.audioRecorder
         val stt = app.container.sttManager
+        val coord = app.container.voiceCaptureCoordinator
         val voiceSettings = app.container.settingsRepo.voiceSettings.value
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-        if (!isRecording) {
-            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.RECORD_AUDIO
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!hasMic) {
+        when (
+            com.forgemind.app.voice.VoiceCaptureCoordinator.decideToggleAction(
+                isAndroidListening = stt.isAndroidListening.value,
+                isAudioRecording = recorder.isRecording.value,
+                isTranscribing = isTranscribingVoice || coord.isTranscribing.value,
+                hasRecordAudioPermission = hasMic,
+                sttProvider = voiceSettings.sttProvider
+            )
+        ) {
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_ANDROID_SPEECH -> {
+                stt.stopAndroidSpeech()
+                return
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_AUDIO_AND_TRANSCRIBE -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
+                isRecording = false
+                isTranscribingVoice = true
+                coord.setTranscribing(true)
+                val startedInTicker = recordingStartedInTicker
+                setVoiceUiRecording(false)
+                statusTextView.text = getString(R.string.floating_transcribing)
+                if (this::tickerBadgeView.isInitialized) {
+                    tickerBadgeView.text = "…"
+                    tickerBadgeView.visibility = View.VISIBLE
+                }
+                serviceScope.launch(Dispatchers.IO) {
+                    var recordedFile: File? = null
+                    var micReleased = false
+                    try {
+                        recordedFile = recorder.stopRecording()
+                        val file = recordedFile
+                        if (file != null && file.exists() && file.length() > 512) {
+                            val primary = stt.transcribeAudioFile(file, voiceSettings)
+                            val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voiceSettings.sttProvider, voiceSettings.sttAutoFallback)) {
+                                withContext(Dispatchers.Main) {
+                                    statusTextView.text = getString(R.string.floating_listening)
+                                }
+                                stt.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
+                            } else {
+                                primary
+                            }
+                            val cleaned = result.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                            app.container.ttsManager.onUserMicFinished()
+                            micReleased = true
+                            cleaned.onSuccess { text ->
+                                withContext(Dispatchers.Main) {
+                                    handleRecognizedOverlayText(app, text, startedInTicker)
+                                }
+                            }.onFailure { err ->
+                                withContext(Dispatchers.Main) {
+                                    statusTextView.text = getString(R.string.floating_stt_err, err.message?.take(48) ?: "")
+                                    if (this@FloatingChatService::tickerBadgeView.isInitialized) {
+                                        tickerBadgeView.visibility = View.GONE
+                                    }
+                                }
+                            }
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                statusTextView.text = getString(R.string.toast_recording_empty)
+                                if (this@FloatingChatService::tickerBadgeView.isInitialized) {
+                                    tickerBadgeView.visibility = View.GONE
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { recordedFile?.delete() }
+                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
+                        coord.resetBusy()
+                        withContext(Dispatchers.Main) {
+                            isTranscribingVoice = false
+                            promoteMicrophoneForeground(false)
+                        }
+                    }
+                }
+                return
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.IGNORE_BUSY -> return
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.REQUIRE_PERMISSION -> {
                 statusTextView.text = getString(R.string.perm_mic_required)
                 android.widget.Toast.makeText(this, getString(R.string.perm_mic_required), android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
-            promoteMicrophoneForeground(true)
-            // Barge-in: immediately silence AI speech before opening microphone in floating card/ticker.
-            app.container.ttsManager.onUserMicStarted()
-            val startedInTicker = overlayMode == OverlayMode.TICKER
-
-            if (voiceSettings.sttProvider == SttProviderType.ANDROID_SPEECH) {
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_ANDROID_SPEECH -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
+                promoteMicrophoneForeground(true)
+                app.container.ttsManager.onUserMicStarted()
+                val startedInTicker = overlayMode == OverlayMode.TICKER
                 isRecording = true
                 activeVoiceUsesAndroidSpeech = true
                 recordingStartedInTicker = startedInTicker
@@ -1732,6 +1807,7 @@ class FloatingChatService : Service() {
                         }
                     } finally {
                         if (!micReleased) app.container.ttsManager.onUserMicFinished()
+                        coord.resetBusy()
                         withContext(Dispatchers.Main) {
                             if (activeVoiceUsesAndroidSpeech) {
                                 isRecording = false
@@ -1744,80 +1820,25 @@ class FloatingChatService : Service() {
                 }
                 return
             }
-
-            val wavFile = File(cacheDir, "floating_voice_${System.currentTimeMillis()}.wav")
-            val startRes = recorder.startRecording(wavFile)
-            if (startRes.isSuccess) {
-                isRecording = true
-                activeVoiceUsesAndroidSpeech = false
-                recordingStartedInTicker = startedInTicker
-                setVoiceUiRecording(true)
-            } else {
-                app.container.ttsManager.onUserMicFinished()
-                promoteMicrophoneForeground(false)
-                statusTextView.text = getString(R.string.floating_mic_err)
-            }
-        } else {
-            if (activeVoiceUsesAndroidSpeech) {
-                stt.stopAndroidSpeech()
-                return
-            }
-            isRecording = false
-            isTranscribingVoice = true
-            val startedInTicker = recordingStartedInTicker
-            setVoiceUiRecording(false)
-            statusTextView.text = getString(R.string.floating_transcribing)
-            if (this::tickerBadgeView.isInitialized) {
-                tickerBadgeView.text = "…"
-                tickerBadgeView.visibility = View.VISIBLE
-            }
-            serviceScope.launch(Dispatchers.IO) {
-                var recordedFile: File? = null
-                var micReleased = false
-                try {
-                    recordedFile = recorder.stopRecording()
-                    val file = recordedFile
-                    if (file != null && file.exists() && file.length() > 512) {
-                        val primary = stt.transcribeAudioFile(file, voiceSettings)
-                        val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voiceSettings.sttProvider, voiceSettings.sttAutoFallback)) {
-                            withContext(Dispatchers.Main) {
-                                statusTextView.text = getString(R.string.floating_listening)
-                            }
-                            stt.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
-                        } else {
-                            primary
-                        }
-                        val cleaned = result.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
-                        app.container.ttsManager.onUserMicFinished()
-                        micReleased = true
-                        cleaned.onSuccess { text ->
-                            withContext(Dispatchers.Main) {
-                                handleRecognizedOverlayText(app, text, startedInTicker)
-                            }
-                        }.onFailure { err ->
-                            withContext(Dispatchers.Main) {
-                                statusTextView.text = getString(R.string.floating_stt_err, err.message?.take(48) ?: "")
-                                if (this@FloatingChatService::tickerBadgeView.isInitialized) {
-                                    tickerBadgeView.visibility = View.GONE
-                                }
-                            }
-                        }
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            statusTextView.text = getString(R.string.toast_recording_empty)
-                            if (this@FloatingChatService::tickerBadgeView.isInitialized) {
-                                tickerBadgeView.visibility = View.GONE
-                            }
-                        }
-                    }
-                } finally {
-                    runCatching { recordedFile?.delete() }
-                    if (!micReleased) app.container.ttsManager.onUserMicFinished()
-                    withContext(Dispatchers.Main) {
-                        isTranscribingVoice = false
-                        promoteMicrophoneForeground(false)
-                    }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_AUDIO_RECORDING -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
+                promoteMicrophoneForeground(true)
+                app.container.ttsManager.onUserMicStarted()
+                val startedInTicker = overlayMode == OverlayMode.TICKER
+                val wavFile = File(cacheDir, "floating_voice_${System.currentTimeMillis()}.wav")
+                val startRes = recorder.startRecording(wavFile)
+                if (startRes.isSuccess) {
+                    isRecording = true
+                    activeVoiceUsesAndroidSpeech = false
+                    recordingStartedInTicker = startedInTicker
+                    setVoiceUiRecording(true)
+                } else {
+                    app.container.ttsManager.onUserMicFinished()
+                    promoteMicrophoneForeground(false)
+                    statusTextView.text = startRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: getString(R.string.floating_mic_err)
                 }
+                coord.captureBusy.set(false)
             }
         }
     }

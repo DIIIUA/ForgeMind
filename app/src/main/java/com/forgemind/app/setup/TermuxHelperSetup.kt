@@ -13,7 +13,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
 object TermuxHelperSetup {
-    const val VERSION = "1.0.6"
+    const val VERSION = "1.0.7"
     fun helperRoot(demo: Boolean): String = if (demo)
         "/data/data/com.termux/files/home/.local/share/forgemind-demo/forgemind-helper"
     else "/data/data/com.termux/files/home/.local/share/forgemind-helper"

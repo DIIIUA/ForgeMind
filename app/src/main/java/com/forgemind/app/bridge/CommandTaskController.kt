@@ -46,7 +46,8 @@ data class CommandTaskSnapshot(
     @SerialName("termination_reason") val terminationReason: String? = null,
     @SerialName("termination_signal") val terminationSignal: String? = null,
     @SerialName("process_exit_code") val processExitCode: Int? = null,
-    @SerialName("operation_ok") val operationOk: Boolean? = null
+    @SerialName("operation_ok") val operationOk: Boolean? = null,
+    @SerialName("operation_id") val operationId: String? = null
 ) {
     val finished: Boolean get() = state in setOf(CommandTaskState.COMPLETED, CommandTaskState.CANCELLED, CommandTaskState.LOST)
 }
@@ -142,7 +143,8 @@ class CommandTaskController(
             transportState = raw.transportState ?: if (raw.state == CommandTaskState.UNKNOWN) "unavailable" else "connected",
             cancelled = isCancelled,
             terminationReason = termReason,
-            terminationSignal = raw.terminationSignal
+            terminationSignal = raw.terminationSignal,
+            operationId = raw.operationId ?: task.operationId
         )
     } catch (cancelled: CancellationException) {
         throw cancelled

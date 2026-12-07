@@ -15,8 +15,9 @@ data class HistoryPage(val sessionId:String="",val branch:ResolvedBranchView=Res
 }
 /** Graph selection precedes canonical body reads. All navigation remains in the selected branch. */
 object ChatHistoryPaging {
-    const val STEP=60
-    const val MAX_WINDOW=120
+    const val INITIAL_TAIL_STEP = 12
+    const val STEP = 60
+    const val MAX_WINDOW = 120
     fun displayable(message:ChatMessageEntity)=message.role!="TOOL" &&
         (message.role!="SYSTEM" || message.toolName in com.forgemind.app.agent.ModelFallbackSequence.UI_EVENT_TOOL_NAMES)
     fun select(snapshot:ChatHistorySnapshot,window:HistoryWindow):HistoryPage {

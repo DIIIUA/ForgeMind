@@ -1426,8 +1426,16 @@ fun InAppAiTickerOverlay(
         val bottomSafePx = with(density) { 230.dp.roundToPx() }
         val bandPx = (maxHpx - stripHpx - topSafePx - bottomSafePx).coerceAtLeast(1)
         var dragFraction by remember { mutableStateOf<Float?>(null) }
-        val activeFraction = dragFraction ?: edgeCfg.tickerYFraction
-        val yPx = topSafePx + (bandPx * activeFraction).roundToInt()
+        var pendingFraction by remember { mutableStateOf<Float?>(null) }
+        LaunchedEffect(edgeCfg.tickerYFraction) {
+            val pending = pendingFraction
+            if (pending != null && abs(edgeCfg.tickerYFraction - pending) < 0.002f) {
+                pendingFraction = null
+                dragFraction = null
+            }
+        }
+        val activeFraction = dragFraction ?: pendingFraction ?: edgeCfg.tickerYFraction
+        val yPx = topSafePx + (bandPx * activeFraction.coerceIn(0f, 1f)).roundToInt()
         val currentBandPx by rememberUpdatedState(bandPx)
 
         AndroidView(
@@ -1441,7 +1449,7 @@ fun InAppAiTickerOverlay(
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 downY = ev.rawY
-                                startFrac = vm.edgeWorkspaceConfig.value.tickerYFraction
+                                startFrac = pendingFraction ?: vm.edgeWorkspaceConfig.value.tickerYFraction
                                 latestFrac = startFrac
                                 dragging = false
                                 true
@@ -1453,13 +1461,14 @@ fun InAppAiTickerOverlay(
                                 }
                                 if (dragging) {
                                     val deltaFrac = dy / currentBandPx.toFloat().coerceAtLeast(1f)
-                                    latestFrac = (startFrac + deltaFrac).coerceIn(0.02f, 0.92f)
+                                    latestFrac = (startFrac + deltaFrac).coerceIn(0.0f, 1.0f)
                                     dragFraction = latestFrac
                                 }
                                 true
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 if (dragging) {
+                                    pendingFraction = latestFrac
                                     dragFraction = null
                                     vm.updateTickerYFraction(latestFrac)
                                 } else if (ev.actionMasked == MotionEvent.ACTION_UP) {

@@ -115,6 +115,43 @@ class ConversationFeatureStore(
         }}catch(_:com.forgemind.app.data.sync.HistorySyncScheduleWriteBlocked){false}
     }
     @Synchronized fun runStatus(id: String): String? = state.runs.firstOrNull { it.id == id }?.status
-    @Synchronized fun finishRun(id: String, status: String) = save(state.copy(runs = state.runs.map { if (it.id == id) it.copy(status = status) else it }))
+    @Synchronized fun runsForTask(taskId: String, limit: Int = 10): List<com.forgemind.app.scheduling.ScheduledRun> =
+        state.runs.filter { it.taskId == taskId }.sortedByDescending { it.createdAt }.take(limit.coerceIn(1, 50))
+    @Synchronized fun upsertRunMeta(run: com.forgemind.app.scheduling.ScheduledRun) {
+        val exists = state.runs.any { it.id == run.id }
+        val nextRuns = if (exists) state.runs.map { if (it.id == run.id) run else it } else (state.runs + run).takeLast(1000)
+        save(state.copy(runs = nextRuns))
+    }
+    @Synchronized fun finishRun(
+        id: String,
+        status: String,
+        error: String = "",
+        resultSessionId: String = "",
+        resultMessageId: String = ""
+    ) = save(state.copy(runs = state.runs.map {
+        if (it.id == id) it.copy(
+            status = status,
+            finishedAt = System.currentTimeMillis(),
+            error = error,
+            blockedReason = "",
+            resultSessionId = resultSessionId.ifBlank { it.resultSessionId },
+            resultMessageId = resultMessageId.ifBlank { it.resultMessageId }
+        ) else it
+    }))
     @Synchronized fun releaseUnstartedRun(id: String) = save(state.copy(runs = state.runs.filterNot { it.id == id }))
+    @Synchronized fun updateScheduleObservability(
+        taskId: String,
+        expectedRevision: Long,
+        lastRunId: String? = null,
+        blockedReason: String? = null,
+        lastStatus: String? = null
+    ) {
+        val current = state.schedules.firstOrNull { it.id == taskId && it.revision == expectedRevision } ?: return
+        val next = current.copy(
+            lastRunId = lastRunId ?: current.lastRunId,
+            blockedReason = blockedReason ?: current.blockedReason,
+            lastStatus = lastStatus ?: current.lastStatus
+        )
+        save(state.copy(schedules = state.schedules.map { if (it.id == taskId) next else it }))
+    }
 }

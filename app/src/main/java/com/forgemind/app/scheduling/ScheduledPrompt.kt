@@ -7,19 +7,46 @@ import java.time.*
 data class ScheduledPrompt(val id: String, val sessionId: String, val name: String, val prompt: String,
     val kind: String = "once", val dateTime: String, val timeZone: String = ZoneId.systemDefault().id,
     val enabled: Boolean = true, val revision: Long = 1, val nextRunAt: Long = 0,
-    val lastStatus: String = "Ожидает", val lastError: String = "", val lastRunAt: Long = 0)
+    val lastStatus: String = "Ожидает", val lastError: String = "", val lastRunAt: Long = 0,
+    val lastRunId: String = "", val blockedReason: String = "",
+    val lastResultSessionId: String = "", val lastResultMessageId: String = "")
 
 @Serializable
-data class ScheduledRun(val id: String, val taskId: String, val status: String = "STARTED", val createdAt: Long = System.currentTimeMillis())
+data class ScheduledRun(val id: String, val taskId: String, val status: String = "STARTED",
+    val createdAt: Long = System.currentTimeMillis(), val finishedAt: Long = 0,
+    val error: String = "", val blockedReason: String = "",
+    val resultSessionId: String = "", val resultMessageId: String = "",
+    val isRunNow: Boolean = false)
 
 object SchedulePolicy {
     const val STATUS_WAITING = "WAITING"
+    const val STATUS_QUEUED = "QUEUED"
     const val STATUS_DISABLED = "DISABLED"
     const val STATUS_RUNNING = "RUNNING"
     const val STATUS_DONE = "DONE"
     const val STATUS_FAILED = "FAILED"
     const val STATUS_NEEDS_REVIEW = "NEEDS_REVIEW"
     const val STATUS_INTERRUPTED = "INTERRUPTED"
+
+    fun computeBlockedReason(
+        task: ScheduledPrompt,
+        agentRunning: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (task.blockedReason.isNotBlank()) return task.blockedReason
+        return when (task.lastStatus) {
+            STATUS_DISABLED -> "schedule_disabled"
+            STATUS_QUEUED -> if (agentRunning) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+            STATUS_RUNNING -> ""
+            STATUS_DONE, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_INTERRUPTED -> ""
+            else -> when {
+                !task.enabled -> "schedule_disabled"
+                task.nextRunAt > nowMs -> "awaiting_scheduled_time"
+                agentRunning -> "agent_busy_waiting_retry"
+                else -> "waiting_workmanager_or_network_constraint"
+            }
+        }
+    }
 
     private val SINGLE_HOUR_TIME = Regex("^([0-9]):([0-5][0-9])(:[0-5][0-9])?$")
 

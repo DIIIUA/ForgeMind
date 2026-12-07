@@ -140,9 +140,7 @@ class EdgeWorkspaceService : Service() {
 
     private var currentConfig: EdgeWorkspaceConfig = EdgeWorkspaceConfig()
     private val activeSessionIdFlow = MutableStateFlow<String?>(null)
-    private var isRecordingVoice: Boolean = false
     private var ownsVoiceRecording: Boolean = false
-    private var isTranscribingVoice: Boolean = false
     private var lastApprovalIds: Set<String> = emptySet()
     private val autoOpenedApprovalTriggerIds = mutableSetOf<String>()
     private var lastRunningFlag: Boolean = false
@@ -221,6 +219,9 @@ class EdgeWorkspaceService : Service() {
                 observeQuickActionStates(app)
                 observeAgentSignals(app)
                 observeTtsErrors(app)
+                app.container.voiceCaptureCoordinator.registerMicrophoneForegroundPromoter { active ->
+                    mainHandler.post { promoteMicrophoneForeground(active) }
+                }
                 pendingStorageIntents.toList().forEach(::handleStorageReadyIntent)
                 pendingStorageIntents.clear()
             }
@@ -363,11 +364,13 @@ class EdgeWorkspaceService : Service() {
         _isRunning.value = false
         _isTickerOverlayVisible.value = false
         val app = application as? ForgeMindApp
+        app?.container?.voiceCaptureCoordinator?.registerMicrophoneForegroundPromoter(null)
         if (ownsVoiceRecording && app != null) {
             ownsVoiceRecording = false
-            isRecordingVoice = false
             runCatching { app.container.audioRecorder.cancelRecording() }
+            runCatching { app.container.sttManager.cancelAndroidSpeech() }
             runCatching { app.container.ttsManager.onUserMicFinished() }
+            app.container.voiceCaptureCoordinator.resetBusy()
         }
         cancelFlightAnimation(invokeCleanup = false)
         removeTickerOverlay()
@@ -479,7 +482,7 @@ class EdgeWorkspaceService : Service() {
                     }
                     lastRunningFlag = running
                     lastApprovalFlag = approvals.isNotEmpty()
-                    updateTriggerPulseStates(running, approvals.isNotEmpty(), isRecordingVoice)
+                    updateTriggerPulseStates(running, approvals.isNotEmpty(), isVoiceCaptureActive())
 
                     val approvalIds = approvals.map { it.id }.toSet()
                     val hasNewApproval = approvalIds.any { it !in lastApprovalIds }
@@ -539,9 +542,13 @@ class EdgeWorkspaceService : Service() {
         val (_, screenH) = screenMetrics()
         val insets = safeDisplayInsets()
         val stripHeightPx = dp(AiMarqueeTickerView.stripHeightDpForFont(cfg.tickerFontSizeSp))
-        val minTop = insets.top
-        val maxTop = (screenH - insets.bottom - stripHeightPx).coerceAtLeast(minTop)
-        val targetY = (minTop + ((maxTop - minTop) * cfg.tickerYFraction).roundToInt()).coerceIn(minTop, maxTop)
+        val targetY = EdgeTriggerLayoutMath.computeTickerYForFraction(
+            fraction = cfg.tickerYFraction,
+            screenH = screenH,
+            stripHeightPx = stripHeightPx,
+            insetTop = insets.top,
+            insetBottom = insets.bottom
+        )
 
         val existing = tickerView
         val existingParams = tickerParams
@@ -636,8 +643,10 @@ class EdgeWorkspaceService : Service() {
                     }
                     if (dragged && !longPressed) {
                         val (_, sh) = screenMetrics()
-                        val maxY = (sh - params.height).coerceAtLeast(0)
-                        params.y = (startY + dy.roundToInt()).coerceIn(0, maxY)
+                        val insets = safeDisplayInsets()
+                        val minTop = insets.top
+                        val maxTop = (sh - insets.bottom - params.height).coerceAtLeast(minTop)
+                        params.y = (startY + dy.roundToInt()).coerceIn(minTop, maxTop)
                         runCatching { wm.updateViewLayout(view, params) }
                     }
                     true
@@ -647,8 +656,14 @@ class EdgeWorkspaceService : Service() {
                     if (longPressed) return@setOnTouchListener true
                     if (dragged) {
                         val (_, sh) = screenMetrics()
-                        val maxY = (sh - params.height).coerceAtLeast(1)
-                        val frac = (params.y.toFloat() / maxY.toFloat()).coerceIn(0.02f, 0.92f)
+                        val insets = safeDisplayInsets()
+                        val frac = EdgeTriggerLayoutMath.computeTickerFractionForDrop(
+                            posY = params.y,
+                            screenH = sh,
+                            stripHeightPx = params.height,
+                            insetTop = insets.top,
+                            insetBottom = insets.bottom
+                        )
                         saveUpdatedConfig(currentConfig.copy(tickerYFraction = frac))
                     } else {
                         // Single tap shrinks text size step-by-step (20 -> 16 -> 13 -> 11 -> 20 sp)
@@ -852,7 +867,7 @@ class EdgeWorkspaceService : Service() {
             triggerHolders.remove(trig.id)
         }
         // Resets the pulse bookkeeping so a running pulse restarts on the new view.
-        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
         mainHandler.post { publishLiveButtonCenters() }
     }
 
@@ -1096,7 +1111,7 @@ class EdgeWorkspaceService : Service() {
             }
         }
 
-        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+        updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
         mainHandler.post { publishLiveButtonCenters() }
     }
 
@@ -1465,7 +1480,7 @@ class EdgeWorkspaceService : Service() {
                     h.view.alpha = 1f
                     setHolderTouchable(h, touchable = true)
                 }
-                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isRecordingVoice)
+                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
                 applyTouchZones()
                 publishLiveButtonCenters()
             }
@@ -1601,6 +1616,12 @@ class EdgeWorkspaceService : Service() {
             .start()
     }
 
+    private fun isVoiceCaptureActive(): Boolean {
+        val app = application as? ForgeMindApp ?: return false
+        return app.container.audioRecorder.isRecording.value ||
+            app.container.sttManager.isAndroidListening.value
+    }
+
     /** Toggle buttons on the edge light up while their function is on, instead of showing a toast. */
     private fun quickActionIsOn(action: EdgeQuickAction?): Boolean {
         val app = application as? ForgeMindApp ?: return false
@@ -1608,7 +1629,7 @@ class EdgeWorkspaceService : Service() {
             EdgeQuickAction.TOGGLE_TICKER -> currentConfig.tickerEnabled
             EdgeQuickAction.TOGGLE_TURBO -> app.container.browserController.turboModeEnabled.value
             EdgeQuickAction.TOGGLE_AUTO_SPEAK -> app.container.settingsRepo.voiceSettings.value.autoSpeakMode() != AutoSpeakMode.OFF
-            EdgeQuickAction.VOICE_INPUT -> app.container.audioRecorder.isRecording.value
+            EdgeQuickAction.VOICE_INPUT -> isVoiceCaptureActive()
             EdgeQuickAction.TOGGLE_DOCK_BUTTONS -> !currentConfig.buttonsCollapsed
             else -> false
         }
@@ -1632,8 +1653,17 @@ class EdgeWorkspaceService : Service() {
             combine(
                 app.container.browserController.turboModeEnabled,
                 app.container.settingsRepo.voiceSettings,
-                app.container.audioRecorder.isRecording
-            ) { _, _, _ -> Unit }.collectLatest { refreshQuickActionVisuals() }
+                app.container.audioRecorder.isRecording,
+                app.container.sttManager.isAndroidListening
+            ) { _, _, audioRec, androidListening -> audioRec || androidListening }
+                .collectLatest { voiceActive ->
+                    if (!voiceActive) {
+                        ownsVoiceRecording = false
+                    }
+                    promoteMicrophoneForeground(voiceActive)
+                    refreshQuickActionVisuals()
+                    updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, voiceActive)
+                }
         }
     }
 
@@ -2316,82 +2346,105 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun toggleVoiceInput(app: ForgeMindApp) {
-        if (isTranscribingVoice) return
         val recorder = app.container.audioRecorder
         val stt = app.container.sttManager
+        val coord = app.container.voiceCaptureCoordinator
         val voice = app.container.settingsRepo.voiceSettings.value
-        if (!isRecordingVoice) {
-            if (!hasRecordAudioPermission()) {
-                showShortToast(getString(R.string.perm_mic_required))
-                return
+        when (
+            com.forgemind.app.voice.VoiceCaptureCoordinator.decideToggleAction(
+                isAndroidListening = stt.isAndroidListening.value,
+                isAudioRecording = recorder.isRecording.value,
+                isTranscribing = coord.isTranscribing.value,
+                hasRecordAudioPermission = hasRecordAudioPermission(),
+                sttProvider = voice.sttProvider
+            )
+        ) {
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_ANDROID_SPEECH -> {
+                stt.stopAndroidSpeech()
             }
-            if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
-                isRecordingVoice = true
-                isTranscribingVoice = true
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_AUDIO_AND_TRANSCRIBE -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
+                ownsVoiceRecording = false
+                coord.setTranscribing(true)
+                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
+                serviceScope.launch(Dispatchers.IO) {
+                    var file: File? = null
+                    var micReleased = false
+                    try {
+                        file = recorder.stopRecording()
+                        withContext(Dispatchers.Main) { promoteMicrophoneForeground(false) }
+                        val wav = file
+                        if (wav != null && wav.exists() && wav.length() > 512) {
+                            val primary = stt.transcribeAudioFile(wav, voice)
+                            val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                                withContext(Dispatchers.Main) { showShortToast(getString(R.string.edge_voice_listening)) }
+                                stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                            } else primary
+                            app.container.ttsManager.onUserMicFinished()
+                            micReleased = true
+                            deliverRecognizedVoiceResult(app, result)
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                showShortToast(getString(R.string.toast_recording_empty))
+                            }
+                        }
+                    } finally {
+                        runCatching { file?.delete() }
+                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
+                        coord.resetBusy()
+                        withContext(Dispatchers.Main) {
+                            promoteMicrophoneForeground(false)
+                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
+                        }
+                    }
+                }
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.IGNORE_BUSY -> return
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.REQUIRE_PERMISSION -> {
+                showShortToast(getString(R.string.perm_mic_required))
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_ANDROID_SPEECH -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
                 ownsVoiceRecording = true
                 promoteMicrophoneForeground(true)
                 app.container.ttsManager.onUserMicStarted()
                 updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
                 showShortToast(getString(R.string.edge_voice_listening))
                 serviceScope.launch(Dispatchers.IO) {
-                    val result = try {
-                        stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                    var micReleased = false
+                    try {
+                        val result = stt.recognizeWithAndroidSpeech(voice.sttLanguage)
+                        app.container.ttsManager.onUserMicFinished()
+                        micReleased = true
+                        deliverRecognizedVoiceResult(app, result)
                     } finally {
                         ownsVoiceRecording = false
-                        isRecordingVoice = false
-                        isTranscribingVoice = false
-                        promoteMicrophoneForeground(false)
-                        app.container.ttsManager.onUserMicFinished()
+                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
+                        coord.resetBusy()
                         withContext(Dispatchers.Main) {
-                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
+                            promoteMicrophoneForeground(false)
+                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
                         }
                     }
-                    deliverRecognizedVoiceResult(app, result)
                 }
-                return
             }
-            promoteMicrophoneForeground(true)
-            app.container.ttsManager.onUserMicStarted()
-            val file = File(cacheDir, "edge_voice_${System.currentTimeMillis()}.wav")
-            val started = recorder.startRecording(file).isSuccess
-            if (started) {
-                isRecordingVoice = true
-                ownsVoiceRecording = true
-                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
-                showShortToast(getString(R.string.edge_voice_listening))
-            } else {
-                promoteMicrophoneForeground(false)
-                app.container.ttsManager.onUserMicFinished()
-                showShortToast(getString(R.string.perm_mic_required))
-            }
-        } else {
-            isRecordingVoice = false
-            ownsVoiceRecording = false
-            isTranscribingVoice = true
-            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
-            serviceScope.launch(Dispatchers.IO) {
-                var file: File? = null
-                try {
-                    file = recorder.stopRecording()
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_AUDIO_RECORDING -> {
+                if (!coord.captureBusy.compareAndSet(false, true)) return
+                promoteMicrophoneForeground(true)
+                app.container.ttsManager.onUserMicStarted()
+                val file = File(cacheDir, "edge_voice_${System.currentTimeMillis()}.wav")
+                val startRes = recorder.startRecording(file)
+                if (startRes.isSuccess) {
+                    ownsVoiceRecording = true
+                    updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
+                    showShortToast(getString(R.string.edge_voice_listening))
+                } else {
                     promoteMicrophoneForeground(false)
-                    val wav = file
-                    if (wav != null && wav.exists() && wav.length() > 512) {
-                        val primary = stt.transcribeAudioFile(wav, voice)
-                        val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
-                            withContext(Dispatchers.Main) { showShortToast(getString(R.string.edge_voice_listening)) }
-                            stt.recognizeWithAndroidSpeech(voice.sttLanguage)
-                        } else primary
-                        deliverRecognizedVoiceResult(app, result)
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            showShortToast(getString(R.string.toast_recording_empty))
-                        }
-                    }
-                } finally {
-                    runCatching { file?.delete() }
-                    isTranscribingVoice = false
                     app.container.ttsManager.onUserMicFinished()
+                    val reason = startRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                    showShortToast(reason ?: getString(R.string.floating_mic_err))
                 }
+                coord.captureBusy.set(false)
             }
         }
     }
@@ -2780,7 +2833,7 @@ class EdgeWorkspaceService : Service() {
             }
 
             val freeX = ((posX - safeLeft).toFloat() / availW).coerceIn(0f, 1f)
-            val freeY = ((posY - topPad).toFloat() / availH).coerceIn(0.04f, 0.94f)
+            val freeY = ((posY - topPad).toFloat() / availH).coerceIn(0f, 1f)
 
             if (!shouldSnapToEdge) {
                 return trig.copy(
@@ -2798,8 +2851,8 @@ class EdgeWorkspaceService : Service() {
                 else -> EdgeAnchor.BOTTOM
             }
             val newOffset = when (newAnchor) {
-                EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> ((posY - topPad).toFloat() / availH).coerceIn(0.05f, 0.95f)
-                EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> ((posX - safeLeft).toFloat() / availW).coerceIn(0.05f, 0.95f)
+                EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> ((posY - topPad).toFloat() / availH).coerceIn(0f, 1f)
+                EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> ((posX - safeLeft).toFloat() / availW).coerceIn(0f, 1f)
                 EdgeAnchor.FREE -> trig.edgeOffsetFraction
             }
 

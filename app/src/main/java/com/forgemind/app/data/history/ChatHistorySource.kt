@@ -68,30 +68,57 @@ class ChatHistorySource(private val db: ForgeMindDatabase) : LazyHistorySource {
         true
     }
 
-    override suspend fun snapshot(sessionId: String): ChatHistorySnapshot? = db.withTransaction {
-        val session = db.sessionDao().getById(sessionId) ?: return@withTransaction null
-        MessageReadMetadataSql.repairMissing(db.openHelper.writableDatabase)
-        val job = currentCoroutineContext()
+    suspend fun hasAnyMessages(sessionId: String): Boolean = db.withTransaction {
+        db.openHelper.readableDatabase.query(
+            "SELECT 1 FROM chat_messages WHERE sessionId=? LIMIT 1",
+            arrayOf(sessionId)
+        ).use { c -> c.moveToFirst() }
+    }
+
+    private fun readHeaderRows(sessionId: String, job: kotlin.coroutines.CoroutineContext): Pair<List<HistoryMessageHeader>, Boolean> {
         val rows = mutableListOf<HistoryMessageHeader>()
-        db.openHelper.readableDatabase.query(HEADER_SQL,arrayOf(sessionId)).use { c ->
-            while(c.moveToNext()) {
+        var missingMeta = false
+        db.openHelper.readableDatabase.query(HEADER_SQL, arrayOf(sessionId)).use { c ->
+            while (c.moveToNext()) {
                 job.ensureActive()
+                if (c.isNull(11) || c.isNull(12)) {
+                    missingMeta = true
+                    break
+                }
                 val id = c.getString(0)
-                check(!c.isNull(11) && !c.isNull(12)) { "Message metadata unavailable; original retained" }
-                val ids=c.getString(10)
-                rows += HistoryMessageHeader(ChatMessageEntity(id=id,sessionId=sessionId,orderIndex=c.getInt(1),
-                    role=c.getString(2),parentMessageId=if(c.isNull(3)) null else c.getString(3),
-                    toolCallId=if(c.isNull(4)) null else c.getString(4),toolName=if(c.isNull(5)) null else c.getString(5),
-                    isStreaming=c.getInt(6)!=0,isError=c.getInt(7)!=0,excludedFromContext=c.getInt(8)!=0,
-                    createdAt=c.getLong(9),toolCallsJson=ids,providerId=if(c.isNull(15)) null else c.getString(15),
-                    modelId=if(c.isNull(16)) null else c.getString(16),assistantId=if(c.isNull(17)) null else c.getString(17),
-                    promptTokens=c.getInt(18),completionTokens=c.getInt(19),
-                    attachmentsJson=if(c.getInt(13)!=0) "[{\"mimeType\":\"image/unknown\"}]" else "[]"),
-                    c.getString(11),c.getString(12),c.getInt(14)!=0,
-                    if(c.isNull(20) || c.isNull(21)) null else com.forgemind.app.agent.HandoffModel(c.getString(20),c.getString(21)))
+                val ids = c.getString(10)
+                rows += HistoryMessageHeader(
+                    ChatMessageEntity(
+                        id = id, sessionId = sessionId, orderIndex = c.getInt(1),
+                        role = c.getString(2), parentMessageId = if (c.isNull(3)) null else c.getString(3),
+                        toolCallId = if (c.isNull(4)) null else c.getString(4), toolName = if (c.isNull(5)) null else c.getString(5),
+                        isStreaming = c.getInt(6) != 0, isError = c.getInt(7) != 0, excludedFromContext = c.getInt(8) != 0,
+                        createdAt = c.getLong(9), toolCallsJson = ids, providerId = if (c.isNull(15)) null else c.getString(15),
+                        modelId = if (c.isNull(16)) null else c.getString(16), assistantId = if (c.isNull(17)) null else c.getString(17),
+                        promptTokens = c.getInt(18), completionTokens = c.getInt(19),
+                        attachmentsJson = if (c.getInt(13) != 0) "[{\"mimeType\":\"image/unknown\"}]" else "[]"
+                    ),
+                    c.getString(11), c.getString(12), c.getInt(14) != 0,
+                    if (c.isNull(20) || c.isNull(21)) null else com.forgemind.app.agent.HandoffModel(c.getString(20), c.getString(21))
+                )
             }
         }
-        ChatHistorySnapshot(session,rows)
+        return rows to missingMeta
+    }
+
+    override suspend fun snapshot(sessionId: String): ChatHistorySnapshot? = db.withTransaction {
+        val session = db.sessionDao().getById(sessionId) ?: return@withTransaction null
+        val job = currentCoroutineContext()
+        val (initialRows, missingMeta) = readHeaderRows(sessionId, job)
+        val rows = if (!missingMeta) {
+            initialRows
+        } else {
+            MessageReadMetadataSql.repairMissing(db.openHelper.writableDatabase)
+            val (repairedRows, stillMissing) = readHeaderRows(sessionId, job)
+            check(!stillMissing) { "Message metadata unavailable; original retained" }
+            repairedRows
+        }
+        ChatHistorySnapshot(session, rows)
     }
 
     suspend fun content(header: HistoryMessageHeader): String {

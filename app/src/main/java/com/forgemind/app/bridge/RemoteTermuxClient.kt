@@ -152,12 +152,25 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         }
     }
 
-    suspend fun start(command: String, cwd: String, env: Map<String, String> = emptyMap(), recordTask: Boolean = true): AsyncCommandStart {
+    suspend fun start(
+        command: String,
+        cwd: String,
+        env: Map<String, String> = emptyMap(),
+        recordTask: Boolean = true,
+        operationId: String? = null,
+        commandFingerprint: String? = null
+    ): AsyncCommandStart {
         val service = connect()
         val id = UUID.randomUUID().toString()
         if (recordTask) {
             CommandTaskStore(java.io.File(context.filesDir, "command-tasks")).create(
-                backend = CommandTaskBackend.REMOTE_BRIDGE, pid = "bridge:$id", logFile = "bridge:$id", workDir = cwd.ifBlank { HOME })
+                backend = CommandTaskBackend.REMOTE_BRIDGE,
+                pid = "bridge:$id",
+                logFile = "bridge:$id",
+                workDir = cwd.ifBlank { HOME },
+                operationId = operationId,
+                commandFingerprint = commandFingerprint
+            )
         }
         val request = Bundle().apply {
             putString("action", "start"); putString("id", id); putString("command", command); putString("cwd", cwd)

@@ -142,8 +142,8 @@ object EdgeTriggerLayoutMath {
         val usableH = (screenH - topSafe - bottomSafe - viewH).coerceAtLeast(1)
         val usableW = (screenW - insets.left - insets.right - viewW).coerceAtLeast(1)
         return when (anchor) {
-            EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> ((posY - topSafe).toFloat() / usableH.toFloat()).coerceIn(0.05f, 0.95f)
-            EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> ((posX - insets.left).toFloat() / usableW.toFloat()).coerceIn(0.05f, 0.95f)
+            EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> ((posY - topSafe).toFloat() / usableH.toFloat()).coerceIn(0f, 1f)
+            EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> ((posX - insets.left).toFloat() / usableW.toFloat()).coerceIn(0f, 1f)
             EdgeAnchor.FREE -> 0.5f
         }
     }
@@ -469,4 +469,113 @@ object EdgeTriggerLayoutMath {
 
     private fun clampInterval(value: Float, lo: Float, hi: Float): Float =
         if (lo <= hi) value.coerceIn(lo, hi) else (lo + hi) * 0.5f
+
+    /**
+     * Exact ticker Y placement inside safe vertical display insets.
+     */
+    fun computeTickerYForFraction(
+        fraction: Float,
+        screenH: Int,
+        stripHeightPx: Int,
+        insetTop: Int,
+        insetBottom: Int
+    ): Int {
+        val minTop = insetTop.coerceAtLeast(0)
+        val maxTop = (screenH - insetBottom.coerceAtLeast(0) - stripHeightPx.coerceAtLeast(1)).coerceAtLeast(minTop)
+        return (minTop + ((maxTop - minTop) * fraction.coerceIn(0f, 1f)).roundToInt()).coerceIn(minTop, maxTop)
+    }
+
+    /**
+     * Exact inverse of [computeTickerYForFraction] so releasing a dragged ticker never springs downward.
+     */
+    fun computeTickerFractionForDrop(
+        posY: Int,
+        screenH: Int,
+        stripHeightPx: Int,
+        insetTop: Int,
+        insetBottom: Int
+    ): Float {
+        val minTop = insetTop.coerceAtLeast(0)
+        val maxTop = (screenH - insetBottom.coerceAtLeast(0) - stripHeightPx.coerceAtLeast(1)).coerceAtLeast(minTop)
+        val span = maxTop - minTop
+        if (span <= 0) return 0f
+        return ((posY.coerceIn(minTop, maxTop) - minTop).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    }
+
+    data class WindowGeometrySnapshot(
+        val widthPercent: Int,
+        val heightPercent: Int,
+        val xFraction: Float,
+        val yFraction: Float
+    ) {
+        fun matches(other: WindowGeometrySnapshot): Boolean =
+            widthPercent == other.widthPercent &&
+                heightPercent == other.heightPercent &&
+                abs(xFraction - other.xFraction) < 0.0005f &&
+                abs(yFraction - other.yFraction) < 0.0005f
+    }
+
+    data class WindowPixelBounds(
+        val w: Float,
+        val h: Float,
+        val x: Float,
+        val y: Float
+    )
+
+    fun computeWindowInitialBounds(
+        widthPercent: Int,
+        heightPercent: Int,
+        xFraction: Float,
+        yFraction: Float,
+        stageWidthPx: Int,
+        stageHeightPx: Int,
+        minWPx: Float,
+        minHPx: Float,
+        maxHPx: Float
+    ): WindowPixelBounds {
+        val safeStageW = stageWidthPx.coerceAtLeast(1).toFloat()
+        val safeStageH = stageHeightPx.coerceAtLeast(1).toFloat()
+        val w = (safeStageW * widthPercent.coerceIn(30, 100) / 100f).coerceIn(minWPx, safeStageW)
+        val h = (safeStageH * heightPercent.coerceIn(22, 98) / 100f).coerceIn(minHPx, maxHPx)
+        val x = (safeStageW * xFraction.coerceIn(0f, 0.92f)).coerceIn(0f, (safeStageW - w).coerceAtLeast(0f))
+        val y = (safeStageH * yFraction.coerceIn(0f, 0.88f)).coerceIn(0f, (safeStageH - h).coerceAtLeast(0f))
+        return WindowPixelBounds(w = w, h = h, x = x, y = y)
+    }
+
+    /**
+     * Exact persist snapshot matching [EdgeTriggerConfig.normalized] clamping so async save echoes
+     * match pixel-for-pixel and never cause a floating window to jump on release.
+     */
+    fun computeWindowPersistSnapshot(
+        boxW: Float,
+        boxH: Float,
+        boxX: Float,
+        boxY: Float,
+        stageWidthPx: Int,
+        stageHeightPx: Int,
+        fallbackWidthPercent: Int,
+        fallbackHeightPercent: Int,
+        sizeChanged: Boolean
+    ): WindowGeometrySnapshot {
+        val safeStageW = stageWidthPx.coerceAtLeast(1).toFloat()
+        val safeStageH = stageHeightPx.coerceAtLeast(1).toFloat()
+        val nextWPct = if (sizeChanged) {
+            ((boxW / safeStageW) * 100f).roundToInt().coerceIn(30, 100)
+        } else {
+            fallbackWidthPercent.coerceIn(30, 100)
+        }
+        val nextHPct = if (sizeChanged) {
+            ((boxH / safeStageH) * 100f).roundToInt().coerceIn(22, 98)
+        } else {
+            fallbackHeightPercent.coerceIn(22, 98)
+        }
+        val nextXFrac = (boxX / safeStageW).coerceIn(0f, 0.92f)
+        val nextYFrac = (boxY / safeStageH).coerceIn(0f, 0.88f)
+        return WindowGeometrySnapshot(
+            widthPercent = nextWPct,
+            heightPercent = nextHPct,
+            xFraction = nextXFrac,
+            yFraction = nextYFrac
+        )
+    }
 }

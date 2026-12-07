@@ -9,7 +9,7 @@ import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
 import select, shlex, signal, socket, socketserver, struct, subprocess, sys, termios
 import threading, time, uuid
 
-VERSION = '1.0.6'
+VERSION = '1.0.7'
 SCRIPT_PATH = str(pathlib.Path(__file__).resolve())
 try:
     SCRIPT_SHA256 = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
@@ -273,6 +273,197 @@ def _append_event_chunk(ev_fd, max_bytes, stream_name, text):
             os.write(ev_fd, line)
         except OSError:
             break
+
+def _flush_utf8_stream_event(ev_fd, max_bytes, stream_name, part, carry_box, ev_lock=None):
+    if ev_fd is None or not part:
+        return
+    combined = carry_box[0] + part
+    incomplete = _trailing_incomplete_utf8_len(combined)
+    if incomplete > 0:
+        ready = combined[:-incomplete]
+        carry_box[0] = combined[-incomplete:]
+    else:
+        ready = combined
+        carry_box[0] = b''
+    if ready:
+        text = ready.decode('utf-8', errors='replace')
+        if ev_lock is not None:
+            with ev_lock:
+                _append_event_chunk(ev_fd, max_bytes, stream_name, text)
+        else:
+            _append_event_chunk(ev_fd, max_bytes, stream_name, text)
+
+def _write_all_fd(fd, data):
+    mv = memoryview(data)
+    while mv:
+        try:
+            n = os.write(fd, mv)
+            if n <= 0:
+                break
+            mv = mv[n:]
+        except OSError:
+            break
+
+def run_task(folder_path, max_bytes, argv=None, cwd=None, child_env=None, mirror=True):
+    """Single-process task runner multiplexing stdout and stderr before launching command.sh.
+
+    Eliminates bash process-substitution startup races between independent stdout/stderr readers
+    so events.jsonl preserves true inter-stream chronological arrival order (e.g. stdout A, sleep,
+    stderr B -> [A, B]) and cleanly propagates SIGINT/SIGTERM to the child process group.
+    """
+    folder = pathlib.Path(folder_path)
+    max_cap = max(0, int(max_bytes))
+    if cwd is None or child_env is None or argv is None:
+        req = json.loads((folder / 'request.json').read_text(encoding='utf-8'))
+        if cwd is None:
+            cwd = req['cwd']
+        if child_env is None:
+            env_file = folder / 'env.json'
+            if env_file.exists():
+                child_env = json.loads(env_file.read_text(encoding='utf-8'))
+            else:
+                child_env = env()
+        if argv is None:
+            argv = [BASH, '--noprofile', '--norc', str(folder / 'command.sh')]
+    run_env = dict(child_env)
+    for k in ('TMUX', 'TMUX_PANE', 'SHLVL', 'OLDPWD'):
+        run_env.pop(k, None)
+    run_env.setdefault('PYTHONUNBUFFERED', '1')
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0)
+    out_fd = os.open(str(folder / 'stdout'), flags, 0o600)
+    err_fd = os.open(str(folder / 'stderr'), flags, 0o600)
+    ev_fd = os.open(str(folder / 'events.jsonl'), flags, 0o600)
+
+    proc_ref = [None]
+    received_sig = [None]
+
+    def _on_signal(signum, _frame):
+        received_sig[0] = signum
+        proc = proc_ref[0]
+        if proc is not None and proc.poll() is None:
+            if hasattr(os, 'killpg'):
+                try:
+                    os.killpg(proc.pid, signum)
+                    return
+                except OSError:
+                    pass
+            try:
+                proc.send_signal(signum)
+            except OSError:
+                pass
+
+    prev_int = None
+    prev_term = None
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_int = signal.signal(signal.SIGINT, _on_signal)
+            prev_term = signal.signal(signal.SIGTERM, _on_signal)
+        except (ValueError, OSError):
+            pass
+
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    rc = 130
+    try:
+        if received_sig[0] is not None or (folder / 'cancelled').exists():
+            rc = 128 + (received_sig[0] or signal.SIGINT)
+        else:
+            popen_kwargs = dict(cwd=str(cwd), env=run_env, stdout=out_w, stderr=err_w)
+            if os.name == 'posix':
+                popen_kwargs['start_new_session'] = True
+            proc = subprocess.Popen(argv, **popen_kwargs)
+            proc_ref[0] = proc
+            os.close(out_w); out_w = -1
+            os.close(err_w); err_w = -1
+
+            streams = {
+                out_r: {'name': 'stdout', 'file_fd': out_fd, 'mirror_fd': 1 if mirror else None, 'remaining': max_cap, 'carry': [b'']},
+                err_r: {'name': 'stderr', 'file_fd': err_fd, 'mirror_fd': 2 if mirror else None, 'remaining': max_cap, 'carry': [b'']},
+            }
+
+            if os.name == 'posix':
+                open_fds = [out_r, err_r]
+                while open_fds:
+                    try:
+                        ready_fds, _, _ = select.select(open_fds, [], [], 0.2)
+                    except InterruptedError:
+                        continue
+                    for rfd in ready_fds:
+                        try:
+                            chunk = os.read(rfd, 8192)
+                        except InterruptedError:
+                            continue
+                        except OSError:
+                            chunk = b''
+                        st = streams[rfd]
+                        if not chunk:
+                            open_fds.remove(rfd)
+                            continue
+                        if st['mirror_fd'] is not None:
+                            _write_all_fd(st['mirror_fd'], chunk)
+                        if st['remaining'] > 0:
+                            part = chunk[:st['remaining']]
+                            _write_all_fd(st['file_fd'], part)
+                            st['remaining'] -= len(part)
+                            _flush_utf8_stream_event(ev_fd, max_cap, st['name'], part, st['carry'])
+                for st in streams.values():
+                    if st['carry'][0]:
+                        _append_event_chunk(ev_fd, max_cap, st['name'], st['carry'][0].decode('utf-8', errors='replace'))
+                        st['carry'][0] = b''
+            else:
+                # Non-POSIX fallback (e.g. JVM/Python unit tests on Windows where select() only supports sockets).
+                ev_lock = threading.Lock()
+                def _pump(rfd):
+                    st = streams[rfd]
+                    while True:
+                        try:
+                            chunk = os.read(rfd, 8192)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        if st['mirror_fd'] is not None:
+                            _write_all_fd(st['mirror_fd'], chunk)
+                        if st['remaining'] > 0:
+                            part = chunk[:st['remaining']]
+                            _write_all_fd(st['file_fd'], part)
+                            st['remaining'] -= len(part)
+                            _flush_utf8_stream_event(ev_fd, max_cap, st['name'], part, st['carry'], ev_lock=ev_lock)
+                    if st['carry'][0]:
+                        with ev_lock:
+                            _append_event_chunk(ev_fd, max_cap, st['name'], st['carry'][0].decode('utf-8', errors='replace'))
+                        st['carry'][0] = b''
+                t1 = threading.Thread(target=_pump, args=(out_r,), daemon=True)
+                t2 = threading.Thread(target=_pump, args=(err_r,), daemon=True)
+                t1.start(); t2.start()
+                t1.join(); t2.join()
+
+            raw_rc = proc.wait()
+            rc = (128 + (-raw_rc)) if raw_rc < 0 else raw_rc
+            if ((folder / 'cancelled').exists() or received_sig[0] is not None) and rc == 0:
+                rc = 128 + (received_sig[0] or signal.SIGINT)
+    finally:
+        for fd in (out_w, err_w, out_r, err_r, out_fd, err_fd, ev_fd):
+            if fd is not None and fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if prev_int is not None:
+            try: signal.signal(signal.SIGINT, prev_int)
+            except (ValueError, OSError): pass
+        if prev_term is not None:
+            try: signal.signal(signal.SIGTERM, prev_term)
+            except (ValueError, OSError): pass
+        status_tmp = folder / 'status.tmp'
+        status_tmp.write_text(str(rc), encoding='utf-8')
+        try:
+            os.chmod(status_tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(status_tmp, folder / 'status')
+    return rc
 
 def tee_limit(out_path, max_bytes, in_fd=0, mirror_fd=1, events_path=None, stream_name=None):
     """Unbuffered tee with byte cap so stdout/stderr appear immediately while a task is RUNNING."""
@@ -548,17 +739,16 @@ def tasks(req):
         prune_finished_tasks()
         folder.mkdir(mode=0o700)
         q=lambda item:shlex.quote(str(folder/item))
-        (folder/'command.sh').write_text(command+'\n')
-        exports='\n'.join('export '+k+'='+shlex.quote(v) for k,v in environment.items())
-        finish='rc=$?; if [[ -f '+q('cancelled')+' ]] && [[ "$rc" -eq 0 ]]; then rc=130; fi; trap - EXIT INT TERM; exec 1>&3 2>&4; wait; printf "%s" "$rc" > '+q('status.tmp')+'; mv '+q('status.tmp')+' '+q('status')
-        driver='exec 3>&1 4>&2\ntrap '+shlex.quote(finish)+' EXIT\ntrap "exit 130" INT\ntrap "exit 143" TERM\n'
-        driver+='for ((i=0;i<300;i++)); do [[ -f '+q('ready')+' ]] && break; sleep 0.1; done\n[[ -f '+q('ready')+' ]] || exit 130\n'
-        driver+=exports+'\nunset TMUX TMUX_PANE SHLVL OLDPWD\n'
+        (folder/'command.sh').write_text(command+'\n', encoding='utf-8')
+        run_env = dict(environment)
+        run_env.setdefault('PYTHONUNBUFFERED', '1')
+        atomic(folder/'env.json', run_env)
         py_bin=shlex.quote(sys.executable or str(PREFIX/'bin/python'))
         helper_py=shlex.quote(os.path.abspath(__file__))
-        driver+='exec > >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stdout')+' '+str(LIMIT)+' '+q('events.jsonl')+' stdout >&3) 2> >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stderr')+' '+str(LIMIT)+' '+q('events.jsonl')+' stderr >&4)\n'
-        driver+='cd -- '+shlex.quote(str(cwd))+' || exit\n'+BASH+' --noprofile --norc '+q('command.sh')+'\n'
-        (folder/'driver.sh').write_text(driver)
+        driver='for ((i=0;i<300;i++)); do [[ -f '+q('ready')+' ]] && break; sleep 0.1; done\n'
+        driver+='if [[ ! -f '+q('ready')+' ]]; then printf "130" > '+q('status.tmp')+' && mv '+q('status.tmp')+' '+q('status')+'; exit 130; fi\n'
+        driver+='exec '+py_bin+' -u '+helper_py+' --run-task '+shlex.quote(str(folder))+' '+str(LIMIT)+'\n'
+        (folder/'driver.sh').write_text(driver, encoding='utf-8')
         atomic(folder/'request.json',dict(fingerprint=fingerprint,cwd=str(cwd),created=time.time()))
         window='task-'+identifier
         _,pane=tmux('new-window','-d','-P','-F','#{pane_id}','-t',AGENT+':','-n',window,BASH+' '+q('driver.sh'),
@@ -701,6 +891,9 @@ class Server(socketserver.ThreadingTCPServer):
         finally: self.slots.release()
 
 def main():
+    if len(sys.argv)>=4 and sys.argv[1]=='--run-task':
+        rc = run_task(sys.argv[2], int(sys.argv[3]))
+        sys.exit(rc if 0 <= rc <= 255 else 1)
     if len(sys.argv)>=4 and sys.argv[1]=='--tee-limit':
         ev_path = sys.argv[4] if len(sys.argv) >= 6 else None
         stream_name = sys.argv[5] if len(sys.argv) >= 6 else None

@@ -47,10 +47,17 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
             c.schedules.disableOrphaned(task, applicationContext.getString(R.string.sched_err_chat_deleted))
             return Result.success()
         }
-        if (c.agentEngine.isRunning.value) return Result.retry()
-
         val occurrence = if (isRunNow) "${task.id}:now:$runNowNonce" else SchedulePolicy.occurrence(task)
-        if (!c.conversationFeatures.claimRun(ScheduledRun(occurrence, task.id))) {
+        if (c.agentEngine.isRunning.value) {
+            c.schedules.recordDeferredReason(task, occurrence, "agent_busy_waiting_retry", isRunNow)
+            return Result.retry()
+        }
+
+        // If enqueueRunNow pre-recorded a QUEUED placeholder with the same run id, transition it into claimed STARTED.
+        if (isRunNow && c.conversationFeatures.runStatus(occurrence) == SchedulePolicy.STATUS_QUEUED) {
+            c.conversationFeatures.releaseUnstartedRun(occurrence)
+        }
+        if (!c.conversationFeatures.claimRun(ScheduledRun(occurrence, task.id, isRunNow = isRunNow, resultSessionId = task.sessionId))) {
             if (!isRunNow) {
                 if (c.conversationFeatures.runStatus(occurrence) == "DONE") c.schedules.advance(task, true)
                 else c.conversationFeatures.replaceSchedule(
@@ -80,10 +87,16 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
             ) { completion.complete(it) }
             if (!started) {
                 c.conversationFeatures.releaseUnstartedRun(occurrence)
+                c.schedules.recordDeferredReason(task, occurrence, "agent_busy_waiting_retry", isRunNow)
                 return Result.retry()
             }
             c.conversationFeatures.replaceSchedule(
-                task.copy(lastStatus = SchedulePolicy.STATUS_RUNNING, lastRunAt = System.currentTimeMillis()),
+                task.copy(
+                    lastStatus = SchedulePolicy.STATUS_RUNNING,
+                    lastRunAt = System.currentTimeMillis(),
+                    lastRunId = occurrence,
+                    blockedReason = ""
+                ),
                 task.revision
             )
             val completed = withTimeout(25 * 60 * 1000L) { completion.await() }
@@ -95,23 +108,30 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
             val lastReply = activeBranch.lastOrNull { it.role == "ASSISTANT" }
             val success = completed && lastReply != null && !lastReply.isError
             val errMsg = if (success) "" else "Ход остановлен или завершился ошибкой. См. чат."
-            c.conversationFeatures.finishRun(occurrence, if (success) "DONE" else "FAILED")
-            if (isRunNow) c.schedules.recordRunNowResult(task, success, errMsg)
-            else c.schedules.advance(task, success, errMsg)
+            val resMsgId = lastReply?.id.orEmpty()
+            c.conversationFeatures.finishRun(
+                id = occurrence,
+                status = if (success) "DONE" else "FAILED",
+                error = errMsg,
+                resultSessionId = task.sessionId,
+                resultMessageId = resMsgId
+            )
+            if (isRunNow) c.schedules.recordRunNowResult(task, success, errMsg, runId = occurrence, resultSessionId = task.sessionId, resultMessageId = resMsgId)
+            else c.schedules.advance(task, success, errMsg, runId = occurrence, resultSessionId = task.sessionId, resultMessageId = resMsgId)
             return Result.success()
         } catch (_: TimeoutCancellationException) {
             if (started) c.agentEngine.cancelScheduledTurn(occurrence)
             withContext(NonCancellable) {
                 val timeoutMsg = applicationContext.getString(R.string.sched_err_timeout)
-                c.conversationFeatures.finishRun(occurrence, "FAILED")
-                if (isRunNow) c.schedules.recordRunNowResult(task, false, timeoutMsg)
-                else c.schedules.advance(task, false, timeoutMsg)
+                c.conversationFeatures.finishRun(occurrence, "FAILED", error = timeoutMsg, resultSessionId = task.sessionId)
+                if (isRunNow) c.schedules.recordRunNowResult(task, false, timeoutMsg, runId = occurrence, resultSessionId = task.sessionId)
+                else c.schedules.advance(task, false, timeoutMsg, runId = occurrence, resultSessionId = task.sessionId)
             }
             return Result.success()
         } catch (cancelled: CancellationException) {
             if (started) c.agentEngine.cancelScheduledTurn(occurrence)
             withContext(NonCancellable) {
-                c.conversationFeatures.finishRun(occurrence, "INTERRUPTED")
+                c.conversationFeatures.finishRun(occurrence, "INTERRUPTED", resultSessionId = task.sessionId)
                 val current = c.conversationFeatures.schedules.value.firstOrNull { it.id == task.id }
                 if (!isRunNow && current?.revision == task.revision) {
                     c.conversationFeatures.replaceSchedule(
@@ -119,7 +139,9 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
                             enabled = false,
                             nextRunAt = 0,
                             lastStatus = SchedulePolicy.STATUS_INTERRUPTED,
-                            lastError = "Автоматический повтор отключён. Проверьте чат перед новым запуском."
+                            lastError = "Автоматический повтор отключён. Проверьте чат перед новым запуском.",
+                            lastRunId = occurrence,
+                            blockedReason = ""
                         ),
                         task.revision
                     )
@@ -128,10 +150,10 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
             throw cancelled
         } catch (failure: Exception) {
             if (started) c.agentEngine.cancelScheduledTurn(occurrence)
-            c.conversationFeatures.finishRun(occurrence, "FAILED")
             val msg = failure.message.orEmpty().take(500)
-            if (isRunNow) c.schedules.recordRunNowResult(task, false, msg)
-            else c.schedules.advance(task, false, msg)
+            c.conversationFeatures.finishRun(occurrence, "FAILED", error = msg, resultSessionId = task.sessionId)
+            if (isRunNow) c.schedules.recordRunNowResult(task, false, msg, runId = occurrence, resultSessionId = task.sessionId)
+            else c.schedules.advance(task, false, msg, runId = occurrence, resultSessionId = task.sessionId)
             return Result.failure()
         }
     }

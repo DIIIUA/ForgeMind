@@ -25,6 +25,7 @@ import com.forgemind.app.ui.OpenEditorTab
 import com.forgemind.app.voice.AudioRecorder
 import com.forgemind.app.voice.SttManager
 import com.forgemind.app.voice.TtsManager
+import com.forgemind.app.voice.VoiceCaptureCoordinator
 import com.forgemind.app.web.AgentBrowserController
 import com.forgemind.app.web.LocalPreviewServer
 import com.forgemind.app.web.WebScraperEngine
@@ -50,7 +51,7 @@ class AppContainer(app: Application) {
     }
     val conversationFeatures by lazy { com.forgemind.app.data.prefs.ConversationFeatureStore(app, editionAccess) }
     val chatDrafts by lazy { com.forgemind.app.data.prefs.ChatDraftStore(app, appScope) }
-    val schedules by lazy { com.forgemind.app.scheduling.ScheduleService(app, conversationFeatures, db) }
+    val schedules by lazy { com.forgemind.app.scheduling.ScheduleService(app, conversationFeatures, db) { agentEngine.isRunning.value } }
     val semanticSearch by lazy { com.forgemind.app.data.memory.LocalSemanticSearch(app) }
     val knowledgeRepository by lazy { com.forgemind.app.data.knowledge.KnowledgeRepository(db,
         com.forgemind.app.data.knowledge.KnowledgeSourceStore(java.io.File(app.filesDir, "knowledge_sources")), semanticSearch) }
@@ -244,6 +245,7 @@ class AppContainer(app: Application) {
     val audioRecorder: AudioRecorder by lazy { AudioRecorder(app) }
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
+    val voiceCaptureCoordinator: VoiceCaptureCoordinator by lazy { VoiceCaptureCoordinator() }
 
     val agentTeam by lazy { com.forgemind.app.agent.team.AgentTeamController(db,settingsRepo,llmRouter,
         folderTitle = { title -> app.getString(R.string.agent_team_folder, title) },

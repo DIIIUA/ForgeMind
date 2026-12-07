@@ -414,15 +414,37 @@ class CodeModeEngine(
             }
         }
 
-        val runResult = jsRuntimeProvider().execute(
-            code = trimmedCode,
-            serverSlugs = serverSlugs,
-            timeoutMs = timeoutMs,
-            maxCalls = MAX_CALLS_PER_SCRIPT,
-            dispatcher = dispatcher
-        )
+        val approvalTracker = CodeModeApprovalTracker()
+        val runResult = kotlinx.coroutines.withContext(approvalTracker) {
+            jsRuntimeProvider().execute(
+                code = trimmedCode,
+                serverSlugs = serverSlugs,
+                timeoutMs = timeoutMs,
+                maxCalls = MAX_CALLS_PER_SCRIPT,
+                dispatcher = dispatcher
+            )
+        }
+        val timedOut = !runResult.ok && runResult.errorMessage?.contains("timed out", ignoreCase = true) == true
+        val expiredApprovals = if (timedOut) {
+            approvalTracker.expireAllPending("expired_on_timeout")
+        } else {
+            approvalTracker.expireAllPending("cancelled_on_exit")
+        }
+        val timedOutWaitingApproval = timedOut && expiredApprovals.isNotEmpty()
 
-        val formattedText = formatExecutionReport(runResult)
+        val baseFormattedText = formatExecutionReport(runResult)
+        val formattedText = if (timedOutWaitingApproval) {
+            buildString {
+                appendLine(baseFormattedText)
+                appendLine()
+                appendLine("Approval timeout: pending owner confirmation was automatically cancelled when codemode_execute timed out (a late tap will NOT execute the tool).")
+                expiredApprovals.forEach { ap ->
+                    appendLine("- approval_id=${ap.approvalId} tool=${ap.toolName} status=${ap.status}")
+                }
+            }.trim()
+        } else {
+            baseFormattedText
+        }
         val combinedDiff = diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n\n")
         val childSnapshot = synchronized(recordedChildEvents) { recordedChildEvents.toList() }
@@ -430,6 +452,19 @@ class CodeModeEngine(
             put("ok", JsonPrimitive(runResult.ok))
             put("parent_execution_id", JsonPrimitive(effectiveParentId))
             put("duration_ms", JsonPrimitive(runResult.durationMs))
+            put("timed_out", JsonPrimitive(timedOut))
+            put("timed_out_waiting_approval", JsonPrimitive(timedOutWaitingApproval))
+            if (expiredApprovals.isNotEmpty()) {
+                put("expired_approvals", buildJsonArray {
+                    expiredApprovals.forEach { ap ->
+                        add(buildJsonObject {
+                            put("approval_id", JsonPrimitive(ap.approvalId))
+                            put("tool_name", JsonPrimitive(ap.toolName))
+                            put("status", JsonPrimitive(ap.status))
+                        })
+                    }
+                })
+            }
             put("calls_count", JsonPrimitive(childSnapshot.size))
             put("failed_calls_count", JsonPrimitive(childSnapshot.count { it.isError }))
             put("calls", buildJsonArray {
@@ -446,6 +481,12 @@ class CodeModeEngine(
                 }
             })
         }
+        val effectiveErrorCode = when {
+            runResult.ok -> null
+            timedOutWaitingApproval -> "CODEMODE_APPROVAL_TIMEOUT"
+            timedOut -> "CODEMODE_TIMEOUT"
+            else -> "CODEMODE_EXECUTION_ERROR"
+        }
         return ToolRunOutput(
             text = formattedText,
             isError = !runResult.ok,
@@ -455,7 +496,7 @@ class CodeModeEngine(
             mcpServerName = latestMcpServer.get(),
             refreshToolSchemas = refreshSchemas.get(),
             structuredData = structured,
-            errorCode = if (!runResult.ok) "CODEMODE_EXECUTION_ERROR" else null
+            errorCode = effectiveErrorCode
         )
     }
 

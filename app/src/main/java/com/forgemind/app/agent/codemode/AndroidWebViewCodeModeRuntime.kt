@@ -343,6 +343,8 @@ class AndroidWebViewCodeModeRuntime(
                 )
             }
         } catch (_: TimeoutCancellationException) {
+            // Atomically expire any pending owner approvals BEFORE returning so a late tap can never mutate state.
+            kotlinx.coroutines.currentCoroutineContext()[CodeModeApprovalTracker]?.expireAllPending("expired_on_timeout")
             return CodeModeRunResult(
                 ok = false,
                 errorMessage = "Code Mode execution timed out after ${timeoutMs / 1000}s.",

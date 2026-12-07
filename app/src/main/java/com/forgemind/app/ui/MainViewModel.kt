@@ -302,7 +302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTickerYFraction(yFraction: Float) {
-        updateEdgeWorkspaceConfig { it.copy(tickerYFraction = yFraction.coerceIn(0.02f, 0.92f)) }
+        updateEdgeWorkspaceConfig { it.copy(tickerYFraction = yFraction.coerceIn(0.0f, 1.0f)) }
     }
 
     /**
@@ -451,7 +451,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) { recAmp, androidAmp, listening -> if (listening) androidAmp else recAmp }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
-    private val voiceCaptureBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val voiceCaptureBusy get() = c.voiceCaptureCoordinator.captureBusy
+    val isTranscribingVoice: StateFlow<Boolean> = c.voiceCaptureCoordinator.isTranscribing
     val isSpeakingTts = c.ttsManager.isSpeaking
     val isTtsPaused = c.ttsManager.isPaused
     val speakingMessageId = c.ttsManager.speakingMessageId
@@ -658,8 +659,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val selectedSessionRow = _currentSessionId.flatMapLatest { sid ->
         if (sid == null) flowOf(null) else c.db.sessionDao().observeById(sid)
     }
-    val currentSession: StateFlow<ChatSessionEntity?> = combine(_currentSessionId, selectedSessionRow) { id, row ->
-        row?.takeIf { it.id == id }
+    val currentSession: StateFlow<ChatSessionEntity?> = combine(
+        _currentSessionId,
+        selectedSessionRow,
+        activeSessions,
+        archivedSessions
+    ) { id, row, active, archived ->
+        when {
+            id == null -> null
+            row?.id == id -> row
+            else -> active.firstOrNull { it.id == id } ?: archived.firstOrNull { it.id == id }
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val currentTaskPlan = combine(currentSession, com.forgemind.app.agent.tasks.TaskProcessIdentity.liveRuns) { session, _ -> session?.let {
         com.forgemind.app.agent.tasks.OwnedTaskPlan(it.id,com.forgemind.app.agent.tasks.TaskPlanCodec.view(it.agentTaskJson, c.taskPlans.processId))
@@ -1080,11 +1090,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val historyPage=combine(currentSessionId,historyWindow) { id,window ->
         id?.let {window?.takeIf {it.sessionId==id} ?: HistoryWindow(id)}
     }.flatMapLatest { window -> if(window==null) flowOf(HistoryPage()) else lazyChatHistory.observe(window) }
-        .scan(HistoryPage()) { previous,next ->
-            if(previous.sessionId==next.sessionId && next.loading) previous.copy(loading=true,error=false)
-            else if(previous.sessionId==next.sessionId && next.error) previous.copy(loading=false,error=true)
+        .scan(HistoryPage()) { previous, next ->
+            if (previous.sessionId == next.sessionId && next.loading && next.messages.isEmpty()) previous.copy(loading = true, error = false)
+            else if (previous.sessionId == next.sessionId && next.error) previous.copy(loading = false, error = true)
             else next
-        }.stateIn(viewModelScope,SharingStarted.Eagerly,HistoryPage())
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, HistoryPage())
     fun loadOlderHistory() {val page=historyPage.value;if(page.sessionId==currentSessionId.value && page.hasOlder) historyWindow.value=ChatHistoryPaging.older(page)}
     fun loadNewerHistory() {val page=historyPage.value;if(page.sessionId==currentSessionId.value && page.hasNewer) historyWindow.value=ChatHistoryPaging.newer(page)}
     fun showFirstHistory() {
@@ -1503,7 +1513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = withContext(Dispatchers.IO) {
                 val s = c.db.sessionDao().getById(sessionId) ?: return@withContext null
                 if (s.estimatedContextTokens > 0 && s.compactedSummary.isBlank()) {
-                    val hasMsgs = c.db.messageDao().getForSession(sessionId).isNotEmpty()
+                    val hasMsgs = chatHistorySource.hasAnyMessages(sessionId)
                     if (!hasMsgs) {
                         c.db.sessionDao().updateContextTokens(sessionId, 0)
                         return@withContext s.copy(estimatedContextTokens = 0)
@@ -1572,6 +1582,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (knowledgeDialogSession.value == sessionId) forceCloseKnowledge()
             drafts.remove(sessionId)
+            lazyChatHistory.evictSession(sessionId)
             runCatching { c.schedules.deleteForSessions(setOf(sessionId)) }
             c.db.sessionDao().deleteById(sessionId)
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
@@ -2729,65 +2740,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.audioRecorder.cancelRecording()
             c.ttsManager.onUserMicFinished()
         }
-        voiceCaptureBusy.set(false)
+        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+        c.voiceCaptureCoordinator.resetBusy()
     }
 
     fun toggleVoiceRecording(isWindowed: Boolean = false) {
-        if (c.sttManager.isAndroidListening.value) {
-            c.sttManager.stopAndroidSpeech()
-            return
-        }
-        if (c.audioRecorder.isRecording.value) {
-            if (!voiceCaptureBusy.compareAndSet(false, true)) return
-            viewModelScope.launch {
-                var wav: File? = null
-                var micReleased = false
-                try {
-                    wav = c.audioRecorder.stopRecording()
-                    val file = wav
-                    if (file == null) {
-                        _toastMessage.value = str(R.string.toast_recording_empty)
-                        return@launch
+        val voiceSettings = c.settingsRepo.voiceSettings.value
+        val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(),
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        when (
+            com.forgemind.app.voice.VoiceCaptureCoordinator.decideToggleAction(
+                isAndroidListening = c.sttManager.isAndroidListening.value,
+                isAudioRecording = c.audioRecorder.isRecording.value,
+                isTranscribing = c.voiceCaptureCoordinator.isTranscribing.value,
+                hasRecordAudioPermission = hasMicPermission,
+                sttProvider = voiceSettings.sttProvider
+            )
+        ) {
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_ANDROID_SPEECH -> {
+                c.sttManager.stopAndroidSpeech()
+                return
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_AUDIO_AND_TRANSCRIBE -> {
+                if (!voiceCaptureBusy.compareAndSet(false, true)) return
+                c.voiceCaptureCoordinator.setTranscribing(true)
+                viewModelScope.launch {
+                    var wav: File? = null
+                    var micReleased = false
+                    try {
+                        wav = c.audioRecorder.stopRecording()
+                        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                        val file = wav
+                        if (file == null) {
+                            _toastMessage.value = str(R.string.toast_recording_empty)
+                            return@launch
+                        }
+                        val v = c.settingsRepo.voiceSettings.value
+                        _toastMessage.value = str(R.string.toast_transcribing_voice)
+                        val primary = c.sttManager.transcribeAudioFile(file, v)
+                        val res = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(v.sttProvider, v.sttAutoFallback)) {
+                            _toastMessage.value = str(R.string.floating_listening)
+                            c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
+                        } else {
+                            primary
+                        }
+                        val cleaned = res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                        // Release barge-in suppression right before auto-send can start AgentEngine on IO.
+                        c.ttsManager.onUserMicFinished()
+                        micReleased = true
+                        cleaned.fold(
+                            onSuccess = { recognized ->
+                                handleRecognizedVoiceInput(
+                                    recognized = recognized,
+                                    settings = c.settingsRepo.voiceSettings.value,
+                                    fromWindowed = isWindowed
+                                )
+                            },
+                            onFailure = { _toastMessage.value = str(R.string.floating_stt_err, it.message.orEmpty()) }
+                        )
+                    } finally {
+                        runCatching { wav?.delete() }
+                        if (!micReleased) c.ttsManager.onUserMicFinished()
+                        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                        c.voiceCaptureCoordinator.resetBusy()
                     }
-                    val v = c.settingsRepo.voiceSettings.value
-                    _toastMessage.value = str(R.string.toast_transcribing_voice)
-                    val primary = c.sttManager.transcribeAudioFile(file, v)
-                    val res = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(v.sttProvider, v.sttAutoFallback)) {
-                        _toastMessage.value = str(R.string.floating_listening)
-                        c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
-                    } else {
-                        primary
-                    }
-                    val cleaned = res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
-                    // Release barge-in suppression right before auto-send can start AgentEngine on IO.
-                    c.ttsManager.onUserMicFinished()
-                    micReleased = true
-                    cleaned.fold(
-                        onSuccess = { recognized ->
-                            handleRecognizedVoiceInput(
-                                recognized = recognized,
-                                settings = c.settingsRepo.voiceSettings.value,
-                                fromWindowed = isWindowed
-                            )
-                        },
-                        onFailure = { _toastMessage.value = str(R.string.floating_stt_err, it.message.orEmpty()) }
-                    )
-                } finally {
-                    runCatching { wav?.delete() }
-                    if (!micReleased) c.ttsManager.onUserMicFinished()
-                    voiceCaptureBusy.set(false)
                 }
             }
-        } else {
-            if (!voiceCaptureBusy.compareAndSet(false, true)) return
-            // Barge-in: immediately silence AI speech (regular or streaming) when user presses mic.
-            c.ttsManager.onUserMicStarted()
-            val v = c.settingsRepo.voiceSettings.value
-            if (v.sttProvider == SttProviderType.ANDROID_SPEECH) {
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.IGNORE_BUSY -> return
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.REQUIRE_PERMISSION -> {
+                _toastMessage.value = str(R.string.perm_mic_required)
+                return
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_ANDROID_SPEECH -> {
+                if (!voiceCaptureBusy.compareAndSet(false, true)) return
+                c.voiceCaptureCoordinator.syncMicrophoneForeground(true)
+                c.ttsManager.onUserMicStarted()
                 viewModelScope.launch {
                     var micReleased = false
                     try {
-                        c.sttManager.recognizeWithAndroidSpeech(v.sttLanguage)
+                        c.sttManager.recognizeWithAndroidSpeech(voiceSettings.sttLanguage)
                             .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
                             .fold(
                                 onSuccess = { recognized ->
@@ -2805,14 +2838,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                     } finally {
                         if (!micReleased) c.ttsManager.onUserMicFinished()
-                        voiceCaptureBusy.set(false)
+                        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                        c.voiceCaptureCoordinator.resetBusy()
                     }
                 }
-            } else {
+            }
+            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_AUDIO_RECORDING -> {
+                if (!voiceCaptureBusy.compareAndSet(false, true)) return
+                c.voiceCaptureCoordinator.syncMicrophoneForeground(true)
+                // Barge-in: immediately silence AI speech (regular or streaming) when user presses mic.
+                c.ttsManager.onUserMicStarted()
                 val out = File(getApplication<ForgeMindApp>().cacheDir, "voice_in_${System.currentTimeMillis()}.wav")
-                c.audioRecorder.startRecording(out).onFailure {
+                c.audioRecorder.startRecording(out).onFailure { err ->
                     c.ttsManager.onUserMicFinished()
-                    _toastMessage.value = str(R.string.toast_mic_denied_fmt, it.message.orEmpty())
+                    c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                    _toastMessage.value = err.message?.takeIf { it.isNotBlank() }
+                        ?: str(R.string.floating_mic_err)
                 }
                 voiceCaptureBusy.set(false)
             }

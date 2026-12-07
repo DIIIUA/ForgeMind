@@ -2601,6 +2601,7 @@ class AgentEngine(
                 messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
 
                 val waiter = CompletableDeferred<ToolDecision>()
+                val approvalTracker = kotlinx.coroutines.currentCoroutineContext()[com.forgemind.app.agent.codemode.CodeModeApprovalTracker]
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 synchronized(runStateLock) {
                     check(_runningSessionId.value == session.id) { "Ход остановлен" }
@@ -2621,12 +2622,22 @@ class AgentEngine(
                         delaySeconds = if (toolRegistry.isDestructive(innerToolName, rawInnerArgs)) 3 else 0
                     )
                 }
+                approvalTracker?.register(appId, innerToolName) { reason ->
+                    synchronized(runStateLock) {
+                        approvalWaiters.remove(appId)?.cancel(CancellationException("Code Mode approval $reason"))
+                        approvalJobs.remove(appId)?.cancel()
+                        _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
+                    }
+                }
                 try {
                     awaitApprovalDecision(appId, session.id, waiter, rawInnerArgs, defaultEnv)
                 } finally {
-                    approvalWaiters.remove(appId)
-                    approvalJobs.remove(appId)?.cancel()
-                    _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
+                    approvalTracker?.unregister(appId)
+                    synchronized(runStateLock) {
+                        approvalWaiters.remove(appId)
+                        approvalJobs.remove(appId)?.cancel()
+                        _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
+                    }
                     cards[idx] = cards[idx].copy(status = ToolExecutionStatus.RUNNING)
                     kotlinx.coroutines.withContext(NonCancellable) {
                         runCatching {
