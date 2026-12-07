@@ -10,32 +10,48 @@ class CommandTaskService(private val bridge: TermuxBridge) {
     val store = CommandTaskStore(File(bridge.appContext.filesDir, "command-tasks"))
     val controller = CommandTaskController(store, ::inspect, ::stop, ::inspectWithOffsets)
 
-    fun track(start: AsyncCommandStart): CommandTaskRecord = store.create(
+    fun track(
+        start: AsyncCommandStart,
+        operationId: String? = null,
+        commandFingerprint: String? = null
+    ): CommandTaskRecord = store.create(
         backend = if (start.pid.startsWith("tmux:")) CommandTaskBackend.SHARED_TERMUX
             else start.backend ?: error("Background task transport was not recorded"),
         pid = start.pid, logFile = start.logFile, workDir = start.workDir,
         statusFile = start.statusFile, processIdentity = start.processIdentity,
-        serverId = start.serverId, serverFingerprint = start.serverFingerprint
+        serverId = start.serverId, serverFingerprint = start.serverFingerprint,
+        operationId = operationId, commandFingerprint = commandFingerprint
     )
 
-    fun track(start: LocalAsyncJob): CommandTaskRecord = store.create(
+    fun track(
+        start: LocalAsyncJob,
+        operationId: String? = null,
+        commandFingerprint: String? = null
+    ): CommandTaskRecord = store.create(
         backend = CommandTaskBackend.EMBEDDED, pid = start.pid.toString(),
         logFile = start.logFile.absolutePath, workDir = start.workDir,
-        statusFile = start.statusFile?.absolutePath, processIdentity = start.processIdentity
+        statusFile = start.statusFile?.absolutePath, processIdentity = start.processIdentity,
+        operationId = operationId, commandFingerprint = commandFingerprint
     )
 
     private suspend fun inspect(task: CommandTaskRecord, lines: Int): CommandTaskSnapshot =
-        inspectWithOffsets(task, lines, null, null)
+        inspectWithOffsets(task, lines, null, null, null)
 
     private suspend fun inspectWithOffsets(
         task: CommandTaskRecord,
         lines: Int,
         stdoutOffset: Long?,
-        stderrOffset: Long?
+        stderrOffset: Long?,
+        eventOffset: Int?
     ): CommandTaskSnapshot = withContext(Dispatchers.IO) {
         when (task.backend) {
             CommandTaskBackend.REMOTE_BRIDGE -> {
-                val result = bridge.remote.task(task.pid, stdoutOffset = stdoutOffset, stderrOffset = stderrOffset)
+                val result = bridge.remote.task(
+                    task.pid,
+                    stdoutOffset = stdoutOffset,
+                    stderrOffset = stderrOffset,
+                    eventOffset = eventOffset
+                )
                 val state = runCatching { CommandTaskState.valueOf(result.getString("state").orEmpty()) }.getOrDefault(CommandTaskState.UNKNOWN)
                 val stdoutStr = result.getString("stdout").orEmpty()
                 val stderrStr = result.getString("stderr").orEmpty()
@@ -44,11 +60,27 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                 val lastOut = if (result.containsKey("lastOutputAt")) result.getLong("lastOutputAt") else null
                 val execState = result.getString("executionState") ?: state.name
                 val transState = result.getString("transportState") ?: "connected"
+                val rawEvents = @Suppress("DEPRECATION") result.getParcelableArrayList<android.os.Bundle>("events")
+                val parsedEvents = rawEvents?.map { b ->
+                    CommandOutputEvent(
+                        seq = b.getInt("seq"),
+                        stream = b.getString("stream").orEmpty().ifBlank { "stdout" },
+                        timeMs = b.getLong("timeMs"),
+                        text = b.getString("text").orEmpty()
+                    )
+                }?.takeIf { it.isNotEmpty() }
+                val nextEventOff = if (result.containsKey("eventOffset")) result.getInt("eventOffset") else null
+                val rawOrder = result.getString("outputOrder")
+                val chronoOut = result.getString("chronologicalOutput")
+                val useChrono = rawOrder == "chronological" && chronoOut != null && stdoutOffset == null && stderrOffset == null
+                val effectiveOutput = if (useChrono) chronoOut.takeLast(32_768) else (stdoutStr + stderrStr).takeLast(32_768)
+                val effectiveOrder = if (useChrono) "chronological" else "stdout_then_stderr"
+                val warnings = result.getStringArrayList("offsetWarnings")?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
                 CommandTaskSnapshot(
                     taskId = task.id,
                     state = state,
                     exitCode = if (result.containsKey("exitCode")) result.getInt("exitCode") else null,
-                    output = (stdoutStr + stderrStr).takeLast(32_768),
+                    output = effectiveOutput,
                     detail = result.getString("error"),
                     workDir = task.workDir,
                     backend = task.backend,
@@ -60,7 +92,11 @@ class CommandTaskService(private val bridge: TermuxBridge) {
                     stderrOffset = errOff,
                     lastOutputAtMs = lastOut,
                     executionState = execState,
-                    transportState = transState
+                    transportState = transState,
+                    outputOrder = effectiveOrder,
+                    events = parsedEvents,
+                    eventOffset = nextEventOff,
+                    offsetWarnings = warnings
                 )
             }
             CommandTaskBackend.EMBEDDED -> CommandTaskProcess.localSnapshot(task, lines, sinceOffset = stdoutOffset)

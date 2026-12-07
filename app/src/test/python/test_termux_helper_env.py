@@ -51,7 +51,10 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
         source = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
         nodes = [node for node in tree.body if
-                 isinstance(node, ast.FunctionDef) and node.name in {'fail', 'task_dir', 'snapshot'}]
+                 isinstance(node, ast.FunctionDef) and node.name in {
+                     'fail', 'task_dir', '_trailing_incomplete_utf8_len',
+                     '_read_stream_utf8_safe', 'snapshot'
+                 }]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'forgemind-helper'
             task_id = str(uuid.uuid4())
@@ -177,7 +180,10 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
         source = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
         nodes = [node for node in tree.body if
-                 isinstance(node, ast.FunctionDef) and node.name in {'fail', 'task_dir', 'snapshot'}]
+                 isinstance(node, ast.FunctionDef) and node.name in {
+                     'fail', 'task_dir', '_trailing_incomplete_utf8_len',
+                     '_read_stream_utf8_safe', 'snapshot'
+                 }]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'forgemind-helper'
             task_id = str(uuid.uuid4())
@@ -219,6 +225,91 @@ class TermuxHelperEnvironmentTest(unittest.TestCase):
             self.assertEqual(16, third['stdoutOffset'])
             self.assertEqual('', third['stderr'])
             self.assertEqual(5, third['stderrOffset'])
+            self.assertEqual('stdout_then_stderr', third['outputOrder'])
+
+    def test_chronological_events_and_utf8_boundary_safety(self):
+        import json
+        import tempfile
+        import time
+        import uuid
+        source = Path(__file__).resolve().parents[2] / 'main/assets/termux/forgemind_helper.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        nodes = [node for node in tree.body if
+                 isinstance(node, ast.FunctionDef) and node.name in {
+                     'fail', 'task_dir', '_trailing_incomplete_utf8_len',
+                     '_append_event_chunk', 'tee_limit', '_read_stream_utf8_safe', 'snapshot'
+                 }]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'forgemind-helper'
+            task_id = str(uuid.uuid4())
+            folder = root / 'tasks' / task_id
+            folder.mkdir(parents=True)
+            (folder / 'request.json').write_text(json.dumps({'cwd': '/tmp'}), encoding='utf-8')
+            ns = dict(
+                os=os,
+                json=json,
+                time=time,
+                uuid=uuid,
+                ROOT=root,
+                LIMIT=262144,
+                pane_owned=lambda f, i: ('%1', True),
+            )
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
+
+            # 1) Interleaved chronological events: stdout A -> stderr ERR -> stdout END
+            events_path = str(folder / 'events.jsonl')
+            for stream_name, out_name, payload in [
+                ('stdout', 'stdout', b'A\n'),
+                ('stderr', 'stderr', b'ERR\n'),
+                ('stdout', 'stdout', b'END\n'),
+            ]:
+                r_in, w_in = os.pipe()
+                r_m, w_m = os.pipe()
+                os.write(w_in, payload)
+                os.close(w_in)
+                try:
+                    ns['tee_limit'](str(folder / out_name), 1024, in_fd=r_in, mirror_fd=w_m,
+                                    events_path=events_path, stream_name=stream_name)
+                finally:
+                    os.close(r_in)
+                    os.close(w_m)
+                    os.close(r_m)
+
+            snap = ns['snapshot'](task_id)
+            self.assertEqual('chronological', snap['outputOrder'])
+            self.assertEqual('A\nERR\nEND\n', snap['chronologicalOutput'])
+            self.assertEqual([('stdout', 'A\n'), ('stderr', 'ERR\n'), ('stdout', 'END\n')],
+                             [(e['stream'], e['text']) for e in snap['events']])
+            self.assertEqual(3, snap['eventOffset'])
+            # Incremental event polling from cursor returns only new events (none here).
+            snap_inc = ns['snapshot'](task_id, event_offset=snap['eventOffset'])
+            self.assertEqual([], snap_inc['events'])
+
+            # 2) Mid-UTF-8 byte offset=1 on "Привет 🌍\nEND\n" emits warning and zero U+FFFD.
+            utf8_payload = 'Привет 🌍\nEND\n'.encode('utf-8')
+            (folder / 'stdout').write_bytes(utf8_payload)
+            (folder / 'status').write_text('0', encoding='utf-8')
+            misaligned = ns['snapshot'](task_id, stdout_offset=1)
+            self.assertNotIn('\ufffd', misaligned['stdout'])
+            self.assertTrue(misaligned['stdout'].startswith('ривет 🌍'))
+            self.assertTrue(any('stdout_offset=1' in w for w in misaligned.get('offsetWarnings', [])))
+
+            # 3) Live split multi-byte UTF-8 write while RUNNING holds back trailing partial bytes.
+            (folder / 'status').unlink()
+            emoji = '🌍'.encode('utf-8')  # 4 bytes
+            prefix = 'Hi '.encode('utf-8')
+            (folder / 'stdout').write_bytes(prefix + emoji[:2])
+            part1 = ns['snapshot'](task_id, stdout_offset=0)
+            self.assertEqual('RUNNING', part1['state'])
+            self.assertEqual('Hi ', part1['stdout'])
+            self.assertEqual(len(prefix), part1['stdoutOffset'])
+            self.assertNotIn('\ufffd', part1['stdout'])
+            with (folder / 'stdout').open('ab') as fh:
+                fh.write(emoji[2:] + b'!\n')
+            part2 = ns['snapshot'](task_id, stdout_offset=part1['stdoutOffset'])
+            self.assertEqual('🌍!\n', part2['stdout'])
+            self.assertEqual(len(prefix) + len(emoji) + 2, part2['stdoutOffset'])
+            self.assertNotIn('\ufffd', part2['stdout'])
 
 
 if __name__ == '__main__':

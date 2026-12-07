@@ -52,14 +52,22 @@ data class ModelHandoffPacket(
 
 /** Process-local observations: changing the endpoint or protocol cannot reuse another server's claims. */
 class ModelCapabilityObservations {
-    data class Observation(val capabilities: ModelCapabilities, val observedAt: Long)
+    data class Observation(
+        val capabilities: ModelCapabilities,
+        val observedAt: Long,
+        val contextLength: Int? = null
+    )
     private val entries = ConcurrentHashMap<List<String>, Map<String, Observation>>()
     private fun key(config: ProviderConfig) = listOf(config.providerId, config.baseUrl,
         config.modelsEndpointUrl, config.effectiveWireProtocol().name)
     fun remember(config: ProviderConfig, models: List<ModelInfo>, now: Long = System.currentTimeMillis()) {
-        entries[key(config)] = models.associate { it.id to Observation(it.capabilities, now) }
+        entries[key(config)] = models.associate {
+            it.id to Observation(it.capabilities, now, it.contextLength?.takeIf { ctx -> ctx >= 1024 })
+        }
     }
     fun get(config: ProviderConfig) = entries[key(config)]?.get(config.modelId)
+    fun contextLength(config: ProviderConfig, modelId: String = config.modelId): Int? =
+        entries[key(config)]?.get(modelId.trim())?.contextLength
 }
 
 object ModelHandoffPolicy {
@@ -141,9 +149,9 @@ object ModelHandoffPolicy {
         val caps = observation?.capabilities
         val target = HandoffCapabilities(config.contextWindow, config.maxTokens, config.toolCallingMode.name,
             tools.distinct(), observation?.observedAt, caps?.vision, caps?.tools, caps?.reasoning)
-        val reserve = if (config.maxTokens <= 0) 4096 else minOf(config.maxTokens, config.contextWindow / 2)
+        val reserve = com.forgemind.app.data.model.ContextWindowResolver.effectiveOutputReserve(config.maxTokens, config.contextWindow)
         val concerns = buildList {
-            if (session.estimatedContextTokens.toLong() + reserve > config.contextWindow.toLong()) add("context_may_need_compaction")
+            if (session.estimatedContextTokens > 0 && session.estimatedContextTokens.toLong() + reserve > config.contextWindow.toLong()) add("context_may_need_compaction")
             if (images && caps?.vision != true) add(if (caps?.vision == false) "image_input_unsupported" else "image_input_unknown")
             if (tools.isEmpty()) add("tools_disabled")
             else if (config.toolCallingMode.name != "XML_JSON" && caps?.tools != true)

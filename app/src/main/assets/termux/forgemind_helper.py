@@ -9,7 +9,7 @@ import argparse, base64, fcntl, hashlib, hmac, json, os, pathlib, pty, re
 import select, shlex, signal, socket, socketserver, struct, subprocess, sys, termios
 import threading, time, uuid
 
-VERSION = '1.0.3'
+VERSION = '1.0.4'
 HOME = pathlib.Path(os.environ['HOME']).resolve()
 PREFIX = pathlib.Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr')).resolve()
 BASH = str(PREFIX / 'bin/bash')
@@ -222,11 +222,65 @@ def pane_owned(folder,identifier):
     rc,text=tmux('display-message','-p','-t',pane,'#{session_name}\t#{@forgemind-owner}\t#{@forgemind-task}\t#{pane_dead}',check=False)
     return (pane,text.endswith('\t0')) if rc==0 and text.startswith(AGENT+'\t'+OWNER+'\t'+identifier+'\t') else None
 
-def tee_limit(out_path, max_bytes, in_fd=0, mirror_fd=1):
+def _trailing_incomplete_utf8_len(data):
+    """Return number of trailing bytes (0..3) that form an incomplete UTF-8 sequence."""
+    n = len(data)
+    if n == 0:
+        return 0
+    # Walk back at most 3 bytes to locate the start of the final codepoint.
+    start = max(0, n - 4)
+    lead_idx = n - 1
+    while lead_idx >= start and (data[lead_idx] & 0xC0) == 0x80:
+        lead_idx -= 1
+    if lead_idx < start:
+        return 0
+    lead = data[lead_idx]
+    if lead < 0x80:
+        expected = 1
+    elif 0xC2 <= lead <= 0xDF:
+        expected = 2
+    elif 0xE0 <= lead <= 0xEF:
+        expected = 3
+    elif 0xF0 <= lead <= 0xF4:
+        expected = 4
+    else:
+        return 0
+    actual = n - lead_idx
+    return actual if actual < expected else 0
+
+def _append_event_chunk(ev_fd, max_bytes, stream_name, text):
+    if ev_fd is None or not text:
+        return
+    try:
+        if os.fstat(ev_fd).st_size >= max_bytes:
+            return
+    except OSError:
+        return
+    # Split large text into small pieces so each JSONL line stays well under PIPE_BUF (4096 bytes)
+    # and concurrent stdout/stderr O_APPEND writes remain atomic at the OS level.
+    now_ms = int(time.time() * 1000)
+    step = 800
+    for i in range(0, len(text), step):
+        piece = text[i:i + step]
+        line = (json.dumps({'t': now_ms, 's': stream_name, 'd': piece}, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+        try:
+            os.write(ev_fd, line)
+        except OSError:
+            break
+
+def tee_limit(out_path, max_bytes, in_fd=0, mirror_fd=1, events_path=None, stream_name=None):
     """Unbuffered tee with byte cap so stdout/stderr appear immediately while a task is RUNNING."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0)
     out_fd = os.open(out_path, flags, 0o600)
+    ev_fd = None
+    if events_path and stream_name:
+        ev_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_BINARY', 0)
+        try:
+            ev_fd = os.open(events_path, ev_flags, 0o600)
+        except OSError:
+            ev_fd = None
     remaining = max(0, int(max_bytes))
+    utf8_carry = b''
     try:
         while True:
             chunk = os.read(in_fd, 8192)
@@ -251,10 +305,77 @@ def tee_limit(out_path, max_bytes, in_fd=0, mirror_fd=1):
                         break
                     pmv = pmv[n:]
                 remaining -= len(part)
+                if ev_fd is not None and part:
+                    combined = utf8_carry + part
+                    incomplete = _trailing_incomplete_utf8_len(combined)
+                    if incomplete > 0:
+                        ready = combined[:-incomplete]
+                        utf8_carry = combined[-incomplete:]
+                    else:
+                        ready = combined
+                        utf8_carry = b''
+                    if ready:
+                        _append_event_chunk(ev_fd, int(max_bytes), stream_name, ready.decode('utf-8', errors='replace'))
+        if ev_fd is not None and utf8_carry:
+            _append_event_chunk(ev_fd, int(max_bytes), stream_name, utf8_carry.decode('utf-8', errors='replace'))
     finally:
         os.close(out_fd)
+        if ev_fd is not None:
+            os.close(ev_fd)
 
-def snapshot(identifier, stdout_offset=None, stderr_offset=None):
+def _read_stream_utf8_safe(capture, kind, req_off, is_running):
+    """Read stream slice with UTF-8 boundary protection on both leading and trailing edges."""
+    st = capture.stat()
+    size = st.st_size
+    mtime_ms = int(st.st_mtime * 1000)
+    warning = None
+    if req_off is not None:
+        raw_start = max(0, min(int(req_off), size))
+        start = raw_start
+        with capture.open('rb') as stream:
+            if 0 < start < size:
+                stream.seek(start)
+                peek = stream.read(4)
+                shift = 0
+                while shift < len(peek) and (peek[shift] & 0xC0) == 0x80:
+                    shift += 1
+                if shift > 0:
+                    start = min(size, raw_start + shift)
+                    warning = f"{kind}_offset={raw_start} landed inside a multi-byte UTF-8 sequence; aligned to byte {start}"
+            to_read = min(8000, size - start)
+            stream.seek(start)
+            chunk = stream.read(to_read)
+        at_eof = (start + len(chunk)) >= size
+        if chunk and (is_running or not at_eof):
+            incomplete = _trailing_incomplete_utf8_len(chunk)
+            if incomplete > 0 and incomplete < len(chunk):
+                chunk = chunk[:-incomplete]
+            elif incomplete > 0 and is_running:
+                chunk = b''
+        next_offset = start + len(chunk)
+        truncated = next_offset < size or size >= LIMIT
+        return chunk.decode('utf-8', errors='replace'), next_offset, size, mtime_ms, truncated, warning
+    else:
+        start = max(0, size - 32768)
+        with capture.open('rb') as stream:
+            stream.seek(start)
+            chunk = stream.read()
+        if start > 0 and chunk:
+            shift = 0
+            while shift < min(4, len(chunk)) and (chunk[shift] & 0xC0) == 0x80:
+                shift += 1
+            if shift > 0:
+                chunk = chunk[shift:]
+                start += shift
+        if chunk and is_running:
+            incomplete = _trailing_incomplete_utf8_len(chunk)
+            if incomplete > 0:
+                chunk = chunk[:-incomplete]
+        next_offset = start + len(chunk)
+        truncated = size >= LIMIT or start > 0
+        return chunk.decode('utf-8', errors='replace'), next_offset, size, mtime_ms, truncated, None
+
+def snapshot(identifier, stdout_offset=None, stderr_offset=None, event_offset=None):
     folder=task_dir(identifier)
     if not (folder/'request.json').exists():
         return dict(id=identifier,state='UNKNOWN',executionState='UNKNOWN',transportState='connected',error='No task record; never replay automatically')
@@ -268,42 +389,65 @@ def snapshot(identifier, stdout_offset=None, stderr_offset=None):
         if status.exists(): code=int(status.read_text())
     cancelled=(folder/'cancelled').exists()
     state=('CANCELLED' if cancelled else 'COMPLETED') if code is not None else ('RUNNING' if owned_pane and owned_pane[1] else 'LOST')
+    is_running = (state == 'RUNNING')
     result=dict(id=identifier,state=state,executionState=state,transportState='connected',cwd=record['cwd'],outputTruncated=False)
     if code is not None: result['exitCode']=code
     last_output_at=0
+    warnings=[]
     offsets={'stdout':stdout_offset,'stderr':stderr_offset}
     for kind in ('stdout','stderr'):
         capture=folder/kind
         req_off=offsets[kind]
         if capture.exists():
-            st=capture.stat()
-            size=st.st_size
-            mtime_ms=int(st.st_mtime*1000)
+            text, next_off, size, mtime_ms, trunc, warn = _read_stream_utf8_safe(capture, kind, req_off, is_running)
             if size>0 and mtime_ms>last_output_at:
                 last_output_at=mtime_ms
-            result['outputTruncated'] |= size >= LIMIT
+            result['outputTruncated'] |= trunc
+            result[kind]=text
             result[kind+'Size']=size
-            if req_off is not None:
-                start=max(0,min(int(req_off),size))
-                to_read=min(8000,size-start)
-                with capture.open('rb') as stream:
-                    stream.seek(start)
-                    chunk=stream.read(to_read)
-                result[kind]=chunk.decode(errors='replace')
-                result[kind+'Offset']=start+len(chunk)
-                if start+len(chunk)<size:
-                    result['outputTruncated']=True
-            else:
-                start=max(0,size-32768)
-                with capture.open('rb') as stream:
-                    stream.seek(start)
-                    chunk=stream.read()
-                result[kind]=chunk.decode(errors='replace')
-                result[kind+'Offset']=start+len(chunk)
+            result[kind+'Offset']=next_off
+            if warn:
+                warnings.append(warn)
         else:
             result[kind]=''
             result[kind+'Size']=0
             result[kind+'Offset']=0
+    if warnings:
+        result['offsetWarnings'] = warnings
+    events_file = folder/'events.jsonl'
+    if events_file.exists():
+        all_events = []
+        try:
+            for idx, raw_line in enumerate(events_file.read_text(encoding='utf-8', errors='replace').splitlines(), start=1):
+                if not raw_line.strip():
+                    continue
+                try:
+                    ev = json.loads(raw_line)
+                    all_events.append(dict(
+                        seq=idx,
+                        stream=str(ev.get('s', 'stdout')),
+                        timeMs=int(ev.get('t', 0)),
+                        text=str(ev.get('d', ''))
+                    ))
+                except Exception:
+                    continue
+        except OSError:
+            all_events = []
+        total_events = len(all_events)
+        if event_offset is not None:
+            ev_start = max(0, min(int(event_offset), total_events))
+            page_events = all_events[ev_start:ev_start + 120]
+            result['eventOffset'] = ev_start + len(page_events)
+        else:
+            page_events = all_events[-120:]
+            result['eventOffset'] = total_events
+        result['events'] = page_events
+        result['outputOrder'] = 'chronological'
+        result['chronologicalOutput'] = ''.join(e['text'] for e in page_events)[-32768:]
+        if all_events and all_events[-1]['timeMs'] > last_output_at:
+            last_output_at = all_events[-1]['timeMs']
+    else:
+        result['outputOrder'] = 'stdout_then_stderr'
     if last_output_at>0:
         result['lastOutputAt']=last_output_at
     return result
@@ -331,7 +475,12 @@ def tasks(req):
     identifier=req['id']; folder=task_dir(identifier)
     with LOCK:
         if req['action']=='status':
-            return snapshot(identifier, stdout_offset=req.get('stdoutOffset'), stderr_offset=req.get('stderrOffset'))
+            return snapshot(
+                identifier,
+                stdout_offset=req.get('stdoutOffset'),
+                stderr_offset=req.get('stderrOffset'),
+                event_offset=req.get('eventOffset')
+            )
         if req['action']=='cancel':
             state=snapshot(identifier)
             if state['state'] in ('COMPLETED','CANCELLED'): return state
@@ -371,7 +520,7 @@ def tasks(req):
         driver+=exports+'\nunset TMUX TMUX_PANE SHLVL OLDPWD\n'
         py_bin=shlex.quote(sys.executable or str(PREFIX/'bin/python'))
         helper_py=shlex.quote(os.path.abspath(__file__))
-        driver+='exec > >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stdout')+' '+str(LIMIT)+' >&3) 2> >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stderr')+' '+str(LIMIT)+' >&4)\n'
+        driver+='exec > >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stdout')+' '+str(LIMIT)+' '+q('events.jsonl')+' stdout >&3) 2> >('+py_bin+' -u '+helper_py+' --tee-limit '+q('stderr')+' '+str(LIMIT)+' '+q('events.jsonl')+' stderr >&4)\n'
         driver+='cd -- '+shlex.quote(str(cwd))+' || exit\n'+BASH+' --noprofile --norc '+q('command.sh')+'\n'
         (folder/'driver.sh').write_text(driver)
         atomic(folder/'request.json',dict(fingerprint=fingerprint,cwd=str(cwd),created=time.time()))
@@ -517,7 +666,9 @@ class Server(socketserver.ThreadingTCPServer):
 
 def main():
     if len(sys.argv)>=4 and sys.argv[1]=='--tee-limit':
-        tee_limit(sys.argv[2], int(sys.argv[3]))
+        ev_path = sys.argv[4] if len(sys.argv) >= 6 else None
+        stream_name = sys.argv[5] if len(sys.argv) >= 6 else None
+        tee_limit(sys.argv[2], int(sys.argv[3]), events_path=ev_path, stream_name=stream_name)
         return
     global ROOT,TOKEN,SOCKET_NAME,AGENT
     parser=argparse.ArgumentParser(); parser.add_argument('--root',required=True); parser.add_argument('--port',type=int,required=True)

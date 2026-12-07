@@ -146,22 +146,40 @@ class AgentToolRegistry(
     } } }
 
 
-    private fun startedTask(start: AsyncCommandStart): ToolRunOutput = startedTask(
-        start.pid, start.logFile, start.workDir) { commandTasks.track(start) }
+    private fun startedTask(
+        start: AsyncCommandStart,
+        operationId: String? = null,
+        commandFingerprint: String? = null
+    ): ToolRunOutput = startedTask(
+        start.pid, start.logFile, start.workDir, operationId
+    ) { commandTasks.track(start, operationId = operationId, commandFingerprint = commandFingerprint) }
 
-    private fun startedTask(start: LocalAsyncJob): ToolRunOutput = startedTask(
-        start.id, start.logFile.absolutePath, start.workDir) { commandTasks.track(start) }
+    private fun startedTask(
+        start: LocalAsyncJob,
+        operationId: String? = null,
+        commandFingerprint: String? = null
+    ): ToolRunOutput = startedTask(
+        start.id, start.logFile.absolutePath, start.workDir, operationId
+    ) { commandTasks.track(start, operationId = operationId, commandFingerprint = commandFingerprint) }
 
-    private fun startedTask(pid: String, logFile: String, workDir: String, save: () -> CommandTaskRecord): ToolRunOutput {
+    private fun startedTask(
+        pid: String,
+        logFile: String,
+        workDir: String,
+        operationId: String? = null,
+        save: () -> CommandTaskRecord
+    ): ToolRunOutput {
         val saved = runCatching(save)
         val taskObj = saved.getOrNull()
         val data = buildJsonObject {
             put("ok", JsonPrimitive(true))
+            put("reused", JsonPrimitive(false))
             taskObj?.let { t ->
                 put("task_id", JsonPrimitive(t.id))
                 put("backend", JsonPrimitive(t.backend.name))
                 put("server_id", JsonPrimitive(t.serverId ?: "local"))
             }
+            operationId?.let { put("operation_id", JsonPrimitive(it)) }
             put("workdir", JsonPrimitive(workDir))
             put("pid", JsonPrimitive(pid))
             put("log_file", JsonPrimitive(logFile))
@@ -170,6 +188,7 @@ class AgentToolRegistry(
             appendLine("Command launched; completion has not been checked.")
             saved.onSuccess { task ->
                 appendLine("task_id: ${task.id}")
+                operationId?.let { appendLine("operation_id: $it") }
                 appendLine("backend: ${task.backend}; server_id: ${task.serverId ?: "local"}")
                 appendLine("Use check_command_status(task_id='${task.id}') or kill_command(task_id='${task.id}').")
             }.onFailure {
@@ -179,6 +198,128 @@ class AgentToolRegistry(
             appendLine("PID: $pid")
             append("Log file: $logFile")
         }, structuredData = data)
+    }
+
+    private suspend fun executeRunCommandAsyncTool(
+        args: JsonObject,
+        str: (String) -> String?,
+        bool: (String, Boolean) -> Boolean,
+        resolveEnv: () -> WorkspaceEnvType,
+        internalProject: String
+    ): ToolRunOutput {
+        val cmd = str("command") ?: return ToolRunOutput("Отсутствует command", isError = true)
+        val env = resolveEnv()
+        val wd = str("workdir")?.trim()?.takeIf { it.isNotEmpty() }
+        val server = str("server")
+        val opId = str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        val fingerprint = com.forgemind.app.bridge.CommandTaskStore.computeCommandFingerprint(cmd, env.id, wd, server)
+        if (opId != null) {
+            val existing = withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId) }
+            if (existing != null) {
+                if (existing.commandFingerprint != null && existing.commandFingerprint != fingerprint) {
+                    return ToolRunOutput(
+                        text = "operation_id '$opId' is already bound to a different command (task_id='${existing.id}'). Inspect that task or use a fresh operation_id.",
+                        isError = true,
+                        errorCode = "OPERATION_ID_CONFLICT",
+                        structuredData = buildJsonObject {
+                            put("ok", JsonPrimitive(false))
+                            put("error_code", JsonPrimitive("OPERATION_ID_CONFLICT"))
+                            put("operation_id", JsonPrimitive(opId))
+                            put("existing_task_id", JsonPrimitive(existing.id))
+                        }
+                    )
+                }
+                val live = runCatching { commandTasks.controller.status(existing.id, lines = 30) }.getOrNull()
+                return ToolRunOutput(
+                    text = buildString {
+                        appendLine("Idempotent hit: command for operation_id='$opId' was already launched (not re-executed).")
+                        appendLine("task_id: ${existing.id}")
+                        appendLine("backend: ${existing.backend}; server_id: ${existing.serverId ?: "local"}")
+                        live?.let { appendLine("state: ${it.state.name}${it.exitCode?.let { c -> " (exit=$c)" }.orEmpty()}") }
+                        append("Use check_command_status(task_id='${existing.id}') to inspect live output.")
+                    },
+                    structuredData = buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("reused", JsonPrimitive(true))
+                        put("operation_id", JsonPrimitive(opId))
+                        put("task_id", JsonPrimitive(existing.id))
+                        put("backend", JsonPrimitive(existing.backend.name))
+                        put("workdir", JsonPrimitive(existing.workDir))
+                        live?.let {
+                            put("state", JsonPrimitive(it.state.name))
+                            it.exitCode?.let { c -> put("exit_code", JsonPrimitive(c)) }
+                        }
+                    }
+                )
+            }
+        }
+
+        val shell = terminalManager?.embeddedAiShell
+        val defaultInternalDir = if (env == WorkspaceEnvType.DEVICE_STORAGE && workspaceManager.hasFullDeviceStorageAccess()) {
+            workspaceManager.getDeviceStorageRoot()
+        } else {
+            workspaceManager.getInternalProjectDir(internalProject)
+        }
+        if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank() && termuxBridge.hasUnifiedTermux()) {
+            terminalManager?.watchSharedTermux(true)
+            return termuxBridge.runWorkspaceCommandAsync(cmd, defaultInternalDir, wd,
+                terminalManager?.sharedCommandEnvironment(defaultInternalDir).orEmpty()).fold(
+                onSuccess = { startedTask(it, opId, fingerprint) },
+                onFailure = { ToolRunOutput("Ошибка run_command_async: ${it.message}", isError = true) })
+        }
+        if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank()) {
+            val privateRoots = buildList<String> {
+                val appCtx = termuxBridge.appContext
+                runCatching { appCtx.filesDir.absolutePath }.getOrNull()?.let { add(it) }
+                runCatching { appCtx.dataDir.absolutePath }.getOrNull()?.let { add(it) }
+                runCatching { appCtx.filesDir.parentFile?.absolutePath }.getOrNull()?.let { add(it) }
+            }.distinct()
+            val bridgeReady = termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
+            if (com.forgemind.app.bridge.TermuxDefaultShellPolicy.shouldRouteToTermuxBridge(
+                    env = env,
+                    serverHint = server,
+                    workDir = wd,
+                    command = cmd,
+                    bridgeReady = bridgeReady,
+                    privateRoots = privateRoots
+                )
+            ) {
+                val bridgeWd = com.forgemind.app.bridge.TermuxDefaultShellPolicy.resolveBridgeWorkDir(
+                    env = env,
+                    workDir = wd,
+                    deviceStorageRoot = workspaceManager.getDeviceStorageRoot().absolutePath
+                )
+                return runCatching { termuxBridge.remote.start(cmd, bridgeWd) }.fold(
+                    onSuccess = { startedTask(it, opId, fingerprint) },
+                    onFailure = { ToolRunOutput("Ошибка run_command_async (Termux bridge): ${it.message}", isError = true) }
+                )
+            }
+        }
+        return if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank() && shell != null) {
+            shell.startAsync(cmd, wd?.let { File(it) } ?: defaultInternalDir).fold(
+                onSuccess = { startedTask(it, opId, fingerprint) },
+                onFailure = { ToolRunOutput("Ошибка run_command_async (internal): ${it.message}", isError = true) }
+            )
+        } else {
+            termuxBridge.runCommandAsync(cmd, wd, serverHint = server).fold(
+                onSuccess = { startedTask(it, opId, fingerprint) },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    if (err !is AsyncCommandLaunchUncertain && bool("fallback_to_embedded", true) && !termuxBridge.usesSharedTerminal(server) && termuxBridge.isLocalSshTarget(server) && shell != null) {
+                        shell.startAsync(cmd, wd?.let { File(it) } ?: defaultInternalDir).fold(
+                            onSuccess = { startedTask(it, opId, fingerprint).let { output ->
+                                output.copy(text = "[SSH unavailable -> embedded shell]\n" + output.text)
+                            } },
+                            onFailure = { fbErr ->
+                                ToolRunOutput("Ошибка run_command_async: ${err.message}; fallback error: ${fbErr.message}", isError = true)
+                            }
+                        )
+                    } else {
+                        ToolRunOutput("Ошибка run_command_async: ${err.message}", isError = true)
+                    }
+                }
+            )
+        }
     }
 
     private val downloadClient: OkHttpClient by lazy {
@@ -1223,10 +1364,19 @@ class AgentToolRegistry(
                     saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
                     internalProject = internalProject,
                     sshServer = server,
-                    dryRun = dry
+                    dryRun = dry,
+                    expectedSha256 = str("expected_sha256")
                 ).fold(
                     onSuccess = { finishWriteOrEdit(it, dry) },
-                    onFailure = { ToolRunOutput("Ошибка file_write: ${it.message}", isError = true, errorCode = "FILE_WRITE_FAILED") }
+                    onFailure = {
+                        val isShaMismatch = it.message.orEmpty().contains("sha256", ignoreCase = true) ||
+                            it.message.orEmpty().contains("expected absent", ignoreCase = true)
+                        ToolRunOutput(
+                            "Ошибка file_write: ${it.message}",
+                            isError = true,
+                            errorCode = if (isShaMismatch) "SHA256_MISMATCH" else "FILE_WRITE_FAILED"
+                        )
+                    }
                 )
             }
             "file_edit" -> {
@@ -1294,7 +1444,8 @@ class AgentToolRegistry(
                     sshServer = server,
                     sessionId = sessionId,
                     messageId = messageId,
-                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit
+                    saveSnapshot = agentSettings.autoSnapshotBeforeEdit,
+                    expectedSha256 = str("expected_sha256")
                 ).fold(
                     onSuccess = { msg ->
                         val editorSync = syncEditorTabAfterFileMutation(env, path, internalProject, server)
@@ -1308,7 +1459,15 @@ class AgentToolRegistry(
                             }
                         )
                     },
-                    onFailure = { ToolRunOutput("Ошибка file_append: ${it.message}", isError = true, errorCode = "FILE_APPEND_FAILED") }
+                    onFailure = {
+                        val isShaMismatch = it.message.orEmpty().contains("sha256", ignoreCase = true) ||
+                            it.message.orEmpty().contains("expected absent", ignoreCase = true)
+                        ToolRunOutput(
+                            "Ошибка file_append: ${it.message}",
+                            isError = true,
+                            errorCode = if (isShaMismatch) "SHA256_MISMATCH" else "FILE_APPEND_FAILED"
+                        )
+                    }
                 )
             }
             else -> {
@@ -1495,8 +1654,47 @@ class AgentToolRegistry(
                 val q = str("query") ?: return ToolRunOutput("Отсутствует query", isError = true)
                 val server = str("server")
                 val ctx = int("context_lines", 0).coerceIn(0, 20)
-                workspaceManager.searchCodebase(env, q, internalProject, sshServer = server, contextLines = ctx).fold(
-                    onSuccess = { ToolRunOutput(it) },
+                val subPath = str("path")?.trim()?.takeIf { it.isNotEmpty() }
+                val glob = str("glob")?.trim()?.takeIf { it.isNotEmpty() }
+                val excludeList = when (val ex = args["exclude"]) {
+                    is JsonArray -> ex.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    is JsonPrimitive -> ex.contentOrNull?.split(',', ';')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                    else -> emptyList()
+                }
+                val maxRes = int("max_results", 60).coerceIn(1, 200)
+                val cur = int("cursor", 0).coerceAtLeast(0)
+                workspaceManager.searchCodebasePaged(
+                    env = env,
+                    query = q,
+                    internalProject = internalProject,
+                    maxMatches = maxRes,
+                    sshServer = server,
+                    contextLines = ctx,
+                    subPath = subPath,
+                    glob = glob,
+                    exclude = excludeList,
+                    cursor = cur
+                ).fold(
+                    onSuccess = { page ->
+                        ToolRunOutput(
+                            text = page.text,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(true))
+                                put("query", JsonPrimitive(q))
+                                subPath?.let { put("path", JsonPrimitive(it)) }
+                                glob?.let { put("glob", JsonPrimitive(it)) }
+                                put("count", JsonPrimitive(page.matchCount))
+                                put("offset", JsonPrimitive(page.offset))
+                                put("max_results", JsonPrimitive(page.maxResults))
+                                put("has_more", JsonPrimitive(page.hasMore))
+                                if (page.nextCursor != null) {
+                                    put("next_cursor", JsonPrimitive(page.nextCursor))
+                                } else {
+                                    put("next_cursor", JsonNull)
+                                }
+                            }
+                        )
+                    },
                     onFailure = { ToolRunOutput("Ошибка search_codebase: ${it.message}", isError = true) }
                 )
             }
@@ -2155,85 +2353,20 @@ class AgentToolRegistry(
                 }
             }
 
-            "run_command_async" -> {
-                val cmd = str("command") ?: return ToolRunOutput("Отсутствует command", isError = true)
-                val env = resolveEnv()
-                val wd = str("workdir")?.trim()?.takeIf { it.isNotEmpty() }
-                val server = str("server")
-                val shell = terminalManager?.embeddedAiShell
-                val defaultInternalDir = if (env == WorkspaceEnvType.DEVICE_STORAGE && workspaceManager.hasFullDeviceStorageAccess()) {
-                    workspaceManager.getDeviceStorageRoot()
-                } else {
-                    workspaceManager.getInternalProjectDir(internalProject)
-                }
-                if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank() && termuxBridge.hasUnifiedTermux()) {
-                    terminalManager?.watchSharedTermux(true)
-                    return termuxBridge.runWorkspaceCommandAsync(cmd, defaultInternalDir, wd,
-                        terminalManager?.sharedCommandEnvironment(defaultInternalDir).orEmpty()).fold(
-                        onSuccess = { startedTask(it) },
-                        onFailure = { ToolRunOutput("Ошибка run_command_async: ${it.message}", isError = true) })
-                }
-                if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank()) {
-                    val privateRoots = buildList<String> {
-                        val appCtx = termuxBridge.appContext
-                        runCatching { appCtx.filesDir.absolutePath }.getOrNull()?.let { add(it) }
-                        runCatching { appCtx.dataDir.absolutePath }.getOrNull()?.let { add(it) }
-                        runCatching { appCtx.filesDir.parentFile?.absolutePath }.getOrNull()?.let { add(it) }
-                    }.distinct()
-                    val bridgeReady = termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
-                    if (com.forgemind.app.bridge.TermuxDefaultShellPolicy.shouldRouteToTermuxBridge(
-                            env = env,
-                            serverHint = server,
-                            workDir = wd,
-                            command = cmd,
-                            bridgeReady = bridgeReady,
-                            privateRoots = privateRoots
-                        )
-                    ) {
-                        val bridgeWd = com.forgemind.app.bridge.TermuxDefaultShellPolicy.resolveBridgeWorkDir(
-                            env = env,
-                            workDir = wd,
-                            deviceStorageRoot = workspaceManager.getDeviceStorageRoot().absolutePath
-                        )
-                        return runCatching { termuxBridge.remote.start(cmd, bridgeWd) }.fold(
-                            onSuccess = { startedTask(it) },
-                            onFailure = { ToolRunOutput("Ошибка run_command_async (Termux bridge): ${it.message}", isError = true) }
-                        )
-                    }
-                }
-                if (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank() && shell != null) {
-                    shell.startAsync(cmd, wd?.let { File(it) } ?: defaultInternalDir).fold(
-                        onSuccess = { startedTask(it) },
-                        onFailure = { ToolRunOutput("Ошибка run_command_async (internal): ${it.message}", isError = true) }
-                    )
-                } else {
-                    termuxBridge.runCommandAsync(cmd, wd, serverHint = server).fold(
-                        onSuccess = { startedTask(it) },
-                        onFailure = { err ->
-                            if (err is CancellationException) throw err
-                            if (err !is AsyncCommandLaunchUncertain && bool("fallback_to_embedded", true) && !termuxBridge.usesSharedTerminal(server) && termuxBridge.isLocalSshTarget(server) && shell != null) {
-                                shell.startAsync(cmd, wd?.let { File(it) } ?: defaultInternalDir).fold(
-                                    onSuccess = { startedTask(it).let { output ->
-                                        output.copy(text = "[SSH unavailable -> embedded shell]\n" + output.text)
-                                    } },
-                                    onFailure = { fbErr ->
-                                        ToolRunOutput("Ошибка run_command_async: ${err.message}; fallback error: ${fbErr.message}", isError = true)
-                                    }
-                                )
-                            } else {
-                                ToolRunOutput("Ошибка run_command_async: ${err.message}", isError = true)
-                            }
-                        }
-                    )
-                }
-            }
+            "run_command_async" -> executeRunCommandAsyncTool(args, str, bool, { resolveEnv() }, internalProject)
 
             "check_command_status" -> {
-                str("task_id")?.let { id ->
+                val resolvedTaskId = str("task_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.let { opId ->
+                        withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId)?.id }
+                            ?: return ToolRunOutput("No command task found for operation_id '$opId'.", isError = true, errorCode = "OPERATION_ID_NOT_FOUND")
+                    }
+                resolvedTaskId?.let { id ->
                     val stdoutOff = (args["stdout_offset"] as? JsonPrimitive)?.longOrNull
                         ?: (args["since_offset"] as? JsonPrimitive)?.longOrNull
                     val stderrOff = (args["stderr_offset"] as? JsonPrimitive)?.longOrNull
-                    val status = commandTasks.controller.status(id, int("lines", 60), stdoutOff, stderrOff)
+                    val eventOff = (args["event_offset"] as? JsonPrimitive)?.intOrNull
+                    val status = commandTasks.controller.status(id, int("lines", 60), stdoutOff, stderrOff, eventOff)
                     val jsonEl = LlmHttpFactory.json.encodeToJsonElement(status)
                     val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST)
                     return ToolRunOutput(
@@ -2535,9 +2668,25 @@ class AgentToolRegistry(
                 val tag = (args["tag"] as? JsonPrimitive)?.intOrNull
                 val text = str("text")
                 val submit = bool("submit", false)
-                svc.actOnTag(tagId = tag, action = action, text = text, submit = submit).fold(
+                val expPkg = str("expected_package")?.trim()?.takeIf { it.isNotEmpty() }
+                val expWin = str("expected_window")?.trim()?.takeIf { it.isNotEmpty() }
+                svc.actOnTag(
+                    tagId = tag,
+                    action = action,
+                    text = text,
+                    submit = submit,
+                    expectedPackage = expPkg,
+                    expectedWindow = expWin
+                ).fold(
                     onSuccess = { ToolRunOutput(it) },
-                    onFailure = { ToolRunOutput("Ошибка screen_act_tag: ${it.message}", isError = true) }
+                    onFailure = {
+                        val isPrecond = it.message.orEmpty().contains("PRECONDITION_FAILED")
+                        ToolRunOutput(
+                            "Ошибка screen_act_tag: ${it.message}",
+                            isError = true,
+                            errorCode = if (isPrecond) "PRECONDITION_FAILED" else "SCREEN_ACT_FAILED"
+                        )
+                    }
                 )
             }
 
@@ -3098,10 +3247,15 @@ class AgentToolRegistry(
         ),
         spec(
             "search_codebase",
-            "Полнотекстовый поиск (grep) внутри содержимого файлов проекта. С context_lines сразу показывает строки вокруг совпадения — не нужен отдельный file_read.",
+            "Полнотекстовый поиск (grep) внутри содержимого файлов проекта с поддержкой области поиска (path), фильтров glob/exclude и пагинации (max_results, cursor). С context_lines сразу показывает строки вокруг совпадения.",
             objSchema(
                 mapOf(
                     "query" to strProp("Строка или символ для поиска по коду"),
+                    "path" to strProp("Относительный подкаталог или файл для ограничения поиска (например 'src/app' или '_temp/audit')"),
+                    "glob" to strProp("Фильтр файлов через запятую (например '*.kt,*.py' или 'src/**/*.ts')"),
+                    "exclude" to strProp("Исключаемые каталоги или glob-маски через запятую (например 'dist,*.min.js')"),
+                    "max_results" to intProp("Максимум совпадений на страницу (1–200, по умолчанию 60)"),
+                    "cursor" to intProp("Смещение для следующей страницы результатов (из next_cursor, по умолчанию 0)"),
                     "context_lines" to intProp("Сколько строк контекста до и после совпадения (0–20, по умолчанию 0)"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
@@ -3125,11 +3279,12 @@ class AgentToolRegistry(
         ),
         spec(
             "file_write",
-            "Создать или полностью перезаписать файл. Автоматически сохраняет снэпшот для отката. Для правок существующего файла лучше file_edit или file_patch; для дописывания — file_append.",
+            "Создать или полностью перезаписать файл. Автоматически сохраняет снэпшот для отката. expected_sha256 (или 'absent' для создания нового) защищает от перезаписи чужих правок. Для правок существующего файла лучше file_edit или file_patch; для дописывания — file_append.",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу"),
                     "content" to strProp("Полное содержимое файла"),
+                    "expected_sha256" to strProp("SHA-256 текущего содержимого (из file_info) или 'absent' для запрета перезаписи существующего файла"),
                     "dry_run" to boolProp("true — ничего не записывать, вернуть unified diff будущего изменения"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
@@ -3170,12 +3325,13 @@ class AgentToolRegistry(
         ),
         spec(
             "file_append",
-            "Дописать текст в конец файла (логи, заметки, JSONL) без чтения и перезаписи всего файла. Создаёт файл и папки, если их нет.",
+            "Дописать текст в конец файла (логи, заметки, JSONL) без чтения и перезаписи всего файла. Создаёт файл и папки, если их нет. Опциональный expected_sha256 защищает от дописывания в изменившийся файл.",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу"),
                     "text" to strProp("Что дописать"),
                     "ensure_newline" to boolProp("Вставить перевод строки, если файл не кончается им (по умолчанию true)"),
+                    "expected_sha256" to strProp("SHA-256 текущего содержимого (из file_info) или 'absent'"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
                 ),
@@ -3371,10 +3527,11 @@ class AgentToolRegistry(
         ),
         spec(
             "run_command_async",
-            "Запустить команду в фоне и получить сохраняемый task_id (среда закрепляется за задачей). Через Termux bridge (tmux/фон) задача выживает при сворачивании приложения и блокировке экрана; во встроенном Android shell (embedded) процесс зависит от приложения и может быть усыплён при долгой блокировке. Возврат ID не означает завершения.",
+            "Запустить команду в фоне и получить сохраняемый task_id (среда закрепляется за задачей). Поддерживает идемпотентный operation_id: повтор с тем же operation_id и командой вернёт существующую задачу без повторного запуска. Через Termux bridge (tmux/фон) задача выживает при сворачивании приложения и блокировке экрана.",
             objSchema(
                 mapOf(
                     "command" to strProp("Команда для фонового запуска"),
+                    "operation_id" to strProp("Опциональный клиентский ключ идемпотентности (до 128 символов): повторный вызов вернёт уже запущенную задачу без дублирования"),
                     "fallback_to_embedded" to boolProp("Allow fallback to Android app shell when local Termux is unavailable before execution (default true); uncertain or timed-out commands are never replayed"),
                     "workdir" to strProp("Рабочая директория"),
                     "target_env" to envProp(),
@@ -3385,15 +3542,17 @@ class AgentToolRegistry(
         ),
         spec(
             "check_command_status",
-            "Статус и живой вывод (включая stdout/stderr во время RUNNING, байтовые курсоры stdout_offset/stderr_offset, last_output_at_ms и раздельные execution_state/transport_state) фоновой задачи по task_id; среда и путь лога восстановятся автоматически. Старые вызовы pid + log_file + target_env/server также поддерживаются.",
+            "Статус и живой вывод (включая stdout/stderr во время RUNNING, хронологический журнал events с event_offset и output_order, UTF-8-безопасные байтовые курсоры stdout_offset/stderr_offset, last_output_at_ms и раздельные execution_state/transport_state) фоновой задачи по task_id или operation_id.",
             objSchema(
                 mapOf(
                     "task_id" to strProp("ID из run_command_async или list_command_tasks; достаточно одного этого ID"),
+                    "operation_id" to strProp("Альтернатива task_id: найти задачу по клиентскому ключу operation_id из run_command_async"),
                     "pid" to strProp("PID процесса"),
                     "log_file" to strProp("Путь к лог-файлу"),
                     "lines" to intProp("Количество последних строк (по умолчанию 60)"),
                     "stdout_offset" to intProp("Байтовый курсор для инкрементального чтения новых байт stdout без дубликатов (из предыдущего stdout_offset)"),
                     "stderr_offset" to intProp("Байтовый курсор для инкрементального чтения новых байт stderr (из предыдущего stderr_offset)"),
+                    "event_offset" to intProp("Курсор хронологического потока events (из предыдущего event_offset)"),
                     "since_offset" to intProp("Алиас stdout_offset для инкрементального чтения вывода"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (опционально)")
@@ -3507,13 +3666,15 @@ class AgentToolRegistry(
         ),
         spec(
             "screen_act_tag",
-            "Выполнить точное действие по тегу [#N] из последнего вызова screen_read_windows (нажатие, долгое нажатие, ввод/дописывание текста, скролл) или системную кнопку (back, home, recents, notifications).",
+            "Выполнить точное действие по тегу [#N] из последнего вызова screen_read_windows (нажатие, долгое нажатие, ввод/дописывание текста, скролл) или системную кнопку (back, home, recents, notifications). Опциональные expected_package / expected_window защищают от действия в другом окне.",
             objSchema(
                 mapOf(
                     "action" to strProp("click | long_click | set_text | append_text | focus | scroll_forward | scroll_backward | back | home | recents | notifications | quick_settings"),
                     "tag" to intProp("Номер тега N из [#N] (обязателен для всех действий, кроме back/home/recents/notifications/quick_settings)"),
                     "text" to strProp("Текст для ввода при action='set_text' или 'append_text'"),
-                    "submit" to boolProp("Отправить ли Enter/IME action после ввода текста (по умолчанию false)")
+                    "submit" to boolProp("Отправить ли Enter/IME action после ввода текста (по умолчанию false)"),
+                    "expected_package" to strProp("Ожидаемый packageName целевого приложения (например 'com.android.settings'); при несовпадении отказ PRECONDITION_FAILED"),
+                    "expected_window" to strProp("Ожидаемый тег окна (например 'W1' или windowId); при несовпадении отказ PRECONDITION_FAILED")
                 ),
                 listOf("action")
             )

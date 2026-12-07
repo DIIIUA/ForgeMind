@@ -26,7 +26,9 @@ data class CommandTaskRecord(
     val processIdentity: String? = null,
     val serverId: String? = null,
     val serverFingerprint: String? = null,
-    val cancelled: Boolean = false
+    val cancelled: Boolean = false,
+    val operationId: String? = null,
+    val commandFingerprint: String? = null
 )
 
 data class CommandTaskListing(
@@ -42,8 +44,10 @@ class CommandTaskStore(private val directory: File) {
     fun create(
         backend: CommandTaskBackend, pid: String, logFile: String, workDir: String,
         statusFile: String? = null, processIdentity: String? = null,
-        serverId: String? = null, serverFingerprint: String? = null
+        serverId: String? = null, serverFingerprint: String? = null,
+        operationId: String? = null, commandFingerprint: String? = null
     ): CommandTaskRecord = synchronized(lock) {
+        val cleanOpId = operationId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
         val taskId = if (backend == CommandTaskBackend.REMOTE_BRIDGE) "task-" + pid.removePrefix("bridge:") else "task-" + UUID.randomUUID()
         require(validId(taskId))
         if (File(directory, "$taskId.json").isFile) {
@@ -52,9 +56,20 @@ class CommandTaskStore(private val directory: File) {
             }
         }
         val record = CommandTaskRecord(taskId, backend, pid, logFile,
-            workDir, System.currentTimeMillis(), statusFile, processIdentity, serverId, serverFingerprint)
+            workDir, System.currentTimeMillis(), statusFile, processIdentity, serverId, serverFingerprint,
+            cancelled = false, operationId = cleanOpId, commandFingerprint = commandFingerprint)
         write(record)
         record
+    }
+
+    fun findByOperationId(operationId: String): CommandTaskRecord? = synchronized(lock) {
+        val target = operationId.trim()
+        if (target.isEmpty()) return@synchronized null
+        directory.listFiles().orEmpty()
+            .filter { it.extension == "json" && validId(it.nameWithoutExtension) }
+            .mapNotNull { file -> runCatching { read(file) }.getOrNull() }
+            .filter { it.operationId == target }
+            .maxByOrNull { it.createdAt }
     }
 
     fun get(id: String): CommandTaskRecord = synchronized(lock) {
@@ -112,5 +127,11 @@ class CommandTaskStore(private val directory: File) {
         private val locks = ConcurrentHashMap<String, Any>()
         private val json = Json { ignoreUnknownKeys = true }
         fun validId(id: String) = id.matches(Regex("task-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+        fun computeCommandFingerprint(command: String, envId: String, workDir: String?, server: String?): String {
+            val payload = listOf(command.trim(), envId.trim(), workDir?.trim().orEmpty(), server?.trim().orEmpty()).joinToString("\u0000")
+            return java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payload.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
     }
 }

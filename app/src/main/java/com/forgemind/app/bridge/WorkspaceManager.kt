@@ -336,86 +336,252 @@ class WorkspaceManager(
         }
     }
 
+    data class CodebaseSearchPage(
+        val text: String,
+        val matchCount: Int,
+        val offset: Int,
+        val maxResults: Int,
+        val hasMore: Boolean,
+        val nextCursor: Int?
+    )
+
     suspend fun searchCodebase(
         env: WorkspaceEnvType,
         query: String,
         internalProject: String = "default",
         maxMatches: Int = 60,
         sshServer: String? = null,
-        contextLines: Int = 0
-    ): Result<String> = withContext(Dispatchers.IO) {
+        contextLines: Int = 0,
+        subPath: String? = null,
+        glob: String? = null,
+        exclude: List<String> = emptyList(),
+        cursor: Int = 0
+    ): Result<String> = searchCodebasePaged(
+        env = env,
+        query = query,
+        internalProject = internalProject,
+        maxMatches = maxMatches,
+        sshServer = sshServer,
+        contextLines = contextLines,
+        subPath = subPath,
+        glob = glob,
+        exclude = exclude,
+        cursor = cursor
+    ).map { it.text }
+
+    suspend fun searchCodebasePaged(
+        env: WorkspaceEnvType,
+        query: String,
+        internalProject: String = "default",
+        maxMatches: Int = 60,
+        sshServer: String? = null,
+        contextLines: Int = 0,
+        subPath: String? = null,
+        glob: String? = null,
+        exclude: List<String> = emptyList(),
+        cursor: Int = 0
+    ): Result<CodebaseSearchPage> = withContext(Dispatchers.IO) {
         runCatching {
             if (query.isBlank()) error("Search query cannot be empty")
+            val boundedLimit = maxMatches.coerceIn(1, 200)
+            val skip = cursor.coerceAtLeast(0)
+            val collectCap = skip + boundedLimit + 1
+            val globRegexes = parseGlobPatterns(glob)
+            val excludeRegexes = parseGlobPatterns(exclude.joinToString(","))
+            val excludeDirNames = buildSet {
+                add(".git")
+                add("node_modules")
+                add("build")
+                exclude.forEach { raw ->
+                    val clean = raw.trim().trim('/').removePrefix("**/").removeSuffix("/**")
+                    if (clean.isNotEmpty() && '*' !in clean && '?' !in clean && '/' !in clean) add(clean)
+                }
+            }
+            fun pathMatchesFilters(rel: String, fileName: String): Boolean {
+                val normRel = rel.replace('\\', '/').trimStart('/')
+                if (excludeRegexes.any { it.matches(normRel) || it.matches(fileName) }) return false
+                if (globRegexes.isNotEmpty() && globRegexes.none { it.matches(normRel) || it.matches(fileName) }) return false
+                return true
+            }
+
             when (env) {
                 WorkspaceEnvType.INTERNAL, WorkspaceEnvType.DEVICE_STORAGE -> {
-                    val root = if (env == WorkspaceEnvType.DEVICE_STORAGE) {
+                    val baseRoot = if (env == WorkspaceEnvType.DEVICE_STORAGE) {
                         getDeviceStorageRoot()
                     } else {
                         getInternalProjectDir(internalProject)
                     }
-                    val baseCanon = root.canonicalFile
-                    val hits = mutableListOf<String>()
-                    root.walkTopDown()
-                        .maxDepth(if (env == WorkspaceEnvType.DEVICE_STORAGE) 5 else Int.MAX_VALUE)
-                        .onEnter { dir ->
-                            dir.name != ".git" && dir.name != "node_modules" &&
-                                !(env == WorkspaceEnvType.DEVICE_STORAGE && dir.parentFile?.canonicalFile == baseCanon && dir.name == "Android")
+                    val baseCanon = baseRoot.canonicalFile
+                    val cleanSub = subPath?.trim()?.takeIf { it.isNotEmpty() && it != "." && it != "/" }
+                    val scanTarget = if (cleanSub != null) {
+                        if (env == WorkspaceEnvType.DEVICE_STORAGE) {
+                            resolveSafeDeviceStorage(cleanSub)
+                        } else {
+                            resolveSafeInternal(baseRoot, cleanSub)
                         }
-                        .filter { it.isFile && it.length() < 2 * 1024 * 1024 && !isLikelyBinary(it.name) }
-                        .forEach { file ->
-                            if (hits.size >= maxMatches) return@forEach
-                            val rel = file.canonicalFile.relativeTo(baseCanon).invariantSeparatorsPath
-                            runCatching {
-                                if (contextLines > 0) {
-                                    val all = file.readLines()
-                                    all.forEachIndexed { idx, line ->
-                                        if (hits.size < maxMatches && line.contains(query, ignoreCase = true)) {
-                                            val from = (idx - contextLines).coerceAtLeast(0)
-                                            val to = (idx + contextLines).coerceAtMost(all.lastIndex)
-                                            hits += (from..to).joinToString("\n") { i ->
-                                                "$rel:${i + 1}${if (i == idx) ">" else " "} ${all[i].take(200)}"
-                                            } + "\n--"
-                                        }
+                    } else {
+                        baseRoot
+                    }
+                    if (!scanTarget.exists()) error("Search path not found: '${cleanSub.orEmpty()}'")
+
+                    val candidateFiles = if (scanTarget.isFile) {
+                        listOf(scanTarget)
+                    } else {
+                        scanTarget.walkTopDown()
+                            .maxDepth(if (env == WorkspaceEnvType.DEVICE_STORAGE) 6 else Int.MAX_VALUE)
+                            .onEnter { dir ->
+                                dir.name !in excludeDirNames &&
+                                    !(env == WorkspaceEnvType.DEVICE_STORAGE && dir.parentFile?.canonicalFile == baseCanon && dir.name == "Android")
+                            }
+                            .filter { it.isFile && it.length() < 2 * 1024 * 1024 && !isLikelyBinary(it.name) }
+                            .toList()
+                            .sortedBy { it.canonicalFile.relativeTo(baseCanon).invariantSeparatorsPath }
+                    }
+
+                    val allCollected = mutableListOf<String>()
+                    for (file in candidateFiles) {
+                        if (allCollected.size >= collectCap) break
+                        val rel = file.canonicalFile.relativeTo(baseCanon).invariantSeparatorsPath
+                        if (!pathMatchesFilters(rel, file.name)) continue
+                        runCatching {
+                            if (contextLines > 0) {
+                                val all = file.readLines()
+                                all.forEachIndexed { idx, line ->
+                                    if (allCollected.size < collectCap && line.contains(query, ignoreCase = true)) {
+                                        val from = (idx - contextLines).coerceAtLeast(0)
+                                        val to = (idx + contextLines).coerceAtMost(all.lastIndex)
+                                        allCollected += (from..to).joinToString("\n") { i ->
+                                            "$rel:${i + 1}${if (i == idx) ">" else " "} ${all[i].take(200)}"
+                                        } + "\n--"
                                     }
-                                } else {
-                                    file.bufferedReader().useLines { seq ->
-                                        seq.forEachIndexed { idx, line ->
-                                            if (hits.size < maxMatches && line.contains(query, ignoreCase = true)) {
-                                                hits += "$rel:${idx + 1}: ${line.trim().take(180)}"
-                                            }
+                                }
+                            } else {
+                                file.bufferedReader().useLines { seq ->
+                                    seq.forEachIndexed { idx, line ->
+                                        if (allCollected.size < collectCap && line.contains(query, ignoreCase = true)) {
+                                            allCollected += "$rel:${idx + 1}: ${line.trim().take(180)}"
                                         }
                                     }
                                 }
                             }
                         }
-                    if (hits.isEmpty()) "No matches found for '$query'." else hits.joinToString("\n")
+                    }
+                    val pageHits = allCollected.drop(skip).take(boundedLimit)
+                    val hasMore = allCollected.size > skip + pageHits.size
+                    val nextCur = if (hasMore) skip + pageHits.size else null
+                    val body = if (pageHits.isEmpty()) {
+                        "No matches found for '$query'."
+                    } else {
+                        buildString {
+                            append(pageHits.joinToString("\n"))
+                            if (nextCur != null) {
+                                append("\n[more matches available; continue with cursor=$nextCur]")
+                            }
+                        }
+                    }
+                    CodebaseSearchPage(body, pageHits.size, skip, boundedLimit, hasMore, nextCur)
                 }
                 WorkspaceEnvType.TERMUX_SSH -> {
                     val ctxFlag = if (contextLines > 0) "-C ${contextLines.coerceAtMost(20)} " else ""
-                    val cmd = "grep -rnIi $ctxFlag--exclude-dir=.git --exclude-dir=node_modules --exclude-dir=build " +
-                        "${TermuxBridge.shellSingleQuote(query)} . | head -n $maxMatches"
+                    val includeFlags = glob?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                        ?.joinToString(" ") { "--include=${TermuxBridge.shellSingleQuote(it)}" }
+                        ?.takeIf { it.isNotEmpty() }?.let { "$it " } ?: ""
+                    val excludeFlags = excludeDirNames.joinToString(" ") { "--exclude-dir=${TermuxBridge.shellSingleQuote(it)}" }
+                    val targetArg = subPath?.trim()?.takeIf { it.isNotEmpty() }?.let { TermuxBridge.shellSingleQuote(it) } ?: "."
+                    val totalTake = skip + boundedLimit + 1
+                    val cmd = "grep -rnIi $ctxFlag$includeFlags$excludeFlags " +
+                        "${TermuxBridge.shellSingleQuote(query)} $targetArg | head -n $totalTake"
                     val res = termuxBridge.runCommand(cmd, timeoutSeconds = 20, serverHint = sshServer)
                     if (res.error != null) error(res.error)
-                    res.stdout.ifBlank { "No matches found for '$query'." }
+                    val lines = res.stdout.lineSequence().filter { it.isNotEmpty() }.toList()
+                    val pageHits = lines.drop(skip).take(boundedLimit)
+                    val hasMore = lines.size > skip + pageHits.size
+                    val nextCur = if (hasMore) skip + pageHits.size else null
+                    val body = if (pageHits.isEmpty()) {
+                        "No matches found for '$query'."
+                    } else {
+                        buildString {
+                            append(pageHits.joinToString("\n"))
+                            if (nextCur != null) append("\n[more matches available; continue with cursor=$nextCur]")
+                        }
+                    }
+                    CodebaseSearchPage(body, pageHits.size, skip, boundedLimit, hasMore, nextCur)
                 }
                 WorkspaceEnvType.SAF -> {
-                    val files = searchFiles(WorkspaceEnvType.SAF, "", internalProject, 120).getOrThrow()
-                    val hits = mutableListOf<String>()
+                    val cleanSub = subPath?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
+                    val files = searchFiles(WorkspaceEnvType.SAF, "", internalProject, 240).getOrThrow()
+                        .sorted()
+                        .filter { rel ->
+                            (cleanSub == null || rel == cleanSub || rel.startsWith("$cleanSub/")) &&
+                                pathMatchesFilters(rel, rel.substringAfterLast('/'))
+                        }
+                    val allCollected = mutableListOf<String>()
                     for (rel in files) {
-                        if (hits.size >= maxMatches) break
+                        if (allCollected.size >= collectCap) break
                         if (isLikelyBinary(rel)) continue
                         val text = readRawBytes(WorkspaceEnvType.SAF, rel, internalProject).getOrNull()
                             ?.toString(Charsets.UTF_8) ?: continue
                         text.lines().forEachIndexed { idx, line ->
-                            if (hits.size < maxMatches && line.contains(query, ignoreCase = true)) {
-                                hits += "$rel:${idx + 1}: ${line.trim().take(180)}"
+                            if (allCollected.size < collectCap && line.contains(query, ignoreCase = true)) {
+                                allCollected += "$rel:${idx + 1}: ${line.trim().take(180)}"
                             }
                         }
                     }
-                    if (hits.isEmpty()) "No matches found for '$query'." else hits.joinToString("\n")
+                    val pageHits = allCollected.drop(skip).take(boundedLimit)
+                    val hasMore = allCollected.size > skip + pageHits.size
+                    val nextCur = if (hasMore) skip + pageHits.size else null
+                    val body = if (pageHits.isEmpty()) {
+                        "No matches found for '$query'."
+                    } else {
+                        buildString {
+                            append(pageHits.joinToString("\n"))
+                            if (nextCur != null) append("\n[more matches available; continue with cursor=$nextCur]")
+                        }
+                    }
+                    CodebaseSearchPage(body, pageHits.size, skip, boundedLimit, hasMore, nextCur)
                 }
             }
         }
+    }
+
+    private fun parseGlobPatterns(raw: String?): List<Regex> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(',', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { pattern ->
+                val norm = pattern.replace('\\', '/')
+                val regexStr = buildString {
+                    append("^")
+                    var i = 0
+                    while (i < norm.length) {
+                        when {
+                            norm.startsWith("**/", i) -> {
+                                append("(?:.*/)?")
+                                i += 3
+                            }
+                            norm.startsWith("**", i) -> {
+                                append(".*")
+                                i += 2
+                            }
+                            norm[i] == '*' -> {
+                                append("[^/]*")
+                                i++
+                            }
+                            norm[i] == '?' -> {
+                                append("[^/]")
+                                i++
+                            }
+                            else -> {
+                                append(Regex.escape(norm[i].toString()))
+                                i++
+                            }
+                        }
+                    }
+                    append("$")
+                }
+                Regex(regexStr, RegexOption.IGNORE_CASE)
+            }
     }
 
     suspend fun readFile(
@@ -565,11 +731,13 @@ class WorkspaceManager(
         saveSnapshot: Boolean = true,
         internalProject: String = "default",
         sshServer: String? = null,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        expectedSha256: String? = null
     ): Result<WriteOrEditResult> = withContext(Dispatchers.IO) {
         runCatching {
             val prevBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
             val existed = prevBytes != null
+            verifyExpectedSha256(path, prevBytes, expectedSha256, operation = "writing")
             val prevText = if (prevBytes != null && !looksBinaryBytes(prevBytes)) {
                 prevBytes.toString(Charsets.UTF_8)
             } else null
@@ -676,6 +844,36 @@ class WorkspaceManager(
     fun sha256Hex(bytes: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    private fun verifyExpectedSha256(
+        path: String,
+        currentBytes: ByteArray?,
+        expectedSha256: String?,
+        operation: String
+    ) {
+        val exp = expectedSha256?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (exp.equals("absent", ignoreCase = true) || exp.equals("none", ignoreCase = true)) {
+            if (currentBytes != null) {
+                error("'$path' already exists (expected absent, current sha256=${sha256Hex(currentBytes)}). Re-read before $operation.")
+            }
+            return
+        }
+        val bytes = currentBytes
+            ?: error("'$path' does not exist; expected sha256 $exp before $operation.")
+        val currentSha = sha256Hex(bytes)
+        if (!exp.equals(currentSha, ignoreCase = true)) {
+            error("'$path' changed since you read it: sha256 is now $currentSha, expected $exp. Re-read the file before $operation.")
+        }
+    }
+
+    class SnapshotRestoreConflictException(
+        val snapshotId: String,
+        val filePath: String,
+        val currentSha256: String?,
+        val expectedSha256: String?,
+        val diffPreview: String,
+        message: String
+    ) : IllegalStateException(message)
+
     /** Applies a unified diff to one file (file_patch). Optional optimistic lock on the current SHA-256. */
     suspend fun patchFile(
         env: WorkspaceEnvType,
@@ -749,11 +947,13 @@ class WorkspaceManager(
         sshServer: String? = null,
         sessionId: String? = null,
         messageId: String? = null,
-        saveSnapshot: Boolean = false
+        saveSnapshot: Boolean = false,
+        expectedSha256: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val prevBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
             val existed = prevBytes != null
+            verifyExpectedSha256(path, prevBytes, expectedSha256, operation = "appending")
             val prev = prevBytes ?: ByteArray(0)
             if (prev.isNotEmpty() && looksBinaryBytes(prev)) error("'$path' looks binary; file_append works on text files only.")
             val needsBreak = ensureNewline && prev.isNotEmpty() && prev.last() != '\n'.code.toByte()
@@ -852,11 +1052,20 @@ class WorkspaceManager(
             }
             val (env, sshServer) = decodeSnapshotEnv(snap.envType)
             val currentBytes = readRawBytes(env, snap.filePath, internalProject, sshServer = sshServer).getOrNull()
+            val currentSha = currentBytes?.let { sha256Hex(it) }
             val currentText = currentBytes?.toString(Charsets.UTF_8).orEmpty()
             val targetText = if (snap.fileExistedBefore) snap.previousContent.orEmpty() else ""
+            val diverged = snap.newContent != null && (
+                currentBytes == null ||
+                    (currentText != snap.newContent && (!snap.fileExistedBefore || currentText != targetText))
+                )
             buildString {
                 appendLine("=== DRY RUN snapshot_restore: id=${snap.id} ===")
-                appendLine("Target: ${snap.envType}:${snap.filePath} | existedBefore=${snap.fileExistedBefore} | restored=${snap.restored}")
+                appendLine("Target: ${snap.envType}:${snap.filePath} | existedBefore=${snap.fileExistedBefore} | restored=${snap.restored} | diverged=$diverged")
+                currentSha?.let { appendLine("Current SHA-256: $it") }
+                if (diverged) {
+                    appendLine("Warning: file has newer changes since this snapshot; real restore requires expected_current_sha256='${currentSha.orEmpty()}' or force=true.")
+                }
                 if (!snap.fileExistedBefore) {
                     appendLine("Action: file did not exist before edit; restore would DELETE '${snap.filePath}' (${currentBytes?.size ?: 0} bytes currently).")
                 } else if (snap.previousContent == null) {
@@ -877,7 +1086,10 @@ class WorkspaceManager(
         internalProject: String = "default",
         userConfirmed: Boolean = false,
         dryRun: Boolean = false,
-        requiredSessionId: String? = null
+        requiredSessionId: String? = null,
+        expectedCurrentSha256: String? = null,
+        force: Boolean = false,
+        createBackupSnapshot: Boolean = true
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val ids = snapshotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -889,7 +1101,15 @@ class WorkspaceManager(
                 val r = if (dryRun) {
                     previewSnapshotRestore(id, internalProject, requiredSessionId)
                 } else {
-                    restoreSnapshot(id, internalProject, userConfirmed, requiredSessionId)
+                    restoreSnapshot(
+                        snapshotId = id,
+                        internalProject = internalProject,
+                        userConfirmed = userConfirmed,
+                        requiredSessionId = requiredSessionId,
+                        expectedCurrentSha256 = if (ids.size == 1) expectedCurrentSha256 else null,
+                        force = force,
+                        createBackupSnapshot = createBackupSnapshot
+                    )
                 }
                 r.fold(
                     onSuccess = { msg ->
@@ -915,7 +1135,10 @@ class WorkspaceManager(
         snapshotId: String,
         internalProject: String = "default",
         userConfirmed: Boolean = false,
-        requiredSessionId: String? = null
+        requiredSessionId: String? = null,
+        expectedCurrentSha256: String? = null,
+        force: Boolean = false,
+        createBackupSnapshot: Boolean = true
     ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -924,6 +1147,72 @@ class WorkspaceManager(
                     error("Snapshot '$snapshotId' does not belong to the active chat session")
                 }
                 val (env, sshServer) = decodeSnapshotEnv(snap.envType)
+                val currentBytes = readRawBytes(env, snap.filePath, internalProject, sshServer = sshServer).getOrNull()
+                val currentSha = currentBytes?.let { sha256Hex(it) }
+                val currentText = if (currentBytes != null && !looksBinaryBytes(currentBytes)) {
+                    currentBytes.toString(Charsets.UTF_8)
+                } else null
+                val targetText = if (snap.fileExistedBefore) snap.previousContent else null
+
+                if (!force) {
+                    val explicitExp = expectedCurrentSha256?.trim()?.takeIf { it.isNotEmpty() }
+                    if (explicitExp != null) {
+                        val matches = if (explicitExp.equals("absent", ignoreCase = true) || explicitExp.equals("none", ignoreCase = true)) {
+                            currentBytes == null
+                        } else {
+                            currentSha != null && explicitExp.equals(currentSha, ignoreCase = true)
+                        }
+                        if (!matches) {
+                            val diff = DiffUtils.generateUnifiedDiff(snap.filePath, currentText, targetText.orEmpty()).take(4_000)
+                            throw SnapshotRestoreConflictException(
+                                snapshotId = snapshotId,
+                                filePath = snap.filePath,
+                                currentSha256 = currentSha,
+                                expectedSha256 = explicitExp,
+                                diffPreview = diff,
+                                message = "RESTORE_CONFLICT for '${snap.filePath}': current sha256 is ${currentSha ?: "absent"}, expected $explicitExp. Re-inspect or pass force=true.\n$diff"
+                            )
+                        }
+                    } else if (snap.newContent != null) {
+                        val expectedSnapshotSha = sha256Hex(snap.newContent.toByteArray(Charsets.UTF_8))
+                        val alreadyAtTarget = snap.fileExistedBefore && targetText != null && currentText == targetText
+                        val matchesSnapshotOutput = currentText != null && currentText == snap.newContent
+                        if (!matchesSnapshotOutput && !alreadyAtTarget) {
+                            val diff = DiffUtils.generateUnifiedDiff(snap.filePath, currentText, targetText.orEmpty()).take(4_000)
+                            throw SnapshotRestoreConflictException(
+                                snapshotId = snapshotId,
+                                filePath = snap.filePath,
+                                currentSha256 = currentSha,
+                                expectedSha256 = expectedSnapshotSha,
+                                diffPreview = diff,
+                                message = "RESTORE_CONFLICT for '${snap.filePath}': file has newer changes since snapshot '$snapshotId' (current sha256=${currentSha ?: "absent"}, snapshot post-edit sha256=$expectedSnapshotSha). Pass expected_current_sha256='${currentSha ?: "absent"}' to acknowledge current disk state or force=true to overwrite.\n$diff"
+                            )
+                        }
+                    }
+                }
+
+                var backupSnapId: String? = null
+                if (createBackupSnapshot && currentBytes != null && (!snap.fileExistedBefore || currentText != targetText)) {
+                    val backupDiff = DiffUtils.generateUnifiedDiff(snap.filePath, currentText, targetText.orEmpty())
+                    val id = UUID.randomUUID().toString()
+                    snapshotDao.upsert(
+                        com.forgemind.app.data.db.SqliteRowBounds.sanitizeSnapshot(
+                            FileSnapshotEntity(
+                                id = id,
+                                sessionId = snap.sessionId,
+                                messageId = "pre-restore-${snap.id}",
+                                envType = snap.envType,
+                                filePath = snap.filePath,
+                                fileExistedBefore = true,
+                                previousContent = currentText,
+                                newContent = targetText,
+                                diffPreview = backupDiff
+                            )
+                        )
+                    )
+                    backupSnapId = id
+                }
+
                 if (snap.fileExistedBefore) {
                     val prev = snap.previousContent
                         ?: error("Snapshot '${snap.filePath}' did not retain previous text content (binary file or exceeded SQLite row limit) and cannot be restored automatically.")
@@ -932,7 +1221,11 @@ class WorkspaceManager(
                     deleteFile(env, snap.filePath, internalProject, sshServer = sshServer, userConfirmed = userConfirmed).getOrThrow()
                 }
                 snapshotDao.markRestored(snapshotId)
-                "Reverted: ${snap.filePath}"
+                if (backupSnapId != null) {
+                    "Reverted: ${snap.filePath} (pre_restore_snapshot_id=$backupSnapId)"
+                } else {
+                    "Reverted: ${snap.filePath}"
+                }
             }
         }
 

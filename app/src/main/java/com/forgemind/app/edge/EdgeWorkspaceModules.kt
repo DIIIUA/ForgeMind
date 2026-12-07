@@ -64,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +96,7 @@ import com.forgemind.app.data.model.ContextWindowResolver
 import com.forgemind.app.data.model.EdgeModuleType
 import com.forgemind.app.data.model.EdgeQuickAction
 import com.forgemind.app.data.model.EdgeTriggerConfig
+import com.forgemind.app.data.model.ProviderCategory
 import com.forgemind.app.data.model.ReasoningEffort
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.components.PendingApprovalBanner
@@ -421,19 +423,43 @@ private fun EdgeModelsInfoPane(
     val scannedModels by vm.scannedModels.collectAsState()
     val favoriteModels by vm.favoriteModels.collectAsState()
 
+    val historyPage by vm.historyPage.collectAsState()
     val currentProvId = session?.providerId?.takeIf { it.isNotBlank() } ?: activeProvId
     val visibleConfigs = remember(configs, hiddenBuiltIn) {
         configs.values.filter { it.providerId !in hiddenBuiltIn }.sortedBy { it.resolvedDisplayName(context) }
     }
     var selectedProvId by remember(currentProvId) { mutableStateOf(currentProvId) }
-    val selectedCfg = configs[selectedProvId] ?: configs[activeProvId] ?: visibleConfigs.firstOrNull()
+    val currentCfg = configs[currentProvId] ?: configs[activeProvId] ?: visibleConfigs.firstOrNull()
+    val selectedCfg = configs[selectedProvId] ?: currentCfg
     var search by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
 
-    val activeModelId = session?.modelId?.takeIf { it.isNotBlank() } ?: selectedCfg?.modelId.orEmpty()
-    val ctxWindow = selectedCfg?.resolveContextWindowForModel(activeModelId) ?: 128_000
-    val usedTokens = session?.estimatedContextTokens ?: 0
+    val activeModelId = session?.modelId?.takeIf { it.isNotBlank() } ?: currentCfg?.modelId.orEmpty()
+    val scannedCtxForActive = scannedModels[currentProvId]
+        ?.firstOrNull { it.id == activeModelId.trim() }
+        ?.contextLength
+    val ctxWindow = currentCfg?.resolveContextWindowForModel(
+        targetModelId = activeModelId,
+        scannedContextLength = scannedCtxForActive,
+        preferStoredCurrent = (currentCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+            currentCfg.effectiveCategory() == ProviderCategory.CUSTOM) && scannedCtxForActive == null
+    ) ?: 128_000
+    val activeSession = session
+    val hasActiveHistory = activeSession != null && (
+        historyPage.sessionId != activeSession.id ||
+            historyPage.branch.activeMessages.isNotEmpty() ||
+            activeSession.compactedSummary.isNotBlank()
+        )
+    val usedTokens = if (hasActiveHistory) (activeSession?.estimatedContextTokens ?: 0).coerceAtLeast(0) else 0
     val ctxRatio = if (ctxWindow > 0) (usedTokens.toFloat() / ctxWindow.toFloat()).coerceIn(0f, 1f) else 0f
+    val ctxNearLimit = ContextWindowResolver.isNearContextLimit(
+        usedTokens = usedTokens,
+        maxTokens = currentCfg?.maxTokens ?: 0,
+        contextWindow = ctxWindow
+    )
+    LaunchedEffect(currentProvId, activeModelId) {
+        vm.ensureModelContextResolved(currentProvId, activeModelId)
+    }
 
     val modelsForProvider = remember(selectedProvId, selectedCfg, scannedModels, favoriteModels, search) {
         val scanned = scannedModels[selectedProvId].orEmpty().map { it.id }
@@ -510,7 +536,7 @@ private fun EdgeModelsInfoPane(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = selectedCfg?.resolvedDisplayName(context) ?: currentProvId,
+                        text = currentCfg?.resolvedDisplayName(context) ?: currentProvId,
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.AccentText,
                         maxLines = 1,
@@ -529,7 +555,7 @@ private fun EdgeModelsInfoPane(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape),
-                    color = if (ctxRatio > 0.85f) ForgeColors.DangerRed else ForgeColors.AccentBlue,
+                    color = if (ctxNearLimit || ctxRatio > 0.85f) ForgeColors.DangerRed else ForgeColors.AccentBlue,
                     trackColor = ForgeColors.SurfaceElevated
                 )
 

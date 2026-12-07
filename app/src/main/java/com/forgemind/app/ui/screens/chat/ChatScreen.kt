@@ -374,8 +374,12 @@ fun ChatScreen(
     val contextWindow = activeProvCfg.resolveContextWindowForModel(
         targetModelId = activeSessionModel,
         scannedContextLength = scannedCtxForSession,
-        preferStoredCurrent = activeProvCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN
+        preferStoredCurrent = (activeProvCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+            activeProvCfg.effectiveCategory() == ProviderCategory.CUSTOM) && scannedCtxForSession == null
     )
+    LaunchedEffect(activeProvId, activeSessionModel) {
+        vm.ensureModelContextResolved(activeProvId, activeSessionModel)
+    }
 
     val visibleMessages = remember(branchView.activeMessages) {
         branchView.activeMessages.filter {
@@ -520,7 +524,15 @@ fun ChatScreen(
                 sshReachability = sshReachability,
                 safTreeUri = safTreeUri
             )
-            val contextRatio = (session?.estimatedContextTokens ?: 0).toFloat() /
+            val hasActiveContextHistory = !pageReady ||
+                branchView.activeMessages.isNotEmpty() ||
+                !session?.compactedSummary.isNullOrBlank()
+            val displayedContextTokens = if (session != null && hasActiveContextHistory) {
+                session.estimatedContextTokens.coerceAtLeast(0)
+            } else {
+                0
+            }
+            val contextRatio = displayedContextTokens.toFloat() /
                 contextWindow.coerceAtLeast(1024).toFloat()
             val contextPct = (contextRatio.coerceIn(0f, 1f) * 100f).toInt()
             val openAiWindowsCount = agentBrowserTabs.size
@@ -628,8 +640,11 @@ fun ChatScreen(
                     size = 48.dp,
                     iconSize = 20.dp
                 )
-                val contextHigh = session != null &&
-                    session.estimatedContextTokens.toLong() + activeProvCfg.maxTokens.coerceAtLeast(0) >= contextWindow.toLong() * 9 / 10
+                val contextHigh = session != null && ContextWindowResolver.isNearContextLimit(
+                    usedTokens = displayedContextTokens,
+                    maxTokens = activeProvCfg.maxTokens,
+                    contextWindow = contextWindow
+                )
                 val ringDesc = stringResource(R.string.chat_context_ring_desc, contextPct)
                 Box(
                     modifier = Modifier
@@ -1859,17 +1874,24 @@ fun ChatScreen(
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,
             assistantProfiles.firstOrNull { it.id == session.assistantId }?.historyMessageLimit, activeProvCfg.historyMessageLimit)
         val effectiveDialogLimit = com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit)
+        val activeBranchForDialog = if (historyPage.sessionId == session.id) historyPage.branch.activeMessages else emptyList()
+        val hasDialogHistory = historyPage.sessionId != session.id ||
+            activeBranchForDialog.isNotEmpty() ||
+            session.compactedSummary.isNotBlank()
+        val dialogTokens = if (hasDialogHistory) session.estimatedContextTokens.coerceAtLeast(0) else 0
+        val effectiveReserve = ContextWindowResolver.effectiveOutputReserve(activeProvCfg.maxTokens, contextWindow)
         val contextSelection = com.forgemind.app.agent.ContextHistoryPolicy.select(
-            com.forgemind.app.agent.ContextExclusionPolicy.eligible(historyPage.branch.activeMessages).filter { it.orderIndex >= session.compactedUpToOrder },
+            com.forgemind.app.agent.ContextExclusionPolicy.eligible(activeBranchForDialog).filter { it.orderIndex >= session.compactedUpToOrder },
             effectiveDialogLimit,false,contextSettings.keepRecentToolResults)
         val recentTools=contextSelection.messages.filter {it.role=="TOOL"}.takeLast(contextSettings.keepRecentToolResults.coerceIn(1,100)).map {it.id}.toSet()
-        val longIds=historyPage.fullHeaders.filter {it.longContent}.map {it.graph.id}.toSet()
+        val longIds=if (historyPage.sessionId == session.id) historyPage.fullHeaders.filter {it.longContent}.map {it.graph.id}.toSet() else emptySet()
         val foldedCount=if(contextSettings.preserveFullHistoryPrefix || !contextSettings.collapseOldToolResults) 0 else
             contextSelection.messages.count {it.role=="TOOL" && it.id !in recentTools && it.id in longIds}
         ContextControlsDialog(
             session = session,
+            displayedTokens = dialogTokens,
             contextWindow = contextWindow,
-            reserve = activeProvCfg.maxTokens.coerceAtLeast(0),
+            reserve = effectiveReserve,
             inheritedLimit = inheritedLimit,
             preserveFullHistoryPrefix = contextSettings.preserveFullHistoryPrefix,
             checkpoints = checkpoints,
@@ -2793,7 +2815,8 @@ private fun ModelPickerBottomSheet(
             val effectiveCtxTokens = cfg.resolveContextWindowForModel(
                 targetModelId = activeModelForProv,
                 scannedContextLength = scannedCtxForActive,
-                preferStoredCurrent = cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN
+                preferStoredCurrent = (cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+                    cfg.effectiveCategory() == ProviderCategory.CUSTOM) && scannedCtxForActive == null
             )
             var showCustomCtxInput by remember(selectedProv) { mutableStateOf(false) }
             var customCtxDigits by remember(selectedProv, effectiveCtxTokens) {

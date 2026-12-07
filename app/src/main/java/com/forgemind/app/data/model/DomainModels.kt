@@ -381,6 +381,24 @@ object ContextWindowResolver {
         else -> tokens.toString()
     }
 
+    /** Matches AgentEngine's capped output reserve so UI meters and compaction agree. */
+    fun effectiveOutputReserve(maxTokens: Int, contextWindow: Int): Int {
+        val safeWindow = contextWindow.coerceAtLeast(1024)
+        return if (maxTokens <= 0) {
+            minOf(4096, safeWindow / 2)
+        } else {
+            maxTokens.coerceAtMost(safeWindow / 2)
+        }
+    }
+
+    /** An empty chat (0 used tokens) is never near the context limit regardless of output maxTokens. */
+    fun isNearContextLimit(usedTokens: Int, maxTokens: Int, contextWindow: Int): Boolean {
+        if (usedTokens <= 0) return false
+        val safeWindow = contextWindow.coerceAtLeast(1024)
+        val reserve = effectiveOutputReserve(maxTokens, safeWindow)
+        return usedTokens.toLong() + reserve.toLong() >= safeWindow.toLong() * 9L / 10L
+    }
+
     fun inferContextWindow(
         modelId: String,
         providerType: ProviderType,

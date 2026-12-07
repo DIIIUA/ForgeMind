@@ -55,9 +55,16 @@ class TermuxDaemonApi(private val config: Config, private val readTimeoutMs: Int
         private fun bundle(json: JSONObject): Bundle = Bundle().apply {
             json.keys().forEach { key -> when (val value = json.get(key)) {
                 is JSONObject -> putBundle(key, bundle(value))
-                is JSONArray -> putParcelableArrayList(key, ArrayList((0 until value.length()).map { bundle(value.getJSONObject(it)) }))
+                is JSONArray -> {
+                    val allStrings = (0 until value.length()).all { value.opt(it) is String }
+                    if (allStrings && value.length() > 0) {
+                        putStringArrayList(key, ArrayList((0 until value.length()).map { value.getString(it) }))
+                    } else {
+                        putParcelableArrayList(key, ArrayList((0 until value.length()).mapNotNull { value.optJSONObject(it)?.let(::bundle) }))
+                    }
+                }
                 is Boolean -> putBoolean(key, value)
-                is Number -> if (key in setOf("size", "modified", "created", "lastOutputAt", "stdoutOffset", "stderrOffset", "stdoutSize", "stderrSize")) putLong(key, value.toLong()) else putInt(key, value.toInt())
+                is Number -> if (key in setOf("size", "modified", "created", "lastOutputAt", "stdoutOffset", "stderrOffset", "stdoutSize", "stderrSize", "timeMs")) putLong(key, value.toLong()) else putInt(key, value.toInt())
                 is String -> putString(key, value)
             } }
         }

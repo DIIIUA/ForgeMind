@@ -35,16 +35,16 @@ object CommandTaskProcess {
         val fileExists = log.isFile
         val fileLen = if (fileExists) log.length() else 0L
         val lastOutMs = if (fileExists && fileLen > 0L) log.lastModified().takeIf { it > 0L } else null
-        val (outText, nextOffset, truncated) = if (sinceOffset != null) {
-            readSince(log, sinceOffset, maxBytes = 8000)
+        val readRes = if (sinceOffset != null) {
+            readSinceSafe(log, sinceOffset, maxBytes = 8000, holdIncompleteTail = state == CommandTaskState.RUNNING)
         } else {
-            Triple(tail(log, lines), fileLen, fileLen > 32_768L)
+            SafeChunkRead(tail(log, lines), fileLen, fileLen > 32_768L, warning = null)
         }
         return CommandTaskSnapshot(
             taskId = task.id,
             state = state,
             exitCode = exit,
-            output = outText,
+            output = readRes.text,
             detail = when (state) {
                 CommandTaskState.LOST -> "The original process disappeared without a recorded exit code"
                 CommandTaskState.UNKNOWN -> "Process identity was unavailable at launch; it cannot be safely controlled"
@@ -53,28 +53,93 @@ object CommandTaskProcess {
             workDir = task.workDir,
             backend = task.backend,
             serverId = task.serverId,
-            outputTruncated = truncated,
-            stdout = outText,
-            stdoutOffset = nextOffset,
+            outputTruncated = readRes.truncated,
+            stdout = readRes.text,
+            stdoutOffset = readRes.nextOffset,
             lastOutputAtMs = lastOutMs,
             executionState = state.name,
-            transportState = "local"
+            transportState = "local",
+            outputOrder = "chronological",
+            offsetWarnings = readRes.warning?.let { listOf(it) }
         )
     }
 
-    internal fun readSince(file: File, offset: Long, maxBytes: Int = 8000): Triple<String, Long, Boolean> = runCatching {
-        if (!file.isFile) return@runCatching Triple("", 0L, false)
+    data class SafeChunkRead(
+        val text: String,
+        val nextOffset: Long,
+        val truncated: Boolean,
+        val warning: String? = null
+    )
+
+    internal fun trailingIncompleteUtf8Len(bytes: ByteArray): Int {
+        val n = bytes.size
+        if (n == 0) return 0
+        val start = (n - 4).coerceAtLeast(0)
+        var leadIdx = n - 1
+        while (leadIdx >= start && (bytes[leadIdx].toInt() and 0xC0) == 0x80) {
+            leadIdx--
+        }
+        if (leadIdx < start) return 0
+        val lead = bytes[leadIdx].toInt() and 0xFF
+        val expected = when {
+            lead < 0x80 -> 1
+            lead in 0xC2..0xDF -> 2
+            lead in 0xE0..0xEF -> 3
+            lead in 0xF0..0xF4 -> 4
+            else -> return 0
+        }
+        val actual = n - leadIdx
+        return if (actual < expected) actual else 0
+    }
+
+    internal fun readSinceSafe(
+        file: File,
+        offset: Long,
+        maxBytes: Int = 8000,
+        holdIncompleteTail: Boolean = false
+    ): SafeChunkRead = runCatching {
+        if (!file.isFile) return@runCatching SafeChunkRead("", 0L, false, null)
         RandomAccessFile(file, "r").use { input ->
             val len = input.length()
-            val start = offset.coerceIn(0L, len)
+            val rawStart = offset.coerceIn(0L, len)
+            var start = rawStart
+            var warning: String? = null
+            if (start in 1 until len) {
+                input.seek(start)
+                val peekLen = (len - start).coerceAtMost(4L).toInt()
+                val peek = ByteArray(peekLen)
+                input.readFully(peek)
+                var shift = 0
+                while (shift < peek.size && (peek[shift].toInt() and 0xC0) == 0x80) {
+                    shift++
+                }
+                if (shift > 0) {
+                    start = (rawStart + shift).coerceAtMost(len)
+                    warning = "stdout_offset=$rawStart landed inside a multi-byte UTF-8 sequence; aligned to byte $start"
+                }
+            }
             val remaining = (len - start).coerceAtMost(maxBytes.toLong()).toInt()
             input.seek(start)
-            val bytes = ByteArray(remaining)
+            var bytes = ByteArray(remaining)
             input.readFully(bytes)
-            val nextOff = start + remaining
-            Triple(String(bytes, Charsets.UTF_8), nextOff, nextOff < len)
+            val atEof = (start + bytes.size) >= len
+            if (bytes.isNotEmpty() && (holdIncompleteTail || !atEof)) {
+                val incomplete = trailingIncompleteUtf8Len(bytes)
+                if (incomplete > 0 && incomplete < bytes.size) {
+                    bytes = bytes.copyOf(bytes.size - incomplete)
+                } else if (incomplete > 0 && holdIncompleteTail) {
+                    bytes = ByteArray(0)
+                }
+            }
+            val nextOff = start + bytes.size
+            SafeChunkRead(String(bytes, Charsets.UTF_8), nextOff, nextOff < len, warning)
         }
-    }.getOrDefault(Triple("", 0L, false))
+    }.getOrDefault(SafeChunkRead("", 0L, false, null))
+
+    internal fun readSince(file: File, offset: Long, maxBytes: Int = 8000): Triple<String, Long, Boolean> {
+        val r = readSinceSafe(file, offset, maxBytes, holdIncompleteTail = false)
+        return Triple(r.text, r.nextOffset, r.truncated)
+    }
 
     internal fun tail(file: File, lines: Int): String = runCatching {
         RandomAccessFile(file, "r").use { input ->

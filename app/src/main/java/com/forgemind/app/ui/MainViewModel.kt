@@ -1501,7 +1501,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             flushPendingIncomingShare()
         }
-        viewModelScope.launch { c.settingsRepo.setActiveSessionId(sessionId) }
+        viewModelScope.launch {
+            c.settingsRepo.setActiveSessionId(sessionId)
+            val session = withContext(Dispatchers.IO) {
+                val s = c.db.sessionDao().getById(sessionId) ?: return@withContext null
+                if (s.estimatedContextTokens > 0 && s.compactedSummary.isBlank()) {
+                    val hasMsgs = c.db.messageDao().getForSession(sessionId).isNotEmpty()
+                    if (!hasMsgs) {
+                        c.db.sessionDao().updateContextTokens(sessionId, 0)
+                        return@withContext s.copy(estimatedContextTokens = 0)
+                    }
+                }
+                s
+            }
+            if (session != null) {
+                ensureModelContextResolved(session.providerId, session.modelId)
+            }
+        }
     }
 
     fun toggleArchiveSession(sessionId: String, archived: Boolean) {
@@ -1642,6 +1658,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (session.compactedSummary.isNotBlank() && ConversationBranching.changesCompactedPrefix(before, after, session.compactedUpToOrder)) {
                 c.db.sessionDao().updateCompaction(sessionId, "", 0, 0)
                 c.db.sessionDao().invalidateCompactions(sessionId)
+            } else if (after.activeMessages.isEmpty() && session.compactedSummary.isBlank() && session.estimatedContextTokens != 0) {
+                c.db.sessionDao().updateContextTokens(sessionId, 0)
             }
         } }
     }
@@ -1809,6 +1827,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val autoScannedProviderSignatures = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val inFlightContextResolves = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun providerCatalogSignature(cfg: ProviderConfig): String =
+        "${cfg.baseUrl.trim()}|${cfg.modelsEndpointUrl.trim()}|${cfg.effectiveWireProtocol().name}|${cfg.customHeadersJson.hashCode()}"
+
+    fun ensureModelContextResolved(
+        providerId: String,
+        modelId: String? = null,
+        allowCatalogScan: Boolean = true
+    ) {
+        val cleanProv = providerId.trim()
+        if (cleanProv.isEmpty()) return
+        viewModelScope.launch {
+            val cfg = c.settingsRepo.getProviderConfig(cleanProv)
+            val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() } ?: cfg.modelId.trim()
+            if (cleanModel.isEmpty() || !cfg.autoContextWindow || cfg.isManualContextForModel(cleanModel)) {
+                return@launch
+            }
+            val cachedCtx = _scannedModels.value[cleanProv]
+                ?.firstOrNull { it.id == cleanModel }
+                ?.contextLength
+                ?.takeIf { it >= 1_024 }
+            if (cachedCtx != null) {
+                if (cfg.modelId.trim() == cleanModel && cfg.contextWindow != cachedCtx) {
+                    c.settingsRepo.saveProviderConfig(cfg.copy(contextWindow = cachedCtx))
+                }
+                return@launch
+            }
+            val resolveKey = "$cleanProv::$cleanModel"
+            if (!inFlightContextResolves.add(resolveKey)) return@launch
+            try {
+                var resolvedCtx = c.modelScanner.probeModelContextLength(cfg, cleanModel)?.takeIf { it >= 1_024 }
+                if (resolvedCtx == null && allowCatalogScan) {
+                    val hasCreds = cfg.isReadyForUse() || ProviderType.fromId(cleanProv) == ProviderType.OPENROUTER
+                    val sig = providerCatalogSignature(cfg)
+                    if (hasCreds && autoScannedProviderSignatures[cleanProv] != sig) {
+                        autoScannedProviderSignatures[cleanProv] = sig
+                        c.modelScanner.scanModels(cfg).onSuccess { rawList ->
+                            val deduped = ModelScanner.deduplicateModels(rawList)
+                            if (deduped.isNotEmpty()) {
+                                c.agentEngine.rememberModelCapabilities(cfg, deduped)
+                                _scannedModels.value = _scannedModels.value + (cleanProv to deduped)
+                                resolvedCtx = deduped.firstOrNull { it.id == cleanModel }
+                                    ?.contextLength
+                                    ?.takeIf { it >= 1_024 }
+                            }
+                        }
+                    }
+                }
+                val finalCtx = resolvedCtx ?: return@launch
+                val existingModels = _scannedModels.value[cleanProv].orEmpty()
+                val updatedList = ModelScanner.deduplicateModels(
+                    if (existingModels.any { it.id == cleanModel }) {
+                        existingModels.map { m ->
+                            if (m.id == cleanModel) m.copy(contextLength = finalCtx) else m
+                        }
+                    } else {
+                        existingModels + ModelInfo(id = cleanModel, name = cleanModel, contextLength = finalCtx)
+                    }
+                )
+                _scannedModels.value = _scannedModels.value + (cleanProv to updatedList)
+                c.agentEngine.rememberModelCapabilities(cfg, updatedList)
+                val latestCfg = c.settingsRepo.getProviderConfig(cleanProv)
+                if (latestCfg.modelId.trim() == cleanModel &&
+                    latestCfg.autoContextWindow &&
+                    !latestCfg.isManualContextForModel(cleanModel) &&
+                    latestCfg.contextWindow != finalCtx
+                ) {
+                    c.settingsRepo.saveProviderConfig(latestCfg.copy(contextWindow = finalCtx))
+                }
+            } finally {
+                inFlightContextResolves.remove(resolveKey)
+            }
+        }
+    }
+
     fun updateSessionModel(providerId: String, modelId: String) {
         viewModelScope.launch {
             c.settingsRepo.setActiveProvider(providerId)
@@ -1816,7 +1911,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val scannedCtx = _scannedModels.value[providerId]
                 ?.firstOrNull { it.id == modelId }
                 ?.contextLength
-            val preferStored = cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN && scannedCtx == null
+            val preferStored = (cfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+                cfg.effectiveCategory() == ProviderCategory.CUSTOM) &&
+                scannedCtx == null &&
+                cfg.modelId.trim() == modelId.trim()
             val nextCtx = cfg.resolveContextWindowForModel(modelId, scannedCtx, preferStoredCurrent = preferStored)
             val updatedCfg = cfg.copy(modelId = modelId, contextWindow = nextCtx)
             c.settingsRepo.saveProviderConfig(updatedCfg)
@@ -1833,25 +1931,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !updatedCfg.isManualContextForModel(modelId) &&
                 scannedCtx == null
             ) {
-                val probedCtx = c.modelScanner.probeModelContextLength(updatedCfg, modelId)
-                if (probedCtx != null && probedCtx >= 1_024) {
-                    val existingModels = _scannedModels.value[providerId].orEmpty()
-                    val cleanTarget = modelId.trim()
-                    val updatedList = ModelScanner.deduplicateModels(
-                        if (existingModels.any { it.id == cleanTarget }) {
-                            existingModels.map { m ->
-                                if (m.id == cleanTarget) m.copy(contextLength = probedCtx) else m
-                            }
-                        } else {
-                            existingModels + ModelInfo(id = cleanTarget, name = cleanTarget, contextLength = probedCtx)
-                        }
-                    )
-                    _scannedModels.value = _scannedModels.value + (providerId to updatedList)
-                    val latestCfg = c.settingsRepo.getProviderConfig(providerId)
-                    if (latestCfg.modelId == modelId && !latestCfg.isManualContextForModel(modelId)) {
-                        c.settingsRepo.saveProviderConfig(latestCfg.copy(contextWindow = probedCtx))
-                    }
-                }
+                ensureModelContextResolved(providerId, modelId, allowCatalogScan = true)
             }
         }
     }
@@ -2534,7 +2614,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val proj = currentSession.value?.workspacePath ?: "default"
             val snap = c.workspaceManager.getSnapshotById(snapshotId)
-            c.workspaceManager.restoreSnapshot(snapshotId, proj, userConfirmed = true).fold(
+            c.workspaceManager.restoreSnapshot(snapshotId, proj, userConfirmed = true, force = true).fold(
                 onSuccess = { msg ->
                     if (snap != null) {
                         val (snapEnv, snapSsh) = WorkspaceManager.decodeSnapshotEnv(snap.envType)
@@ -3839,38 +3919,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = str(R.string.usage_invalid_price)
                 return@launch
             }
-            try { c.settingsRepo.saveProviderConfig(config) }
+            val endpointChanged = prevCfg.baseUrl != config.baseUrl ||
+                prevCfg.modelsEndpointUrl != config.modelsEndpointUrl ||
+                prevCfg.effectiveWireProtocol() != config.effectiveWireProtocol() ||
+                prevCfg.customHeadersJson != config.customHeadersJson
+            val scannedCtx = if (endpointChanged) {
+                null
+            } else {
+                _scannedModels.value[config.providerId]
+                    ?.firstOrNull { it.id == config.modelId.trim() }
+                    ?.contextLength
+            }
+            val configToSave = if (config.autoContextWindow && !config.isManualContextForModel(config.modelId)) {
+                val modelChanged = config.modelId.trim() != prevCfg.modelId.trim()
+                val preferStored = !modelChanged && !endpointChanged &&
+                    (config.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+                        config.effectiveCategory() == ProviderCategory.CUSTOM) &&
+                    scannedCtx == null
+                val resolvedCtx = config.resolveContextWindowForModel(
+                    targetModelId = config.modelId,
+                    scannedContextLength = scannedCtx,
+                    preferStoredCurrent = preferStored
+                )
+                config.copy(contextWindow = resolvedCtx)
+            } else {
+                config
+            }
+            try { c.settingsRepo.saveProviderConfig(configToSave) }
             catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch(_: Exception) { _toastMessage.value=str(R.string.proxy_save_failed);return@launch }
-            if (prevCfg.baseUrl != config.baseUrl ||
-                prevCfg.modelsEndpointUrl != config.modelsEndpointUrl ||
-                prevCfg.effectiveWireProtocol() != config.effectiveWireProtocol()
-            ) {
-                _scannedModels.value = _scannedModels.value - config.providerId
+            if (endpointChanged) {
+                _scannedModels.value = _scannedModels.value - configToSave.providerId
+                autoScannedProviderSignatures.remove(configToSave.providerId)
             }
             val shouldSyncCurrentSession = makeActive ||
-                c.settingsRepo.activeProviderId.value == config.providerId ||
-                currentSession.value?.providerId == config.providerId
+                c.settingsRepo.activeProviderId.value == configToSave.providerId ||
+                currentSession.value?.providerId == configToSave.providerId
             if (makeActive) {
-                c.settingsRepo.setActiveProvider(config.providerId)
+                c.settingsRepo.setActiveProvider(configToSave.providerId)
             }
             if (shouldSyncCurrentSession) {
                 val sid = _currentSessionId.value
                 val s = sid?.let { c.db.sessionDao().getById(it) }
-                if (s != null && (makeActive || s.providerId == config.providerId)) {
+                if (s != null && (makeActive || s.providerId == configToSave.providerId)) {
                     c.db.sessionDao().upsert(
                         s.copy(
-                            providerId = config.providerId,
-                            modelId = config.modelId.ifBlank { s.modelId }
+                            providerId = configToSave.providerId,
+                            modelId = configToSave.modelId.ifBlank { s.modelId }
                         )
                     )
                 }
             }
             _toastMessage.value = str(
                 R.string.toast_provider_saved_fmt,
-                config.resolvedDisplayName(localizedAppContext)
+                configToSave.resolvedDisplayName(localizedAppContext)
             )
-            probeProvidersHealth(config.providerId)
+            probeProvidersHealth(configToSave.providerId)
+            if (configToSave.autoContextWindow && !configToSave.isManualContextForModel(configToSave.modelId)) {
+                ensureModelContextResolved(configToSave.providerId, configToSave.modelId, allowCatalogScan = true)
+            }
         }
     }
 

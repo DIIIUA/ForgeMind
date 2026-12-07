@@ -25,10 +25,16 @@ data class CodeModeAuditEvent(
     val preview: String = ""
 )
 
+data class CodeModeAuditPage(
+    val events: List<CodeModeAuditEvent>,
+    val hasMore: Boolean,
+    val totalMatched: Int
+)
+
 /**
  * Lightweight per-session JSONL store for inner tool calls executed inside `codemode_execute`.
  * Keeps Room schema untouched (v17) while allowing `session_audit_log(category=files|browser|...)`
- * to index and filter the actual inner tools invoked by Code Mode scripts.
+ * to index, filter, and paginate the actual inner tools invoked by Code Mode scripts.
  */
 class CodeModeAuditStore(private val directory: File) {
 
@@ -52,30 +58,66 @@ class CodeModeAuditStore(private val directory: File) {
         onlyErrors: Boolean = false,
         limit: Int = 40,
         parentExecutionId: String? = null
-    ): List<CodeModeAuditEvent> {
-        if (sessionId.isBlank()) return emptyList()
+    ): List<CodeModeAuditEvent> = queryPage(
+        sessionId = sessionId,
+        category = category,
+        onlyErrors = onlyErrors,
+        limit = limit,
+        parentExecutionId = parentExecutionId,
+        beforeChildId = null
+    ).events
+
+    fun queryPage(
+        sessionId: String,
+        category: String = "all",
+        onlyErrors: Boolean = false,
+        limit: Int = 40,
+        parentExecutionId: String? = null,
+        beforeChildId: String? = null
+    ): CodeModeAuditPage {
+        if (sessionId.isBlank()) return CodeModeAuditPage(emptyList(), hasMore = false, totalMatched = 0)
         val file = sessionFile(sessionId)
-        if (!file.isFile) return emptyList()
+        val cleanBefore = beforeChildId?.trim()?.takeIf { it.isNotEmpty() }
+        if (!file.isFile) {
+            if (cleanBefore != null) {
+                throw IllegalArgumentException("Unknown or foreign before_child_id '$cleanBefore' in session '$sessionId'")
+            }
+            return CodeModeAuditPage(emptyList(), hasMore = false, totalMatched = 0)
+        }
         val lock = lockFor(file)
         val rawLines = synchronized(lock) {
             runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
         }
         val normCategory = category.trim().lowercase()
         val bounded = limit.coerceIn(1, 200)
+        val allSessionEvents = ArrayList<CodeModeAuditEvent>()
         val matched = ArrayList<CodeModeAuditEvent>()
         for (line in rawLines) {
             if (line.isBlank()) continue
             val ev = runCatching { LlmHttpFactory.json.decodeFromString<CodeModeAuditEvent>(line) }.getOrNull()
                 ?: continue
             if (ev.sessionId != sessionId) continue
+            allSessionEvents += ev
             if (normCategory != "all" && ev.category != normCategory) continue
             if (onlyErrors && !ev.isError) continue
             if (!parentExecutionId.isNullOrBlank() && ev.parentExecutionId != parentExecutionId) continue
             matched += ev
         }
-        return matched
-            .sortedWith(compareBy<CodeModeAuditEvent> { it.createdAt }.thenBy { it.callIndex }.thenBy { it.id })
-            .takeLast(bounded)
+        val comparator = compareBy<CodeModeAuditEvent> { it.createdAt }.thenBy { it.callIndex }.thenBy { it.id }
+        val sorted = matched.sortedWith(comparator)
+        val eligible = if (cleanBefore != null) {
+            val anchor = allSessionEvents.firstOrNull { it.id == cleanBefore }
+                ?: throw IllegalArgumentException("Unknown or foreign before_child_id '$cleanBefore' in session '$sessionId'")
+            sorted.filter { comparator.compare(it, anchor) < 0 }
+        } else {
+            sorted
+        }
+        val pageEvents = eligible.takeLast(bounded)
+        return CodeModeAuditPage(
+            events = pageEvents,
+            hasMore = eligible.size > pageEvents.size,
+            totalMatched = sorted.size
+        )
     }
 
     fun clearSession(sessionId: String) {

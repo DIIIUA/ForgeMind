@@ -100,7 +100,11 @@ data class BrowserBatchStep(
 data class BrowserBatchOutcome(
     val summaryText: String,
     val capturedFiles: List<Pair<File, Boolean>>,
-    val hadError: Boolean
+    val hadError: Boolean,
+    val executedSteps: Int = 0,
+    val succeededSteps: Int = 0,
+    val failedSteps: Int = 0,
+    val stoppedAtStep: Int? = null
 )
 
 data class CookieExportResult(
@@ -2383,6 +2387,10 @@ class AgentBrowserController(
                 lane.tabId, screenshotFileResolver, lane.steps.map { it.index + 1 }, steps.size.coerceAtMost(BATCH_STEP_LIMIT)
             ))
         }
+        val totalExec = outputs.sumOf { it.second.getOrNull()?.executedSteps ?: 0 }
+        val totalOk = outputs.sumOf { it.second.getOrNull()?.succeededSteps ?: 0 }
+        val totalFail = outputs.sumOf { it.second.getOrNull()?.failedSteps ?: 1 }
+        val firstStop = outputs.mapNotNull { it.second.getOrNull()?.stoppedAtStep }.minOrNull()
         BrowserBatchOutcome(
             summaryText = buildString {
                 appendLine("Parallel packet: ${lanes.size} tabs, ${steps.size.coerceAtMost(BATCH_STEP_LIMIT)} total steps. Order is preserved within each tab; stop_on_error applies per tab.")
@@ -2393,7 +2401,11 @@ class AgentBrowserController(
                 outputs.forEach { (id,out) -> appendLine("\n=== TAB [$id] ===\n${out.fold({it.summaryText},{"ERROR: ${it.message}"})}") }
             }.trim(),
             capturedFiles = outputs.flatMap { it.second.getOrNull()?.capturedFiles.orEmpty() },
-            hadError = outputs.any { it.second.isFailure || it.second.getOrNull()?.hadError == true }
+            hadError = outputs.any { it.second.isFailure || it.second.getOrNull()?.hadError == true },
+            executedSteps = totalExec,
+            succeededSteps = totalOk,
+            failedSteps = totalFail,
+            stoppedAtStep = firstStop
         )
     }
 
@@ -2428,14 +2440,20 @@ class AgentBrowserController(
         val stepLogs = mutableListOf<String>()
         val captured = mutableListOf<Pair<File, Boolean>>()
         var hadErr = false
+        var executedCount = 0
+        var succeededCount = 0
+        var failedCount = 0
+        var stoppedAt: Int? = null
 
         try {
             appendAction("Batch run: ${bounded.size} steps (⚡ Turbo=${_turboModeEnabled.value})")
             for ((i, step) in bounded.withIndex()) {
                 coroutineContext.ensureActive()
-                val stepNum = "[${originalStepNumbers?.get(i) ?: (i + 1)}/$packetSize]"
+                val stepOrdinal = originalStepNumbers?.get(i) ?: (i + 1)
+                val stepNum = "[$stepOrdinal/$packetSize]"
                 val actName = step.action.trim().lowercase()
                 val tStep = System.currentTimeMillis()
+                executedCount++
 
                 if (actName == "switch_tab") {
                     val targetTid = step.tabId ?: step.value
@@ -2446,9 +2464,14 @@ class AgentBrowserController(
                     }
                     val stepMs = System.currentTimeMillis() - tStep
                     switchRes.fold(
-                        onSuccess = { stepLogs += "$stepNum OK switch_tab (${stepMs}ms): $it" },
+                        onSuccess = {
+                            succeededCount++
+                            stepLogs += "$stepNum OK switch_tab (${stepMs}ms): $it"
+                        },
                         onFailure = { err ->
                             hadErr = true
+                            failedCount++
+                            if (stoppedAt == null) stoppedAt = stepOrdinal
                             stepLogs += "$stepNum ERR switch_tab (${stepMs}ms): ${err.message}"
                         }
                     )
@@ -2471,6 +2494,8 @@ class AgentBrowserController(
 
                 val session = stepSessionRes.getOrElse { err ->
                     hadErr = true
+                    failedCount++
+                    if (stoppedAt == null) stoppedAt = stepOrdinal
                     stepLogs += "$stepNum ERR $actName (0ms): ${err.message}"
                     if (stopOnError) break else continue
                 }
@@ -2661,10 +2686,13 @@ class AgentBrowserController(
                 val stepMs = System.currentTimeMillis() - tStep
                 stepRes.fold(
                     onSuccess = { msg ->
+                        succeededCount++
                         stepLogs += "$stepNum [${session.id}] OK $actName (${stepMs}ms): $msg"
                     },
                     onFailure = { err ->
                         hadErr = true
+                        failedCount++
+                        if (stoppedAt == null) stoppedAt = stepOrdinal
                         stepLogs += "$stepNum [${session.id}] ERR $actName (${stepMs}ms): ${err.message}"
                     }
                 )
@@ -2715,7 +2743,11 @@ class AgentBrowserController(
             BrowserBatchOutcome(
                 summaryText = summary,
                 capturedFiles = captured,
-                hadError = hadErr
+                hadError = hadErr,
+                executedSteps = executedCount,
+                succeededSteps = succeededCount,
+                failedSteps = failedCount,
+                stoppedAtStep = if (hadErr && stopOnError) stoppedAt else null
             )
         } finally {
             if (hasScreenshotStep) {
@@ -3243,11 +3275,33 @@ class AgentBrowserController(
         _actionLog.update { (it + stamped).takeLast(140) }
     }
 
+    fun currentTabOrigin(tabId: String? = null): String {
+        val url = synchronized(tabsLock) {
+            val targetId = tabId?.trim()?.takeIf { it.isNotEmpty() } ?: _activeAgentTabId.value
+            tabSessions[targetId]?.url?.value ?: _currentUrl.value
+        }
+        return normalizeOrigin(url)
+    }
+
     companion object {
         const val MAX_AGENT_TABS = BrowserParallelWork.TAB_LIMIT
         const val BATCH_STEP_LIMIT = BrowserParallelWork.STEP_LIMIT
         const val MAX_USER_TABS = 24
         const val MAX_NETWORK_LOG_PER_TAB = 250
+
+        fun normalizeOrigin(rawUrl: String?): String {
+            val clean = rawUrl?.trim().orEmpty()
+            if (clean.isEmpty()) return "about:blank"
+            if (clean.equals("about:blank", ignoreCase = true)) return "about:blank"
+            return runCatching {
+                val uri = java.net.URI(clean)
+                val scheme = uri.scheme?.lowercase() ?: return@runCatching clean.lowercase().trimEnd('/')
+                val host = uri.host?.lowercase() ?: return@runCatching clean.lowercase().trimEnd('/')
+                val port = uri.port
+                val defaultPort = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+                if (port > 0 && !defaultPort) "$scheme://$host:$port" else "$scheme://$host"
+            }.getOrDefault(clean.lowercase().trimEnd('/'))
+        }
 
         fun formatNetworkEntries(
             entries: List<BrowserNetworkEntry>,

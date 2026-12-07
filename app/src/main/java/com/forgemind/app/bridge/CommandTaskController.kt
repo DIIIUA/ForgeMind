@@ -13,6 +13,14 @@ import kotlinx.serialization.SerialName
 enum class CommandTaskState { RUNNING, COMPLETED, CANCELLED, LOST, UNKNOWN }
 
 @Serializable
+data class CommandOutputEvent(
+    val seq: Int,
+    val stream: String,
+    @SerialName("time_ms") val timeMs: Long,
+    val text: String
+)
+
+@Serializable
 data class CommandTaskSnapshot(
     @SerialName("task_id") val taskId: String,
     val state: CommandTaskState,
@@ -29,7 +37,11 @@ data class CommandTaskSnapshot(
     @SerialName("stderr_offset") val stderrOffset: Long? = null,
     @SerialName("last_output_at_ms") val lastOutputAtMs: Long? = null,
     @SerialName("execution_state") val executionState: String? = null,
-    @SerialName("transport_state") val transportState: String? = null
+    @SerialName("transport_state") val transportState: String? = null,
+    @SerialName("output_order") val outputOrder: String = "stdout_then_stderr",
+    val events: List<CommandOutputEvent>? = null,
+    @SerialName("event_offset") val eventOffset: Int? = null,
+    @SerialName("offset_warnings") val offsetWarnings: List<String>? = null
 ) {
     val finished: Boolean get() = state in setOf(CommandTaskState.COMPLETED, CommandTaskState.CANCELLED, CommandTaskState.LOST)
 }
@@ -49,14 +61,15 @@ class CommandTaskController(
     val store: CommandTaskStore,
     private val inspect: suspend (CommandTaskRecord, Int) -> CommandTaskSnapshot,
     private val stop: suspend (CommandTaskRecord) -> CommandTaskStopResult,
-    private val inspectIncremental: (suspend (CommandTaskRecord, Int, Long?, Long?) -> CommandTaskSnapshot)? = null
+    private val inspectIncremental: (suspend (CommandTaskRecord, Int, Long?, Long?, Int?) -> CommandTaskSnapshot)? = null
 ) {
     suspend fun status(
         id: String,
         lines: Int = 60,
         stdoutOffset: Long? = null,
-        stderrOffset: Long? = null
-    ): CommandTaskSnapshot = probe(store.get(id), lines, stdoutOffset, stderrOffset)
+        stderrOffset: Long? = null,
+        eventOffset: Int? = null
+    ): CommandTaskSnapshot = probe(store.get(id), lines, stdoutOffset, stderrOffset, eventOffset)
 
     suspend fun cancel(id: String, lines: Int = 60): CommandTaskSnapshot {
         val task = store.get(id)
@@ -94,11 +107,12 @@ class CommandTaskController(
         task: CommandTaskRecord,
         lines: Int,
         stdoutOffset: Long? = null,
-        stderrOffset: Long? = null
+        stderrOffset: Long? = null,
+        eventOffset: Int? = null
     ): CommandTaskSnapshot = try {
-        val incremental = stdoutOffset != null || stderrOffset != null
+        val incremental = stdoutOffset != null || stderrOffset != null || eventOffset != null
         val raw = if (incremental && inspectIncremental != null) {
-            inspectIncremental.invoke(task, lines.coerceIn(1, 100), stdoutOffset, stderrOffset)
+            inspectIncremental.invoke(task, lines.coerceIn(1, 100), stdoutOffset, stderrOffset, eventOffset)
         } else {
             inspect(task, lines.coerceIn(1, 100))
         }

@@ -481,55 +481,83 @@ class ModelScanner(
             .build()
 
         when (config.effectiveWireProtocol()) {
-            WireProtocol.OLLAMA_NATIVE -> try {
-                val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.OLLAMA.defaultBaseUrl)
-                    .removeSuffix("/api/chat")
-                    .removeSuffix("/api")
-                    .removeSuffix("/v1")
-                val payload = buildJsonObject {
-                    put("model", JsonPrimitive(cleanModel))
-                }.toString()
-                val reqBuilder = Request.Builder()
-                    .url("$base/api/show")
-                    .header("Content-Type", "application/json")
-                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                val finalUrl = LlmHttpFactory.applyProviderAuth(reqBuilder, "$base/api/show", config, firstKey, ProviderAuthMode.BEARER)
-                reqBuilder.url(finalUrl)
-                LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
-                val call = fastClient.newCall(reqBuilder.build())
-                val cancelHook = cancelCallWithCoroutine(call)
-                try {
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        parseOllamaShowContextLength(resp.body?.string().orEmpty())
-                    }
-                } finally {
-                    cancelHook.dispose()
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                null
-            }
+            WireProtocol.OLLAMA_NATIVE -> probeOllamaShowContextLength(fastClient, config, firstKey, cleanModel)
 
             WireProtocol.OPENAI_COMPAT, WireProtocol.OPENAI_RESPONSES -> {
-                if (config.effectiveCategory() == ProviderCategory.LOCAL_LAN) {
+                val category = config.effectiveCategory()
+                if (category == ProviderCategory.LOCAL_LAN) {
                     val map = probeLocalExtraContextMap(fastClient, config, firstKey)
                     (map[cleanModel] ?: map["*"])
                         ?: probeOpenAiModelDetailContextLength(fastClient, config, firstKey, cleanModel)
+                        ?: probeOllamaShowContextLength(fastClient, config, firstKey, cleanModel)
                 } else {
                     probeOpenAiModelDetailContextLength(fastClient, config, firstKey, cleanModel)
-                        ?: if (LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) {
+                        ?: if (category == ProviderCategory.CUSTOM || LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) {
                             val map = probeLocalExtraContextMap(fastClient, config, firstKey)
-                            map[cleanModel] ?: map["*"]
+                            (map[cleanModel] ?: map["*"])
+                                ?: probeOllamaShowContextLength(fastClient, config, firstKey, cleanModel)
                         } else {
                             null
                         }
                 }
             }
 
+            WireProtocol.GEMINI -> try {
+                val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.GEMINI.defaultBaseUrl)
+                    .removeSuffix("/")
+                val cleanPath = cleanModel.removePrefix("models/")
+                val encodedId = runCatching { URLEncoder.encode(cleanPath, "UTF-8").replace("+", "%20") }.getOrDefault(cleanPath)
+                val detailUrl = "$base/models/$encodedId"
+                val body = executeAuthedGet(fastClient, detailUrl, config, firstKey, ProviderAuthMode.QUERY_KEY)
+                val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject ?: return@withContext null
+                extractContextLength(obj)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+
             else -> null
         }
+    }
+
+    private suspend fun probeOllamaShowContextLength(
+        httpClient: OkHttpClient,
+        config: ProviderConfig,
+        firstKey: String,
+        modelId: String
+    ): Int? = try {
+        val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.OLLAMA.defaultBaseUrl)
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/responses")
+            .removeSuffix("/api/chat")
+            .removeSuffix("/api/v1")
+            .removeSuffix("/api")
+            .removeSuffix("/v1")
+        val payload = buildJsonObject {
+            put("model", JsonPrimitive(modelId))
+        }.toString()
+        val reqBuilder = Request.Builder()
+            .url("$base/api/show")
+            .header("Content-Type", "application/json")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val finalUrl = LlmHttpFactory.applyProviderAuth(reqBuilder, "$base/api/show", config, firstKey, ProviderAuthMode.BEARER)
+        reqBuilder.url(finalUrl)
+        LlmHttpFactory.applyCustomHeaders(reqBuilder, config.customHeadersJson)
+        val call = httpClient.newCall(reqBuilder.build())
+        val cancelHook = cancelCallWithCoroutine(call)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseOllamaShowContextLength(resp.body?.string().orEmpty())
+            }
+        } finally {
+            cancelHook.dispose()
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun probeOpenAiModelDetailContextLength(

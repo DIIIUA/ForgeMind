@@ -717,14 +717,23 @@ class ForgeAccessibilityService : AccessibilityService() {
         if (roots.isEmpty()) visit(runCatching { rootInActiveWindow }.getOrNull()) else roots.forEach { visit(it) }
     }
 
-    suspend fun actOnTag(tagId: Int?, action: String, text: String? = null, submit: Boolean = false): Result<String> =
-        screenActionMutex.withLock { actOnTagInternal(tagId, action, text, submit) }
+    suspend fun actOnTag(
+        tagId: Int?,
+        action: String,
+        text: String? = null,
+        submit: Boolean = false,
+        expectedPackage: String? = null,
+        expectedWindow: String? = null
+    ): Result<String> =
+        screenActionMutex.withLock { actOnTagInternal(tagId, action, text, submit, expectedPackage, expectedWindow) }
 
     private suspend fun actOnTagInternal(
         tagId: Int?,
         action: String,
         text: String? = null,
-        submit: Boolean = false
+        submit: Boolean = false,
+        expectedPackage: String? = null,
+        expectedWindow: String? = null
     ): Result<String> {
         FloatingChatService.yieldWindowFocusForScreenAction()
         val normAction = action.trim().lowercase()
@@ -748,6 +757,29 @@ class ForgeAccessibilityService : AccessibilityService() {
             return Result.failure(
                 SecurityException("Действие заблокировано: целевой узел [#$id] принадлежит окну/кнопке ForgeMind.")
             )
+        }
+        val expPkg = expectedPackage?.trim()?.takeIf { it.isNotEmpty() }
+        if (expPkg != null) {
+            val actualPkg = liveNode?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: captured.packageName
+            if (!actualPkg.equals(expPkg, ignoreCase = true)) {
+                return Result.failure(
+                    IllegalStateException("PRECONDITION_FAILED (package mismatch): expected '$expPkg', actual '$actualPkg' for tag [#$id]. Call screen_read_windows to refresh.")
+                )
+            }
+        }
+        val expWin = expectedWindow?.trim()?.takeIf { it.isNotEmpty() }
+        if (expWin != null) {
+            val cleanExp = expWin.removePrefix("[").removeSuffix("]")
+            val winTagClean = captured.windowTag.removePrefix("[").removeSuffix("]")
+            val matchesWindow = winTagClean.equals(cleanExp, ignoreCase = true) ||
+                captured.windowTag.equals(expWin, ignoreCase = true) ||
+                captured.windowId.toString() == cleanExp ||
+                captured.packageName.equals(cleanExp, ignoreCase = true)
+            if (!matchesWindow) {
+                return Result.failure(
+                    IllegalStateException("PRECONDITION_FAILED (window mismatch): expected '$expWin', actual '${captured.windowTag}' (windowId=${captured.windowId}, pkg=${captured.packageName}) for tag [#$id].")
+                )
+            }
         }
 
         return when (normAction) {

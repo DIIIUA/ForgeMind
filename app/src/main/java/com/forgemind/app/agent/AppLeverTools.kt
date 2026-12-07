@@ -213,12 +213,14 @@ internal class AppLeverTools(
         ),
         spec(
             "snapshot_restore",
-            "Restore one file (snapshot_id) or a batch (snapshot_ids), or preview diffs with dry_run=true. Batch snapshot_ids execute strictly in the given order, NOT atomically (each ID reports its own ok/error status; one failure does not roll back others).",
+            "Restore one file (snapshot_id) or a batch (snapshot_ids), or preview diffs with dry_run=true. Rejects with RESTORE_CONFLICT if newer edits diverged since the snapshot (or if expected_current_sha256 mismatches) unless force=true. Automatically saves a pre-restore backup snapshot before overwriting. Batch snapshot_ids execute strictly in order (non-atomic).",
             objSchema(
                 mapOf(
                     "snapshot_id" to strProp("Single snapshot ID from snapshot_list"),
                     "snapshot_ids" to strArrayProp("Array of snapshot IDs executed strictly in given order (non-atomic; per-ID status returned)"),
-                    "dry_run" to boolProp("Preview exact diff of what restore would change without touching any files (default false; read-only)")
+                    "expected_current_sha256" to strProp("Optional SHA-256 of the current file on disk (or 'absent') to acknowledge overwriting newer changes"),
+                    "force" to boolProp("Explicitly force overwrite even if newer changes exist since the snapshot (default false)"),
+                    "dry_run" to boolProp("Preview exact diff and divergence status without touching any files (default false; read-only)")
                 )
             )
         ),
@@ -348,7 +350,7 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_act",
-            "AGENT BROWSER: perform an interactive action on the live page of window tab_id (click, type, scroll, Enter, select, back/forward/reload/wait). Automatically re-indexes fresh [0..N] elements on click/submit.",
+            "AGENT BROWSER: perform an interactive action on the live page of window tab_id (click, type, scroll, Enter, select, back/forward/reload/wait). Automatically re-indexes fresh [0..N] elements on click/submit. Optional expected_origin guards against acting on the wrong page.",
             objSchema(
                 mapOf(
                     "action" to strProp("click | type | scroll | press_enter | select | back | forward | reload | wait"),
@@ -357,6 +359,7 @@ internal class AppLeverTools(
                     "selector" to strProp("CSS selector (when element_index is omitted)"),
                     "text" to strProp("Find element by visible text, placeholder, or aria-label"),
                     "value" to strProp("Text for type/select, scroll direction (down | up | top | bottom | pixels), or wait milliseconds"),
+                    "expected_origin" to strProp("Optional origin precondition (e.g. 'http://127.0.0.1:8080' or 'https://example.com'); rejects with ORIGIN_MISMATCH before acting if the tab is on another origin"),
                     "auto_inspect" to boolProp("Re-index and return fresh [0..N] elements right after the action (default true for click/press_enter/select)")
                 ),
                 listOf("action")
@@ -364,7 +367,7 @@ internal class AppLeverTools(
         ),
         spec(
             "browser_agent_batch",
-            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to ${AgentBrowserController.BATCH_STEP_LIMIT} actions per packet with no LLM round trips between steps. parallel=true runs independent named tabs concurrently (up to 20); order is retained within each tab. Default false preserves cross-tab sequential dependencies. If >${AgentBrowserController.BATCH_STEP_LIMIT} steps are passed, executes the first ${AgentBrowserController.BATCH_STEP_LIMIT} and prompts to continue from step ${AgentBrowserController.BATCH_STEP_LIMIT + 1}; no hard overall batch timeout (per-step timeouts apply, eval_js=10s); screenshot steps save to 'internal/_temp/browser/'.",
+            "AGENT BROWSER (HIGH SPEED + MULTI-WINDOW): execute up to ${AgentBrowserController.BATCH_STEP_LIMIT} actions per packet with no LLM round trips between steps. parallel=true runs independent named tabs concurrently (up to 20); order is retained within each tab. If >${AgentBrowserController.BATCH_STEP_LIMIT} steps are passed, rejects BEFORE executing any step with BATCH_LIMIT_EXCEEDED unless allow_partial=true is explicitly passed (in which case executes the first ${AgentBrowserController.BATCH_STEP_LIMIT} and returns exact requested/executed/skipped/continuation). Optional expected_origin verifies the active tab origin before starting.",
             objSchema(
                 mapOf(
                     "steps" to buildJsonObject {
@@ -379,6 +382,8 @@ internal class AppLeverTools(
                     "turbo" to boolProp("Optionally toggle shared ⚡ Turbo mode (true = enable, false = disable; omit to keep current AI/user choice)"),
                     "parallel" to boolProp("Run independent tab lanes concurrently (default false). Give each step tab_id or set the packet tab_id. No switch_tab or anonymous new_tab; cross-tab dependencies require parallel=false."),
                     "stop_on_error" to boolProp("Stop on first step error (default true); in parallel mode stops only that tab, other lanes finish"),
+                    "allow_partial" to boolProp("Explicitly allow executing only the first ${AgentBrowserController.BATCH_STEP_LIMIT} steps when steps.length exceeds the limit (default false — rejects before any action)"),
+                    "expected_origin" to strProp("Optional origin precondition (e.g. 'http://127.0.0.1:8080') checked before executing any step; rejects with ORIGIN_MISMATCH on mismatch"),
                     "return_inspect" to boolProp("Return fresh interactive elements [0..N] at the end (default true)"),
                     "return_markdown" to boolProp("Return full GFM Markdown of the final page at the end (default false)"),
                     "max_chars" to intProp("Character limit for the final snapshot/Markdown (default 8000)")
@@ -577,25 +582,31 @@ internal class AppLeverTools(
         ),
         spec(
             "agent_workspace_status",
-            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status.",
+            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Also supports unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, cleanup_dry_run).",
             objSchema(
                 mapOf(
-                    "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)")
+                    "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)"),
+                    "cleanup_scope" to strProp("Optional relative subfolder under '_temp/' (e.g. 'audit_round2') to remove in one call, or 'all_temp' to empty '_temp/'"),
+                    "stop_preview" to boolProp("Stop the local HTTP preview server and clear its proxy routes (default false)"),
+                    "reset_browser_tabs" to boolProp("Navigate the active Agent Browser tab to about:blank (default false)"),
+                    "cleanup_dry_run" to boolProp("Preview cleanup actions without deleting files or stopping services (default false)")
                 )
             )
         ),
         spec(
             "session_audit_log",
-            "Chronological audit log of persisted TOOL results, inner Code Mode tool calls (indexed by their true category such as files/browser/commands/local_ai with parent_execution_id and snapshot links), and file rollback snapshots in the calling chat. Optional session_id reads another chat.",
+            "Chronological audit log of persisted TOOL results, inner Code Mode tool calls (indexed by their true category such as files/browser/commands/local_ai with readable event_id, parent_execution_id and snapshot links), and file rollback snapshots in the calling chat. Supports full pagination across both top-level tools and Code Mode child events via next_cursor (before_message_id / before_child_id).",
             objSchema(
                 mapOf(
                     "session_id" to strProp("Optional; omitted or current means the calling chat"),
                     "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
                     "category" to strProp("all | files | commands | browser | codemode | local_ai | other | snapshots (default all)"),
                     "only_errors" to boolProp("Return only failed tool calls including handled inner Code Mode errors (default false)"),
-                    "include_codemode_children" to boolProp("Include inner tool calls executed inside codemode_execute on the first page (default true)"),
-                    "before_message_id" to strProp("Continue older tool results using next_cursor. Must name a TOOL result in this chat; never restarts on an unknown/foreign cursor"),
-                    "include_snapshots" to boolProp("Include latest rollback snapshots on the first page (default true). Continuation cursors read tool results only; use category=snapshots for snapshots")
+                    "include_tools" to boolProp("Include top-level Room TOOL messages on this page (default true; next_cursor sets false when only child events remain)"),
+                    "include_codemode_children" to boolProp("Include inner tool calls executed inside codemode_execute (default true)"),
+                    "before_message_id" to strProp("Continue older top-level TOOL results using next_cursor.before_message_id. Must name a TOOL result in this chat"),
+                    "before_child_id" to strProp("Continue older inner Code Mode child events using next_cursor.before_child_id. Must name a child event in this chat"),
+                    "include_snapshots" to boolProp("Include latest rollback snapshots on the first page (default true). Continuation cursors read tool/child events only; use category=snapshots for snapshots")
                 )
             )
         )
@@ -705,6 +716,8 @@ internal class AppLeverTools(
 
             "snapshot_restore" -> {
                 val dryRun = bool("dry_run", false)
+                val force = bool("force", false)
+                val expectedCurrentSha = str("expected_current_sha256")?.trim()?.takeIf { it.isNotEmpty() }
                 val batchIds = parseStringListArg(args["snapshot_ids"])
                 val singleId = str("snapshot_id")?.trim()?.takeIf { it.isNotEmpty() }
                 val targetIds = if (batchIds.isNotEmpty()) batchIds else listOfNotNull(singleId)
@@ -715,26 +728,65 @@ internal class AppLeverTools(
                     if (dryRun) {
                         workspaceManager.previewSnapshotRestore(targetIds.first(), internalProject, requiredSessionId = sessionId)
                     } else {
-                        workspaceManager.restoreSnapshot(targetIds.first(), internalProject, userConfirmed, requiredSessionId = sessionId)
+                        workspaceManager.restoreSnapshot(
+                            snapshotId = targetIds.first(),
+                            internalProject = internalProject,
+                            userConfirmed = userConfirmed,
+                            requiredSessionId = sessionId,
+                            expectedCurrentSha256 = expectedCurrentSha,
+                            force = force,
+                            createBackupSnapshot = true
+                        )
                     }
                 } else {
-                    workspaceManager.restoreSnapshotsBatch(targetIds, internalProject, userConfirmed, dryRun, requiredSessionId = sessionId)
+                    workspaceManager.restoreSnapshotsBatch(
+                        snapshotIds = targetIds,
+                        internalProject = internalProject,
+                        userConfirmed = userConfirmed,
+                        dryRun = dryRun,
+                        requiredSessionId = sessionId,
+                        expectedCurrentSha256 = expectedCurrentSha,
+                        force = force,
+                        createBackupSnapshot = true
+                    )
                 }
                 result.fold(
                     onSuccess = { msg ->
                         if (!dryRun) {
                             reconcileOpenTabsWithDisk(internalProject)
                         }
+                        val preRestoreId = Regex("""pre_restore_snapshot_id=([A-Za-z0-9\-]+)""").find(msg)?.groupValues?.getOrNull(1)
                         ToolRunOutput(
                             text = msg,
                             structuredData = buildJsonObject {
                                 put("ok", JsonPrimitive(true))
                                 put("dry_run", JsonPrimitive(dryRun))
+                                put("force", JsonPrimitive(force))
                                 put("snapshot_ids", buildJsonArray { targetIds.forEach { add(JsonPrimitive(it)) } })
+                                preRestoreId?.let { put("pre_restore_snapshot_id", JsonPrimitive(it)) }
                             }
                         )
                     },
-                    onFailure = { ToolRunOutput("snapshot_restore error: ${it.message}", isError = true, errorCode = "SNAPSHOT_RESTORE_FAILED") }
+                    onFailure = { err ->
+                        if (err is WorkspaceManager.SnapshotRestoreConflictException) {
+                            ToolRunOutput(
+                                text = "snapshot_restore conflict: ${err.message}",
+                                isError = true,
+                                errorCode = "RESTORE_CONFLICT",
+                                structuredData = buildJsonObject {
+                                    put("ok", JsonPrimitive(false))
+                                    put("error_code", JsonPrimitive("RESTORE_CONFLICT"))
+                                    put("snapshot_id", JsonPrimitive(err.snapshotId))
+                                    put("path", JsonPrimitive(err.filePath))
+                                    err.currentSha256?.let { put("current_sha256", JsonPrimitive(it)) }
+                                    err.expectedSha256?.let { put("expected_sha256", JsonPrimitive(it)) }
+                                    if (err.diffPreview.isNotBlank()) put("diff", JsonPrimitive(err.diffPreview))
+                                }
+                            )
+                        } else {
+                            ToolRunOutput("snapshot_restore error: ${err.message}", isError = true, errorCode = "SNAPSHOT_RESTORE_FAILED")
+                        }
+                    }
                 )
             }
 
@@ -1323,6 +1375,25 @@ internal class AppLeverTools(
                 val defaultAutoInspect = actName.trim().lowercase() in setOf("click", "press_enter", "select")
                 val autoInspect = bool("auto_inspect", defaultAutoInspect)
                 val tabId = str("tab_id")
+                val expectedOrigin = str("expected_origin")?.trim()?.takeIf { it.isNotEmpty() }
+                if (expectedOrigin != null) {
+                    val want = com.forgemind.app.web.AgentBrowserController.normalizeOrigin(expectedOrigin)
+                    val actual = ctrl.currentTabOrigin(tabId)
+                    if (!want.equals(actual, ignoreCase = true)) {
+                        return ToolRunOutput(
+                            text = "browser_agent_act rejected (ORIGIN_MISMATCH): expected origin '$want', actual '$actual' on tab '${tabId ?: "active"}'.",
+                            isError = true,
+                            errorCode = "ORIGIN_MISMATCH",
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(false))
+                                put("error_code", JsonPrimitive("ORIGIN_MISMATCH"))
+                                put("expected_origin", JsonPrimitive(want))
+                                put("actual_origin", JsonPrimitive(actual))
+                                tabId?.let { put("tab_id", JsonPrimitive(it)) }
+                            }
+                        )
+                    }
+                }
                 ctrl.act(
                     action = actName,
                     selector = str("selector"),
@@ -1338,19 +1409,67 @@ internal class AppLeverTools(
             }
 
             "browser_agent_batch" -> {
-                val ctrl = browserController ?: return ToolRunOutput("Browser controller is unavailable", isError = true)
                 val stepsArr = args["steps"] as? JsonArray
                     ?: return ToolRunOutput("Missing required parameter: steps array", isError = true)
                 val parsedSteps = parseBrowserBatchSteps(stepsArr)
                 if (parsedSteps.isEmpty()) {
                     return ToolRunOutput("Parameter 'steps' is empty or contains no valid actions", isError = true)
                 }
+                val limit = com.forgemind.app.web.AgentBrowserController.BATCH_STEP_LIMIT
+                val requested = parsedSteps.size
+                val allowPartial = bool("allow_partial", false)
+                val tabId = str("tab_id")
+                if (requested > limit && !allowPartial) {
+                    return ToolRunOutput(
+                        text = "browser_agent_batch rejected before execution: $requested steps exceeds batch limit of $limit (0 steps executed). Split into packets of <= $limit steps or pass allow_partial=true explicitly.",
+                        isError = true,
+                        errorCode = "BATCH_LIMIT_EXCEEDED",
+                        structuredData = buildJsonObject {
+                            put("ok", JsonPrimitive(false))
+                            put("error_code", JsonPrimitive("BATCH_LIMIT_EXCEEDED"))
+                            put("requested", JsonPrimitive(requested))
+                            put("limit", JsonPrimitive(limit))
+                            put("executed", JsonPrimitive(0))
+                            put("succeeded", JsonPrimitive(0))
+                            put("failed", JsonPrimitive(0))
+                            put("skipped", JsonPrimitive(requested))
+                            put("partial", JsonPrimitive(false))
+                            put("continuation", buildJsonObject {
+                                put("next_step_index", JsonPrimitive(0))
+                                put("next_step_number", JsonPrimitive(1))
+                                put("remaining_steps", JsonPrimitive(requested))
+                            })
+                        }
+                    )
+                }
+                val ctrl = browserController ?: return ToolRunOutput("Browser controller is unavailable", isError = true)
+                val expectedOrigin = str("expected_origin")?.trim()?.takeIf { it.isNotEmpty() }
+                if (expectedOrigin != null) {
+                    val want = com.forgemind.app.web.AgentBrowserController.normalizeOrigin(expectedOrigin)
+                    val actual = ctrl.currentTabOrigin(tabId)
+                    if (!want.equals(actual, ignoreCase = true)) {
+                        return ToolRunOutput(
+                            text = "browser_agent_batch rejected before execution (ORIGIN_MISMATCH): expected origin '$want', actual '$actual' on tab '${tabId ?: "active"}'.",
+                            isError = true,
+                            errorCode = "ORIGIN_MISMATCH",
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(false))
+                                put("error_code", JsonPrimitive("ORIGIN_MISMATCH"))
+                                put("expected_origin", JsonPrimitive(want))
+                                put("actual_origin", JsonPrimitive(actual))
+                                put("requested", JsonPrimitive(requested))
+                                put("executed", JsonPrimitive(0))
+                                put("skipped", JsonPrimitive(requested))
+                                tabId?.let { put("tab_id", JsonPrimitive(it)) }
+                            }
+                        )
+                    }
+                }
                 val turboOpt = (args["turbo"] as? JsonPrimitive)?.booleanOrNull
                 val stopOnErr = bool("stop_on_error", true)
                 val retInspect = bool("return_inspect", true)
                 val retMd = bool("return_markdown", false)
                 val maxChars = int("max_chars", 8000)
-                val tabId = str("tab_id")
 
                 ctrl.executeBatch(
                     steps = parsedSteps,
@@ -1372,17 +1491,40 @@ internal class AppLeverTools(
                         val atts = outcome.capturedFiles
                             .filter { (file, attach) -> attach && file.exists() }
                             .map { (file, _) -> workspaceManager.buildAttachmentFromLocalFile(file, isFromAssistant = true) }
-                        val limit = com.forgemind.app.web.AgentBrowserController.BATCH_STEP_LIMIT
-                        val cutNote = if (parsedSteps.size > limit) {
-                            "\n\n[NOT EXECUTED: ran $limit of ${parsedSteps.size} steps (batch limit is $limit). Continue from step ${limit + 1} in the next browser_agent_batch call.]"
+                        val partial = requested > limit
+                        val executed = outcome.executedSteps.coerceAtLeast(0)
+                        val skipped = (requested - executed).coerceAtLeast(0)
+                        val cutNote = if (partial) {
+                            "\n\n[PARTIAL EXECUTION (allow_partial=true): executed $executed of $requested requested steps (batch limit is $limit, skipped=$skipped). Continue from step ${limit + 1} in the next browser_agent_batch call.]"
                         } else ""
+                        val failedBatch = outcome.hadError && stopOnErr
                         ToolRunOutput(
                             text = outcome.summaryText + cutNote,
-                            isError = outcome.hadError && stopOnErr,
-                            outgoingAttachments = atts
+                            isError = failedBatch,
+                            errorCode = if (failedBatch) "BROWSER_BATCH_STEP_FAILED" else null,
+                            outgoingAttachments = atts,
+                            structuredData = buildJsonObject {
+                                put("ok", JsonPrimitive(!failedBatch))
+                                put("requested", JsonPrimitive(requested))
+                                put("limit", JsonPrimitive(limit))
+                                put("executed", JsonPrimitive(executed))
+                                put("succeeded", JsonPrimitive(outcome.succeededSteps))
+                                put("failed", JsonPrimitive(outcome.failedSteps))
+                                put("skipped", JsonPrimitive(skipped))
+                                put("partial", JsonPrimitive(partial))
+                                outcome.stoppedAtStep?.let { put("stopped_at", JsonPrimitive(it)) }
+                                if (skipped > 0) {
+                                    put("continuation", buildJsonObject {
+                                        val nextIdx = outcome.stoppedAtStep ?: executed
+                                        put("next_step_index", JsonPrimitive(nextIdx))
+                                        put("next_step_number", JsonPrimitive(nextIdx + 1))
+                                        put("remaining_steps", JsonPrimitive(skipped))
+                                    })
+                                }
+                            }
                         )
                     },
-                    onFailure = { ToolRunOutput("browser_agent_batch error: ${it.message}", isError = true) }
+                    onFailure = { ToolRunOutput("browser_agent_batch error: ${it.message}", isError = true, errorCode = "BROWSER_BATCH_ERROR") }
                 )
             }
 
@@ -1868,6 +2010,78 @@ internal class AppLeverTools(
 
             "agent_workspace_status" -> {
                 val includeEditorContent = bool("include_editor_content", false)
+                val cleanupScope = str("cleanup_scope")?.trim()?.takeIf { it.isNotEmpty() }
+                val stopPreview = bool("stop_preview", false)
+                val resetBrowser = bool("reset_browser_tabs", false)
+                val cleanupDryRun = bool("cleanup_dry_run", false)
+                val cleanupNotes = mutableListOf<String>()
+                var removedTempEntries = 0
+                var previewStopped = false
+                var browserReset = false
+
+                if (cleanupScope != null) {
+                    val tempRoot = File(workspaceManager.getInternalProjectDir(internalProject), WorkspaceManager.TEMP_ROOT_REL).canonicalFile
+                    if (cleanupScope.equals("all_temp", ignoreCase = true) || cleanupScope == "*") {
+                        val children = tempRoot.listFiles().orEmpty()
+                        removedTempEntries = children.size
+                        if (!cleanupDryRun) {
+                            children.forEach { it.deleteRecursively() }
+                        }
+                        cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} $removedTempEntries item(s) under _temp/"
+                    } else {
+                        val normalized = cleanupScope.replace('\\', '/')
+                            .removePrefix("${WorkspaceManager.TEMP_ROOT_REL}/")
+                            .trim('/')
+                        if (normalized.isEmpty() || normalized.split('/').any { it == ".." || it == "." }) {
+                            return ToolRunOutput(
+                                "Invalid cleanup_scope '$cleanupScope': must stay inside '${WorkspaceManager.TEMP_ROOT_REL}/'.",
+                                isError = true,
+                                errorCode = "INVALID_CLEANUP_SCOPE"
+                            )
+                        }
+                        val target = File(tempRoot, normalized).canonicalFile
+                        if (target != tempRoot && !target.path.startsWith(tempRoot.path + File.separator)) {
+                            return ToolRunOutput(
+                                "Refused cleanup_scope '$cleanupScope': escapes '${WorkspaceManager.TEMP_ROOT_REL}/'.",
+                                isError = true,
+                                errorCode = "INVALID_CLEANUP_SCOPE"
+                            )
+                        }
+                        if (target.exists()) {
+                            removedTempEntries = if (target.isDirectory) target.walkTopDown().count() else 1
+                            if (!cleanupDryRun) {
+                                target.deleteRecursively()
+                            }
+                            cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} '_temp/$normalized' ($removedTempEntries item(s))"
+                        } else {
+                            cleanupNotes += "'_temp/$normalized' already absent"
+                        }
+                    }
+                }
+                if (stopPreview) {
+                    val srv = localPreviewServer
+                    if (srv != null && srv.port > 0) {
+                        previewStopped = true
+                        if (!cleanupDryRun) {
+                            srv.clearProxyRoutes()
+                            srv.stop()
+                        }
+                        cleanupNotes += if (cleanupDryRun) "[DRY RUN] would stop preview server" else "stopped preview server & cleared proxy routes"
+                    } else {
+                        cleanupNotes += "preview server already stopped"
+                    }
+                }
+                if (resetBrowser) {
+                    val ctrl = browserController
+                    if (ctrl != null) {
+                        browserReset = true
+                        if (!cleanupDryRun) {
+                            runCatching { ctrl.navigate("about:blank", waitFinishMs = 2_000L) }
+                        }
+                        cleanupNotes += if (cleanupDryRun) "[DRY RUN] would reset active browser tab to about:blank" else "reset active browser tab to about:blank"
+                    }
+                }
+
                 val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
                 val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
                 val tabs = reconcileOpenTabsWithDisk(internalProject)
@@ -1876,6 +2090,11 @@ internal class AppLeverTools(
                 val mcpServers = runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList())
                 val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.value
                 val out = buildString {
+                    if (cleanupNotes.isNotEmpty()) {
+                        appendLine("=== WORKSPACE CLEANUP (${if (cleanupDryRun) "DRY RUN" else "APPLIED"}) ===")
+                        cleanupNotes.forEach { appendLine("- $it") }
+                        appendLine()
+                    }
                     appendLine("=== UNIFIED AGENT WORKSPACE STATUS ===")
                     appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
                     termuxPackageInventory?.let { inv ->
@@ -1971,7 +2190,22 @@ internal class AppLeverTools(
                         }
                     }
                 }.trimEnd()
-                ToolRunOutput(out)
+                ToolRunOutput(
+                    text = out,
+                    structuredData = if (cleanupNotes.isNotEmpty()) {
+                        buildJsonObject {
+                            put("ok", JsonPrimitive(true))
+                            put("cleanup", buildJsonObject {
+                                put("dry_run", JsonPrimitive(cleanupDryRun))
+                                cleanupScope?.let { put("scope", JsonPrimitive(it)) }
+                                put("removed_temp_entries", JsonPrimitive(removedTempEntries))
+                                put("preview_stopped", JsonPrimitive(previewStopped))
+                                put("browser_reset", JsonPrimitive(browserReset))
+                                put("notes", buildJsonArray { cleanupNotes.forEach { add(JsonPrimitive(it)) } })
+                            })
+                        }
+                    } else null
+                )
             }
 
             "session_audit_log" -> {
@@ -1982,25 +2216,29 @@ internal class AppLeverTools(
                 val limit = int("limit", 40).coerceIn(1, 100)
                 val category = (str("category") ?: "all").trim().lowercase()
                 val onlyErrors = bool("only_errors", false)
-                val before = str("before_message_id")
-                val includeSnapshots = before == null && bool("include_snapshots",true)
-                val includeCodeModeChildren = before == null && bool("include_codemode_children", true)
+                val before = str("before_message_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val beforeChild = str("before_child_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val hasContinuation = before != null || beforeChild != null
+                val includeTools = bool("include_tools", true)
+                val includeSnapshots = !hasContinuation && bool("include_snapshots",true)
+                val includeCodeModeChildren = bool("include_codemode_children", before == null || beforeChild != null)
                 require(category in com.forgemind.app.data.history.ActionJournalSql.categories || category=="snapshots") { "Unknown audit category '$category'" }
-                require(category!="snapshots" || before==null) { "before_message_id continues tool results, not snapshots" }
+                require(category!="snapshots" || !hasContinuation) { "before_message_id/before_child_id continues tool/child results, not snapshots" }
                 val store=com.forgemind.app.data.history.RoomActionJournalStore(database)
                 val journal=com.forgemind.app.data.history.SessionActionJournal(store)
-                val page=if(category=="snapshots") null else journal.page(targetSid,before,limit,onlyErrors=onlyErrors,category=category)
+                val page=if(category=="snapshots" || !includeTools) null else journal.page(targetSid,before,limit,onlyErrors=onlyErrors,category=category)
                 val fmt = SimpleDateFormat("HH:mm:ss dd.MM", Locale.getDefault())
                 val events=mutableListOf<com.forgemind.app.data.history.ActionAuditEntry>()
                 val structuredById = linkedMapOf<String, JsonObject>()
                 for (row in page?.rows.orEmpty().asReversed()) {
                     val snippet=formatAuditSnippet(row.tool,journal.preview(targetSid,row.messageId))
                     val cat = classifyAuditTool(row.tool)
-                    val line = "[${fmt.format(Date(row.createdAt))}] [$cat/${if(row.isError) "ERR" else "OK"}] ${row.tool} message_id=${row.messageId} -> $snippet"
+                    val line = "[${fmt.format(Date(row.createdAt))}] [$cat/${if(row.isError) "ERR" else "OK"}] ${row.tool} event_id=${row.messageId} message_id=${row.messageId} -> $snippet"
                     events+=com.forgemind.app.data.history.ActionAuditEntry(row.createdAt,row.orderIndex,row.messageId,line,row.messageId)
                     structuredById[row.messageId] = buildJsonObject {
                         put("kind", JsonPrimitive("tool"))
                         put("id", JsonPrimitive(row.messageId))
+                        put("event_id", JsonPrimitive(row.messageId))
                         put("message_id", JsonPrimitive(row.messageId))
                         put("tool", JsonPrimitive(row.tool))
                         put("category", JsonPrimitive(cat))
@@ -2010,17 +2248,22 @@ internal class AppLeverTools(
                         put("preview", JsonPrimitive(snippet))
                     }
                 }
-                if (includeCodeModeChildren && category != "snapshots" && codeModeAuditStore != null) {
-                    val childEvents = codeModeAuditStore.query(
+                val childPage = if (includeCodeModeChildren && category != "snapshots" && codeModeAuditStore != null) {
+                    codeModeAuditStore.queryPage(
                         sessionId = targetSid,
                         category = category,
                         onlyErrors = onlyErrors,
-                        limit = limit
+                        limit = limit,
+                        beforeChildId = beforeChild
                     )
-                    for (ev in childEvents) {
+                } else null
+                val childIdsOnPage = HashSet<String>()
+                if (childPage != null) {
+                    for (ev in childPage.events) {
+                        childIdsOnPage += ev.id
                         val snapPart = ev.snapshotId?.let { " snapshot=$it" }.orEmpty()
                         val errPart = ev.errorCode?.let { " error_code=$it" }.orEmpty()
-                        val line = "[${fmt.format(Date(ev.createdAt))}] [codemode-child/${ev.category}/${if (ev.isError) "ERR" else "OK"}] ${ev.toolName} parent=${ev.parentExecutionId} call=#${ev.callIndex} (${ev.durationMs}ms)$snapPart$errPart -> ${ev.preview}"
+                        val line = "[${fmt.format(Date(ev.createdAt))}] [codemode-child/${ev.category}/${if (ev.isError) "ERR" else "OK"}] ${ev.toolName} event_id=${ev.id} parent=${ev.parentExecutionId} call=#${ev.callIndex} (${ev.durationMs}ms)$snapPart$errPart -> ${ev.preview}"
                         events += com.forgemind.app.data.history.ActionAuditEntry(
                             time = ev.createdAt,
                             order = 1_000_000 + ev.callIndex,
@@ -2031,6 +2274,7 @@ internal class AppLeverTools(
                         structuredById[ev.id] = buildJsonObject {
                             put("kind", JsonPrimitive("codemode_child"))
                             put("id", JsonPrimitive(ev.id))
+                            put("event_id", JsonPrimitive(ev.id))
                             put("parent_execution_id", JsonPrimitive(ev.parentExecutionId))
                             put("call_index", JsonPrimitive(ev.callIndex))
                             put("tool", JsonPrimitive(ev.toolName))
@@ -2047,11 +2291,12 @@ internal class AppLeverTools(
                 }
                 if (includeSnapshots && !onlyErrors && category in setOf("all","snapshots","files")) {
                     for (snap in store.snapshotHeaders(targetSid,limit)) {
-                        val line = "[${fmt.format(Date(snap.createdAt))}] [snapshot/${if(snap.restored) "restored" else "ready"}] id=${snap.id} ${snap.envType}:${snap.filePath} (existedBefore=${snap.fileExistedBefore})"
+                        val line = "[${fmt.format(Date(snap.createdAt))}] [snapshot/${if(snap.restored) "restored" else "ready"}] event_id=${snap.id} id=${snap.id} ${snap.envType}:${snap.filePath} (existedBefore=${snap.fileExistedBefore})"
                         events+=com.forgemind.app.data.history.ActionAuditEntry(snap.createdAt,Int.MAX_VALUE,snap.id,line,null)
                         structuredById[snap.id] = buildJsonObject {
                             put("kind", JsonPrimitive("snapshot"))
                             put("id", JsonPrimitive(snap.id))
+                            put("event_id", JsonPrimitive(snap.id))
                             put("snapshot_id", JsonPrimitive(snap.id))
                             put("env", JsonPrimitive(snap.envType))
                             put("path", JsonPrimitive(snap.filePath))
@@ -2063,16 +2308,33 @@ internal class AppLeverTools(
                 }
                 val view=com.forgemind.app.data.history.ActionAuditPaging.merge(page,events,limit)
                 val sorted=view.rows
-                val next=if(!view.hasMoreTools) null else buildJsonObject {
+                val shownChildIds = sorted.mapNotNull { entry -> entry.id.takeIf { it in childIdsOnPage } }
+                val hasMoreTools = view.hasMoreTools
+                val hasMoreChildren = childPage != null && (childPage.hasMore || shownChildIds.size < childPage.events.size)
+                val nextBeforeChildId = when {
+                    !hasMoreChildren -> null
+                    shownChildIds.isNotEmpty() -> shownChildIds.first()
+                    else -> beforeChild
+                }
+                val nextBeforeMessageId = when {
+                    !hasMoreTools -> null
+                    view.nextBeforeId != null -> view.nextBeforeId
+                    else -> before
+                }
+                val next=if(!hasMoreTools && !hasMoreChildren) null else buildJsonObject {
                     put("session_id",targetSid);put("category",category);put("limit",limit);put("include_snapshots",false)
+                    put("include_tools", hasMoreTools)
+                    put("include_codemode_children", hasMoreChildren)
                     if (onlyErrors) put("only_errors", true)
-                    view.nextBeforeId?.let {put("before_message_id",it)}
+                    nextBeforeMessageId?.let { put("before_message_id", it) }
+                    nextBeforeChildId?.let { put("before_child_id", it) }
                 }
                 val structured = buildJsonObject {
                     put("session_id", JsonPrimitive(targetSid))
                     put("category", JsonPrimitive(category))
                     put("only_errors", JsonPrimitive(onlyErrors))
                     put("count", JsonPrimitive(sorted.size))
+                    put("has_more", JsonPrimitive(next != null))
                     put("entries", buildJsonArray {
                         sorted.forEach { entry ->
                             structuredById[entry.id]?.let { add(it) }
@@ -2086,7 +2348,7 @@ internal class AppLeverTools(
                     sorted.forEach {appendLine(it.text)}
                     appendLine("Results are previews. Read a full result with chat_read_session(session_id='$targetSid', message_id=..., field='content').")
                     if(next!=null) appendLine("next_cursor=$next")
-                    if(includeSnapshots) appendLine("Rollback snapshots are limited to the latest saved entries; continuation reads older tool results only.")
+                    if(includeSnapshots) appendLine("Rollback snapshots are limited to the latest saved entries; continuation reads older tool/child events only.")
                 }.trimEnd(), structuredData = structured)
             }
 

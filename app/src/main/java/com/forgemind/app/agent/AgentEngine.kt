@@ -961,11 +961,14 @@ class AgentEngine(
         val model = settings.compactModelId.ifBlank {
             if (settings.compactProviderId.isBlank()) active.modelId else configured.modelId
         }
+        val scannedCtx = modelCapabilities.contextLength(configured, model)
         return configured.copy(
             modelId = model,
             contextWindow = configured.resolveContextWindowForModel(
                 targetModelId = model,
-                preferStoredCurrent = configured.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                scannedContextLength = scannedCtx,
+                preferStoredCurrent = (configured.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
+                    configured.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && scannedCtx == null
             )
         )
     }
@@ -1267,11 +1270,14 @@ class AgentEngine(
         val agentSettings = settingsRepo.agentSettings.value
         val configuredProvider = settingsRepo.getProviderConfig(session.providerId)
         val targetModel = session.modelId.ifBlank { configuredProvider.modelId }
+        val initialScannedCtx = modelCapabilities.contextLength(configuredProvider, targetModel)
         var providerCfg = configuredProvider.copy(
             modelId = targetModel,
             contextWindow = configuredProvider.resolveContextWindowForModel(
                 targetModelId = targetModel,
-                preferStoredCurrent = configuredProvider.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                scannedContextLength = initialScannedCtx,
+                preferStoredCurrent = (configuredProvider.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
+                    configuredProvider.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && initialScannedCtx == null
             )
         )
         val generationPreset = session.assistantId?.let { assistantDao?.get(it) }?.let {
@@ -1333,11 +1339,14 @@ class AgentEngine(
             val selectedConfig = settingsRepo.getProviderConfig(session.providerId)
             val selectedModel = session.modelId.ifBlank { selectedConfig.modelId }
             if (session.providerId != providerCfg.providerId || selectedModel != providerCfg.modelId) {
+                val scannedCtx = modelCapabilities.contextLength(selectedConfig, selectedModel)
                 providerCfg = selectedConfig.copy(
                     modelId = selectedModel,
                     contextWindow = selectedConfig.resolveContextWindowForModel(
                         targetModelId = selectedModel,
-                        preferStoredCurrent = selectedConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                        scannedContextLength = scannedCtx,
+                        preferStoredCurrent = (selectedConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
+                            selectedConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && scannedCtx == null
                     )
                 )
                 providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
@@ -1547,11 +1556,14 @@ class AgentEngine(
                 }
                 val nextConfig = settingsRepo.providerConfigs.value[step.to.providerId] ?: return ""
                 reconnectBudget.reset()
+                val fallbackScannedCtx = modelCapabilities.contextLength(nextConfig, step.to.modelId)
                 providerCfg = nextConfig.copy(
                     modelId = step.to.modelId,
                     contextWindow = nextConfig.resolveContextWindowForModel(
                         targetModelId = step.to.modelId,
-                        preferStoredCurrent = nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN
+                        scannedContextLength = fallbackScannedCtx,
+                        preferStoredCurrent = (nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
+                            nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && fallbackScannedCtx == null
                     )
                 )
                 providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
@@ -3905,7 +3917,7 @@ class AgentEngine(
             appendLine("     • Общий переключатель и индикация: включить/выключить ⚡ Turbo можешь как ты (`browser_agent_mode(action='turbo_on'|'turbo_off')` или `turbo=true|false` в `navigate`/`tabs`/`batch`), так и сам пользователь в интерфейсе. Когда ⚡ Turbo включён, у пользователя в шапке Чата и в панели Браузера горит заметный значок **⚡ Turbo**. Включай ⚡ Turbo для быстрых обходов, поиска, чтения статей и пакетных форм; выключай (`turbo_off`), если сайту необходимы иконочные веб-шрифты, медиаплеер или визуальная капча.")
             appendLine("     • `browser_agent_tabs(action='search_all', query='текст' или queries=['текст','другой текст'], tab_ids?, max_matches?, max_chars_per_tab?, start_offset?)` — буквальный поиск сразу по всем загруженным страницам или выбранным ID; возвращает совпадения с ID, URL и смещением для продолжения. Не ищет в незагруженных документах и чужих iframe.")
             appendLine("     • Для независимых страниц используй `browser_agent_batch(parallel=true, steps=[{tab_id:'docs',action:'inspect'},{tab_id:'pricing',action:'click',index:2},...])`: до 20 вкладок одновременно, до $browserBatchLimit действий СУММАРНО на пакет; порядок внутри каждой вкладки сохраняется, stop_on_error останавливает только её. switch_tab и безымянные new_tab в этом режиме не разрешены. Зависимости между вкладками выполняй обычным последовательным пакетом.")
-            appendLine("   - `browser_agent_batch(steps, tab_id?, turbo?, stop_on_error?, return_inspect?, return_markdown?, max_chars?)` — ГЛАВНЫЙ УСКОРИТЕЛЬ ЦЕПОЧЕК: выполняет до **$browserBatchLimit** действий подряд за один вызов без сетевых пауз между шагами (`navigate`, `switch_tab`, `fill_form`, `click`, `type`, `select`, `press_enter`, `scroll`, `wait_selector`, `wait_text`, `wait`, `eval_js`, `extract_markdown`, `screenshot`), позволяя прямо внутри одного пакета переходить между разными окнами через `tab_id` / `new_tab` на каждом шаге. Если шагов >$browserBatchLimit, выполняются первые $browserBatchLimit с подсказкой продолжить с ${browserBatchLimit + 1}-го; жёсткого общего таймаута нет (действуют таймауты отдельных шагов, `eval_js`=10с); скриншоты сохраняются в `_temp/browser/`.")
+            appendLine("   - `browser_agent_batch(steps, tab_id?, turbo?, stop_on_error?, allow_partial?, expected_origin?, return_inspect?, return_markdown?, max_chars?)` — ГЛАВНЫЙ УСКОРИТЕЛЬ ЦЕПОЧЕК: выполняет до **$browserBatchLimit** действий подряд за один вызов без сетевых пауз между шагами (`navigate`, `switch_tab`, `fill_form`, `click`, `type`, `select`, `press_enter`, `scroll`, `wait_selector`, `wait_text`, `wait`, `eval_js`, `extract_markdown`, `screenshot`), позволяя прямо внутри одного пакета переходить между разными окнами через `tab_id` / `new_tab` на каждом шаге. Если шагов >$browserBatchLimit, пакет отклоняется ДО выполнения с `BATCH_LIMIT_EXCEEDED`, если явно не передано `allow_partial=true`; жёсткого общего таймаута нет (действуют таймауты отдельных шагов, `eval_js`=10с); скриншоты сохраняются в `_temp/browser/`.")
             appendLine("   - `browser_agent_navigate(url, tab_id?, new_tab?, wait_seconds?, turbo?, return_inspect?, return_markdown?, max_chars?)` — открыть URL в нужном или новом фоновом окне и сразу получить элементы `[0..N]` или MD-вёрстку.")
             appendLine("   - `browser_agent_markdown(tab_id?, max_chars?, selector?, include_interactive?, save_to_path?, target_env?, server?)` — выгрузить живую страницу окна (включая закрытые SPA после авторизации) в структурный GFM Markdown (заголовки, таблицы, ссылки, код + элементы `[0..N]`; `save_to_path='auto'` сохраняет в `_temp/scraped/`).")
             appendLine("   - `browser_agent_inspect(tab_id?, max_chars?, format='default'|'markdown')` — прочитать URL, title, scroll, элементы `[0..N]`, видимый текст/Markdown и ошибки JS.")

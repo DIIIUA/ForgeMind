@@ -26,6 +26,7 @@ fun ContextControlsDialog(
     contextWindow: Int,
     reserve: Int,
     inheritedLimit: Int,
+    displayedTokens: Int = session.estimatedContextTokens,
     preserveFullHistoryPrefix: Boolean = true,
     checkpoints: Int,
     busy: Boolean,
@@ -45,10 +46,10 @@ fun ContextControlsDialog(
     var limit by remember(session.id, session.historyMessageLimit) { mutableStateOf(session.historyMessageLimit.toString()) }
     CompactFeatureDialog(stringResource(R.string.chat_menu_context),onDismiss) {
                 Text(
-                    stringResource(R.string.context_dlg_estimate_fmt, session.estimatedContextTokens, contextWindow, reserve),
+                    stringResource(R.string.context_dlg_estimate_fmt, displayedTokens, contextWindow, reserve),
                     fontSize = ForgeType.Body
                 )
-                if (session.estimatedContextTokens.toLong() + reserve >= contextWindow.toLong() * 9 / 10) {
+                if (com.forgemind.app.data.model.ContextWindowResolver.isNearContextLimit(displayedTokens, reserve, contextWindow)) {
                     Text(stringResource(R.string.context_dlg_near_limit), color = ForgeColors.DangerRed, fontSize = ForgeType.Meta)
                 }
                 Text(

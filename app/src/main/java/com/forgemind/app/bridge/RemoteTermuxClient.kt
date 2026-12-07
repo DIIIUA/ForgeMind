@@ -172,7 +172,8 @@ class RemoteTermuxClient private constructor(private val context: Context) {
         id: String,
         action: String = "status",
         stdoutOffset: Long? = null,
-        stderrOffset: Long? = null
+        stderrOffset: Long? = null,
+        eventOffset: Int? = null
     ): Bundle = withContext(Dispatchers.IO) {
         val rawId = id.removePrefix("bridge:").removePrefix("task-")
         connect().tasks(Bundle().apply {
@@ -180,6 +181,7 @@ class RemoteTermuxClient private constructor(private val context: Context) {
             putString("id", rawId)
             stdoutOffset?.let { putLong("stdoutOffset", it.coerceAtLeast(0L)) }
             stderrOffset?.let { putLong("stderrOffset", it.coerceAtLeast(0L)) }
+            eventOffset?.let { putInt("eventOffset", it.coerceAtLeast(0)) }
         })
     }
     suspend fun execute(command: String, cwd: String, timeoutSeconds: Int, recordTask: Boolean = true): CommandExecResult {
