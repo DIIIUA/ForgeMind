@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.20-alpha / 0.2.20-alpha-demo (24) — 2026-12-07
+
+- **Instant tail-first chat switching & storage reliability:** two-stage tail-first history loading (last 12 messages on frame 0 from an isolated 6-chat LRU cache, followed by background backfill), read-first snapshots avoiding blocking write locks, and fixes for stale history projection crashes and backup DB contention.
+- **Exact Edge window/ticker positioning & unified microphone:** converted Edge window dragging and corner resizing to raw screen coordinates without spring-back on release, added landscape Edge trigger layout math, and unified microphone capture (`VoiceCaptureCoordinator`) across main chat, floating overlay, ticker, and Edge windows with consistent Android 14+ microphone FGS handling.
+- **Termux Helper `v1.0.7` & unambiguous agent state:** live helper handshake with PID, start time and script SHA-256 for automatic stale-daemon upgrades; single-process `select`-based task runner preserving chronological `stdout`/`stderr` order and UTF-8 boundaries; consistent `CANCELLED` (`exit_code=130`, `SIGINT`) contract; `operation_id` idempotency/lookup across local and remote tasks; stripped internal exit markers from embedded shell logs; and terminal tab close support.
+- **Safer file, browser, Code Mode, knowledge & schedule tools:** editor-to-disk synchronization, conflict-guarded file restores (`RESTORE_CONFLICT` + automatic pre-force backup), structured `file_read` pagination with SHA-256, project-scoped search with cursors, browser batch preflight rejecting >100 steps before execution, atomic cancellation of pending approvals on Code Mode timeout (`CODEMODE_APPROVAL_TIMEOUT`), paginated Code Mode child audit, inspection/revision reporting for disabled Knowledge documents, and live schedule run observability (`run_id`, `blocked_reason`, `recentRuns`).
+- **Provider UX, API Journal & security:** multi-line custom headers paste, JSON/cURL connection importer, Ollama context-window discovery, OpenAI `prompt_cache_key` and auto-context fixes, copy button and 1000-entry FIFO ring buffer in API Journal, encrypted MCP custom headers, and resolved Code Mode / Local AI OOM deadlocks.
+
 ## 0.2.19-alpha / 0.2.19-alpha-demo (23) — 2026-12-03
 
 - **Quick Reconnect & Connection Center:** one-tap reconnect hero card in Settings, dedicated Connection Center screen and Edge module, 5 built-in combo shortcuts (All Stack, Coding Termux+MCP, Remote SSH+MCP, Screen+Edge, After Reboot) and user-created custom combo shortcuts preserved under R8.

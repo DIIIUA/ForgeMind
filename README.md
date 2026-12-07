@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.19-alpha-demo/ForgeMind-0.2.19-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.19-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.20-alpha-demo/ForgeMind-0.2.20-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.20-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.19-alpha-demo, code 23.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.19-alpha-demo/ForgeMind-0.2.19-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.19-alpha-demo).
+- **Direct Demo: 0.2.20-alpha-demo, code 24.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.20-alpha-demo/ForgeMind-0.2.20-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.20-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
@@ -34,6 +34,12 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.20
+
+- **Instant chat switching, exact Edge drag & unified voice:** tail-first chat loading (12 latest messages immediately + background backfill), exact raw-coordinate Edge window/ticker drop without spring-back, landscape Edge layout math, and a unified `VoiceCaptureCoordinator` synchronizing microphone state across main chat, floating overlay, ticker and Edge windows.
+- **Termux Helper `v1.0.7` & structured agent tooling:** live helper handshake (PID + SHA-256 auto-upgrade), single-process chronological `stdout`/`stderr` event stream, clean `CANCELLED`/`exit_code=130` contract, `operation_id` idempotency, conflict-guarded file restore, structured `file_read` pagination, scoped search, preflight browser batch cap, atomic Code Mode timeout cancellation, disabled Knowledge inspection, and schedule run observability.
+- **Provider polish, API Journal & stability:** JSON/cURL provider importer, multi-line headers, Ollama context discovery, OpenAI `prompt_cache_key`, API Journal copy + 1000-entry FIFO ring buffer, encrypted MCP custom headers, and Code Mode / Local AI OOM deadlock fixes.
 
 ## In 0.2.19
 
@@ -67,7 +73,7 @@ The separate agent-monitor terminal does not consume a manual tab. Saved configu
 
 ## Source, tags and building
 
-One GPL-3.0 codebase builds both editions. The tags `v0.2.19-alpha` (full-source reference) and `v0.2.19-alpha-demo` (Demo release reference) share the same production code. The full-source tag defaults to Full; the Demo tag and public main branch default to Demo. Either can explicitly select the edition with the build flag. GitHub generates source ZIP/tar archives for tags; the only uploaded release binary is the Demo APK. Source users can modify/build the application under GPL-3.0; paid activation is not claimed to prevent that.
+One GPL-3.0 codebase builds both editions. The tags `v0.2.20-alpha` (full-source reference) and `v0.2.20-alpha-demo` (Demo release reference) share the same production code. The full-source tag defaults to Full; the Demo tag and public main branch default to Demo. Either can explicitly select the edition with the build flag. GitHub generates source ZIP/tar archives for tags; the only uploaded release binary is the Demo APK. Source users can modify/build the application under GPL-3.0; paid activation is not claimed to prevent that.
 
 Android application IDs differ: **`com.forgemind.app`** for Full/Play and **`com.forgemind.app.demo`** for Demo. The Kotlin namespace is shared. Activated Demo keeps its own app ID/data. Helper directories and default MCP-host ports are separate, allowing coexistence.
 
