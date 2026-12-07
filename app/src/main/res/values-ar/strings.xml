@@ -2586,4 +2586,29 @@
     <string name="sched_err_invalid_time_once">تنسيق التاريخ/الوقت غير صالح. استخدم YYYY-MM-DDTHH:mm (مثلاً 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">منطقة توقيت IANA غير معروفة (مثلاً UTC أو Europe/Berlin).</string>
     <string name="sched_err_past_time">الوقت المجدول في الماضي. اختر تاريخاً ووقتاً في المستقبل.</string>
+
+    <string name="prov_btn_import_json">استيراد JSON</string>
+    <string name="prov_section_connection">الاتصال ونقطة النهاية</string>
+    <string name="prov_section_model">النموذج والسياق</string>
+    <string name="prov_section_headers">ترويسات HTTP المخصصة</string>
+    <string name="prov_headers_mode_fields">حقول</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">لصق</string>
+    <string name="prov_headers_format_btn">تنسيق</string>
+    <string name="prov_headers_add_btn">+ ترويسة</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">مسح</string>
+    <string name="prov_headers_name_label">اسم الترويسة</string>
+    <string name="prov_headers_value_label">قيمة الترويسة</string>
+    <string name="prov_headers_empty_hint">لا توجد ترويسات مخصصة. أضف حقولاً أو اضغط + CF-Access أو الصق JSON / أسطر Header: Value.</string>
+    <string name="prov_headers_valid_fmt">صالح · %1$d ترويسة</string>
+    <string name="prov_headers_badge_fmt">%1$d ترويسات</string>
+    <string name="prov_extra_body_invalid">كائن JSON غير صالح</string>
+    <string name="prov_extra_body_valid">JSON صالح</string>
+    <string name="prov_import_title">استيراد إعداد الذكاء (JSON / cURL)</string>
+    <string name="prov_import_desc">الصق إعداد JSON (مثل Cloudflare Access / Ollama / OpenAI) أو أمر cURL. سيتم استخراج الرابط والبروتوكول والنموذج والترويسات تلقائياً.</string>
+    <string name="prov_import_field_label">إعداد JSON أو cURL</string>
+    <string name="prov_import_btn">استيراد واتصال</string>
+    <string name="prov_import_preview_title">الإعداد المكتشف</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Ollama عن بُعد</string>
 </resources>

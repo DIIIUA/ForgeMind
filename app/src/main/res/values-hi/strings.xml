@@ -2586,4 +2586,29 @@
     <string name="sched_err_invalid_time_once">अमान्य तिथि/समय। YYYY-MM-DDTHH:mm का उपयोग करें (उदाहरण के लिए 2026-12-31T09:00)।</string>
     <string name="sched_err_invalid_zone">अज्ञात IANA समय क्षेत्र (उदाहरण के लिए UTC या Europe/Berlin)।</string>
     <string name="sched_err_past_time">शेड्यूल किया गया समय बीत चुका है। भविष्य की तिथि/समय चुनें।</string>
+
+    <string name="prov_btn_import_json">JSON आयात करें</string>
+    <string name="prov_section_connection">कनेक्शन और एंडपॉइंट</string>
+    <string name="prov_section_model">मॉडल और संदर्भ</string>
+    <string name="prov_section_headers">कस्टम HTTP हेडर</string>
+    <string name="prov_headers_mode_fields">फ़ील्ड</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">पेस्ट करें</string>
+    <string name="prov_headers_format_btn">फ़ॉर्मेट</string>
+    <string name="prov_headers_add_btn">+ हेडर</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">साफ़ करें</string>
+    <string name="prov_headers_name_label">हेडर का नाम</string>
+    <string name="prov_headers_value_label">हेडर का मान</string>
+    <string name="prov_headers_empty_hint">कोई कस्टम हेडर नहीं। फ़ील्ड जोड़ें, + CF-Access टैप करें, या JSON / Header: Value पंक्तियाँ पेस्ट करें।</string>
+    <string name="prov_headers_valid_fmt">मान्य · %1$d हेडर</string>
+    <string name="prov_headers_badge_fmt">%1$d हेडर</string>
+    <string name="prov_extra_body_invalid">अमान्य JSON ऑब्जेक्ट</string>
+    <string name="prov_extra_body_valid">मान्य JSON</string>
+    <string name="prov_import_title">AI कॉन्फ़िग आयात करें (JSON / cURL)</string>
+    <string name="prov_import_desc">JSON कॉन्फ़िग (जैसे Cloudflare Access / Ollama / OpenAI) या cURL कमांड पेस्ट करें। URL, प्रोटोकॉल, मॉडल और हेडर अपने आप पहचाने जाएंगे।</string>
+    <string name="prov_import_field_label">कॉन्फ़िग JSON या cURL</string>
+    <string name="prov_import_btn">आयात और कनेक्ट करें</string>
+    <string name="prov_import_preview_title">पहचाना गया कॉन्फ़िग</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / रिमोट Ollama</string>
 </resources>

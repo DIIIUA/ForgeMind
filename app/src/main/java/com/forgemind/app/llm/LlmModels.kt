@@ -312,14 +312,14 @@ object LlmHttpFactory {
     }
 
     fun applyCustomHeaders(builder: Request.Builder, headersJson: String) {
-        if (headersJson.isBlank() || headersJson == "{}") return
-        val obj = runCatching { json.parseToJsonElement(headersJson) as? JsonObject }.getOrNull() ?: return
-        obj.forEach { (k, v) ->
+        if (headersJson.isBlank() || headersJson.trim() == "{}") return
+        val headers = CustomHeadersParser.parseLenientForTransport(headersJson)
+        if (headers.isEmpty()) return
+        headers.forEach { (k, v) ->
             val cleanKey = k.trim()
             if (cleanKey.isBlank() || cleanKey.startsWith("_")) return@forEach
-            val valStr = runCatching { (v as? JsonPrimitive)?.content ?: v.toString() }.getOrNull().orEmpty()
-            if (valStr.isNotBlank()) {
-                runCatching { builder.header(cleanKey, valStr) }
+            if (v.isNotBlank()) {
+                runCatching { builder.header(cleanKey, v) }
             }
         }
     }

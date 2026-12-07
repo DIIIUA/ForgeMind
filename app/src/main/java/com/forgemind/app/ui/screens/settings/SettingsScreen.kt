@@ -917,6 +917,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     var selectedProvId by remember { mutableStateOf(activeProviderId) }
     var categoryFilter by remember { mutableStateOf<ProviderCategory?>(null) }
     var showLanScannerDialog by remember { mutableStateOf(false) }
+    var showImportJsonDialog by remember { mutableStateOf(false) }
     var createDialogCategory by remember { mutableStateOf<ProviderCategory?>(null) }
     var showDeleteProviderDialog by remember { mutableStateOf(false) }
     var showResetDefaultsDialog by remember { mutableStateOf(false) }
@@ -963,7 +964,9 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     var modelId by remember(selectedProvId, saved) { mutableStateOf(saved.modelId) }
     var savedModelsList by remember(selectedProvId, saved) { mutableStateOf(saved.savedModels) }
     var extraBodyJson by remember(selectedProvId, saved) { mutableStateOf(saved.extraBodyJson) }
-    var headersJson by remember(selectedProvId, saved) { mutableStateOf(saved.customHeadersJson) }
+    var headersJson by remember(selectedProvId, saved) {
+        mutableStateOf(com.forgemind.app.llm.CustomHeadersParser.formatForEditor(saved.customHeadersJson))
+    }
     var contextWin by remember(selectedProvId, saved) { mutableStateOf(saved.contextWindow.toString()) }
     var autoContextWin by remember(selectedProvId, saved) { mutableStateOf(saved.autoContextWindow) }
     var modelCtxOverrides by remember(selectedProvId, saved) { mutableStateOf(saved.modelContextOverrides) }
@@ -977,14 +980,27 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     var enableThinking by remember(selectedProvId, saved) { mutableStateOf(saved.enableThinking) }
     var autoRotate by remember(selectedProvId, saved) { mutableStateOf(saved.autoRotateKeys) }
 
+    val headersParseResult = remember(headersJson) { com.forgemind.app.llm.CustomHeadersParser.parse(headersJson) }
+    val extraBodyValid = remember(extraBodyJson) {
+        val cleaned = com.forgemind.app.llm.CustomHeadersParser.sanitizeText(extraBodyJson)
+        if (cleaned.isBlank() || cleaned == "{}") true
+        else runCatching {
+            com.forgemind.app.llm.LlmHttpFactory.json.parseToJsonElement(
+                com.forgemind.app.llm.CustomHeadersParser.stripTrailingCommas(cleaned)
+            ) is kotlinx.serialization.json.JsonObject
+        }.getOrDefault(false)
+    }
+    val hasActiveCustomHeaders = headersParseResult.headers.isNotEmpty() || !headersParseResult.isValid
+    val showHeadersInConnectionCard = !isBuiltInCloud || hasActiveCustomHeaders
+
     var showAdvanced by remember(selectedProvId) {
         mutableStateOf(
-            !isBuiltInCloud ||
-                saved.wireProtocolOverride != null ||
+            saved.wireProtocolOverride != null ||
                 saved.authMode != ProviderAuthMode.AUTO ||
                 saved.rawEndpointUrl ||
                 saved.modelsEndpointUrl.isNotBlank() ||
                 (saved.extraBodyJson.isNotBlank() && saved.extraBodyJson != "{}") ||
+                (saved.customHeadersJson.isNotBlank() && saved.customHeadersJson != "{}") ||
                 saved.allowInsecureSsl || saved.proxy.mode!=com.forgemind.app.data.model.ProviderProxyMode.SYSTEM
         )
     }
@@ -1000,12 +1016,22 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         } else {
             null
         }
+        val normalizedExtraBody = run {
+            val cleaned = com.forgemind.app.llm.CustomHeadersParser.sanitizeText(extraBodyJson)
+            if (cleaned.isBlank() || cleaned == "{}") "{}"
+            else runCatching {
+                val obj = com.forgemind.app.llm.LlmHttpFactory.json.parseToJsonElement(
+                    com.forgemind.app.llm.CustomHeadersParser.stripTrailingCommas(cleaned)
+                ) as? kotlinx.serialization.json.JsonObject
+                obj?.toString() ?: cleaned
+            }.getOrDefault(cleaned)
+        }
         return saved.copy(
             providerId = selectedProvId,
             apiKeysRaw = keysRaw,
             baseUrl = baseUrl.trim().ifBlank { pType.defaultBaseUrl },
             modelId = modelId.trim().ifBlank { pType.defaultModel },
-            customHeadersJson = headersJson.trim().ifBlank { "{}" },
+            customHeadersJson = com.forgemind.app.llm.CustomHeadersParser.normalizeToJson(headersJson),
             contextWindow = (contextWin.toIntOrNull() ?: pType.defaultContextWindow).coerceAtLeast(1024),
             maxTokens = when {
                 maxTokensText.isBlank() -> 0
@@ -1026,7 +1052,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             customQueryParam = customQueryParam.trim().ifBlank { "key" },
             rawEndpointUrl = rawEndpointUrl,
             modelsEndpointUrl = modelsEndpointUrl.trim(),
-            extraBodyJson = extraBodyJson.trim().ifBlank { "{}" },
+            extraBodyJson = normalizedExtraBody,
             allowInsecureSsl = allowInsecureSsl,
             proxy=proxyDraft.copy(port=proxyPortText.toIntOrNull() ?: 0),
             modelPrices=modelPrices,
@@ -1038,7 +1064,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
     }
 
-    // 1. Top Quick Action Bar: LAN Scanner + Add LAN + Add Custom External + Reset Default AI List
+    // 1. Top Quick Action Bar: LAN Scanner + Add LAN + Add Custom External + Import JSON + Reset Defaults
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1064,9 +1090,16 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             onClick = { createDialogCategory = ProviderCategory.CUSTOM }
         )
         ForgeActionPill(
+            text = stringResource(R.string.prov_btn_import_json),
+            icon = FmIcons.FileCode,
+            accentColor = ForgeColors.AccentBlue,
+            active = true,
+            onClick = { showImportJsonDialog = true }
+        )
+        ForgeActionPill(
             text = stringResource(R.string.prov_reset_defaults_btn),
             icon = FmIcons.Refresh,
-            accentColor = ForgeColors.AccentBlue,
+            accentColor = ForgeColors.TextSecondary,
             onClick = {
                 wipeKeysChecked = false
                 showResetDefaultsDialog = true
@@ -1074,17 +1107,17 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
     }
 
-    // 2. Category Filter Bar (All / Cloud / Local LAN / Custom)
+    // 2. Category Filter Bar with live counts (All / Cloud / Local LAN / Custom)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         val catItems = listOf<Pair<ProviderCategory?, String>>(
-            null to stringResource(R.string.prov_cat_all),
-            ProviderCategory.CLOUD to stringResource(R.string.prov_cat_cloud),
-            ProviderCategory.LOCAL_LAN to stringResource(R.string.prov_cat_lan),
-            ProviderCategory.CUSTOM to stringResource(R.string.prov_cat_custom)
+            null to "${stringResource(R.string.prov_cat_all)} (${orderedProviders.size})",
+            ProviderCategory.CLOUD to "${stringResource(R.string.prov_cat_cloud)} (${orderedProviders.count { it.effectiveCategory() == ProviderCategory.CLOUD }})",
+            ProviderCategory.LOCAL_LAN to "${stringResource(R.string.prov_cat_lan)} (${orderedProviders.count { it.effectiveCategory() == ProviderCategory.LOCAL_LAN }})",
+            ProviderCategory.CUSTOM to "${stringResource(R.string.prov_cat_custom)} (${orderedProviders.count { it.effectiveCategory() == ProviderCategory.CUSTOM }})"
         )
         catItems.forEach { (cat, label) ->
             val sel = categoryFilter == cat
@@ -1344,19 +1377,11 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
-    // 5. Connection Name (always shown for LAN / Custom / User-created)
-    if (!isBuiltInCloud) {
-        OutlinedTextField(
-            value = customName,
-            onValueChange = { customName = it },
-            label = { Text(stringResource(R.string.prov_custom_name_label)) },
-            placeholder = { Text(pType.localizedName(context)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
+    // 5..8. Structured Card: Connection, Auth & Custom Headers
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val hideKeyBox = authMode == ProviderAuthMode.NONE ||
+        (effCategory == ProviderCategory.LOCAL_LAN && authMode == ProviderAuthMode.AUTO && keysRaw.isBlank())
 
-    // 6. Wire Protocol & Auth Mode (directly visible for LAN & Custom; inside expandable Advanced for built-in Cloud)
     @Composable
     fun ProtocolAndAuthFields() {
         if (isBuiltInCloud) {
@@ -1486,80 +1511,120 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
-    if (!isBuiltInCloud) {
-        ProtocolAndAuthFields()
-    }
-
-    // 7. Base URL + LAN quick port presets + Raw Endpoint toggle
-    OutlinedTextField(
-        value = baseUrl,
-        onValueChange = { baseUrl = it },
-        label = { Text(if (rawEndpointUrl) "Endpoint URL (Exact)" else "Base URL") },
-        placeholder = { Text(pType.defaultBaseUrl) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    if (effCategory == ProviderCategory.LOCAL_LAN) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val lanQuickUrls = listOf(
-                "Ollama (Termux)" to ("http://127.0.0.1:11434" to WireProtocol.OLLAMA_NATIVE),
-                "Ollama (Wi-Fi)" to ("http://192.168.1.100:11434" to WireProtocol.OLLAMA_NATIVE),
-                "LM Studio :1234" to ("http://192.168.1.100:1234/v1" to WireProtocol.OPENAI_COMPAT),
-                "llama.cpp :8080" to ("http://192.168.1.100:8080/v1" to WireProtocol.OPENAI_COMPAT),
-                "KoboldCpp :5001" to ("http://192.168.1.100:5001/v1" to WireProtocol.OPENAI_COMPAT),
-                "vLLM :8000" to ("http://192.168.1.100:8000/v1" to WireProtocol.OPENAI_COMPAT)
+    ProviderSectionCard(
+        title = stringResource(R.string.prov_section_connection),
+        icon = if (effCategory == ProviderCategory.LOCAL_LAN) FmIcons.Lan else FmIcons.Server,
+        accentColor = when (effCategory) {
+            ProviderCategory.LOCAL_LAN -> ForgeColors.AccentEmerald
+            ProviderCategory.CUSTOM -> ForgeColors.AccentAmber
+            ProviderCategory.CLOUD -> ForgeColors.AccentBlue
+        },
+        badge = if (headersParseResult.headers.isNotEmpty()) {
+            stringResource(R.string.prov_headers_badge_fmt, headersParseResult.headers.size)
+        } else null,
+        badgeColor = ForgeColors.AccentCyan
+    ) {
+        if (!isBuiltInCloud) {
+            OutlinedTextField(
+                value = customName,
+                onValueChange = { customName = it },
+                label = { Text(stringResource(R.string.prov_custom_name_label)) },
+                placeholder = { Text(pType.localizedName(context)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
-            lanQuickUrls.forEach { (chipLabel, pair) ->
-                val (presetUrl, presetProto) = pair
-                FilterChip(
-                    selected = baseUrl.trim().equals(presetUrl, ignoreCase = true),
+            ProtocolAndAuthFields()
+        }
+
+        OutlinedTextField(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = { Text(if (rawEndpointUrl) "Endpoint URL (Exact)" else "Base URL") },
+            placeholder = { Text(pType.defaultBaseUrl) },
+            trailingIcon = {
+                IconButton(
                     onClick = {
-                        baseUrl = presetUrl
-                        wireProto = presetProto
-                        hasProtoOverride = true
+                        val clip = clipboard.getText()?.text?.trim().orEmpty()
+                        if (clip.startsWith("http://", ignoreCase = true) || clip.startsWith("https://", ignoreCase = true)) {
+                            baseUrl = clip
+                        }
                     },
-                    label = { Text(chipLabel, fontSize = ForgeType.Caption, maxLines = 1, softWrap = false) }
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(FmIcons.Paste, contentDescription = stringResource(R.string.prov_headers_paste_btn), tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (effCategory == ProviderCategory.LOCAL_LAN) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val lanQuickUrls = listOf(
+                    "Ollama (Termux)" to ("http://127.0.0.1:11434" to WireProtocol.OLLAMA_NATIVE),
+                    "Ollama (Wi-Fi)" to ("http://192.168.1.100:11434" to WireProtocol.OLLAMA_NATIVE),
+                    "LM Studio :1234" to ("http://192.168.1.100:1234/v1" to WireProtocol.OPENAI_COMPAT),
+                    "llama.cpp :8080" to ("http://192.168.1.100:8080/v1" to WireProtocol.OPENAI_COMPAT),
+                    "KoboldCpp :5001" to ("http://192.168.1.100:5001/v1" to WireProtocol.OPENAI_COMPAT),
+                    "vLLM :8000" to ("http://192.168.1.100:8000/v1" to WireProtocol.OPENAI_COMPAT)
                 )
+                lanQuickUrls.forEach { (chipLabel, pair) ->
+                    val (presetUrl, presetProto) = pair
+                    FilterChip(
+                        selected = baseUrl.trim().equals(presetUrl, ignoreCase = true),
+                        onClick = {
+                            baseUrl = presetUrl
+                            wireProto = presetProto
+                            hasProtoOverride = true
+                        },
+                        label = { Text(chipLabel, fontSize = ForgeType.Caption, maxLines = 1, softWrap = false) }
+                    )
+                }
             }
+        }
+
+        if (!isBuiltInCloud) {
+            SwitchRow(
+                title = stringResource(R.string.prov_raw_url_toggle),
+                checked = rawEndpointUrl,
+                subtitle = stringResource(R.string.prov_raw_url_sub),
+                onCheckedChange = { rawEndpointUrl = it }
+            )
+        }
+
+        if (!hideKeyBox) {
+            OutlinedTextField(
+                value = keysRaw,
+                onValueChange = { keysRaw = it },
+                label = { Text(stringResource(R.string.settings_api_keys_label)) },
+                minLines = if (effCategory == ProviderCategory.LOCAL_LAN) 1 else 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else if (effCategory == ProviderCategory.LOCAL_LAN && authMode == ProviderAuthMode.AUTO) {
+            ForgeActionPill(
+                text = stringResource(R.string.settings_api_key_optional),
+                accentColor = ForgeColors.AccentBlue,
+                onClick = { authMode = ProviderAuthMode.BEARER }
+            )
+        }
+
+        if (showHeadersInConnectionCard) {
+            CustomHeadersEditorCard(
+                headersJson = headersJson,
+                onHeadersJsonChange = { headersJson = it },
+                keySeed = selectedProvId,
+                compact = true
+            )
         }
     }
 
-    if (!isBuiltInCloud) {
-        SwitchRow(
-            title = stringResource(R.string.prov_raw_url_toggle),
-            checked = rawEndpointUrl,
-            subtitle = stringResource(R.string.prov_raw_url_sub),
-            onCheckedChange = { rawEndpointUrl = it }
-        )
-    }
-
-    // 8. API Keys (hidden when AuthMode == NONE so keyless LAN setups stay clean)
-    val hideKeyBox = authMode == ProviderAuthMode.NONE ||
-        (effCategory == ProviderCategory.LOCAL_LAN && authMode == ProviderAuthMode.AUTO && keysRaw.isBlank())
-    if (!hideKeyBox) {
-        OutlinedTextField(
-            value = keysRaw,
-            onValueChange = { keysRaw = it },
-            label = { Text(stringResource(R.string.settings_api_keys_label)) },
-            minLines = if (effCategory == ProviderCategory.LOCAL_LAN) 1 else 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth()
-        )
-    } else if (effCategory == ProviderCategory.LOCAL_LAN && authMode == ProviderAuthMode.AUTO) {
-        ForgeActionPill(
-            text = stringResource(R.string.settings_api_key_optional),
-            accentColor = ForgeColors.AccentBlue,
-            onClick = { authMode = ProviderAuthMode.BEARER }
-        )
-    }
-
-    // 9. Model ID + Live Scan + Saved Model Chips
+    // 9..10. Structured Card: Model, Context Window & Generation Settings
     val triggerModelScan = {
         val draft = buildDraftConfig()
         isScanning = true
@@ -1570,39 +1635,6 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 isScanning = false
                 scanStatus = msg
                 scanIsError = isErr
-            }
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OutlinedTextField(
-            value = modelId,
-            onValueChange = { modelId = it },
-            label = { Text("Model ID") },
-            singleLine = true,
-            modifier = Modifier.weight(1f)
-        )
-        ForgeActionPill(
-            text = if (isScanning) stringResource(R.string.settings_scanning_short) else stringResource(R.string.settings_scan_short),
-            icon = FmIcons.Refresh,
-            enabled = !isScanning,
-            minHeight = 44.dp,
-            onClick = triggerModelScan
-        )
-        ForgeActionPill(
-            text = stringResource(R.string.prov_add_saved_model_btn),
-            accentColor = ForgeColors.AccentEmerald,
-            enabled = modelId.trim().isNotEmpty(),
-            minHeight = 44.dp,
-            onClick = {
-                val trimmed = modelId.trim()
-                if (trimmed.isNotEmpty() && savedModelsList.none { it.equals(trimmed, ignoreCase = true) }) {
-                    savedModelsList = listOf(trimmed) + savedModelsList
-                }
             }
         )
     }
@@ -1621,217 +1653,268 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
         map
     }
+    val activeCleanModel = modelId.trim().ifBlank { pType.defaultModel }
+    val isCurrentModelAutoCtx = autoContextWin && !modelCtxOverrides.containsKey(activeCleanModel)
 
-    if (savedModelsList.isNotEmpty()) {
-        var showAllPinned by remember(selectedProvId) { mutableStateOf(false) }
-        val visiblePinned = remember(savedModelsList, showAllPinned) {
-            val distinctPinned = savedModelsList.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            if (showAllPinned) distinctPinned else distinctPinned.take(24)
+    ProviderSectionCard(
+        title = stringResource(R.string.prov_section_model),
+        icon = FmIcons.AiSpark,
+        accentColor = ForgeColors.AccentCyan,
+        badge = contextWin.toIntOrNull()?.takeIf { it >= 1024 }?.let { ContextWindowResolver.formatTokensShort(it) }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = modelId,
+                onValueChange = { modelId = it },
+                label = { Text("Model ID") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            ForgeActionPill(
+                text = if (isScanning) stringResource(R.string.settings_scanning_short) else stringResource(R.string.settings_scan_short),
+                icon = FmIcons.Refresh,
+                enabled = !isScanning,
+                minHeight = 44.dp,
+                onClick = triggerModelScan
+            )
+            ForgeActionPill(
+                text = stringResource(R.string.prov_add_saved_model_btn),
+                accentColor = ForgeColors.AccentEmerald,
+                enabled = modelId.trim().isNotEmpty(),
+                minHeight = 44.dp,
+                onClick = {
+                    val trimmed = modelId.trim()
+                    if (trimmed.isNotEmpty() && savedModelsList.none { it.equals(trimmed, ignoreCase = true) }) {
+                        savedModelsList = listOf(trimmed) + savedModelsList
+                    }
+                }
+            )
         }
-        Text(
-            text = stringResource(R.string.prov_saved_models_label),
-            fontSize = ForgeType.Caption,
-            color = ForgeColors.TextSecondary
+
+        if (savedModelsList.isNotEmpty()) {
+            var showAllPinned by remember(selectedProvId) { mutableStateOf(false) }
+            val visiblePinned = remember(savedModelsList, showAllPinned) {
+                val distinctPinned = savedModelsList.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (showAllPinned) distinctPinned else distinctPinned.take(24)
+            }
+            Text(
+                text = stringResource(R.string.prov_saved_models_label),
+                fontSize = ForgeType.Caption,
+                color = ForgeColors.TextSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                visiblePinned.forEach { pinned ->
+                    val isCurrent = pinned == modelId.trim()
+                    Surface(
+                        color = if (isCurrent) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
+                        shape = ForgeRadius.ShapeS,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) ForgeColors.AccentBlue else ForgeColors.BorderHighlight.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier
+                            .clip(ForgeRadius.ShapeS)
+                            .clickable {
+                                modelId = pinned
+                                val manual = modelCtxOverrides[pinned]
+                                if (manual != null) {
+                                    contextWin = manual.toString()
+                                } else if (autoContextWin) {
+                                    val scanned = mergedCtxById[pinned]
+                                    val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
+                                        modelId = pinned,
+                                        providerType = pType,
+                                        category = effCategory
+                                    )
+                                    contextWin = inferred.toString()
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = pinned,
+                                fontFamily = MonoFont,
+                                fontSize = ForgeType.Caption,
+                                color = if (isCurrent) ForgeColors.AccentBlue else ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = FmIcons.Close,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = ForgeColors.TextSecondary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        savedModelsList = savedModelsList.filterNot { it == pinned }
+                                    }
+                            )
+                        }
+                    }
+                }
+                if (!showAllPinned && savedModelsList.size > visiblePinned.size) {
+                    ForgeActionPill(
+                        text = "+${savedModelsList.size - visiblePinned.size}",
+                        fontSize = ForgeType.Caption,
+                        minHeight = 26.dp,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 3.dp,
+                        onClick = { showAllPinned = true }
+                    )
+                }
+            }
+        }
+
+        scanStatus?.let { msg ->
+            Text(
+                msg,
+                fontSize = ForgeType.Caption,
+                color = if (scanIsError) ForgeColors.DangerRed else ForgeColors.AccentEmerald
+            )
+        }
+
+        ModelSelectorButton(
+            models = mergedModels,
+            currentModelId = modelId,
+            isScanning = isScanning,
+            onScanIfNeeded = triggerModelScan,
+            onSelectModel = { selectedId ->
+                modelId = selectedId
+                val manual = modelCtxOverrides[selectedId]
+                if (manual != null) {
+                    contextWin = manual.toString()
+                } else if (autoContextWin) {
+                    val scanned = mergedCtxById[selectedId]
+                    val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
+                        modelId = selectedId,
+                        providerType = pType,
+                        category = effCategory
+                    )
+                    contextWin = inferred.toString()
+                }
+            }
         )
+
+        SwitchRow(
+            title = stringResource(R.string.ctx_window_auto_toggle),
+            checked = isCurrentModelAutoCtx,
+            onCheckedChange = { enabled ->
+                if (enabled) {
+                    autoContextWin = true
+                    modelCtxOverrides = modelCtxOverrides - activeCleanModel
+                    val scanned = mergedCtxById[activeCleanModel]
+                    val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
+                        modelId = activeCleanModel,
+                        providerType = pType,
+                        category = effCategory
+                    )
+                    contextWin = inferred.toString()
+                } else {
+                    val curTokens = (contextWin.toIntOrNull() ?: pType.defaultContextWindow).coerceAtLeast(1024)
+                    modelCtxOverrides = modelCtxOverrides + (activeCleanModel to curTokens)
+                }
+            }
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = isCurrentModelAutoCtx,
+                onClick = {
+                    autoContextWin = true
+                    modelCtxOverrides = modelCtxOverrides - activeCleanModel
+                    val scanned = mergedCtxById[activeCleanModel]
+                    val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
+                        modelId = activeCleanModel,
+                        providerType = pType,
+                        category = effCategory
+                    )
+                    contextWin = inferred.toString()
+                },
+                label = { Text(stringResource(R.string.ctx_window_auto), fontSize = ForgeType.Caption) }
+            )
+            listOf(8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576).forEach { preset ->
+                val curVal = contextWin.toIntOrNull()
+                val selectedPreset = !isCurrentModelAutoCtx && curVal == preset
+                FilterChip(
+                    selected = selectedPreset,
+                    onClick = {
+                        contextWin = preset.toString()
+                        modelCtxOverrides = modelCtxOverrides + (activeCleanModel to preset)
+                    },
+                    label = { Text(ContextWindowResolver.formatTokensShort(preset), fontSize = ForgeType.Caption) }
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = contextWin,
+                onValueChange = { raw ->
+                    val digits = raw.filter { c -> c.isDigit() }
+                    contextWin = digits
+                    val parsed = digits.toIntOrNull()
+                    if (parsed != null && parsed >= 1024) {
+                        modelCtxOverrides = modelCtxOverrides + (activeCleanModel to parsed)
+                    }
+                },
+                label = { Text(stringResource(R.string.settings_context_window)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = maxTokensText,
+                onValueChange = { maxTokensText = it.filter { c -> c.isDigit() } },
+                label = { Text(stringResource(R.string.prov_max_tokens_label)) },
+                placeholder = { Text("0 = ${stringResource(R.string.ctx_window_auto)}") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            visiblePinned.forEach { pinned ->
-                val isCurrent = pinned == modelId.trim()
-                Surface(
-                    color = if (isCurrent) ForgeColors.AccentBlue.copy(alpha = 0.22f) else ForgeColors.SurfaceElevated,
-                    shape = ForgeRadius.ShapeS,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isCurrent) ForgeColors.AccentBlue else ForgeColors.BorderHighlight.copy(alpha = 0.7f)
-                    ),
-                    modifier = Modifier
-                        .clip(ForgeRadius.ShapeS)
-                        .clickable {
-                            modelId = pinned
-                            val manual = modelCtxOverrides[pinned]
-                            if (manual != null) {
-                                contextWin = manual.toString()
-                            } else if (autoContextWin) {
-                                val scanned = mergedCtxById[pinned]
-                                val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
-                                    modelId = pinned,
-                                    providerType = pType,
-                                    category = effCategory
-                                )
-                                contextWin = inferred.toString()
-                            }
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = pinned,
-                            fontFamily = MonoFont,
-                            fontSize = ForgeType.Caption,
-                            color = if (isCurrent) ForgeColors.AccentBlue else ForgeColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = FmIcons.Close,
-                            contentDescription = stringResource(R.string.action_delete),
-                            tint = ForgeColors.TextSecondary,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    savedModelsList = savedModelsList.filterNot { it == pinned }
-                                }
-                        )
-                    }
-                }
-            }
-            if (!showAllPinned && savedModelsList.size > visiblePinned.size) {
-                ForgeActionPill(
-                    text = "+${savedModelsList.size - visiblePinned.size}",
-                    fontSize = ForgeType.Caption,
-                    minHeight = 26.dp,
-                    horizontalPadding = 8.dp,
-                    verticalPadding = 3.dp,
-                    onClick = { showAllPinned = true }
+            val autoLabel = stringResource(R.string.ctx_window_auto)
+            val outPresets = listOf(0 to autoLabel, 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 128000 to "128K")
+            val curMax = maxTokensText.toIntOrNull() ?: 0
+            outPresets.forEach { (presetVal, presetLabel) ->
+                FilterChip(
+                    selected = curMax == presetVal,
+                    onClick = { maxTokensText = presetVal.toString() },
+                    label = { Text(presetLabel, fontSize = ForgeType.Caption) }
                 )
             }
         }
-    }
 
-    scanStatus?.let { msg ->
+        HorizontalDivider(color = ForgeColors.BorderSubtle)
         Text(
-            msg,
-            fontSize = ForgeType.Caption,
-            color = if (scanIsError) ForgeColors.DangerRed else ForgeColors.AccentEmerald
+            stringResource(R.string.settings_temperature_fmt, String.format(java.util.Locale.US, "%.2f", temperature)),
+            fontSize = ForgeType.Meta,
+            color = ForgeColors.TextPrimary
         )
-    }
-
-    ModelSelectorButton(
-        models = mergedModels,
-        currentModelId = modelId,
-        isScanning = isScanning,
-        onScanIfNeeded = triggerModelScan,
-        onSelectModel = { selectedId ->
-            modelId = selectedId
-            val manual = modelCtxOverrides[selectedId]
-            if (manual != null) {
-                contextWin = manual.toString()
-            } else if (autoContextWin) {
-                val scanned = mergedCtxById[selectedId]
-                val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
-                    modelId = selectedId,
-                    providerType = pType,
-                    category = effCategory
-                )
-                contextWin = inferred.toString()
-            }
-        }
-    )
-
-    // 10. Context Window (Auto-detect by Model + Quick Presets + Manual Input) & Max Output Tokens
-    val activeCleanModel = modelId.trim().ifBlank { pType.defaultModel }
-    val isCurrentModelAutoCtx = autoContextWin && !modelCtxOverrides.containsKey(activeCleanModel)
-    SwitchRow(
-        title = stringResource(R.string.ctx_window_auto_toggle),
-        checked = isCurrentModelAutoCtx,
-        onCheckedChange = { enabled ->
-            if (enabled) {
-                autoContextWin = true
-                modelCtxOverrides = modelCtxOverrides - activeCleanModel
-                val scanned = mergedCtxById[activeCleanModel]
-                val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
-                    modelId = activeCleanModel,
-                    providerType = pType,
-                    category = effCategory
-                )
-                contextWin = inferred.toString()
-            } else {
-                val curTokens = (contextWin.toIntOrNull() ?: pType.defaultContextWindow).coerceAtLeast(1024)
-                modelCtxOverrides = modelCtxOverrides + (activeCleanModel to curTokens)
-            }
-        }
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        FilterChip(
-            selected = isCurrentModelAutoCtx,
-            onClick = {
-                autoContextWin = true
-                modelCtxOverrides = modelCtxOverrides - activeCleanModel
-                val scanned = mergedCtxById[activeCleanModel]
-                val inferred = scanned ?: ContextWindowResolver.inferContextWindow(
-                    modelId = activeCleanModel,
-                    providerType = pType,
-                    category = effCategory
-                )
-                contextWin = inferred.toString()
-            },
-            label = { Text(stringResource(R.string.ctx_window_auto), fontSize = ForgeType.Caption) }
-        )
-        listOf(8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576).forEach { preset ->
-            val curVal = contextWin.toIntOrNull()
-            val selectedPreset = !isCurrentModelAutoCtx && curVal == preset
-            FilterChip(
-                selected = selectedPreset,
-                onClick = {
-                    contextWin = preset.toString()
-                    modelCtxOverrides = modelCtxOverrides + (activeCleanModel to preset)
-                },
-                label = { Text(ContextWindowResolver.formatTokensShort(preset), fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = contextWin,
-            onValueChange = { raw ->
-                val digits = raw.filter { c -> c.isDigit() }
-                contextWin = digits
-                val parsed = digits.toIntOrNull()
-                if (parsed != null && parsed >= 1024) {
-                    modelCtxOverrides = modelCtxOverrides + (activeCleanModel to parsed)
-                }
-            },
-            label = { Text(stringResource(R.string.settings_context_window)) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.weight(1f)
-        )
-        OutlinedTextField(
-            value = maxTokensText,
-            onValueChange = { maxTokensText = it.filter { c -> c.isDigit() } },
-            label = { Text(stringResource(R.string.prov_max_tokens_label)) },
-            placeholder = { Text("0 = ${stringResource(R.string.ctx_window_auto)}") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.weight(1f)
-        )
-    }
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        val autoLabel = stringResource(R.string.ctx_window_auto)
-        val outPresets = listOf(0 to autoLabel, 2048 to "2K", 4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 128000 to "128K")
-        val curMax = maxTokensText.toIntOrNull() ?: 0
-        outPresets.forEach { (presetVal, presetLabel) ->
-            FilterChip(
-                selected = curMax == presetVal,
-                onClick = { maxTokensText = presetVal.toString() },
-                label = { Text(presetLabel, fontSize = ForgeType.Caption) }
-            )
+        Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
+        SwitchRow(stringResource(R.string.settings_enable_thinking), enableThinking) { enableThinking = it }
+        if (!hideKeyBox) {
+            SwitchRow(stringResource(R.string.settings_auto_rotate_keys), autoRotate) { autoRotate = it }
         }
     }
 
@@ -1906,47 +1989,19 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
-                        value = extraBodyJson,
-                        onValueChange = { extraBodyJson = it },
-                        label = { Text(stringResource(R.string.prov_extra_body_label)) },
-                        placeholder = { Text("{\"chat_template_kwargs\":{\"enable_thinking\":false}}") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
+                    ExtraBodyJsonField(
+                        extraBodyJson = extraBodyJson,
+                        onExtraBodyJsonChange = { extraBodyJson = it }
                     )
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val extraSnippets = listOf(
-                            "Clear {}" to "{}",
-                            "Qwen no-think" to "{\"chat_template_kwargs\":{\"enable_thinking\":false}}",
-                            "OpenRouter fallbacks" to "{\"provider\":{\"allow_fallbacks\":true}}",
-                            "OpenRouter image gen" to "{\"modalities\":[\"image\",\"text\"]}",
-                            "Reasoning high" to "{\"reasoning_effort\":\"high\"}"
+                    if (!showHeadersInConnectionCard) {
+                        CustomHeadersEditorCard(
+                            headersJson = headersJson,
+                            onHeadersJsonChange = { headersJson = it },
+                            keySeed = selectedProvId,
+                            compact = true
                         )
-                        extraSnippets.forEach { (label, snippet) ->
-                            ForgeActionPill(
-                                text = label,
-                                fontSize = ForgeType.Caption,
-                                minHeight = 28.dp,
-                                horizontalPadding = 8.dp,
-                                verticalPadding = 3.dp,
-                                onClick = { extraBodyJson = snippet }
-                            )
-                        }
                     }
-
-                    OutlinedTextField(
-                        value = headersJson,
-                        onValueChange = { headersJson = it },
-                        label = { Text(stringResource(R.string.settings_custom_headers_json)) },
-                        placeholder = { Text("{\"HTTP-Referer\":\"https://forgemind.local\"}") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
 
                     OutlinedTextField(
                         value = timeoutSecText,
@@ -1967,21 +2022,10 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
-    Text(
-        stringResource(R.string.settings_temperature_fmt, String.format(java.util.Locale.US, "%.2f", temperature)),
-        fontSize = ForgeType.Meta,
-        color = ForgeColors.TextPrimary
-    )
-    Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
-
-    SwitchRow(stringResource(R.string.settings_enable_thinking), enableThinking) { enableThinking = it }
-    if (!hideKeyBox) {
-        SwitchRow(stringResource(R.string.settings_auto_rotate_keys), autoRotate) { autoRotate = it }
-    }
-
     // 12. Live Connection Test + Save / Save & Activate Buttons
+    val canSaveDraft = headersParseResult.isValid && extraBodyValid
     OutlinedButton(
-        enabled = !isTestingConn,
+        enabled = !isTestingConn && canSaveDraft,
         border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.75f)),
         onClick = {
             val draft = buildDraftConfig()
@@ -2037,6 +2081,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Button(
+            enabled = canSaveDraft,
             onClick = {
                 vm.saveProviderConfig(buildDraftConfig(), makeActive = true)
             },
@@ -2050,6 +2095,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             )
         }
         OutlinedButton(
+            enabled = canSaveDraft,
             border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
             onClick = {
                 vm.saveProviderConfig(buildDraftConfig(), makeActive = false)
@@ -2063,6 +2109,27 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 softWrap = false
             )
         }
+    }
+
+    // Dialog 0: 1-Tap JSON / cURL AI Config Importer
+    if (showImportJsonDialog) {
+        ImportProviderJsonDialog(
+            onDismiss = { showImportJsonDialog = false },
+            onImport = { importedCfg ->
+                vm.saveProviderConfig(importedCfg, makeActive = true)
+                categoryFilter = null
+                selectedProvId = importedCfg.providerId
+                showImportJsonDialog = false
+                vm.scanModelsForProvider(
+                    config = importedCfg,
+                    persistContextUpdate = true,
+                    onStatus = { msg, isErr ->
+                        scanStatus = msg
+                        scanIsError = isErr
+                    }
+                )
+            }
+        )
     }
 
     // Dialog A: 1-Tap Local Network AI Scanner
@@ -2088,6 +2155,16 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 categoryFilter = null
                 selectedProvId = createdCfg.providerId
                 createDialogCategory = null
+                if (createdCfg.baseUrl.isNotBlank() && !createdCfg.baseUrl.contains("example.com", ignoreCase = true)) {
+                    vm.scanModelsForProvider(
+                        config = createdCfg,
+                        persistContextUpdate = true,
+                        onStatus = { msg, isErr ->
+                            scanStatus = msg
+                            scanIsError = isErr
+                        }
+                    )
+                }
             }
         )
     }
@@ -2478,7 +2555,8 @@ private fun AddCustomOrLanProviderDialog(
     val context = LocalContext.current
     val isLan = category == ProviderCategory.LOCAL_LAN
 
-    val presets = remember(isLan) {
+    val cfOllamaPresetLabel = stringResource(R.string.prov_preset_cf_ollama)
+    val presets = remember(isLan, cfOllamaPresetLabel) {
         if (isLan) {
             listOf(
                 NewProviderPreset(
@@ -2548,6 +2626,15 @@ private fun AddCustomOrLanProviderDialog(
         } else {
             listOf(
                 NewProviderPreset(
+                    chipLabel = cfOllamaPresetLabel,
+                    defaultName = "Ollama Cloudflare",
+                    baseUrl = "https://ollama.example.com/v1",
+                    modelId = "",
+                    wireProtocol = WireProtocol.OPENAI_COMPAT,
+                    authMode = ProviderAuthMode.NONE,
+                    contextWindow = 32_768
+                ),
+                NewProviderPreset(
                     chipLabel = "OpenAI-Compatible (/v1)",
                     defaultName = "Custom OpenAI API",
                     baseUrl = "https://api.example.com/v1",
@@ -2605,17 +2692,23 @@ private fun AddCustomOrLanProviderDialog(
     var baseUrl by remember(isLan) { mutableStateOf("") }
     var modelId by remember(isLan) { mutableStateOf("") }
     var wireProto by remember(isLan) { mutableStateOf(initial.wireProtocol) }
-    var authMode by remember(isLan) { mutableStateOf(initial.authMode) }
+    var authMode by remember(isLan) { mutableStateOf(if (isLan) ProviderAuthMode.NONE else ProviderAuthMode.BEARER) }
     var apiKey by remember(isLan) { mutableStateOf("") }
     var rawEndpoint by remember(isLan) { mutableStateOf(initial.rawEndpointUrl) }
     var customHeader by remember(isLan) { mutableStateOf(initial.customAuthHeader) }
+    var customHeadersJson by remember(isLan) { mutableStateOf("{}") }
     var contextWindow by remember(isLan) { mutableStateOf(initial.contextWindow.toString()) }
     var contextEdited by remember(isLan) { mutableStateOf(false) }
+    var showNestedImport by remember { mutableStateOf(false) }
+
+    val customHeadersValid = remember(customHeadersJson) {
+        com.forgemind.app.llm.CustomHeadersParser.parse(customHeadersJson).isValid
+    }
 
     fun buildCreatedConfig(): ProviderConfig {
         val prefix = if (isLan) "lan" else "custom"
         val id = "${prefix}_${UUID.randomUUID().toString().take(8)}"
-        val trimmedModel = modelId.trim().ifBlank { "default" }
+        val trimmedModel = modelId.trim()
         return ProviderConfig(
             providerId = id,
             customDisplayName = name.trim().ifBlank {
@@ -2624,15 +2717,30 @@ private fun AddCustomOrLanProviderDialog(
             baseUrl = baseUrl.trim(),
             modelId = trimmedModel,
             apiKeysRaw = apiKey.trim(),
+            customHeadersJson = com.forgemind.app.llm.CustomHeadersParser.normalizeToJson(customHeadersJson),
             contextWindow = (contextWindow.toIntOrNull() ?: initial.contextWindow).coerceAtLeast(1024),
-            modelContextOverrides = if(contextEdited) mapOf(trimmedModel to (contextWindow.toIntOrNull() ?: initial.contextWindow).coerceAtLeast(1024)) else emptyMap(),
+            autoContextWindow = !contextEdited,
+            modelContextOverrides = if (contextEdited && trimmedModel.isNotEmpty()) {
+                mapOf(trimmedModel to (contextWindow.toIntOrNull() ?: initial.contextWindow).coerceAtLeast(1024))
+            } else emptyMap(),
             isUserCreated = true,
             categoryOverride = category,
             wireProtocolOverride = wireProto,
             authMode = authMode,
             customAuthHeader = customHeader.trim().ifBlank { "X-API-Key" },
             rawEndpointUrl = rawEndpoint,
-            savedModels = listOf(trimmedModel)
+            savedModels = if (trimmedModel.isNotEmpty()) listOf(trimmedModel) else emptyList()
+        )
+    }
+
+    if (showNestedImport) {
+        ImportProviderJsonDialog(
+            targetCategory = category,
+            onDismiss = { showNestedImport = false },
+            onImport = { imported ->
+                showNestedImport = false
+                onCreate(imported, true)
+            }
         )
     }
 
@@ -2653,6 +2761,15 @@ private fun AddCustomOrLanProviderDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                ForgeActionPill(
+                    text = stringResource(R.string.prov_btn_import_json),
+                    icon = FmIcons.FileCode,
+                    accentColor = ForgeColors.AccentCyan,
+                    active = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showNestedImport = true }
+                )
+
                 Text(
                     stringResource(R.string.add_prov_preset_label),
                     fontSize = ForgeType.Caption,
@@ -2669,6 +2786,7 @@ private fun AddCustomOrLanProviderDialog(
                             name = ""
                             baseUrl = ""
                             modelId = ""
+                            customHeadersJson = "{}"
                         },
                         label = { Text(stringResource(R.string.add_prov_manual), fontSize = ForgeType.Caption) }
                     )
@@ -2685,6 +2803,14 @@ private fun AddCustomOrLanProviderDialog(
                                 rawEndpoint = p.rawEndpointUrl
                                 customHeader = p.customAuthHeader
                                 contextWindow = p.contextWindow.toString(); contextEdited = true
+                                if (p.chipLabel == cfOllamaPresetLabel) {
+                                    customHeadersJson = com.forgemind.app.llm.CustomHeadersParser.toPrettyJson(
+                                        linkedMapOf(
+                                            "CF-Access-Client-Id" to "",
+                                            "CF-Access-Client-Secret" to ""
+                                        )
+                                    )
+                                }
                             },
                             label = { Text(p.chipLabel, fontSize = ForgeType.Caption) }
                         )
@@ -2783,12 +2909,19 @@ private fun AddCustomOrLanProviderDialog(
                     checked = rawEndpoint,
                     onCheckedChange = { rawEndpoint = it }
                 )
+
+                CustomHeadersEditorCard(
+                    headersJson = customHeadersJson,
+                    onHeadersJsonChange = { customHeadersJson = it },
+                    keySeed = isLan,
+                    compact = true
+                )
             }
         },
         confirmButton = {
             Button(
                 onClick = { onCreate(buildCreatedConfig(), true) },
-                enabled = baseUrl.isNotBlank()
+                enabled = baseUrl.isNotBlank() && customHeadersValid
             ) {
                 Text(stringResource(R.string.prov_save_and_activate))
             }
@@ -4316,18 +4449,14 @@ private fun McpServerEditorDialog(
     val urlInvalid = transport != McpTransport.SSH_STDIO && trimmedEndpoint.isNotBlank() &&
         !trimmedEndpoint.startsWith("http://", ignoreCase = true) &&
         !trimmedEndpoint.startsWith("https://", ignoreCase = true)
-    val extraHeadersInvalid = transport != McpTransport.SSH_STDIO && extraHeadersJson.isNotBlank() && run {
-        val parsed = runCatching { LlmHttpFactory.json.parseToJsonElement(extraHeadersJson) }.getOrNull()
-        parsed !is JsonObject
-    }
+    val extraHeadersInvalid = transport != McpTransport.SSH_STDIO && extraHeadersJson.isNotBlank() &&
+        !com.forgemind.app.llm.CustomHeadersParser.parse(extraHeadersJson).isValid
     val canSave = name.isNotBlank() && trimmedEndpoint.isNotBlank() && !urlInvalid && !extraHeadersInvalid
 
     fun buildCombinedHeadersJson(): String = buildJsonObject {
-        val extras = runCatching {
-            LlmHttpFactory.json.parseToJsonElement(extraHeadersJson.ifBlank { "{}" }).jsonObject
-        }.getOrNull()
-        extras?.forEach { (k, v) ->
-            if (k.isNotBlank()) put(k.trim(), v)
+        val extras = com.forgemind.app.llm.CustomHeadersParser.parse(extraHeadersJson).headers
+        extras.forEach { (k, v) ->
+            if (k.isNotBlank()) put(k.trim(), JsonPrimitive(v))
         }
         when (authMode) {
             McpAuthMode.NONE -> Unit

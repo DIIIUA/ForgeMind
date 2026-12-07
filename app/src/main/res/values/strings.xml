@@ -2617,4 +2617,29 @@
     <string name="sched_err_invalid_time_once">Invalid date/time. Use YYYY-MM-DDTHH:mm (for example 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">Unknown IANA time zone (for example UTC or Europe/Berlin).</string>
     <string name="sched_err_past_time">Scheduled time is in the past. Pick a future date/time.</string>
+
+    <string name="prov_btn_import_json">Import JSON</string>
+    <string name="prov_section_connection">Connection &amp; Endpoint</string>
+    <string name="prov_section_model">Model &amp; Context</string>
+    <string name="prov_section_headers">Custom HTTP Headers</string>
+    <string name="prov_headers_mode_fields">Fields</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">Paste</string>
+    <string name="prov_headers_format_btn">Format</string>
+    <string name="prov_headers_add_btn">+ Header</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">Clear</string>
+    <string name="prov_headers_name_label">Header name</string>
+    <string name="prov_headers_value_label">Header value</string>
+    <string name="prov_headers_empty_hint">No custom headers. Add fields, tap + CF-Access, or paste JSON / Header: Value lines.</string>
+    <string name="prov_headers_valid_fmt">Valid · %1$d header(s)</string>
+    <string name="prov_headers_badge_fmt">%1$d headers</string>
+    <string name="prov_extra_body_invalid">Invalid JSON object</string>
+    <string name="prov_extra_body_valid">Valid JSON</string>
+    <string name="prov_import_title">Import AI Config (JSON / cURL)</string>
+    <string name="prov_import_desc">Paste a JSON config (e.g. Cloudflare Access / Ollama / OpenAI) or a cURL command. URL, protocol, model and custom headers are detected automatically.</string>
+    <string name="prov_import_field_label">Config JSON or cURL</string>
+    <string name="prov_import_btn">Import &amp; Connect</string>
+    <string name="prov_import_preview_title">Detected configuration</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Remote Ollama</string>
 </resources>

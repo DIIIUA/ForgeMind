@@ -2586,4 +2586,29 @@
     <string name="sched_err_invalid_time_once">日期/时间格式无效。请使用 YYYY-MM-DDTHH:mm（例如 2026-12-31T09:00）。</string>
     <string name="sched_err_invalid_zone">未知的 IANA 时区（例如 UTC 或 Europe/Berlin）。</string>
     <string name="sched_err_past_time">计划时间已过期。请选择未来的日期/时间。</string>
+
+    <string name="prov_btn_import_json">导入 JSON</string>
+    <string name="prov_section_connection">连接与端点</string>
+    <string name="prov_section_model">模型与上下文</string>
+    <string name="prov_section_headers">自定义 HTTP 请求头</string>
+    <string name="prov_headers_mode_fields">字段</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">粘贴</string>
+    <string name="prov_headers_format_btn">格式化</string>
+    <string name="prov_headers_add_btn">+ 请求头</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">清空</string>
+    <string name="prov_headers_name_label">请求头名称</string>
+    <string name="prov_headers_value_label">请求头值</string>
+    <string name="prov_headers_empty_hint">暂无自定义请求头。可添加字段、点击 + CF-Access，或粘贴 JSON / Header: Value 行。</string>
+    <string name="prov_headers_valid_fmt">有效 · %1$d 个请求头</string>
+    <string name="prov_headers_badge_fmt">%1$d 请求头</string>
+    <string name="prov_extra_body_invalid">无效的 JSON 对象</string>
+    <string name="prov_extra_body_valid">有效的 JSON</string>
+    <string name="prov_import_title">导入 AI 配置 (JSON / cURL)</string>
+    <string name="prov_import_desc">粘贴 JSON 配置（如 Cloudflare Access / Ollama / OpenAI）或 cURL 命令，将自动识别地址、协议、模型和请求头。</string>
+    <string name="prov_import_field_label">配置 JSON 或 cURL</string>
+    <string name="prov_import_btn">导入并连接</string>
+    <string name="prov_import_preview_title">已识别的配置</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / 远程 Ollama</string>
 </resources>

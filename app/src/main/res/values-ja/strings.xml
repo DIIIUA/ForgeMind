@@ -2586,4 +2586,29 @@
     <string name="sched_err_invalid_time_once">日時が無効です。YYYY-MM-DDTHH:mm 形式で入力してください（例: 2026-12-31T09:00）。</string>
     <string name="sched_err_invalid_zone">不明な IANA タイムゾーンです（例: UTC または Europe/Berlin）。</string>
     <string name="sched_err_past_time">指定された時刻は過去です。未来の日時を選択してください。</string>
+
+    <string name="prov_btn_import_json">JSONインポート</string>
+    <string name="prov_section_connection">接続とエンドポイント</string>
+    <string name="prov_section_model">モデルとコンテキスト</string>
+    <string name="prov_section_headers">カスタムHTTPヘッダー</string>
+    <string name="prov_headers_mode_fields">項目</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">貼り付け</string>
+    <string name="prov_headers_format_btn">整形</string>
+    <string name="prov_headers_add_btn">+ ヘッダー</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">クリア</string>
+    <string name="prov_headers_name_label">ヘッダー名</string>
+    <string name="prov_headers_value_label">ヘッダー値</string>
+    <string name="prov_headers_empty_hint">カスタムヘッダーはありません。項目を追加するか、+ CF-Access をタップ、または JSON / Header: Value を貼り付けてください。</string>
+    <string name="prov_headers_valid_fmt">有効 · %1$d 件のヘッダー</string>
+    <string name="prov_headers_badge_fmt">%1$d ヘッダー</string>
+    <string name="prov_extra_body_invalid">無効なJSONオブジェクト</string>
+    <string name="prov_extra_body_valid">有効なJSON</string>
+    <string name="prov_import_title">AI設定をインポート (JSON / cURL)</string>
+    <string name="prov_import_desc">JSON設定（Cloudflare Access / Ollama / OpenAI など）または cURL コマンドを貼り付けます。URL・プロトコル・モデル・ヘッダーが自動検出されます。</string>
+    <string name="prov_import_field_label">設定 JSON または cURL</string>
+    <string name="prov_import_btn">インポートして接続</string>
+    <string name="prov_import_preview_title">検出された設定</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / リモートOllama</string>
 </resources>

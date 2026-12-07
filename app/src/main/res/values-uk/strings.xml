@@ -2586,4 +2586,29 @@
     <string name="sched_err_invalid_time_once">Неправильний формат дати/часу. Використовуйте РРРР-ММ-ДДTГГ:хх (наприклад 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">Невідомий часовий пояс IANA (наприклад UTC або Europe/Berlin).</string>
     <string name="sched_err_past_time">Запланований час уже минув. Виберіть дату/час у майбутньому.</string>
+
+    <string name="prov_btn_import_json">Імпорт JSON</string>
+    <string name="prov_section_connection">Підключення та адреса</string>
+    <string name="prov_section_model">Модель і контекст</string>
+    <string name="prov_section_headers">Власні HTTP-заголовки</string>
+    <string name="prov_headers_mode_fields">Поля</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">Вставити</string>
+    <string name="prov_headers_format_btn">Формат</string>
+    <string name="prov_headers_add_btn">+ Заголовок</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">Очистити</string>
+    <string name="prov_headers_name_label">Назва заголовка</string>
+    <string name="prov_headers_value_label">Значення</string>
+    <string name="prov_headers_empty_hint">Заголовків немає. Додайте поля, натисніть + CF-Access або вставте JSON / рядки Header: Value.</string>
+    <string name="prov_headers_valid_fmt">Коректно · %1$d загол.</string>
+    <string name="prov_headers_badge_fmt">%1$d загол.</string>
+    <string name="prov_extra_body_invalid">Некоректний JSON-об\'єкт</string>
+    <string name="prov_extra_body_valid">Коректний JSON</string>
+    <string name="prov_import_title">Імпорт ШІ-конфіга (JSON / cURL)</string>
+    <string name="prov_import_desc">Вставте JSON-конфіг (наприклад, Cloudflare Access / Ollama / OpenAI) або команду cURL. Адреса, протокол, модель і заголовки визначаться автоматично.</string>
+    <string name="prov_import_field_label">JSON конфіга або cURL</string>
+    <string name="prov_import_btn">Імпортувати</string>
+    <string name="prov_import_preview_title">Розпізнана конфігурація</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Віддалена Ollama</string>
 </resources>

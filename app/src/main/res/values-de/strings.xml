@@ -2586,4 +2586,29 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="sched_err_invalid_time_once">Ungültiges Datum/Uhrzeit. Verwenden Sie YYYY-MM-DDTHH:mm (z. B. 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">Unbekannte IANA-Zeitzone (z. B. UTC oder Europe/Berlin).</string>
     <string name="sched_err_past_time">Geplante Zeit liegt in der Vergangenheit. Wählen Sie Datum/Uhrzeit in der Zukunft.</string>
+
+    <string name="prov_btn_import_json">JSON importieren</string>
+    <string name="prov_section_connection">Verbindung &amp; Endpunkt</string>
+    <string name="prov_section_model">Modell &amp; Kontext</string>
+    <string name="prov_section_headers">Benutzerdefinierte HTTP-Header</string>
+    <string name="prov_headers_mode_fields">Felder</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">Einfügen</string>
+    <string name="prov_headers_format_btn">Formatieren</string>
+    <string name="prov_headers_add_btn">+ Header</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">Leeren</string>
+    <string name="prov_headers_name_label">Header-Name</string>
+    <string name="prov_headers_value_label">Header-Wert</string>
+    <string name="prov_headers_empty_hint">Keine benutzerdefinierten Header. Felder hinzufügen, + CF-Access tippen oder JSON / Header: Value einfügen.</string>
+    <string name="prov_headers_valid_fmt">Gültig · %1$d Header</string>
+    <string name="prov_headers_badge_fmt">%1$d Header</string>
+    <string name="prov_extra_body_invalid">Ungültiges JSON-Objekt</string>
+    <string name="prov_extra_body_valid">Gültiges JSON</string>
+    <string name="prov_import_title">KI-Konfiguration importieren (JSON / cURL)</string>
+    <string name="prov_import_desc">Füge eine JSON-Konfiguration (z. B. Cloudflare Access / Ollama / OpenAI) oder einen cURL-Befehl ein. URL, Protokoll, Modell und Header werden automatisch erkannt.</string>
+    <string name="prov_import_field_label">Konfigurations-JSON oder cURL</string>
+    <string name="prov_import_btn">Importieren &amp; verbinden</string>
+    <string name="prov_import_preview_title">Erkannte Konfiguration</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Remote-Ollama</string>
 </resources>

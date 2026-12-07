@@ -125,6 +125,8 @@ class ModelScanner(
 
             WireProtocol.OLLAMA_NATIVE -> try {
                 val base = LlmHttpFactory.normalizeBaseUrl(rawBase, ProviderType.OLLAMA.defaultBaseUrl)
+                    .removeSuffix("/v1/chat/completions")
+                    .removeSuffix("/chat/completions")
                     .removeSuffix("/api/chat")
                     .removeSuffix("/api")
                     .removeSuffix("/v1")
@@ -350,23 +352,14 @@ class ModelScanner(
             WireProtocol.OLLAMA_NATIVE -> {
                 return@withContext runCatching {
                     val base = LlmHttpFactory.normalizeBaseUrl(config.baseUrl, ProviderType.OLLAMA.defaultBaseUrl)
+                        .removeSuffix("/v1/chat/completions")
+                        .removeSuffix("/chat/completions")
                         .removeSuffix("/api/chat")
                         .removeSuffix("/api")
                         .removeSuffix("/v1")
                     val tagsResult = runCatching {
                         val body = executeAuthedGet(httpClient, "$base/api/tags", config, firstKey, ProviderAuthMode.BEARER)
-                        val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
-                            ?: error("Invalid Ollama tags payload")
-                        val arr = obj["models"] as? JsonArray ?: error("Missing models array")
-                        arr.mapNotNull { el ->
-                            val m = el as? JsonObject ?: return@mapNotNull null
-                            val name = (m["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                            val details = m["details"] as? JsonObject
-                            val paramSize = (details?.get("parameter_size") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                            val quant = (details?.get("quantization_level") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                            val hint = listOfNotNull(paramSize, quant).joinToString(" · ").takeIf { it.isNotBlank() }
-                            ModelInfo(id = name, name = name, pricingHint = hint)
-                        }
+                        parseOllamaTagsModels(body)
                     }
                     val list = tagsResult.getOrElse { err ->
                         if (err is CancellationException) throw err
@@ -427,15 +420,15 @@ class ModelScanner(
             throw primaryResult.exceptionOrNull()!!
         }
 
-        val parsed = parseOpenAiModelsJson(rawJson, type, targetUrl.substringBefore('?'))
+        var enriched = parseOpenAiModelsJson(rawJson, type, targetUrl.substringBefore('?'))
         if ((config.effectiveCategory() == ProviderCategory.LOCAL_LAN || LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) &&
-            parsed.size <= 250 &&
-            parsed.any { it.contextLength == null || it.contextLength <= 0 }
+            enriched.size <= 250 &&
+            enriched.any { it.contextLength == null || it.contextLength <= 0 }
         ) {
             val localCtxMap = probeLocalExtraContextMap(httpClient, config, firstKey)
             if (localCtxMap.isNotEmpty()) {
-                return deduplicateModels(
-                    parsed.map { m ->
+                enriched = deduplicateModels(
+                    enriched.map { m ->
                         val liveCtx = localCtxMap[m.id] ?: localCtxMap["*"]
                         if (liveCtx != null && (m.contextLength == null || m.contextLength <= 0)) {
                             m.copy(contextLength = liveCtx)
@@ -446,7 +439,35 @@ class ModelScanner(
                 )
             }
         }
-        return parsed
+        if ((config.effectiveCategory() == ProviderCategory.CUSTOM ||
+                config.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
+                LlmHttpFactory.isLocalOrPrivateHost(config.baseUrl)) &&
+            enriched.size in 1..30 &&
+            enriched.any { it.contextLength == null || it.contextLength <= 0 }
+        ) {
+            // Ollama exposed via OpenAI-compatible `/v1` (local or Cloudflare Tunnel) omits
+            // `context_length` in `/v1/models` while exposing full metadata in `/api/tags`.
+            val ollamaRoot = base.removeSuffix("/v1").removeSuffix("/api/v1").removeSuffix("/api")
+            val tagsModels = runCatching {
+                val tagsBody = executeAuthedGet(httpClient, "$ollamaRoot/api/tags", config, firstKey, ProviderAuthMode.BEARER)
+                parseOllamaTagsModels(tagsBody)
+            }.getOrNull().orEmpty()
+            if (tagsModels.isNotEmpty()) {
+                val byId = tagsModels.associateBy { it.id }
+                enriched = deduplicateModels(
+                    enriched.map { m ->
+                        val match = byId[m.id]
+                        if (match != null) {
+                            m.copy(
+                                contextLength = m.contextLength ?: match.contextLength,
+                                pricingHint = m.pricingHint ?: match.pricingHint
+                            )
+                        } else m
+                    }
+                )
+            }
+        }
+        return enriched
     }
 
     suspend fun probeModelContextLength(config: ProviderConfig, modelId: String): Int? = withContext(Dispatchers.IO) {
@@ -664,20 +685,56 @@ class ModelScanner(
             cancelHook.dispose()
         }
         return resp.use { r ->
+            val bodyText = r.body?.string().orEmpty()
+            val contentType = r.header("Content-Type").orEmpty()
+            if (isCloudflareAccessHtmlGate(r.code, contentType, bodyText)) {
+                error("Cloudflare Access blocked the request ($safeUrl). Add valid CF-Access-Client-Id and CF-Access-Client-Secret headers.")
+            }
             if (!r.isSuccessful) {
-                val detail = LlmHttpFactory.extractReadableError(r.body?.string().orEmpty(), 300)
+                val detail = LlmHttpFactory.extractReadableError(bodyText, 300)
                 error(if (detail.isNotBlank()) "HTTP ${r.code} ($safeUrl): $detail" else "HTTP ${r.code} ($safeUrl)")
             }
-            r.body?.string().orEmpty()
+            bodyText
         }
     }
 
     companion object {
         private val OLLAMA_NUM_CTX_REGEX = Regex("""(?m)^\s*num_ctx\s+(\d+)""")
 
+        internal fun parseOllamaTagsModels(body: String): List<ModelInfo> {
+            val obj = LlmHttpFactory.json.parseToJsonElement(body) as? JsonObject
+                ?: error("Invalid Ollama tags payload")
+            val arr = obj["models"] as? JsonArray ?: error("Missing models array")
+            return arr.mapNotNull { el ->
+                val m = el as? JsonObject ?: return@mapNotNull null
+                val name = (m["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val details = m["details"] as? JsonObject
+                val paramSize = (details?.get("parameter_size") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val quant = (details?.get("quantization_level") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val ctxLen = (details?.get("context_length") as? JsonPrimitive)?.intOrNull?.takeIf { it >= 1024 }
+                    ?: (m["context_length"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 1024 }
+                val hint = listOfNotNull(paramSize, quant).joinToString(" · ").takeIf { it.isNotBlank() }
+                ModelInfo(id = name, name = name, contextLength = ctxLen, pricingHint = hint)
+            }
+        }
+
+        internal fun isCloudflareAccessHtmlGate(code: Int, contentType: String, body: String): Boolean {
+            val looksHtml = contentType.contains("text/html", ignoreCase = true) ||
+                body.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
+                body.trimStart().startsWith("<html", ignoreCase = true)
+            if (!looksHtml) return false
+            val low = body.lowercase()
+            return low.contains("cloudflareaccess.com") ||
+                low.contains("cloudflare access") ||
+                (code in setOf(401, 403) && low.contains("cloudflare"))
+        }
+
         fun redactSecrets(config: ProviderConfig, text: String): String {
             var out = ProviderProxyPolicy.redact(config.proxy, text)
-            val secrets = config.parsedKeys()
+            val headerSecrets = CustomHeadersParser.parse(config.customHeadersJson).headers
+                .filter { (k, v) -> CustomHeadersParser.isSensitiveHeader(k) && v.length >= 6 }
+                .values
+            val secrets = (config.parsedKeys() + headerSecrets)
                 .filter { it.isNotBlank() }
                 .flatMap { key ->
                     val encoded = runCatching { URLEncoder.encode(key, "UTF-8") }.getOrDefault(key)

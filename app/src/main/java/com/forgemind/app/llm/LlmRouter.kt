@@ -109,6 +109,14 @@ class LlmRouter(
 
     suspend fun testConnection(config: ProviderConfig): ConnectionTestResult {
         val t0 = System.currentTimeMillis()
+        val hdrCheck = CustomHeadersParser.parse(config.customHeadersJson)
+        if (!hdrCheck.isValid) {
+            return ConnectionTestResult(
+                success = false,
+                latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                errorMessage = "Custom Headers JSON error: ${hdrCheck.error}"
+            )
+        }
         val sb = StringBuilder()
         val thinkSb = StringBuilder()
         var errMsg: String? = null

@@ -2586,4 +2586,29 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="sched_err_invalid_time_once">Geçersiz tarih/saat. YYYY-AA-GGTSS:dd kullanın (örneğin 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">Bilinmeyen IANA saat dilimi (örneğin UTC veya Europe/Berlin).</string>
     <string name="sched_err_past_time">Zamanlanan saat geçmişte. İleri bir tarih/saat seçin.</string>
+
+    <string name="prov_btn_import_json">JSON İçe Aktar</string>
+    <string name="prov_section_connection">Bağlantı ve Uç Nokta</string>
+    <string name="prov_section_model">Model ve Bağlam</string>
+    <string name="prov_section_headers">Özel HTTP Başlıkları</string>
+    <string name="prov_headers_mode_fields">Alanlar</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">Yapıştır</string>
+    <string name="prov_headers_format_btn">Biçimlendir</string>
+    <string name="prov_headers_add_btn">+ Başlık</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">Temizle</string>
+    <string name="prov_headers_name_label">Başlık adı</string>
+    <string name="prov_headers_value_label">Başlık değeri</string>
+    <string name="prov_headers_empty_hint">Özel başlık yok. Alan ekleyin, + CF-Access\'e dokunun veya JSON / Header: Value satırları yapıştırın.</string>
+    <string name="prov_headers_valid_fmt">Geçerli · %1$d başlık</string>
+    <string name="prov_headers_badge_fmt">%1$d başlık</string>
+    <string name="prov_extra_body_invalid">Geçersiz JSON nesnesi</string>
+    <string name="prov_extra_body_valid">Geçerli JSON</string>
+    <string name="prov_import_title">YZ Yapılandırması İçe Aktar (JSON / cURL)</string>
+    <string name="prov_import_desc">Bir JSON yapılandırması (örn. Cloudflare Access / Ollama / OpenAI) veya cURL komutu yapıştırın. URL, protokol, model ve başlıklar otomatik algılanır.</string>
+    <string name="prov_import_field_label">Yapılandırma JSON veya cURL</string>
+    <string name="prov_import_btn">İçe Aktar ve Bağlan</string>
+    <string name="prov_import_preview_title">Algılanan yapılandırma</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Uzak Ollama</string>
 </resources>

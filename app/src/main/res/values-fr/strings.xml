@@ -2586,4 +2586,29 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="sched_err_invalid_time_once">Date/heure invalide. Utilisez AAAA-MM-JJTHH:mm (par exemple 2026-12-31T09:00).</string>
     <string name="sched_err_invalid_zone">Fuseau horaire IANA inconnu (par exemple UTC ou Europe/Berlin).</string>
     <string name="sched_err_past_time">L\'heure planifiée est passée. Choisissez une date/heure future.</string>
+
+    <string name="prov_btn_import_json">Importer JSON</string>
+    <string name="prov_section_connection">Connexion et point d\'accès</string>
+    <string name="prov_section_model">Modèle et contexte</string>
+    <string name="prov_section_headers">En-têtes HTTP personnalisés</string>
+    <string name="prov_headers_mode_fields">Champs</string>
+    <string name="prov_headers_mode_json">JSON</string>
+    <string name="prov_headers_paste_btn">Coller</string>
+    <string name="prov_headers_format_btn">Formater</string>
+    <string name="prov_headers_add_btn">+ En-tête</string>
+    <string name="prov_headers_cf_access_btn">+ CF-Access</string>
+    <string name="prov_headers_clear_btn">Effacer</string>
+    <string name="prov_headers_name_label">Nom de l\'en-tête</string>
+    <string name="prov_headers_value_label">Valeur de l\'en-tête</string>
+    <string name="prov_headers_empty_hint">Aucun en-tête personnalisé. Ajoutez des champs, touchez + CF-Access ou collez du JSON / lignes Header: Value.</string>
+    <string name="prov_headers_valid_fmt">Valide · %1$d en-tête(s)</string>
+    <string name="prov_headers_badge_fmt">%1$d en-têtes</string>
+    <string name="prov_extra_body_invalid">Objet JSON invalide</string>
+    <string name="prov_extra_body_valid">JSON valide</string>
+    <string name="prov_import_title">Importer une config IA (JSON / cURL)</string>
+    <string name="prov_import_desc">Collez une configuration JSON (ex. Cloudflare Access / Ollama / OpenAI) ou une commande cURL. L\'URL, le protocole, le modèle et les en-têtes sont détectés automatiquement.</string>
+    <string name="prov_import_field_label">JSON de configuration ou cURL</string>
+    <string name="prov_import_btn">Importer et connecter</string>
+    <string name="prov_import_preview_title">Configuration détectée</string>
+    <string name="prov_preset_cf_ollama">Cloudflare Access / Ollama distant</string>
 </resources>

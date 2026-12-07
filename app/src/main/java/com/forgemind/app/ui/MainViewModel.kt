@@ -4017,18 +4017,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _scannedModels.value = _scannedModels.value + (config.providerId to list)
                     if (persistContextUpdate) {
                         val latest = c.settingsRepo.getProviderConfig(config.providerId)
-                        val activeModelInfo = list.firstOrNull { it.id == latest.modelId }
-                        if (latest.autoContextWindow && !latest.isManualContextForModel(latest.modelId)) {
-                            val preferStored = latest.effectiveCategory() == ProviderCategory.LOCAL_LAN &&
+                        val autoSelectedModel = if ((latest.modelId.isBlank() || latest.modelId == "default") && list.isNotEmpty()) {
+                            list.first().id
+                        } else {
+                            latest.modelId
+                        }
+                        val activeModelInfo = list.firstOrNull { it.id == autoSelectedModel }
+                        var updated = latest
+                        if (autoSelectedModel != latest.modelId && autoSelectedModel.isNotBlank()) {
+                            updated = updated.copy(
+                                modelId = autoSelectedModel,
+                                savedModels = (listOf(autoSelectedModel) + updated.savedModels).distinct()
+                            )
+                        }
+                        if (updated.autoContextWindow && !updated.isManualContextForModel(autoSelectedModel)) {
+                            val preferStored = updated.effectiveCategory() == ProviderCategory.LOCAL_LAN &&
                                 activeModelInfo?.contextLength == null
-                            val resolvedCtx = latest.resolveContextWindowForModel(
-                                targetModelId = latest.modelId,
+                            val resolvedCtx = updated.resolveContextWindowForModel(
+                                targetModelId = autoSelectedModel,
                                 scannedContextLength = activeModelInfo?.contextLength,
                                 preferStoredCurrent = preferStored
                             )
-                            if (resolvedCtx >= 1_024 && latest.contextWindow != resolvedCtx) {
-                                c.settingsRepo.saveProviderConfig(latest.copy(contextWindow = resolvedCtx))
+                            if (resolvedCtx >= 1_024 && updated.contextWindow != resolvedCtx) {
+                                updated = updated.copy(contextWindow = resolvedCtx)
                             }
+                        }
+                        if (updated != latest) {
+                            c.settingsRepo.saveProviderConfig(updated)
                         }
                     }
                     val msg = str(R.string.scan_models_found_fmt, list.size)
