@@ -31,6 +31,7 @@ class LocalBackupCoordinator(private val context: Context, private val db: Forge
     val busy get() = repository.busy
     private val work get() = WorkManager.getInstance(context)
     private val started = AtomicBoolean(false)
+    private val activeAutoJob = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>(null)
     private val mutations = Channel<Unit>(Channel.CONFLATED)
     private val observer = object : InvalidationTracker.Observer("chat_folders", "chat_sessions", "chat_messages",
         "file_snapshots", "compaction_checkpoints", "memory_notes", "memory_proposals", "assistant_profiles",
@@ -80,10 +81,38 @@ class LocalBackupCoordinator(private val context: Context, private val db: Forge
     }
     private fun scheduleChanged(appendAfterRunning: Boolean = false) {
         if (!store.config.value.enabled || !store.isDirty()) return
-        val delay = LocalBackupPolicy.changeDelay(System.currentTimeMillis(), store.status.value.lastSuccessAt)
+        val delay = LocalBackupPolicy.nextChangeDelay(System.currentTimeMillis(), store.status.value)
         val request = OneTimeWorkRequestBuilder<LocalBackupWorker>().setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setConstraints(constraints()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
         work.enqueueUniqueWork(CHANGED, if (appendAfterRunning) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
+    }
+    /** Defers automatic change-triggered backups while an interactive agent turn is running. */
+    fun deferWhileBusy() {
+        if (!store.config.value.enabled || !store.isDirty()) return
+        val delay = maxOf(
+            LocalBackupPolicy.BUSY_DEFER_DELAY_MS,
+            LocalBackupPolicy.nextChangeDelay(System.currentTimeMillis(), store.status.value)
+        )
+        val request = OneTimeWorkRequestBuilder<LocalBackupWorker>().setInitialDelay(delay, TimeUnit.MILLISECONDS)
+            .setConstraints(constraints()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+        work.enqueueUniqueWork(CHANGED, ExistingWorkPolicy.REPLACE, request)
+    }
+    /** Cancels an in-flight automatic backup immediately so interactive agent DB transactions never stall. */
+    fun yieldToInteractiveAgent() {
+        val job = activeAutoJob.getAndSet(null)
+        if (job != null && job.isActive) {
+            job.cancel(kotlinx.coroutines.CancellationException("Deferred for interactive agent run"))
+            deferWhileBusy()
+        }
+    }
+    suspend fun createAutoForWorker(): LocalBackupSnapshot = kotlinx.coroutines.coroutineScope {
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        activeAutoJob.set(job)
+        try {
+            createNow(manual = false)
+        } finally {
+            activeAutoJob.compareAndSet(job, null)
+        }
     }
     fun enqueueNow() {
         store.update { current ->

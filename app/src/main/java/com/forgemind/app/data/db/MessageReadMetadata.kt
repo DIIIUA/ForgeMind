@@ -43,7 +43,8 @@ object MessageReadMetadataSql {
     }
     /** Direct/legacy SQL mutations cannot retain a projection of older text or arguments. */
     fun installTriggers(db:SupportSQLiteDatabase) {
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS message_metadata_update AFTER UPDATE OF content,thinking,toolCallsJson,toolCardsJson,attachmentsJson,sessionId,role,toolName ON chat_messages BEGIN DELETE FROM message_read_metadata WHERE id=NEW.id; END")
+        db.execSQL("DROP TRIGGER IF EXISTS message_metadata_update")
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS message_metadata_update AFTER UPDATE OF content,thinking,toolCallsJson,toolCardsJson,attachmentsJson,sessionId,role,toolName,isStreaming,isError,excludedFromContext,parentMessageId ON chat_messages BEGIN DELETE FROM message_read_metadata WHERE id=NEW.id; END")
         for(table in listOf("large_text_fields","large_text_chunks")) for(action in listOf("INSERT","UPDATE","DELETE")) {
             val ref=if(action=="DELETE") "OLD" else "NEW"
             db.execSQL("CREATE TRIGGER IF NOT EXISTS message_metadata_${table}_${action.lowercase()} AFTER $action ON $table WHEN $ref.ownerTable='chat_messages' BEGIN DELETE FROM message_read_metadata WHERE id=$ref.ownerId; END")
@@ -64,7 +65,10 @@ object MessageReadMetadataSql {
                         while(true) {val n=input.read(buffer);if(n<0) break;digest.update(buffer,0,n)}
                         LargeTextCodec.hex(digest.digest())
                     }
-                    val long=if(content!=null) true else db.query("SELECT CASE WHEN length(CAST(content AS BLOB))>65536 THEN NULL ELSE content END FROM chat_messages WHERE id=?",arrayOf(id)).use {c ->check(c.moveToFirst());c.isNull(0) || c.getString(0).length>2400}
+                    val long=if(content!=null) {
+                        if(content.first>LargeTextCodec.INLINE_BYTES) true
+                        else reader(db,id,"content").use { it.readText().length>2400 }
+                    } else db.query("SELECT CASE WHEN length(CAST(content AS BLOB))>65536 THEN NULL ELSE content END FROM chat_messages WHERE id=?",arrayOf(id)).use {c ->check(c.moveToFirst());c.isNull(0) || c.getString(0).length>2400}
                     val calls=reader(db,id,"toolCallsJson").use(::toolIds)
                     val hasImage=reader(db,id,"attachmentsJson").use(::image)
                     val packetOwner=db.query("SELECT role='SYSTEM' AND toolName=?,sessionId FROM chat_messages WHERE id=?",arrayOf(ModelHandoffPolicy.EVENT_TOOL_NAME,id)).use {c ->check(c.moveToFirst());(c.getInt(0)!=0) to c.getString(1)}

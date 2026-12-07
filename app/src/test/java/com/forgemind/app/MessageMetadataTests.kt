@@ -102,4 +102,20 @@ class MessageMetadataTests {
         }
         java.io.File("build/qa/lazy-history/production-sql.json").apply {parentFile.mkdirs();writeText(fixture.toString())}
     }
+    @Test fun updateTriggerCoversStreamingErrorExclusionAndParentChanges() {
+        val statements = mutableListOf<String>()
+        val sink = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL") { statements += args!![0] as String; null }
+            else error("Unexpected SQL call: ${method.name}")
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+        MessageReadMetadataSql.installTriggers(sink)
+        assertTrue(statements.any { it.contains("DROP TRIGGER IF EXISTS message_metadata_update") })
+        val createTrigger = statements.first { it.contains("CREATE TRIGGER") && it.contains("message_metadata_update") }
+        for (column in listOf("isStreaming", "isError", "excludedFromContext", "parentMessageId")) {
+            assertTrue("Trigger must invalidate metadata on $column update", createTrigger.contains(column))
+        }
+    }
 }

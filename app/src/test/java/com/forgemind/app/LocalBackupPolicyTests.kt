@@ -43,4 +43,32 @@ class LocalBackupPolicyTests {
         }
         LocalBackupConfig(intervalHours = 1).validate(); LocalBackupConfig(intervalHours = 168).validate()
     }
+    @Test fun failedBackupEnforcesCooldownBeforeNextChangeRetry() {
+        val recentFailure = LocalBackupStatus(
+            phase = BackupPhase.FAILED,
+            attemptedAt = 100_000L,
+            lastSuccessAt = 0L,
+            error = "incomplete"
+        )
+        assertEquals(
+            LocalBackupPolicy.FAILURE_COOLDOWN_MS - 10_000L,
+            LocalBackupPolicy.nextChangeDelay(110_000L, recentFailure)
+        )
+        // Once the cooldown expires, changeDelay resumes normally.
+        assertEquals(
+            LocalBackupPolicy.CHANGE_DELAY_MS,
+            LocalBackupPolicy.nextChangeDelay(100_000L + LocalBackupPolicy.FAILURE_COOLDOWN_MS + 1L, recentFailure)
+        )
+        // Backwards wall clock stays bounded by FAILURE_COOLDOWN_MS.
+        assertEquals(
+            LocalBackupPolicy.FAILURE_COOLDOWN_MS,
+            LocalBackupPolicy.nextChangeDelay(1L, recentFailure.copy(attemptedAt = Long.MAX_VALUE))
+        )
+        // Non-failed status matches changeDelay exactly.
+        val ok = LocalBackupStatus(phase = BackupPhase.SUCCEEDED, attemptedAt = 100_000L, lastSuccessAt = 100_000L)
+        assertEquals(
+            LocalBackupPolicy.changeDelay(110_000L, 100_000L),
+            LocalBackupPolicy.nextChangeDelay(110_000L, ok)
+        )
+    }
 }

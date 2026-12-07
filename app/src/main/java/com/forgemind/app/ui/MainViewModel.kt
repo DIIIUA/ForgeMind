@@ -1335,10 +1335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            c.db.messageDao().resetStaleStreaming()
-            if (!c.agentEngine.isRunning.value) {
-                runCatching { c.agentEngine.finalizeStaleRunningToolCards() }
-            }
+            runCatching { c.agentEngine.cleanupStaleStateOnStartupOnce() }
             val settingsAvailable=runCatching{c.settingsRepo.loadAll()}.isSuccess
             if(settingsAvailable)runCatching{c.licenseManager.refreshFromStorage()}
             c.settingsRepo.safTreeUri.value?.takeIf { it.isNotBlank() }?.let { uriStr ->

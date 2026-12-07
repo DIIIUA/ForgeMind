@@ -193,10 +193,12 @@ class AppContainer(app: Application) {
     val localPreviewServer: LocalPreviewServer by lazy { LocalPreviewServer() }
     val browserController: AgentBrowserController by lazy { AgentBrowserController(app, editionAccess) }
     private val webDavBackupStore by lazy { com.forgemind.app.data.backup.WebDavBackupStore(app) }
-    val localBackups by lazy {
+    private val localBackupsDelegate = lazy {
         com.forgemind.app.data.backup.LocalBackupCoordinator(app, db, archiveManager,
             webDavBackupStore.installationId, conversationFeatures, appScope)
     }
+    val localBackups: com.forgemind.app.data.backup.LocalBackupCoordinator get() = localBackupsDelegate.value
+    val isAgentRunning: Boolean get() = engineDelegate.isInitialized() && engineDelegate.value.isRunning.value
     val webDavBackups by lazy {
         com.forgemind.app.data.backup.WebDavBackupCoordinator(app,
             webDavBackupStore, localBackups)
@@ -404,7 +406,12 @@ class AppContainer(app: Application) {
             assistantDao = db.assistantDao(),
             taskPlans = taskPlans,
             historySource = com.forgemind.app.data.history.ChatHistorySource(db),
-            teamController = agentTeam
+            teamController = agentTeam,
+            onRunStarting = {
+                if (localBackupsDelegate.isInitialized()) {
+                    localBackups.yieldToInteractiveAgent()
+                }
+            }
         )
     }
     val agentEngine: AgentEngine get() {

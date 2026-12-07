@@ -23,6 +23,10 @@ class LocalBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         val backups = container.localBackups
         val manual = inputData.getBoolean("manual", false)
         if (!backups.shouldRun(manual)) return Result.success()
+        if (!manual && container.isAgentRunning) {
+            backups.deferWhileBusy()
+            return Result.success()
+        }
         return try {
             try {
                 setForeground(foreground())
@@ -32,18 +36,30 @@ class LocalBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                 // On Android 12-16, background periodic/change workers may be denied FGS promotion;
                 // fall back gracefully to standard WorkManager execution.
             }
-            backups.createNow(manual)
+            if (manual) backups.createNow(manual = true) else backups.createAutoForWorker()
             backups.followUpIfChanged()
             Result.success()
         } catch (_: EmptyLocalSnapshot) {
             backups.followUpIfChanged()
             Result.success()
         } catch (cancelled: CancellationException) {
+            if (!manual && container.isAgentRunning) {
+                withContext(NonCancellable) {
+                    runCatching { backups.deferWhileBusy() }
+                }
+                return Result.success()
+            }
             withContext(NonCancellable) {
                 runCatching { backups.store.update { it.copy(phase = BackupPhase.CANCELLED) } }
             }
             throw cancelled
         } catch (failure: Exception) {
+            runCatching {
+                android.util.Log.w(
+                    "ForgeMindBackup",
+                    "Local backup failed (manual=$manual, incomplete=${failure is IncompleteLocalSnapshot}): ${failure::class.java.simpleName}: ${failure.message}"
+                )
+            }
             backups.reportFailure(failure is IncompleteLocalSnapshot)
             if (failure is IOException && runAttemptCount < 2) Result.retry() else Result.failure()
         }

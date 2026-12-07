@@ -54,6 +54,41 @@ internal class LosslessChatMessageDao(
         }
         matches
     }
+    override suspend fun getMessagesWithActiveToolCards(): List<ChatMessageEntity> = text.read {
+        val candidates = db.openHelper.writableDatabase.query(
+            "SELECT id, sessionId FROM chat_messages WHERE " +
+                "toolCardsJson LIKE '%\"RUNNING\"%' OR toolCardsJson LIKE '%\"NEEDS_APPROVAL\"%' OR " +
+                "EXISTS (SELECT 1 FROM large_text_fields f WHERE f.ownerTable = 'chat_messages' AND f.ownerId = chat_messages.id AND f.fieldName = 'toolCardsJson')"
+        ).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+        }
+        candidates.mapNotNull { (id, sessionId) ->
+            raw.getMessage(sessionId, id)?.let { row -> text.restore(row) }
+                ?.takeIf { restored ->
+                    restored.toolCardsJson.contains("\"RUNNING\"") ||
+                        restored.toolCardsJson.contains("\"NEEDS_APPROVAL\"")
+                }
+        }
+    }
+    override suspend fun resetStaleStreaming() = text.read {
+        val sqlite = db.openHelper.writableDatabase
+        val ids = sqlite.query("SELECT id FROM chat_messages WHERE isStreaming = 1").use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        if (ids.isEmpty()) return@read
+        raw.resetStaleStreaming()
+        for (id in ids) {
+            sqlite.execSQL("DELETE FROM message_read_metadata WHERE id = ?", arrayOf(id))
+        }
+    }
+    override suspend fun setExcluded(sessionId: String, ids: Set<String>, excluded: Boolean) = text.read {
+        if (ids.isEmpty()) return@read
+        raw.setExcluded(sessionId, ids, excluded)
+        val sqlite = db.openHelper.writableDatabase
+        for (id in ids) {
+            sqlite.execSQL("DELETE FROM message_read_metadata WHERE id = ?", arrayOf(id))
+        }
+    }
 }
 
 internal class LosslessChatSessionDao(

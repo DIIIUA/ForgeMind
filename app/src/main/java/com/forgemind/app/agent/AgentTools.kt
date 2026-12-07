@@ -703,12 +703,23 @@ class AgentToolRegistry(
         val budget=knowledgeBudgetReserve(session,provider)
         if(budget<=0) return ""
         val source=historySource ?: return ""
-        val snapshot=source.snapshot(session.id) ?: return ""
-        if(snapshot.session.branchSelectionsJson!=session.branchSelectionsJson) return ""
-        val question=snapshot.branch(parentId).lastOrNull { it.graph.role=="USER" } ?: return ""
-        val query=source.content(question)
-        return try { repository.requestBlock(context, query,
-            budget) }
+        return try {
+            var query: String? = null
+            var lastStale: com.forgemind.app.data.history.StaleHistorySnapshotException? = null
+            repeat(3) {
+                if (query != null) return@repeat
+                try {
+                    val snapshot = source.snapshot(session.id) ?: return ""
+                    if (snapshot.session.branchSelectionsJson != session.branchSelectionsJson) return ""
+                    val question = snapshot.branch(parentId).lastOrNull { it.graph.role == "USER" } ?: return ""
+                    query = source.content(question)
+                } catch (stale: com.forgemind.app.data.history.StaleHistorySnapshotException) {
+                    lastStale = stale
+                }
+            }
+            val resolvedQuery = query ?: throw checkNotNull(lastStale)
+            repository.requestBlock(context, resolvedQuery, budget)
+        }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { "\nLocal knowledge retrieval unavailable for this turn. Do not claim the library was searched; knowledge_search can report the problem.\n" }
     }
@@ -728,8 +739,12 @@ class AgentToolRegistry(
             check(!databaseMode) {"История изменилась при чтении базы чата. Повторите запрос; оригиналы сохранены."}
             return ""
         }
-        return try {
+        try {
             val source=historySource ?: return ""
+            var attempt = 0
+            while (true) {
+                attempt++
+                try {
             val snapshot=source.snapshot(session.id) ?: return ""
             if(snapshot.session.branchSelectionsJson!=session.branchSelectionsJson ||
                 snapshot.session.compactedUpToOrder!=session.compactedUpToOrder) return ""
@@ -775,12 +790,16 @@ class AgentToolRegistry(
                 if(hit.offsetChar<0 || hit.offsetChar.toLong()+hit.text.length>text.length ||
                     text.substring(hit.offsetChar,hit.offsetChar+hit.text.length)!=hit.text) return staleContext()
             }
-            HistoryRecallPolicy.prompt(session.id, candidates,
+            return HistoryRecallPolicy.prompt(session.id, candidates,
                 ChatContextArchivePolicy.recallBudget(settings.historyRecallBudgetTokens,provider.contextWindow), mode)
+                } catch (stale: com.forgemind.app.data.history.StaleHistorySnapshotException) {
+                    if (attempt >= 3) throw stale
+                }
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if(databaseMode) throw IllegalStateException("Не удалось прочитать базу этого чата; исходная история сохранена",failure)
-            "\nOlder chat recall unavailable for this turn. Do not claim older history was searched. Original messages were not changed.\n"
+            return "\nOlder chat recall unavailable for this turn. Do not claim older history was searched. Original messages were not changed.\n"
         }
     }
 

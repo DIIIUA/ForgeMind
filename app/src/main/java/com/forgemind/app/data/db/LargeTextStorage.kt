@@ -44,7 +44,11 @@ object LargeTextCodec {
     const val INLINE_BYTES = 65_536
 
     fun externalBytes(text: String?): ByteArray? {
-        if (text == null || text.length.toLong() * 3 <= INLINE_BYTES) return null
+        if (text == null) return null
+        // Android CursorWindow.getString() truncates inline TEXT at the first NUL byte,
+        // which would silently lose text and break message_read_metadata.contentHash.
+        if (text.indexOf('\u0000') >= 0) return text.toByteArray(Charsets.UTF_8)
+        if (text.length.toLong() * 3 <= INLINE_BYTES) return null
         return text.toByteArray(Charsets.UTF_8).takeIf { it.size > INLINE_BYTES }
     }
 
@@ -102,7 +106,7 @@ object LargeTextSqlite {
                 }
                 if (!exists) continue
                 while (true) {
-                    val next = db.query("SELECT id, length(CAST(`$field` AS BLOB)) FROM `$table` WHERE length(CAST(`$field` AS BLOB)) > ${LargeTextCodec.INLINE_BYTES} LIMIT 1").use { c ->
+                    val next = db.query("SELECT id, length(CAST(`$field` AS BLOB)) FROM `$table` WHERE length(CAST(`$field` AS BLOB)) > ${LargeTextCodec.INLINE_BYTES} OR instr(CAST(`$field` AS BLOB), X'00') > 0 LIMIT 1").use { c ->
                         if (c.moveToFirst()) c.getString(0) to c.getLong(1) else null
                     } ?: break
                     val (id, size) = next

@@ -94,28 +94,70 @@ class ChatHistorySource(private val db: ForgeMindDatabase) : LazyHistorySource {
         ChatHistorySnapshot(session,rows)
     }
 
-    suspend fun content(header: HistoryMessageHeader): String = db.withTransaction {
-        val m = header.graph
-        checkRevision(header)
-        val inline = db.openHelper.readableDatabase.query(
-            "SELECT content FROM chat_messages WHERE sessionId=? AND id=?",arrayOf(m.sessionId,m.id)).use { c ->
-            check(c.moveToFirst()) { "History source was removed" }; c.getString(0)
+    suspend fun content(header: HistoryMessageHeader): String {
+        var resyncTarget: Pair<ChatMessageEntity, String>? = null
+        val text = db.withTransaction {
+            val m = header.graph
+            checkRevision(header)
+            val inline = db.openHelper.readableDatabase.query(
+                "SELECT content FROM chat_messages WHERE sessionId=? AND id=?", arrayOf(m.sessionId, m.id)
+            ).use { c ->
+                check(c.moveToFirst()) { "History source was removed" }; c.getString(0)
+            }
+            val value = large.text("chat_messages", m.id, "content", inline).orEmpty()
+            val actualHash = LargeTextCodec.hash(value.toByteArray(Charsets.UTF_8))
+            if (actualHash != header.contentHash) {
+                val full = db.messageDao().getMessage(m.sessionId, m.id) ?: throw StaleHistorySnapshotException()
+                resyncTarget = full to LargeTextCodec.hash(full.content.toByteArray(Charsets.UTF_8))
+                null
+            } else {
+                value
+            }
         }
-        val text = large.text("chat_messages",m.id,"content",inline).orEmpty()
-        check(LargeTextCodec.hash(text.toByteArray(Charsets.UTF_8)) == header.contentHash) { "History source changed" }
-        text
+        val stale = resyncTarget
+        if (stale != null) {
+            resyncProjections(listOf(stale))
+            throw StaleHistorySnapshotException()
+        }
+        return requireNotNull(text)
     }
 
-    override suspend fun hydrate(headers: List<HistoryMessageHeader>): List<ChatMessageEntity> = db.withTransaction {
-        headers.map { h ->
-            currentCoroutineContext().ensureActive()
-            checkRevision(h)
-            val m = db.messageDao().getMessage(h.graph.sessionId,h.graph.id) ?: throw StaleHistorySnapshotException()
-            if(m.excludedFromContext != h.graph.excludedFromContext || m.parentMessageId != h.graph.parentMessageId ||
-                m.isStreaming != h.graph.isStreaming || m.isError != h.graph.isError) throw StaleHistorySnapshotException()
-            // A mismatched body under the SAME revision is an integrity error, not a stale read.
-            check(LargeTextCodec.hash(m.content.toByteArray(Charsets.UTF_8)) == h.contentHash) { "History source changed" }
-            m
+    override suspend fun hydrate(headers: List<HistoryMessageHeader>): List<ChatMessageEntity> {
+        var resyncTargets: MutableList<Pair<ChatMessageEntity, String>>? = null
+        val rows = db.withTransaction {
+            headers.map { h ->
+                currentCoroutineContext().ensureActive()
+                checkRevision(h)
+                val m = db.messageDao().getMessage(h.graph.sessionId, h.graph.id) ?: throw StaleHistorySnapshotException()
+                if (m.excludedFromContext != h.graph.excludedFromContext || m.parentMessageId != h.graph.parentMessageId ||
+                    m.isStreaming != h.graph.isStreaming || m.isError != h.graph.isError) throw StaleHistorySnapshotException()
+                // message_read_metadata is a disposable projection; if its cached contentHash drifted
+                // (e.g. legacy inline NUL/surrogate encoding mismatch), rebuild the projection in a
+                // committed transaction and ask callers to re-snapshot instead of permanently bricking the chat.
+                val actualHash = LargeTextCodec.hash(m.content.toByteArray(Charsets.UTF_8))
+                if (actualHash != h.contentHash) {
+                    val targets = resyncTargets ?: mutableListOf<Pair<ChatMessageEntity, String>>().also { resyncTargets = it }
+                    targets += m to actualHash
+                }
+                m
+            }
+        }
+        val stale = resyncTargets
+        if (!stale.isNullOrEmpty()) {
+            resyncProjections(stale)
+            throw StaleHistorySnapshotException()
+        }
+        return rows
+    }
+
+    private suspend fun resyncProjections(targets: List<Pair<ChatMessageEntity, String>>) {
+        db.withTransaction {
+            val sqlite = db.openHelper.writableDatabase
+            if (!sqlite.isReadOnly) {
+                for ((row, actualHash) in targets) {
+                    MessageReadMetadataSql.put(sqlite, MessageReadMetadataSql.from(row, actualHash))
+                }
+            }
         }
     }
 

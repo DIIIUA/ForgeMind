@@ -85,7 +85,8 @@ class AgentEngine(
     private val assistantDao: com.forgemind.app.data.db.AssistantProfileDao? = null,
     private val taskPlans: TaskPlanRepository? = null,
     private val historySource: com.forgemind.app.data.history.ChatHistorySource? = null,
-    private val teamController: AgentTeamController? = null
+    private val teamController: AgentTeamController? = null,
+    private val onRunStarting: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionWorkModes = ConcurrentHashMap<String, com.forgemind.app.ui.components.ChatWorkMode>()
@@ -164,7 +165,34 @@ class AgentEngine(
     private var storageRecoveryFrozen = false
     @Volatile private var immediateHandoff = false
     private val immediateInputMutex = Mutex()
+    private val startupCleanupDone = java.util.concurrent.atomic.AtomicBoolean(false)
     private var stopEpoch = 0L
+
+    /**
+     * Runs once per process startup to finalize dangling `RUNNING`/`NEEDS_APPROVAL` tool cards
+     * and reset stale `isStreaming=true` rows left by an earlier process kill or update.
+     * Never mutates live streaming messages while an agent run is active.
+     */
+    suspend fun cleanupStaleStateOnStartupOnce() {
+        val shouldRun = synchronized(runStateLock) {
+            if (_isRunning.value || maintenance || immediateHandoff) false
+            else startupCleanupDone.compareAndSet(false, true)
+        }
+        if (!shouldRun) return
+        try {
+            withMaintenance {
+                finalizeStaleRunningToolCards()
+                messageDao.resetStaleStreaming()
+            }
+        } catch (cancelled: CancellationException) {
+            startupCleanupDone.set(false)
+            throw cancelled
+        } catch (_: AgentMaintenanceBusy) {
+            startupCleanupDone.set(false)
+        } catch (_: Exception) {
+            // Startup cleanup must remain non-fatal.
+        }
+    }
 
     /** Interrupt the current generation, wait for its partial history to be saved, then send this
      * turn before any queued input. Nothing is inserted into the delayed-input queue. */
@@ -857,10 +885,11 @@ class AgentEngine(
         onFinished: ((Boolean) -> Unit)? = null,
         block: suspend () -> String
     ) {
-        synchronized(runStateLock) {
-            if (_isRunning.value || maintenance || immediateHandoff) return
+        val started = synchronized(runStateLock) {
+            if (_isRunning.value || maintenance || immediateHandoff) return@synchronized false
             _isRunning.value = true
             _runningSessionId.value = sessionId
+            _statusBanner.value = uiStr(R.string.chat_agent_working, fallback = "Agent working…")
             val runToken = UUID.randomUUID().toString()
             val pauseGate = TaskPauseGate(runToken) { state -> synchronized(runStateLock) {
                 if (activePauseGate?.runId == runToken) _taskPauseState.value = state
@@ -894,6 +923,7 @@ class AgentEngine(
                     // Already finalized in stream catch
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
+                    runCatching { android.util.Log.e("ForgeMindAgent", "Unexpected agent error in session=$sessionId", t) }
                     if (t is OutOfMemoryError) {
                         runCatching { toolRegistry.cancelActiveOperations() }
                     }
@@ -951,6 +981,10 @@ class AgentEngine(
                 }
             }
             activeJob = launched
+            true
+        }
+        if (started) {
+            runCatching { onRunStarting?.invoke() }
         }
     }
 
@@ -1140,6 +1174,19 @@ class AgentEngine(
     private suspend fun hydrateHistory(branch: BranchHistory,messages: List<ChatMessageEntity>): List<ChatMessageEntity> =
         if(branch.headers==null) messages else historySource!!.hydrate(messages.map { branch.headers.getValue(it.id) })
 
+    private suspend fun <T> retryOnStaleHistory(maxAttempts: Int = 3, block: suspend () -> T): T {
+        var last: com.forgemind.app.data.history.StaleHistorySnapshotException? = null
+        repeat(maxAttempts.coerceAtLeast(1)) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            try {
+                return block()
+            } catch (stale: com.forgemind.app.data.history.StaleHistorySnapshotException) {
+                last = stale
+            }
+        }
+        throw checkNotNull(last)
+    }
+
     private data class RequestHistoryView(val history: ContextHistorySelection,val pinnedUserTurns: List<String>,val archive:ChatArchiveContext)
 
     private suspend fun archiveContext(session:ChatSessionEntity,branch:List<ChatMessageEntity>):ChatArchiveContext {
@@ -1149,52 +1196,58 @@ class AgentEngine(
     }
 
     /** Shared by ordinary turns and child agents; only selected originals are restored. */
-    private suspend fun requestHistoryView(session: ChatSessionEntity,config: ProviderConfig,parentId: String): RequestHistoryView {
-        val branch=branchHistory(session,parentId)
-        val settings=settingsRepo.agentSettings.value
-        val archive=archiveContext(session,branch.graph)
-        val window=branch.graph.filter { it.orderIndex>=archive.upToOrder }
-        val selected=ContextHistoryPolicy.select(window,toolRegistry.historyLimit(session,
-            settingsRepo.getProviderConfig(config.providerId).historyMessageLimit),false,settings.keepRecentToolResults)
-        val folded=ContextHistoryPolicy.select(hydrateHistory(branch,selected.messages),0,
-            !settings.preserveFullHistoryPrefix && settings.collapseOldToolResults,settings.keepRecentToolResults)
-        val history=selected.copy(messages=folded.messages,foldedToolResults=folded.foldedToolResults)
-        val compactedPins=if(archive.databaseMode) emptyList() else branch.graph.filter {it.orderIndex<archive.upToOrder && it.role=="USER"}.takeLast(PINNED_USER_TURNS)
-        val pins=(compactedPins+
-            history.sourceMessages.take(history.omittedMessages).filter { it.role=="USER" }.takeLast(PINNED_USER_TURNS))
-            .distinctBy { it.id }.takeLast(PINNED_USER_TURNS)
-        val originals=hydrateHistory(branch,pins)
-        return RequestHistoryView(history,recentOmittedUserTurns(originals,originals.size),archive)
-    }
+    private suspend fun requestHistoryView(session: ChatSessionEntity,config: ProviderConfig,parentId: String): RequestHistoryView =
+        retryOnStaleHistory {
+            val branch=branchHistory(session,parentId)
+            val settings=settingsRepo.agentSettings.value
+            val archive=archiveContext(session,branch.graph)
+            val window=branch.graph.filter { it.orderIndex>=archive.upToOrder }
+            val selected=ContextHistoryPolicy.select(window,toolRegistry.historyLimit(session,
+                settingsRepo.getProviderConfig(config.providerId).historyMessageLimit),false,settings.keepRecentToolResults)
+            val folded=ContextHistoryPolicy.select(hydrateHistory(branch,selected.messages),0,
+                !settings.preserveFullHistoryPrefix && settings.collapseOldToolResults,settings.keepRecentToolResults)
+            val history=selected.copy(messages=folded.messages,foldedToolResults=folded.foldedToolResults)
+            val compactedPins=if(archive.databaseMode) emptyList() else branch.graph.filter {it.orderIndex<archive.upToOrder && it.role=="USER"}.takeLast(PINNED_USER_TURNS)
+            val pins=(compactedPins+
+                history.sourceMessages.take(history.omittedMessages).filter { it.role=="USER" }.takeLast(PINNED_USER_TURNS))
+                .distinctBy { it.id }.takeLast(PINNED_USER_TURNS)
+            val originals=hydrateHistory(branch,pins)
+            RequestHistoryView(history,recentOmittedUserTurns(originals,originals.size),archive)
+        }
 
     /** Saves a branch-local packet before the new model sees any request. No external action is replayed. */
     private suspend fun prepareModelHandoff(
         session: ChatSessionEntity, config: ProviderConfig, parentId: String,
         tools: List<LlmToolSpec>, reason: String
     ): Pair<String, Pair<ChatMessageEntity, ModelHandoffPacket>?> {
-        val history=branchHistory(session,parentId)
-        var branch=history.graph
         val target = HandoffModel(config.providerId, config.modelId)
-        val headers=history.headers
-        val previous=if(headers==null) ModelHandoffPolicy.previousModel(branch) else branch.asReversed().firstNotNullOfOrNull { row ->
-            headers[row.id]?.handoffTarget ?: if(row.role=="ASSISTANT" && !row.providerId.isNullOrBlank() && !row.modelId.isNullOrBlank())
-                HandoffModel(row.providerId,row.modelId) else null
-        }
-        if(previous==null || previous==target) {
-            val latest=if(headers==null) ModelHandoffPolicy.latest(branch,target) else {
-                val row=branch.asReversed().firstOrNull {headers[it.id]?.handoffTarget==target}
-                row?.let { hydrateHistory(history,listOf(it)).single() }?.let { original ->
-                    ModelHandoffPolicy.packet(original)?.let { packet -> original to packet }
-                }
+        val decision = retryOnStaleHistory {
+            val history = branchHistory(session, parentId)
+            var branch = history.graph
+            val headers = history.headers
+            val previous = if (headers == null) ModelHandoffPolicy.previousModel(branch) else branch.asReversed().firstNotNullOfOrNull { row ->
+                headers[row.id]?.handoffTarget ?: if (row.role == "ASSISTANT" && !row.providerId.isNullOrBlank() && !row.modelId.isNullOrBlank())
+                    HandoffModel(row.providerId, row.modelId) else null
             }
-            return parentId to latest
+            if (previous == null || previous == target) {
+                val latest = if (headers == null) ModelHandoffPolicy.latest(branch, target) else {
+                    val row = branch.asReversed().firstOrNull { headers[it.id]?.handoffTarget == target }
+                    row?.let { hydrateHistory(history, listOf(it)).single() }?.let { original ->
+                        ModelHandoffPolicy.packet(original)?.let { packet -> original to packet }
+                    }
+                }
+                Triple<Pair<ChatMessageEntity, ModelHandoffPacket>?, HandoffModel?, List<ChatMessageEntity>>(latest, null, emptyList())
+            } else {
+                if (headers != null) {
+                    val ids = ModelHandoffPolicy.referenceIds(branch)
+                    val bodies = hydrateHistory(history, branch.filter { it.id in ids }).associateBy { it.id }
+                    branch = branch.map { bodies[it.id] ?: it }
+                }
+                Triple(null, previous, branch)
+            }
         }
-        if(headers!=null) {
-            val ids=ModelHandoffPolicy.referenceIds(branch)
-            val bodies=hydrateHistory(history,branch.filter {it.id in ids}).associateBy {it.id}
-            branch=branch.map {bodies[it.id] ?: it}
-        }
-        val packet = ModelHandoffPolicy.create(session, config, previous, branch,
+        val previous = decision.second ?: return parentId to decision.first
+        val packet = ModelHandoffPolicy.create(session, config, previous, decision.third,
             taskPlans?.get(session.id), tools.map { it.name }, modelCapabilities.get(config), reason)
         val event = ChatMessageEntity(id = UUID.randomUUID().toString(), sessionId = session.id,
             orderIndex = messageDao.getMaxOrderIndex(session.id) + 1,
@@ -1815,9 +1868,17 @@ class AgentEngine(
         )
         // Failure propagates without changing the saved summary/order; no lossy silent fallback.
         val database=if(view.archive.databaseMode) prepareDatabaseCompaction(fresh.copy(estimatedContextTokens=estimate),active.take(split),upToParentId) else null
-        val compactedOriginals=if(database==null) hydrateHistory(branch,active.take(split)) else emptyList()
+        val compactedIds = active.take(split).mapTo(hashSetOf()) { it.id }
+        val remainingIds = active.drop(split).mapTo(hashSetOf()) { it.id }
+        val compactedOriginals=if(database==null) retryOnStaleHistory {
+            val currentBranch = branchHistory(fresh, upToParentId)
+            hydrateHistory(currentBranch, currentBranch.graph.filter { it.id in compactedIds })
+        } else emptyList()
         val outcome = database?.outcome ?: compactor.compactMessages(compactionConfig(fresh, providerCfg, agentSettings), view.archive.summary, compactedOriginals, agentSettings.compactCustomPrompt)
-        val remainingOriginals=hydrateHistory(branch,active.drop(split))
+        val remainingOriginals=retryOnStaleHistory {
+            val currentBranch = branchHistory(fresh, upToParentId)
+            hydrateHistory(currentBranch, currentBranch.graph.filter { it.id in remainingIds })
+        }
         val afterPins=if(database!=null) emptyList() else
             (view.pinnedUserTurns+recentCompactedUserTurns(compactedOriginals,outcome.compactedUpToOrder)).takeLast(PINNED_USER_TURNS)
         val after = compactor.estimateSessionTokens(sysPrompt, outcome.newSummary, remainingOriginals) + schemaTokens + retrievalReserve +

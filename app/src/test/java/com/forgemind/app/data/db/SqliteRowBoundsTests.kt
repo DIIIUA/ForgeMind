@@ -44,6 +44,13 @@ class SqliteRowBoundsTests {
         assertArrayEquals(text.toByteArray(Charsets.UTF_8), LargeTextCodec.externalBytes(text))
     }
 
+    @Test fun shortTextContainingNulUsesExternalBlobStorage() {
+        val text = "before\u0000after"
+        val bytes = requireNotNull(LargeTextCodec.externalBytes(text))
+        assertEquals(text, LargeTextCodec.decode(bytes))
+        assertEquals(LargeTextCodec.hash(text.toByteArray(Charsets.UTF_8)), LargeTextCodec.hash(bytes))
+    }
+
     @Test fun byteChunksCanSplitUnicodeWithoutLosingCharactersOrNul() {
         // A four-byte emoji crosses the first 64 KiB boundary.
         val text = "x".repeat(LargeTextCodec.CHUNK_BYTES - 1) + "🚀\u0000世界" + "Я".repeat(100_000)
