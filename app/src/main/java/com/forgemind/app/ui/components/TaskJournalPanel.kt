@@ -1,9 +1,11 @@
 package com.forgemind.app.ui.components
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -52,7 +54,13 @@ fun ColumnScope.TaskJournalPanel(vm:MainViewModel,sessionId:String,checkpoint:Lo
         FilterChip(onlyErrors,{onlyErrors=!onlyErrors},{Text(stringResource(R.string.task_journal_errors))})
         TextButton(onClick={cursors = listOf(null); refresh++},enabled=!loading) {Text(stringResource(R.string.task_journal_refresh))}
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
         listOf(
             "all" to R.string.task_journal_cat_all,
             "files" to R.string.task_journal_cat_files,
@@ -65,7 +73,7 @@ fun ColumnScope.TaskJournalPanel(vm:MainViewModel,sessionId:String,checkpoint:Lo
             FilterChip(
                 selected = category == catId,
                 onClick = { category = catId },
-                label = { Text(stringResource(labelRes)) }
+                label = { Text(stringResource(labelRes), maxLines = 1) }
             )
         }
     }

@@ -2611,4 +2611,20 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="prov_import_btn">Importieren &amp; verbinden</string>
     <string name="prov_import_preview_title">Erkannte Konfiguration</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Remote-Ollama</string>
+    <string name="settings_local_only_mode">Nur lokale Modelle</string>
+    <string name="settings_local_only_mode_sub">Alle Cloud- und externen KI-Anbieter für Chat, Fallback, Komprimierung und Delegation blockieren. Nur lokale/LAN-Endpunkte ohne externen Proxy sind erlaubt.</string>
+    <string name="fallback_external_guard_title">Von lokalem zu Cloud-Modell wechseln?</string>
+    <string name="fallback_external_guard_detail">Das lokale/LAN-Modell ist ausgefallen. Ein Wechsel zu diesem externen Anbieter sendet deinen Chatverlauf sowie lokale Befehls- und Dateiergebnisse in die Cloud.</string>
+    <string name="local_only_provider_blocked">Der Nur-lokal-Modus hat den externen Anbieter %1$s blockiert (0 Anfragen gesendet).</string>
+    <string name="unified_notif_channel">ForgeMind-Status</string>
+    <string name="unified_notif_agent_line_fmt">Agent: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">Kanten: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">Kantenbereich: %1$d aktive Auslöser</string>
+    <string name="unified_notif_floating_short">Schwebender Chat</string>
+    <string name="unified_notif_floating_line">Schwebender Chat: aktiv</string>
+    <string name="unified_notif_preview_line_fmt">Vorschauserver: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP-Server: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">Agent stoppen</string>
+    <string name="unified_notif_stop_edge">Kanten stoppen</string>
+    <string name="unified_notif_stop_floating">Chat stoppen</string>
 </resources>

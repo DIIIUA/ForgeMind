@@ -1,16 +1,21 @@
 package com.forgemind.app.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forgemind.app.R
 import com.forgemind.app.bridge.RemoteTermuxClient
 import com.forgemind.app.bridge.TermuxBridge
 import com.forgemind.app.ui.MainViewModel
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeRadius
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -35,11 +40,30 @@ fun TermuxBridgeCard(
     }
     val openTermuxSetupAction: () -> Unit = onOpenTermuxSetup ?: { vm.openSettingsTab("TERMUX_SETUP") }
     if (compact) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(status, modifier = Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = openTermuxSetupAction) {
-                Text(stringResource(R.string.termux_setup_open_short))
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = status,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall,
+                color = ForgeColors.TextSecondary
+            )
+            Text(
+                text = stringResource(R.string.termux_setup_open_short),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = ForgeColors.AccentBlue,
+                modifier = Modifier
+                    .clickable(onClick = openTermuxSetupAction)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
         }
         return
     }

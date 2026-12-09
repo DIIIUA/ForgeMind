@@ -220,6 +220,16 @@ object SettingsSearchCatalog {
             target = "AGENT_PERMISSIONS"
         ),
         SettingsSearchEntry(
+            id = "agent_local_only",
+            titleEn = "Local-only mode & cloud fallback protection",
+            titleRu = "Только локальные модели и защита от ухода в облако",
+            pathEn = "Agent → Permissions",
+            pathRu = "Агент → Разрешения инструментов",
+            keywords = "local only offline lan privacy block cloud fallback только локально офлайн приватность облако переключение",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "AGENT_PERMISSIONS"
+        ),
+        SettingsSearchEntry(
             id = "agent_context",
             titleEn = "Context limit, auto-compaction & chat database mode",
             titleRu = "Лимит контекста, автосжатие и режим базы чата",

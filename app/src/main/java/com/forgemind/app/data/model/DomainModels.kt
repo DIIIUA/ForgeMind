@@ -669,6 +669,7 @@ data class AgentSettings(
     val autoApproveSafe: Boolean = true,
     val autoApproveAll: Boolean = false,
     val askBeforeModelFallback: Boolean = true,
+    val localOnlyMode: Boolean = false,
     val maxTurns: Int = 100,
     val thinkEveryToolCalls: Int = 25,
     val parallelToolCalls: Boolean = true,

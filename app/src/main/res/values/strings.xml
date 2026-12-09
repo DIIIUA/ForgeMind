@@ -2642,4 +2642,20 @@
     <string name="prov_import_btn">Import &amp; Connect</string>
     <string name="prov_import_preview_title">Detected configuration</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Remote Ollama</string>
+    <string name="settings_local_only_mode">Local-only mode</string>
+    <string name="settings_local_only_mode_sub">Block all cloud/external AI providers across chat, fallback, compaction and delegation. Only local/LAN endpoints without external proxies are allowed.</string>
+    <string name="fallback_external_guard_title">Switch from local to cloud model?</string>
+    <string name="fallback_external_guard_detail">The local/LAN model failed. Switching to this external provider will send your chat history and local command/file results to the cloud.</string>
+    <string name="local_only_provider_blocked">Local-only mode blocked external provider %1$s (0 requests sent).</string>
+    <string name="unified_notif_channel">ForgeMind Status</string>
+    <string name="unified_notif_agent_line_fmt">Agent: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">Edge: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">Edge workspace: %1$d active triggers</string>
+    <string name="unified_notif_floating_short">Floating chat</string>
+    <string name="unified_notif_floating_line">Floating chat: active</string>
+    <string name="unified_notif_preview_line_fmt">Preview server: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP server: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">Stop agent</string>
+    <string name="unified_notif_stop_edge">Stop edge</string>
+    <string name="unified_notif_stop_floating">Stop chat</string>
 </resources>

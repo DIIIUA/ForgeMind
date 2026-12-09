@@ -2,6 +2,7 @@ package com.forgemind.app.ui.screens.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -211,21 +212,33 @@ internal fun TempStorageSettingsPane(vm: MainViewModel) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = { vm.refreshTempStorageReport() },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(FmIcons.Refresh, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.storage_refresh_btn))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    stringResource(R.string.storage_refresh_btn),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
             }
             Button(
                 enabled = !busy && ((current?.totalFiles ?: 0) > 0 || current != null),
                 colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed),
                 onClick = { confirmClearAll = true },
-                modifier = Modifier.weight(1.3f)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1.25f)
             ) {
                 Icon(FmIcons.Delete, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.storage_clear_all_btn))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    stringResource(R.string.storage_clear_all_btn),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
             }
         }
     }

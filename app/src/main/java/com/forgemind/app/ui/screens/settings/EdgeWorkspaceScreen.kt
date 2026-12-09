@@ -882,8 +882,8 @@ private fun InterfaceModeCard(
             .clickable(onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -892,7 +892,7 @@ private fun InterfaceModeCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .clip(ForgeRadius.ShapeS)
                         .background(if (selected) ForgeColors.AccentFill else ForgeColors.SurfaceElevated),
                     contentAlignment = Alignment.Center
@@ -901,7 +901,7 @@ private fun InterfaceModeCard(
                         icon,
                         contentDescription = null,
                         tint = if (selected) Color.White else ForgeColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 if (selected) {
@@ -909,24 +909,26 @@ private fun InterfaceModeCard(
                         FmIcons.CheckCircle,
                         contentDescription = null,
                         tint = ForgeColors.AccentText,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
-                    fontSize = ForgeType.Meta,
+                    fontSize = ForgeType.Caption,
+                    lineHeight = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.TextPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
-                    fontSize = ForgeType.Caption,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     color = ForgeColors.TextSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -173,11 +173,13 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getActivity(applicationContext, 39001, openIntent, piFlags)
+        val cancelIntent = androidx.work.WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
         val notification = NotificationCompat.Builder(applicationContext, "scheduled_tasks")
             .setSmallIcon(R.drawable.ic_stat_forgemind)
             .setContentTitle(name)
             .setContentText(applicationContext.getString(R.string.sched_notif_running))
             .setContentIntent(pendingIntent)
+            .addAction(android.R.drawable.ic_media_pause, applicationContext.getString(R.string.action_stop), cancelIntent)
             .setOngoing(true)
             .build()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

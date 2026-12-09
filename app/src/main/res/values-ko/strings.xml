@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">가져오기 및 연결</string>
     <string name="prov_import_preview_title">감지된 설정</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / 원격 Ollama</string>
+    <string name="settings_local_only_mode">로컬 모델 전용 모드</string>
+    <string name="settings_local_only_mode_sub">채팅, 폴백, 컨텍스트 압축 및 위임에서 모든 클라우드/외부 AI 공급자를 차단합니다. 외부 프록시 없는 로컬/LAN 엔드포인트만 허용됩니다.</string>
+    <string name="fallback_external_guard_title">로컬에서 클라우드 모델로 전환할까요?</string>
+    <string name="fallback_external_guard_detail">로컬/LAN 모델이 실패했습니다. 이 외부 공급자로 전환하면 채팅 기록과 로컬 명령/파일 결과가 클라우드로 전송됩니다.</string>
+    <string name="local_only_provider_blocked">로컬 전용 모드가 외부 공급자 %1$s을(를) 차단했습니다(전송된 요청 0건).</string>
+    <string name="unified_notif_channel">ForgeMind 상태</string>
+    <string name="unified_notif_agent_line_fmt">에이전트: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">엣지: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">엣지 작업 공간: 활성 트리거 %1$d개</string>
+    <string name="unified_notif_floating_short">플로팅 채팅</string>
+    <string name="unified_notif_floating_line">플로팅 채팅: 활성</string>
+    <string name="unified_notif_preview_line_fmt">미리보기 서버: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP 서버: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">에이전트 중지</string>
+    <string name="unified_notif_stop_edge">엣지 중지</string>
+    <string name="unified_notif_stop_floating">채팅 중지</string>
 </resources>

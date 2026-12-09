@@ -25,7 +25,8 @@ class LlmRouter(
     private val geminiClient: GeminiClient = GeminiClient(),
     private val ollamaClient: OllamaNativeClient = OllamaNativeClient(),
     private val diagnostics: RequestDiagnosticsHub? = null,
-    private val usageRecorder: UsageRecorder? = null
+    private val usageRecorder: UsageRecorder? = null,
+    private val isLocalOnlyMode: () -> Boolean = { false }
 ) {
     fun streamChat(
         config: ProviderConfig,
@@ -37,6 +38,14 @@ class LlmRouter(
         rootSessionId: String = "",
         turnId: String = ""
     ): Flow<LlmStreamEvent> = budgetedModelRequest {
+        if (isLocalOnlyMode() && !ProviderLocalityPolicy.isLocalOrPrivate(config)) {
+            return@budgetedModelRequest kotlinx.coroutines.flow.flowOf(
+                LlmStreamEvent.Error(
+                    message = ProviderLocalityPolicy.blockedByLocalOnlyMessage(config),
+                    retryable = false
+                )
+            )
+        }
         val textMode = config.toolCallingMode == com.forgemind.app.data.model.ToolCallingMode.XML_JSON
         val wireMessages = if (textMode && tools.isNotEmpty())
             LlmHttpFactory.downgradeWireMessagesForTextTools(messages, tools) else messages

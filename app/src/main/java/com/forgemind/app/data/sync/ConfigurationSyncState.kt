@@ -94,7 +94,7 @@ object ConfigurationSyncPolicy {
         "xttsCfClientSecret" to "xtts_cf_secret","xttsBearerToken" to "xtts_bearer",
         "xttsExternalBearerToken" to "xtts_ext_bearer","openAiTtsKey" to "openai_tts_key")
     internal val searchSecrets=mapOf("tavilyApiKey" to "search_tavily","braveApiKey" to "search_brave","googleCseKey" to "search_gcse")
-    internal val agentFields=setOf("enableTools","codeModeTools","askBeforeModelFallback","maxTurns","thinkEveryToolCalls",
+    internal val agentFields=setOf("enableTools","codeModeTools","askBeforeModelFallback","localOnlyMode","maxTurns","thinkEveryToolCalls",
         "parallelToolCalls","autoCompactContext","compactThresholdPercent","compactProviderId","compactModelId",
         "compactCustomPrompt","compactKeepMessages","memoryEnabled","memoryBudgetTokens","historyRecallEnabled",
         "historyRecallBudgetTokens","knowledgeEnabled","knowledgeBudgetTokens","preserveFullHistoryPrefix",

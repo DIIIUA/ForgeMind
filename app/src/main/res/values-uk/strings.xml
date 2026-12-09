@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">Імпортувати</string>
     <string name="prov_import_preview_title">Розпізнана конфігурація</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Віддалена Ollama</string>
+    <string name="settings_local_only_mode">Лише локальні моделі</string>
+    <string name="settings_local_only_mode_sub">Блокувати всі хмарні й зовнішні ШІ-провайдери в чаті, при перемиканні, стисненні контексту та делегуванні. Дозволені лише локальні/LAN-адреси без зовнішнього проксі.</string>
+    <string name="fallback_external_guard_title">Перейти з локальної моделі на хмарну?</string>
+    <string name="fallback_external_guard_detail">Локальна/LAN-модель не відповіла. Перемикання на зовнішнього провайдера надішле історію чату й результати локальних команд і файлів у хмару.</string>
+    <string name="local_only_provider_blocked">Режим «Лише локальні моделі» заблокував зовнішнього провайдера %1$s (0 запитів надіслано).</string>
+    <string name="unified_notif_channel">Статус ForgeMind</string>
+    <string name="unified_notif_agent_line_fmt">Агент: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">Граней: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">Крайовий інтерфейс: активних граней %1$d</string>
+    <string name="unified_notif_floating_short">Плаваючий чат</string>
+    <string name="unified_notif_floating_line">Плаваючий чат: активний</string>
+    <string name="unified_notif_preview_line_fmt">Сервер перегляду: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP-сервер: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">Стоп агент</string>
+    <string name="unified_notif_stop_edge">Стоп грані</string>
+    <string name="unified_notif_stop_floating">Стоп чат</string>
 </resources>

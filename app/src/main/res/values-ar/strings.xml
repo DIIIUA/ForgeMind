@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">استيراد واتصال</string>
     <string name="prov_import_preview_title">الإعداد المكتشف</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Ollama عن بُعد</string>
+    <string name="settings_local_only_mode">النماذج المحلية فقط</string>
+    <string name="settings_local_only_mode_sub">حظر جميع موفري الذكاء الاصطناعي السحابيين والخارجيين في المحادثة والتبديل الاحتياطي وضغط السياق والتفويض. يُسمح فقط بالعناوين المحلية/LAN دون وكيل خارجي.</string>
+    <string name="fallback_external_guard_title">التبديل من نموذج محلي إلى سحابي؟</string>
+    <string name="fallback_external_guard_detail">فشل النموذج المحلي/LAN. سيؤدي التبديل إلى هذا الموفر الخارجي إلى إرسال سجل المحادثة ونتائج الأوامر والملفات المحلية إلى السحابة.</string>
+    <string name="local_only_provider_blocked">حظر الوضع المحلي فقط الموفر الخارجي %1$s (لم يُرسل أي طلب).</string>
+    <string name="unified_notif_channel">حالة ForgeMind</string>
+    <string name="unified_notif_agent_line_fmt">الوكيل: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">الحواف: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">واجهة الحافة: %1$d مشغلات نشطة</string>
+    <string name="unified_notif_floating_short">الدردشة العائمة</string>
+    <string name="unified_notif_floating_line">الدردشة العائمة: نشطة</string>
+    <string name="unified_notif_preview_line_fmt">خادم المعاينة: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">خادم MCP: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">إيقاف الوكيل</string>
+    <string name="unified_notif_stop_edge">إيقاف الحواف</string>
+    <string name="unified_notif_stop_floating">إيقاف الدردشة</string>
 </resources>

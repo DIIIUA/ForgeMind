@@ -292,12 +292,32 @@ class EdgeWorkspaceService : Service() {
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
+    private fun activeTriggerCount(): Int =
+        currentConfig.triggers.count { it.enabled && it.showEdgeButton }
+
+    private fun registerUnifiedEdgeState() {
+        com.forgemind.app.notifications.UnifiedStatusNotification.updateEdge(
+            context = this,
+            active = true,
+            triggerCount = activeTriggerCount(),
+            rebindCallback = {
+                mainHandler.post {
+                    if (activeInstance === this) {
+                        enterStorageForeground(withMicrophone = ownsVoiceRecording)
+                    }
+                }
+            }
+        )
+    }
+
     private fun enterStorageForeground(withMicrophone: Boolean = false): Int {
         // Android 15/16 enforces a 6-hour limit on dataSync foreground services and crashes them with
         // ForegroundServiceDidNotStopInTimeException. Manifest declares specialUse|microphone (NO dataSync):
         // - API 34+: start with SPECIAL_USE (plus MICROPHONE when recording with RECORD_AUDIO granted).
         // - API 29-33: never pass undeclared DATA_SYNC; pass MICROPHONE only when permitted on API 30+, else 0.
+        registerUnifiedEdgeState()
         val allowMic = withMicrophone && hasRecordAudioPermission()
+        val notifId = com.forgemind.app.notifications.UnifiedStatusNotification.NOTIFICATION_ID
         val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val primaryType = if (allowMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -305,11 +325,11 @@ class EdgeWorkspaceService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
             runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), primaryType)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), primaryType)
             }.isSuccess || (allowMic && runCatching {
                 ServiceCompat.startForeground(
                     this,
-                    NOTIFICATION_ID,
+                    notifId,
                     buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
@@ -321,9 +341,9 @@ class EdgeWorkspaceService : Service() {
                 0
             }
             runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), fgsType)
             }.isSuccess || (fgsType != 0 && runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), 0)
             }.isSuccess)
         }
         if (!inForeground) {
@@ -337,6 +357,7 @@ class EdgeWorkspaceService : Service() {
     /** Dynamically promotes/demotes FGS microphone type on API 34+ so background voice capture works cleanly. */
     private fun promoteMicrophoneForeground(active: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        registerUnifiedEdgeState()
         val wantMic = active && hasRecordAudioPermission()
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             if (wantMic) {
@@ -348,7 +369,12 @@ class EdgeWorkspaceService : Service() {
             if (wantMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         }
         return runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+            ServiceCompat.startForeground(
+                this,
+                com.forgemind.app.notifications.UnifiedStatusNotification.NOTIFICATION_ID,
+                buildNotification(),
+                fgsType
+            )
         }.isSuccess
     }
 
@@ -358,6 +384,12 @@ class EdgeWorkspaceService : Service() {
     }
 
     override fun onDestroy() {
+        val stillActive = com.forgemind.app.notifications.UnifiedStatusNotification.updateEdge(
+            context = this,
+            active = false,
+            triggerCount = 0
+        )
+        com.forgemind.app.notifications.UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         if (activeInstance === this) activeInstance = null
@@ -2611,61 +2643,22 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.settings_tab_edge_workspace),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply { setShowBadge(false) }
-            nm.createNotificationChannel(ch)
-        }
+        com.forgemind.app.notifications.UnifiedStatusNotification.ensureChannel(this)
     }
 
     private fun updateNotification() {
-        val count = currentConfig.triggers.count { it.enabled && it.showEdgeButton }
+        val count = activeTriggerCount()
         val localeTag = resources.configuration.locales[0]?.toLanguageTag().orEmpty()
         if (count == lastNotifCount && localeTag == lastNotifLocaleTag) return
         lastNotifCount = count
         lastNotifLocaleTag = localeTag
-        runCatching {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIFICATION_ID, buildNotification())
-        }
+        registerUnifiedEdgeState()
+        com.forgemind.app.notifications.UnifiedStatusNotification.refreshIfActive(this)
     }
 
     private fun buildNotification(): Notification {
-        val openSettingsPending = PendingIntent.getActivity(
-            this, 101,
-            Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
-                putExtra(MainActivity.EXTRA_OPEN_SECTION, "SETTINGS")
-                putExtra(MainActivity.EXTRA_OPEN_SETTINGS_TAB, "EDGE_WORKSPACE")
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val tickerPending = PendingIntent.getService(
-            this, 104,
-            Intent(this, EdgeWorkspaceService::class.java).apply { action = ACTION_TOGGLE_TICKER },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopPending = PendingIntent.getService(
-            this, 103,
-            Intent(this, EdgeWorkspaceService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val count = currentConfig.triggers.count { it.enabled && it.showEdgeButton }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_forgemind)
-            .setContentTitle(getString(R.string.settings_tab_edge_workspace))
-            .setContentText(getString(R.string.edge_notif_active_fmt, count))
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openSettingsPending)
-            .addAction(0, getString(R.string.edge_ticker_short), tickerPending)
-            .addAction(0, getString(R.string.action_stop), stopPending)
-            .build()
+        registerUnifiedEdgeState()
+        return com.forgemind.app.notifications.UnifiedStatusNotification.buildNotification(this)
     }
 
     companion object {
@@ -2673,8 +2666,6 @@ class EdgeWorkspaceService : Service() {
         private const val LIFT_DELAY_MS = 450L
         private val WINDOW_KEY_DEFAULTS = EdgeTriggerConfig(id = "key")
 
-        private const val CHANNEL_ID = "forgemind_edge_workspace"
-        private const val NOTIFICATION_ID = 4109
         const val ACTION_STOP = "com.forgemind.app.edge.STOP"
         const val ACTION_CLOSE_ALL = "com.forgemind.app.edge.CLOSE_ALL"
         const val ACTION_TOGGLE_TRIGGER = "com.forgemind.app.edge.TOGGLE_TRIGGER"

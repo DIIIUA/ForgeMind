@@ -2611,4 +2611,20 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="prov_import_btn">İçe Aktar ve Bağlan</string>
     <string name="prov_import_preview_title">Algılanan yapılandırma</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Uzak Ollama</string>
+    <string name="settings_local_only_mode">Yalnızca yerel modeller</string>
+    <string name="settings_local_only_mode_sub">Sohbet, yedek geçiş, sıkıştırma ve devretmede tüm bulut/harici yapay zeka sağlayıcılarını engelle. Yalnızca harici proxy olmadan yerel/LAN uç noktalarına izin verilir.</string>
+    <string name="fallback_external_guard_title">Yerel modelden buluta geçilsin mi?</string>
+    <string name="fallback_external_guard_detail">Yerel/LAN modeli başarısız oldu. Bu harici sağlayıcıya geçmek sohbet geçmişini ve yerel komut/dosya sonuçlarını buluta gönderir.</string>
+    <string name="local_only_provider_blocked">Yalnızca yerel mod, harici %1$s sağlayıcısını engelledi (0 istek gönderildi).</string>
+    <string name="unified_notif_channel">ForgeMind Durumu</string>
+    <string name="unified_notif_agent_line_fmt">Ajan: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">Kenar: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">Kenar alanı: %1$d etkin tetikleyici</string>
+    <string name="unified_notif_floating_short">Yüzen sohbet</string>
+    <string name="unified_notif_floating_line">Yüzen sohbet: etkin</string>
+    <string name="unified_notif_preview_line_fmt">Önizleme sunucusu: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP sunucusu: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">Ajanı durdur</string>
+    <string name="unified_notif_stop_edge">Kenarı durdur</string>
+    <string name="unified_notif_stop_floating">Sohbeti durdur</string>
 </resources>

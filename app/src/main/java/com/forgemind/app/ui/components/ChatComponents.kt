@@ -300,7 +300,13 @@ fun ModelFallbackBanner(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            stringResource(if (step.mandatoryGuard) R.string.fallback_guard_title else R.string.fallback_title),
+            stringResource(
+                when {
+                    step.crossesToExternal -> R.string.fallback_external_guard_title
+                    step.mandatoryGuard -> R.string.fallback_guard_title
+                    else -> R.string.fallback_title
+                }
+            ),
             color = ForgeColors.AccentAmber, fontWeight = FontWeight.SemiBold, fontSize = ForgeType.Body
         )
         Text(
@@ -309,7 +315,13 @@ fun ModelFallbackBanner(
             maxLines = 4, overflow = TextOverflow.Ellipsis
         )
         Text(
-            stringResource(if (step.mandatoryGuard) R.string.fallback_guard_detail else R.string.fallback_detail),
+            stringResource(
+                when {
+                    step.crossesToExternal -> R.string.fallback_external_guard_detail
+                    step.mandatoryGuard -> R.string.fallback_guard_detail
+                    else -> R.string.fallback_detail
+                }
+            ),
             color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption
         )
         if (inOtherChat) {
@@ -840,12 +852,20 @@ fun ChatMessageBubble(
                         }
                         contextAction()
                         if (canEdit) MessageActionIcon(FmIcons.Edit, stringResource(R.string.action_edit), onEditClick)
-                        if (message.thinking.isNotBlank()) TextButton(onClick = {
-                            if (onOpenThinking != null) onOpenThinking() else showThinking = true
-                        }) {
-                            Text(stringResource(R.string.chat_msg_thoughts))
+                        if (message.thinking.isNotBlank()) TextButton(
+                            onClick = {
+                                if (onOpenThinking != null) onOpenThinking() else showThinking = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text(stringResource(R.string.chat_msg_thoughts), maxLines = 1)
                         }
-                        if (message.content.isNotBlank()) TextButton(onClick = { onBranchText(message.content) }) { Text(stringResource(R.string.selection_branch)) }
+                        if (message.content.isNotBlank()) TextButton(
+                            onClick = { onBranchText(message.content) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text(stringResource(R.string.selection_branch), maxLines = 1)
+                        }
                         if (canRetry && !message.isError) {
                             MessageActionIcon(FmIcons.Refresh, stringResource(R.string.action_regenerate), onRetryClick)
                         }

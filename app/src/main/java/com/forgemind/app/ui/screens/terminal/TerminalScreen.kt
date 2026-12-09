@@ -138,7 +138,7 @@ fun TerminalScreen(vm: MainViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -347,9 +347,9 @@ private fun AgentLiveTerminalPane(
             shape = ForgeRadius.ShapeS,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -452,7 +452,7 @@ private fun AgentLiveTerminalPane(
                     ForgeActionPill(
                         text = stringResource(R.string.term_ai_shell_restart),
                         icon = FmIcons.Refresh,
-                        minHeight = 32.dp,
+                        minHeight = 28.dp,
                         onClick = onRestart
                     )
                     Spacer(modifier = Modifier.weight(1f))
@@ -460,14 +460,14 @@ private fun AgentLiveTerminalPane(
                         icon = FmIcons.Copy,
                         contentDescription = stringResource(R.string.action_copy),
                         tint = ForgeColors.AccentBlue,
-                        size = 32.dp,
-                        iconSize = 16.dp,
+                        size = 28.dp,
+                        iconSize = 15.dp,
                         onClick = onCopy
                     )
                     if (state.canRestoreLog) {
                         ForgeActionPill(
                             text = stringResource(R.string.term_restore_output),
-                            minHeight = 32.dp,
+                            minHeight = 28.dp,
                             active = true,
                             onClick = onRestore
                         )
@@ -476,7 +476,7 @@ private fun AgentLiveTerminalPane(
                     ForgeActionPill(
                         text = stringResource(R.string.action_clear),
                         icon = FmIcons.ClearAll,
-                        minHeight = 32.dp,
+                        minHeight = 28.dp,
                         enabled = state.outputLog.isNotBlank(),
                         onClick = onClear
                     )

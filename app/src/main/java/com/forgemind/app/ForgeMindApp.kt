@@ -238,7 +238,13 @@ class AppContainer(app: Application) {
 
     val apiJournal by lazy { com.forgemind.app.data.diagnostics.ApiJournal(app, db.apiRequestLogDao(), appScope) }
     val usageLedger by lazy { com.forgemind.app.data.usage.UsageLedgerRepository(db.usageLedgerDao(),appScope) }
-    val llmRouter: LlmRouter by lazy { LlmRouter(diagnostics = apiJournal.hub,usageRecorder=usageLedger) }
+    val llmRouter: LlmRouter by lazy {
+        LlmRouter(
+            diagnostics = apiJournal.hub,
+            usageRecorder = usageLedger,
+            isLocalOnlyMode = { settingsRepo.agentSettings.value.localOnlyMode }
+        )
+    }
     val modelScanner: ModelScanner by lazy { ModelScanner() }
     val lanAiScanner: LanAiScanner by lazy { LanAiScanner() }
     val compactor: ContextCompactor by lazy { ContextCompactor(llmRouter) }
@@ -539,6 +545,35 @@ class ForgeMindApp : Application() {
             container.termuxBridge.updateMcpServers(
                 container.mcpManager.hydrateServers(container.db.mcpServerDao().getAll())
             )
+            // Keep the single shared status notification updated with live Termux, Preview, and MCP states.
+            appScope.launch {
+                val remoteTermux = com.forgemind.app.bridge.RemoteTermuxClient.get(applicationContext)
+                kotlinx.coroutines.flow.combine(remoteTermux.connected, remoteTermux.status) { connected, status ->
+                    connected to status
+                }.collect { (connected, status) ->
+                    com.forgemind.app.notifications.UnifiedStatusNotification.updateTermux(
+                        applicationContext,
+                        connected,
+                        status
+                    )
+                }
+            }
+            appScope.launch {
+                container.previewPort.collect { port ->
+                    com.forgemind.app.notifications.UnifiedStatusNotification.updatePreviewPort(
+                        applicationContext,
+                        port
+                    )
+                }
+            }
+            appScope.launch {
+                container.mcpHostServer.runtimeState.collect { rt ->
+                    com.forgemind.app.notifications.UnifiedStatusNotification.updateMcpHostPort(
+                        applicationContext,
+                        if (rt.isRunning) rt.boundPort else 0
+                    )
+                }
+            }
             // Silently wake configured local Termux helper & sshd in background after reboot/kill,
             // then snapshot installed Termux packages into internal/_temp/termux_packages.txt.
             appScope.launch {

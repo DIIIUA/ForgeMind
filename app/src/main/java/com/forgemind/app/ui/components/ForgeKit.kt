@@ -261,7 +261,7 @@ fun ForgeSwitchRow(
                     fontSize = ForgeType.Meta,
                     lineHeight = 18.sp,
                     color = ForgeColors.TextSecondary,
-                    maxLines = 3,
+                    maxLines = 5,
                     overflow = TextOverflow.Ellipsis
                 )
             }

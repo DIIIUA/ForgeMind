@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">インポートして接続</string>
     <string name="prov_import_preview_title">検出された設定</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / リモートOllama</string>
+    <string name="settings_local_only_mode">ローカルモデルのみ</string>
+    <string name="settings_local_only_mode_sub">チャット、フォールバック、圧縮、委任ですべてのクラウド/外部AIプロバイダーをブロックします。外部プロキシなしのローカル/LANエンドポイントのみ許可されます。</string>
+    <string name="fallback_external_guard_title">ローカルからクラウドモデルに切り替えますか？</string>
+    <string name="fallback_external_guard_detail">ローカル/LANモデルが失敗しました。この外部プロバイダーに切り替えると、チャット履歴とローカルのコマンド/ファイル結果がクラウドに送信されます。</string>
+    <string name="local_only_provider_blocked">ローカル専用モードにより外部プロバイダー %1$s がブロックされました（送信リクエスト 0 件）。</string>
+    <string name="unified_notif_channel">ForgeMind ステータス</string>
+    <string name="unified_notif_agent_line_fmt">エージェント: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">エッジ: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">エッジワークスペース: アクティブなトリガー %1$d 件</string>
+    <string name="unified_notif_floating_short">フローティングチャット</string>
+    <string name="unified_notif_floating_line">フローティングチャット: 実行中</string>
+    <string name="unified_notif_preview_line_fmt">プレビューサーバー: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP サーバー: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">エージェント停止</string>
+    <string name="unified_notif_stop_edge">エッジ停止</string>
+    <string name="unified_notif_stop_floating">チャット停止</string>
 </resources>

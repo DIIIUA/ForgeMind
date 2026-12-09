@@ -17,6 +17,7 @@ import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.theme.ForgeColors
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import com.forgemind.app.R
 
 @Composable
@@ -105,9 +106,18 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             contentColor = ForgeColors.TextPrimary
         ) {
             Column(Modifier.padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.chat_menu_memory), style = MaterialTheme.typography.titleLarge)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            stringResource(R.string.chat_menu_memory),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         folderOverride?.let { fid ->
                             Text(
                                 text = stringResource(R.string.memory_folder_review_fmt, folders.firstOrNull { it.id == fid }?.name ?: fid),
@@ -116,10 +126,28 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                             )
                         }
                     }
-                    Row {
-                        TextButton(onClick = { searchSettings = true }) { Text(stringResource(R.string.memory_search_btn)) }
-                        TextButton(onClick = vm::openKnowledge) { Text(stringResource(R.string.knowledge_title)) }
-                        TextButton(onClick = closeDialog, enabled = !busy) { Text(stringResource(R.string.action_close)) }
+                    TextButton(onClick = closeDialog, enabled = !busy) {
+                        Text(stringResource(R.string.action_close), maxLines = 1)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { searchSettings = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
+                    ) {
+                        Text(stringResource(R.string.memory_search_btn), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = vm::openKnowledge,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
+                    ) {
+                        Text(stringResource(R.string.knowledge_title), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
                 error?.let { Text(it, color = ForgeColors.DangerRed) }

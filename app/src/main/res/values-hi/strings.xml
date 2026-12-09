@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">आयात और कनेक्ट करें</string>
     <string name="prov_import_preview_title">पहचाना गया कॉन्फ़िग</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / रिमोट Ollama</string>
+    <string name="settings_local_only_mode">केवल स्थानीय मॉडल</string>
+    <string name="settings_local_only_mode_sub">चैट, फ़ॉलबैक, कॉम्पैक्शन और डेलीगेशन में सभी क्लाउड/बाहरी AI प्रदाताओं को ब्लॉक करें। केवल बिना बाहरी प्रॉक्सी वाले स्थानीय/LAN पते अनुमत हैं।</string>
+    <string name="fallback_external_guard_title">स्थानीय से क्लाउड मॉडल पर स्विच करें?</string>
+    <string name="fallback_external_guard_detail">स्थानीय/LAN मॉडल विफल रहा। इस बाहरी प्रदाता पर स्विच करने से आपका चैट इतिहास और स्थानीय कमांड/फ़ाइल परिणाम क्लाउड पर भेजे जाएंगे।</string>
+    <string name="local_only_provider_blocked">केवल स्थानीय मोड ने बाहरी प्रदाता %1$s को ब्लॉक कर दिया (0 अनुरोध भेजे गए)।</string>
+    <string name="unified_notif_channel">ForgeMind स्थिति</string>
+    <string name="unified_notif_agent_line_fmt">एजेंट: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">एज: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">एज कार्यक्षेत्र: %1$d सक्रिय ट्रिगर</string>
+    <string name="unified_notif_floating_short">फ़्लोटिंग चैट</string>
+    <string name="unified_notif_floating_line">फ़्लोटिंग चैट: सक्रिय</string>
+    <string name="unified_notif_preview_line_fmt">प्रीव्यू सर्वर: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP सर्वर: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">एजेंट रोकें</string>
+    <string name="unified_notif_stop_edge">एज रोकें</string>
+    <string name="unified_notif_stop_floating">चैट रोकें</string>
 </resources>

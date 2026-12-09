@@ -260,6 +260,8 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
         HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_fallback_ask), a.askBeforeModelFallback, stringResource(R.string.settings_fallback_sub)) { put(a.copy(askBeforeModelFallback = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(stringResource(R.string.settings_local_only_mode), a.localOnlyMode, stringResource(R.string.settings_local_only_mode_sub)) { put(a.copy(localOnlyMode = it)) }
+        HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_parallel_calls), a.parallelToolCalls) { put(a.copy(parallelToolCalls = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(stringResource(R.string.settings_auto_snapshot), a.autoSnapshotBeforeEdit) { put(a.copy(autoSnapshotBeforeEdit = it)) }

@@ -14,6 +14,7 @@ import com.forgemind.app.R
 import com.forgemind.app.data.skills.SkillRecord
 import com.forgemind.app.ui.MainViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SkillsSettingsPane(vm: MainViewModel) {
     val records by vm.skillRecords.collectAsState()
@@ -50,15 +51,34 @@ fun SkillsSettingsPane(vm: MainViewModel) {
         if(record.bundle.description.isNotBlank()) Text(record.bundle.description)
         Text(record.source,style=MaterialTheme.typography.bodySmall)
         Text("SHA-256: ${record.digest}",style=MaterialTheme.typography.bodySmall)
-        Row {
-            TextButton(onClick={ preview=record },enabled=!busy && !unavailable) { Text(stringResource(R.string.skills_review)) }
-            if(record.approved) TextButton(onClick={vm.disableSkill(record)},enabled=!busy) { Text(stringResource(R.string.skills_disable)) }
-        }
-        Row {
-            TextButton(onClick={draftTarget=record;draftName=record.bundle.name;draftBody=record.bundle.instructions;editor=true},enabled=!busy && !unavailable) {Text(stringResource(R.string.action_edit))}
-            TextButton(onClick={updating=record;importer.launch(arrayOf("*/*"))},enabled=!busy && !unavailable) {Text(stringResource(R.string.skills_update_file))}
-            TextButton(onClick={updating=record;url=record.source.takeIf { it.startsWith("https://") }.orEmpty();showUrl=true},enabled=!busy && !unavailable) {Text(stringResource(R.string.skills_update_url))}
-            TextButton(onClick={deleting=record},enabled=!busy) {Text(stringResource(R.string.action_delete))}
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            TextButton(onClick = { preview = record }, enabled = !busy && !unavailable) {
+                Text(stringResource(R.string.skills_review), maxLines = 1)
+            }
+            if (record.approved) {
+                TextButton(onClick = { vm.disableSkill(record) }, enabled = !busy) {
+                    Text(stringResource(R.string.skills_disable), maxLines = 1)
+                }
+            }
+            TextButton(
+                onClick = { draftTarget = record; draftName = record.bundle.name; draftBody = record.bundle.instructions; editor = true },
+                enabled = !busy && !unavailable
+            ) { Text(stringResource(R.string.action_edit), maxLines = 1) }
+            TextButton(
+                onClick = { updating = record; importer.launch(arrayOf("*/*")) },
+                enabled = !busy && !unavailable
+            ) { Text(stringResource(R.string.skills_update_file), maxLines = 1) }
+            TextButton(
+                onClick = { updating = record; url = record.source.takeIf { it.startsWith("https://") }.orEmpty(); showUrl = true },
+                enabled = !busy && !unavailable
+            ) { Text(stringResource(R.string.skills_update_url), maxLines = 1) }
+            TextButton(onClick = { deleting = record }, enabled = !busy) {
+                Text(stringResource(R.string.action_delete), maxLines = 1)
+            }
         }
     } } }
     preview?.let { record ->

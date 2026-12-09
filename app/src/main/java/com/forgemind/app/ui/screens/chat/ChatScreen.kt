@@ -1528,16 +1528,16 @@ fun ChatScreen(
                                     .background(ForgeColors.SurfaceElevated)
                                     .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
                                     .semantics { contentDescription = connSheetLabel }
-                                    .padding(horizontal = 10.dp),
+                                    .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .weight(1f, fill = false)
                                         .horizontalScroll(rememberScrollState()),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
                                     HeaderStatusDot(
                                         label = connSummary.sshText ?: "SSH",

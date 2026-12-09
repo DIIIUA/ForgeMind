@@ -2611,4 +2611,20 @@
     <string name="prov_import_btn">导入并连接</string>
     <string name="prov_import_preview_title">已识别的配置</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / 远程 Ollama</string>
+    <string name="settings_local_only_mode">仅限本地模型</string>
+    <string name="settings_local_only_mode_sub">在聊天、故障转移、上下文压缩和委派中阻止所有云端/外部 AI 提供商。仅允许不使用外部代理的本地/局域网地址。</string>
+    <string name="fallback_external_guard_title">从本地模型切换到云端模型？</string>
+    <string name="fallback_external_guard_detail">本地/局域网模型响应失败。切换到此外部提供商会将你的聊天记录以及本地命令和文件结果发送到云端。</string>
+    <string name="local_only_provider_blocked">仅本地模式已阻止外部提供商 %1$s（已发送 0 个请求）。</string>
+    <string name="unified_notif_channel">ForgeMind 状态</string>
+    <string name="unified_notif_agent_line_fmt">智能体：%1$s</string>
+    <string name="unified_notif_edge_short_fmt">边缘：%1$d</string>
+    <string name="unified_notif_edge_line_fmt">边缘工作区：%1$d 个已启用触发器</string>
+    <string name="unified_notif_floating_short">悬浮聊天</string>
+    <string name="unified_notif_floating_line">悬浮聊天：运行中</string>
+    <string name="unified_notif_preview_line_fmt">预览服务器：127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">MCP 服务器：127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">停止智能体</string>
+    <string name="unified_notif_stop_edge">停止边缘</string>
+    <string name="unified_notif_stop_floating">停止聊天</string>
 </resources>

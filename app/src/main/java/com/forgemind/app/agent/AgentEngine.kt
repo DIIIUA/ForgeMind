@@ -107,7 +107,7 @@ class AgentEngine(
         conversationFeatures?.permissionPolicies?.effective(owner,base) ?: base
     fun onModelSelectionChanged(sessionId: String, providerId: String, modelId: String) {
         pendingModelFallback.value?.takeIf { it.sessionId == sessionId &&
-            it.step.from != FallbackModel(providerId, modelId) }?.let { fallbackApproval.resolve(it.id, false) }
+            (it.step.from.providerId != providerId || it.step.from.modelId != modelId) }?.let { fallbackApproval.resolve(it.id, false) }
     }
     private val modelCapabilities = ModelCapabilityObservations()
     fun rememberModelCapabilities(config: ProviderConfig, models: List<com.forgemind.app.data.model.ModelInfo>) =
@@ -989,13 +989,14 @@ class AgentEngine(
         }
     }
 
-    private fun compactionConfig(session: ChatSessionEntity, active: ProviderConfig, settings: AgentSettings): ProviderConfig {
-        val id = settings.compactProviderId.ifBlank { active.providerId }
+    internal fun compactionConfig(session: ChatSessionEntity, active: ProviderConfig, settings: AgentSettings): ProviderConfig {
+        val (id, model) = com.forgemind.app.llm.ProviderLocalityPolicy.resolveCompactionTarget(
+            active = active,
+            settings = settings,
+            providers = settingsRepo.providerConfigs.value
+        )
         check(settingsRepo.providerConfigs.value.containsKey(id)) { "Compaction provider is unavailable" }
         val configured = settingsRepo.getProviderConfig(id)
-        val model = settings.compactModelId.ifBlank {
-            if (settings.compactProviderId.isBlank()) active.modelId else configured.modelId
-        }
         val scannedCtx = modelCapabilities.contextLength(configured, model)
         return configured.copy(
             modelId = model,
@@ -1339,8 +1340,17 @@ class AgentEngine(
         }
         providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
         var fallbacks = ModelFallbackSequence(
-            FallbackModel(providerCfg.providerId, providerCfg.modelId),
-            FallbackModel.fromFavorites(settingsRepo.favoriteModels.value, settingsRepo.providerConfigs.value.keys)
+            FallbackModel(
+                providerCfg.providerId,
+                providerCfg.modelId,
+                isLocal = com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)
+            ),
+            FallbackModel.fromFavorites(
+                settingsRepo.favoriteModels.value,
+                settingsRepo.providerConfigs.value,
+                localOnlyMode = agentSettings.localOnlyMode
+            ),
+            localOnlyMode = agentSettings.localOnlyMode
         )
         var handoffReason = "model_change"
         var handoffTarget: HandoffModel? = null
@@ -1406,8 +1416,20 @@ class AgentEngine(
                 providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
                 allTools = toolRegistry.buildToolSpecs(settingsRepo.agentSettings.value)
                 tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, settingsRepo.agentSettings.value)
-                fallbacks = ModelFallbackSequence(FallbackModel(providerCfg.providerId, providerCfg.modelId),
-                    FallbackModel.fromFavorites(settingsRepo.favoriteModels.value, settingsRepo.providerConfigs.value.keys))
+                val liveAgentSettings = settingsRepo.agentSettings.value
+                fallbacks = ModelFallbackSequence(
+                    FallbackModel(
+                        providerCfg.providerId,
+                        providerCfg.modelId,
+                        isLocal = com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)
+                    ),
+                    FallbackModel.fromFavorites(
+                        settingsRepo.favoriteModels.value,
+                        settingsRepo.providerConfigs.value,
+                        localOnlyMode = liveAgentSettings.localOnlyMode
+                    ),
+                    localOnlyMode = liveAgentSettings.localOnlyMode
+                )
                 generationFailures = 0
                 reconnectBudget.reset()
                 finalizingThinkingOnly = false
@@ -1576,11 +1598,27 @@ class AgentEngine(
                     }
                 }
                 sessionDao.touchUpdatedAt(session.id)
-                val step = fallbacks.afterFailure(settingsRepo.agentSettings.value.askBeforeModelFallback)
+                val currentAgentSettings = settingsRepo.agentSettings.value
+                val liveLocalOnly = currentAgentSettings.localOnlyMode
+                if (liveLocalOnly && !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)) {
+                    return ""
+                }
+                val rawStep = fallbacks.afterFailure(currentAgentSettings.askBeforeModelFallback)
                     ?: return ""
+                val candidateConfig = settingsRepo.providerConfigs.value[rawStep.to.providerId] ?: return ""
+                val step = com.forgemind.app.llm.ProviderLocalityPolicy.guardFallbackStep(
+                    fromConfig = providerCfg,
+                    toConfig = candidateConfig,
+                    rawStep = rawStep,
+                    localOnlyMode = liveLocalOnly
+                ) ?: return ""
                 if (step.requiresConfirmation) {
                     _statusBanner.value = context.getString(
-                        if (step.mandatoryGuard) R.string.fallback_guard_title else R.string.fallback_title
+                        when {
+                            step.crossesToExternal -> R.string.fallback_external_guard_title
+                            step.mandatoryGuard -> R.string.fallback_guard_title
+                            else -> R.string.fallback_title
+                        }
                     )
                     val allowed = fallbackApproval.await(PendingModelFallback(
                         UUID.randomUUID().toString(), session.id, step
@@ -1609,6 +1647,11 @@ class AgentEngine(
                     continue
                 }
                 val nextConfig = settingsRepo.providerConfigs.value[step.to.providerId] ?: return ""
+                if (settingsRepo.agentSettings.value.localOnlyMode &&
+                    !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(nextConfig)
+                ) {
+                    return ""
+                }
                 reconnectBudget.reset()
                 val fallbackScannedCtx = modelCapabilities.contextLength(nextConfig, step.to.modelId)
                 providerCfg = nextConfig.copy(
@@ -1965,11 +2008,24 @@ class AgentEngine(
             }
         }
 
-        val missingKey = providerCfg.requiresApiKey() && providerCfg.parsedKeys().isEmpty()
+        val localOnlyBlocked = settingsRepo.agentSettings.value.localOnlyMode &&
+            !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)
+        val missingKey = !localOnlyBlocked && providerCfg.requiresApiKey() && providerCfg.parsedKeys().isEmpty()
         try {
-            val stream = if (missingKey) {
-                kotlinx.coroutines.flow.flowOf(LlmStreamEvent.Error(context.getString(R.string.fallback_missing_key)))
-            } else llmRouter.streamChat(providerCfg, wireMessages, toolsForTurn, sessionId = session.id,messageId=assistantMsg.id)
+            val stream = when {
+                localOnlyBlocked -> kotlinx.coroutines.flow.flowOf(
+                    LlmStreamEvent.Error(
+                        uiStr(
+                            R.string.local_only_provider_blocked,
+                            providerCfg.providerId,
+                            fallback = com.forgemind.app.llm.ProviderLocalityPolicy.blockedByLocalOnlyMessage(providerCfg)
+                        ),
+                        retryable = false
+                    )
+                )
+                missingKey -> kotlinx.coroutines.flow.flowOf(LlmStreamEvent.Error(context.getString(R.string.fallback_missing_key)))
+                else -> llmRouter.streamChat(providerCfg, wireMessages, toolsForTurn, sessionId = session.id, messageId = assistantMsg.id)
+            }
             withContext(com.forgemind.app.llm.AgentManagedReconnect()) {
             stream.collect { ev ->
                 when (ev) {

@@ -153,6 +153,8 @@ class FloatingChatService : Service() {
             if (storageReady) { activeSessionId = targetSession; startObservingMessages(targetSession) }
             else pendingStorageSession = targetSession
         }
+        registerUnifiedFloatingState()
+        val notifId = com.forgemind.app.notifications.UnifiedStatusNotification.NOTIFICATION_ID
         val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
             this,
             android.Manifest.permission.RECORD_AUDIO
@@ -164,11 +166,11 @@ class FloatingChatService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
             runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), primaryType)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), primaryType)
             }.isSuccess || (hasMic && runCatching {
                 ServiceCompat.startForeground(
                     this,
-                    NOTIFICATION_ID,
+                    notifId,
                     buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
@@ -178,9 +180,9 @@ class FloatingChatService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else 0
             runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), fgsType)
             }.isSuccess || (fgsType != 0 && runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0)
+                ServiceCompat.startForeground(this, notifId, buildNotification(), 0)
             }.isSuccess)
         }
         if (!inForeground) {
@@ -198,6 +200,11 @@ class FloatingChatService : Service() {
 
     override fun onDestroy() {
         isServiceDestroyed = true
+        val stillActive = com.forgemind.app.notifications.UnifiedStatusNotification.updateFloating(
+            context = this,
+            active = false
+        )
+        com.forgemind.app.notifications.UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)
         super.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
@@ -1606,8 +1613,14 @@ class FloatingChatService : Service() {
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         }
+        registerUnifiedFloatingState()
         runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgsType)
+            ServiceCompat.startForeground(
+                this,
+                com.forgemind.app.notifications.UnifiedStatusNotification.NOTIFICATION_ID,
+                buildNotification(),
+                fgsType
+            )
         }
     }
 
@@ -2115,7 +2128,13 @@ class FloatingChatService : Service() {
         val first = fallback?.let {
             PendingApproval(
                 id = it.id, toolName = "model_fallback",
-                title = getString(if (it.step.mandatoryGuard) R.string.fallback_guard_title else R.string.fallback_title),
+                title = getString(
+                    when {
+                        it.step.crossesToExternal -> R.string.fallback_external_guard_title
+                        it.step.mandatoryGuard -> R.string.fallback_guard_title
+                        else -> R.string.fallback_title
+                    }
+                ),
                 details = getString(R.string.fallback_route, it.step.from.label, it.step.to.label)
             )
         } ?: approvals.first()
@@ -2425,55 +2444,53 @@ class FloatingChatService : Service() {
         ).toInt()
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.floating_notif_title),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.floating_channel_desc)
+    private fun registerUnifiedFloatingState() {
+        com.forgemind.app.notifications.UnifiedStatusNotification.updateFloating(
+            context = this,
+            active = true,
+            rebindCallback = {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (!isServiceDestroyed && activeInstance === this) {
+                        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.RECORD_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        val fgsType = when {
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                                if (isRecording && hasMic) {
+                                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                                } else {
+                                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                                }
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isRecording && hasMic ->
+                                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                            else -> 0
+                        }
+                        runCatching {
+                            ServiceCompat.startForeground(
+                                this,
+                                com.forgemind.app.notifications.UnifiedStatusNotification.NOTIFICATION_ID,
+                                buildNotification(),
+                                fgsType
+                            )
+                        }
+                    }
+                }
             }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
-        }
+        )
+    }
+
+    private fun ensureChannel() {
+        com.forgemind.app.notifications.UnifiedStatusNotification.ensureChannel(this)
     }
 
     private fun buildNotification(): Notification {
-        val tapIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, FloatingChatService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPi = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_forgemind)
-            .setContentTitle(getString(R.string.floating_notif_title))
-            .setContentText(getString(R.string.floating_notif_text))
-            .setContentIntent(pi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.action_close), stopPi)
-            .setOngoing(true)
-            .build()
+        registerUnifiedFloatingState()
+        return com.forgemind.app.notifications.UnifiedStatusNotification.buildNotification(this)
     }
 
     companion object {
-        private const val CHANNEL_ID = "forgemind_floating_chat"
-        private const val NOTIFICATION_ID = 4040
-        private const val ACTION_STOP = "com.forgemind.app.STOP_FLOATING"
+        const val ACTION_STOP = "com.forgemind.app.STOP_FLOATING"
         private const val EXTRA_SESSION_ID = "EXTRA_SESSION_ID"
         private const val PREFS_NAME = "floating_chat_prefs"
         private const val KEY_CARD_WIDTH = "card_width"

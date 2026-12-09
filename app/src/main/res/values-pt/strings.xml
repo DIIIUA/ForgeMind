@@ -2611,4 +2611,20 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="prov_import_btn">Importar e conectar</string>
     <string name="prov_import_preview_title">Configuração detectada</string>
     <string name="prov_preset_cf_ollama">Cloudflare Access / Ollama remoto</string>
+    <string name="settings_local_only_mode">Apenas modelos locais</string>
+    <string name="settings_local_only_mode_sub">Bloquear todos os provedores de IA na nuvem/externos no chat, fallback, compactação e delegação. Apenas endereços locais/LAN sem proxy externo são permitidos.</string>
+    <string name="fallback_external_guard_title">Trocar de modelo local para nuvem?</string>
+    <string name="fallback_external_guard_detail">O modelo local/LAN falhou. Trocar para este provedor externo enviará o histórico do chat e os resultados de comandos e arquivos locais para a nuvem.</string>
+    <string name="local_only_provider_blocked">O modo somente local bloqueou o provedor externo %1$s (0 solicitações enviadas).</string>
+    <string name="unified_notif_channel">Status do ForgeMind</string>
+    <string name="unified_notif_agent_line_fmt">Agente: %1$s</string>
+    <string name="unified_notif_edge_short_fmt">Bordas: %1$d</string>
+    <string name="unified_notif_edge_line_fmt">Espaço lateral: %1$d gatilhos ativos</string>
+    <string name="unified_notif_floating_short">Chat flutuante</string>
+    <string name="unified_notif_floating_line">Chat flutuante: ativo</string>
+    <string name="unified_notif_preview_line_fmt">Servidor de prévia: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_mcp_line_fmt">Servidor MCP: 127.0.0.1:%1$d</string>
+    <string name="unified_notif_stop_agent">Parar agente</string>
+    <string name="unified_notif_stop_edge">Parar bordas</string>
+    <string name="unified_notif_stop_floating">Parar chat</string>
 </resources>

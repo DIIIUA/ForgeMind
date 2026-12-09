@@ -16,9 +16,9 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.forgemind.app.ForgeMindApp
-import com.forgemind.app.MainActivity
 import com.forgemind.app.R
 import com.forgemind.app.i18n.LocaleHelper
+import com.forgemind.app.notifications.UnifiedStatusNotification
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 
@@ -37,16 +37,47 @@ class AgentForegroundService : Service() {
         enterForeground(getString(R.string.chat_agent_working))
     }
 
+    private var lastStatusText: String = ""
+
     private fun enterForeground(text: String): Boolean = try {
-        val type=if(Build.VERSION.SDK_INT>=29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-        ServiceCompat.startForeground(this,NOTIFICATION_ID,buildNotification(text),type)
-        serviceReady=true
-        pendingReady.toList().forEach{it.complete(Unit)};pendingReady.clear()
+        lastStatusText = text
+        UnifiedStatusNotification.updateAgent(
+            context = this,
+            active = true,
+            status = text,
+            rebindCallback = {
+                main.post {
+                    val current = activeService
+                    if (current === this && serviceReady && wantedRunning) {
+                        val fgsType = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+                        runCatching {
+                            ServiceCompat.startForeground(
+                                current,
+                                UnifiedStatusNotification.NOTIFICATION_ID,
+                                UnifiedStatusNotification.buildNotification(current),
+                                fgsType
+                            )
+                        }
+                    }
+                }
+            }
+        )
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+        ServiceCompat.startForeground(
+            this,
+            UnifiedStatusNotification.NOTIFICATION_ID,
+            UnifiedStatusNotification.buildNotification(this),
+            type
+        )
+        serviceReady = true
+        pendingReady.toList().forEach { it.complete(Unit) }; pendingReady.clear()
         true
-    } catch(failure: Exception) {
-        serviceReady=false
-        pendingReady.toList().forEach{it.completeExceptionally(failure)};pendingReady.clear()
-        android.util.Log.e("ForgeMindAgent","Foreground notification failed",failure)
+    } catch (failure: Exception) {
+        serviceReady = false
+        val stillActive = UnifiedStatusNotification.updateAgent(this, active = false, status = null)
+        UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)
+        pendingReady.toList().forEach { it.completeExceptionally(failure) }; pendingReady.clear()
+        android.util.Log.e("ForgeMindAgent", "Foreground notification failed", failure)
         stopSelf()
         false
     }
@@ -82,8 +113,10 @@ class AgentForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        val stillActive = UnifiedStatusNotification.updateAgent(this, active = false, status = null)
+        UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)
         super.onDestroy()
-        if(activeService===this) {activeService=null;serviceReady=false}
+        if (activeService === this) { activeService = null; serviceReady = false }
         runCatching {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
@@ -94,56 +127,11 @@ class AgentForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification(text: String): Notification {
-        val tapIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, AgentForegroundService::class.java).apply {
-            action = ACTION_STOP_AGENT
-        }
-        val stopPi = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_forgemind)
-            .setContentTitle("ForgeMind Agent")
-            .setContentText(text)
-            .setOngoing(true)
-            .setSilent(true)
-            .setContentIntent(pi)
-            .addAction(android.R.drawable.ic_media_pause, getString(R.string.action_stop), stopPi)
-            .build()
-    }
-
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "AI Agent Service",
-                        NotificationManager.IMPORTANCE_LOW
-                    )
-                )
-            }
-        }
+        UnifiedStatusNotification.ensureChannel(this)
     }
 
     companion object {
-        private const val CHANNEL_ID = "forgemind_agent_channel"
-        private const val NOTIFICATION_ID = 1042
         private const val EXTRA_STATUS = "status"
         const val ACTION_STOP_AGENT = "com.forgemind.app.action.STOP_AGENT"
         private val main by lazy {Handler(Looper.getMainLooper())}
@@ -154,7 +142,8 @@ class AgentForegroundService : Service() {
         private val shutdown=Runnable {
             if(!wantedRunning) activeService?.let { service ->
                 serviceReady=false
-                ServiceCompat.stopForeground(service,ServiceCompat.STOP_FOREGROUND_REMOVE)
+                val stillActive = UnifiedStatusNotification.updateAgent(service, active = false, status = null)
+                UnifiedStatusNotification.detachOrRemoveForeground(service, stillActive)
                 service.stopSelf()
             }
         }

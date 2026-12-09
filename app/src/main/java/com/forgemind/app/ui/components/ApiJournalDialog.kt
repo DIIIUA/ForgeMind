@@ -3,9 +3,12 @@ package com.forgemind.app.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +22,7 @@ import com.forgemind.app.data.db.ApiRequestLogDao
 import com.forgemind.app.llm.ApiRequestRecord
 import com.forgemind.app.ui.MainViewModel
 import com.forgemind.app.ui.theme.FmIcons
+import com.forgemind.app.ui.theme.ForgeColors
 import java.text.DateFormat
 import java.util.Date
 
@@ -67,23 +71,42 @@ fun ApiJournalDialog(vm: MainViewModel) {
         cm?.setPrimaryClip(ClipData.newPlainText(label, text))
         vm.showToast(context.getString(R.string.copied_to_clipboard))
     }
+    var privacyExpanded by remember { mutableStateOf(false) }
     CompactFeatureDialog(stringResource(R.string.api_journal_title), vm::closeApiJournal,scrollable=false) {
-                Text(stringResource(R.string.api_journal_privacy), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    stringResource(R.string.api_journal_privacy),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ForgeColors.TextSecondary,
+                    maxLines = if (privacyExpanded) Int.MAX_VALUE else 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { privacyExpanded = !privacyExpanded }
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Switch(checked = enabled, onCheckedChange = vm::setApiJournalEnabled)
-                    Text(stringResource(R.string.api_journal_enabled))
+                    Text(stringResource(R.string.api_journal_enabled), style = MaterialTheme.typography.bodySmall)
                 }
                 if (failed) Text(stringResource(R.string.api_journal_storage_error), color = MaterialTheme.colorScheme.error)
-                OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.api_journal_search)) },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(outcome == null, { outcome = null }, { Text(stringResource(R.string.api_journal_all)) })
-                    FilterChip(outcome == "FAILED", { outcome = "FAILED" }, { Text(stringResource(R.string.api_journal_failed)) })
-                    FilterChip(outcome == "SUCCEEDED", { outcome = "SUCCEEDED" }, { Text(stringResource(R.string.api_journal_success)) })
-                    if (session != null) FilterChip(onlyChat, { onlyChat = !onlyChat }, { Text(stringResource(R.string.api_journal_this_chat)) })
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    placeholder = { Text(stringResource(R.string.api_journal_search), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(outcome == null, { outcome = null }, { Text(stringResource(R.string.api_journal_all), maxLines = 1) })
+                    FilterChip(outcome == "FAILED", { outcome = "FAILED" }, { Text(stringResource(R.string.api_journal_failed), maxLines = 1) })
+                    FilterChip(outcome == "SUCCEEDED", { outcome = "SUCCEEDED" }, { Text(stringResource(R.string.api_journal_success), maxLines = 1) })
+                    if (session != null) FilterChip(onlyChat, { onlyChat = !onlyChat }, { Text(stringResource(R.string.api_journal_this_chat), maxLines = 1) })
                 }
                 Text(stringResource(R.string.api_journal_count, filtered.size), style = MaterialTheme.typography.labelSmall)
                 LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
