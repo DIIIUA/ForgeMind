@@ -207,11 +207,24 @@ class AgentToolRegistry(
         resolveEnv: () -> WorkspaceEnvType,
         internalProject: String
     ): ToolRunOutput {
+        val opId = str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+        return withOperationIdLock(opId) {
+            executeRunCommandAsyncToolLocked(args, str, bool, resolveEnv, internalProject, opId)
+        }
+    }
+
+    private suspend fun executeRunCommandAsyncToolLocked(
+        args: JsonObject,
+        str: (String) -> String?,
+        bool: (String, Boolean) -> Boolean,
+        resolveEnv: () -> WorkspaceEnvType,
+        internalProject: String,
+        opId: String?
+    ): ToolRunOutput {
         val cmd = str("command") ?: return ToolRunOutput("Отсутствует command", isError = true)
         val env = resolveEnv()
         val wd = str("workdir")?.trim()?.takeIf { it.isNotEmpty() }
         val server = str("server")
-        val opId = str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
         val fingerprint = com.forgemind.app.bridge.CommandTaskStore.computeCommandFingerprint(cmd, env.id, wd, server)
         if (opId != null) {
             val existing = withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId) }
@@ -877,7 +890,8 @@ class AgentToolRegistry(
             settings.blockedTools.any { it.equals("browser_agent_eval_js", true) }) return true
         if (name == "knowledge_manage") return true
         val args = runCatching { LlmHttpFactory.json.parseToJsonElement(arguments).jsonObject }.getOrDefault(JsonObject(emptyMap()))
-        if (name == "chat_manage" && (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("plan_enable", ignoreCase = true) == true) return true
+        val chatAction = (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        if (name == "chat_manage" && chatAction in setOf("plan_enable", "plan_reset")) return true
         if (settings.blockedTools.any { it.equals(name, true) } || isDangerousCommand(name, arguments) ||
             TermuxDeleteApproval.required(name, args, env)) return true
         if (name == "snapshot_restore" && (args["dry_run"] as? JsonPrimitive)?.booleanOrNull != true) {
@@ -975,7 +989,8 @@ class AgentToolRegistry(
                          defaultEnv: WorkspaceEnvType = WorkspaceEnvType.INTERNAL): Boolean {
         val normalized = toolName.trim()
         val arguments = runCatching { LlmHttpFactory.json.parseToJsonElement(argsJson).jsonObject }.getOrDefault(JsonObject(emptyMap()))
-        if (normalized == "chat_manage" && (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.equals("plan_enable", ignoreCase = true) == true) return true
+        val chatPlanAction = (arguments["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        if (normalized == "chat_manage" && chatPlanAction in setOf("plan_enable", "plan_reset")) return true
         if (normalized == "mcp_connect" && (arguments["transport"] as? JsonPrimitive)?.contentOrNull
                 ?.trim()?.equals("SSH_STDIO", ignoreCase = true) == true) return true
         if (TermuxDeleteApproval.required(normalized, arguments, defaultEnv)) return true
@@ -4203,6 +4218,19 @@ class AgentToolRegistry(
                 description = shortDesc,
                 parametersSchema = compactedSchema
             )
+        }
+
+        private val operationIdStripes = Array(64) { kotlinx.coroutines.sync.Mutex() }
+
+        internal suspend fun <T> withOperationIdLock(opId: String?, block: suspend () -> T): T {
+            if (opId == null) return block()
+            val stripe = operationIdStripes[opId.hashCode() and 63]
+            stripe.lock()
+            return try {
+                block()
+            } finally {
+                stripe.unlock()
+            }
         }
     }
 }

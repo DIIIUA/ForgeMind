@@ -27,7 +27,17 @@ object ChatContextArchivePolicy {
         return ref.takeIf {it.version==1 && it.upToOrder>0 && it.checkpointId.isNotBlank() && it.anchorMessageId.isNotBlank() && encode(it)==raw}
     }
     fun context(session:ChatSessionEntity,proof:ArchiveCheckpointProof?,branch:List<ChatMessageEntity>):ChatArchiveContext {
-        if(!looksLikeReference(session.compactedSummary))return ChatArchiveContext(session.compactedSummary,session.compactedUpToOrder,false)
+        if(!looksLikeReference(session.compactedSummary)) {
+            if(session.compactedSummary.isBlank()) {
+                // Missing/cleared summary must never hide earlier originals behind a stale cutoff.
+                return ChatArchiveContext("",0,false)
+            }
+            if(session.compactedUpToOrder<=0) {
+                // Never send both the full history from order 0 and a summary at the same time.
+                return if(branch.isEmpty()) ChatArchiveContext(session.compactedSummary,0,false) else ChatArchiveContext("",0,false)
+            }
+            return ChatArchiveContext(session.compactedSummary,session.compactedUpToOrder,false)
+        }
         val ref=reference(session.compactedSummary)
         val valid=ref!=null && proof!=null && !proof.restored && proof.id==ref.checkpointId && proof.sessionId==session.id &&
             proof.summary==session.compactedSummary && proof.upToOrder==session.compactedUpToOrder && ref.upToOrder==proof.upToOrder &&
@@ -40,7 +50,8 @@ object ChatContextArchivePolicy {
         return encode(ref.copy(checkpointId=checkpoint(ref.checkpointId),anchorMessageId=message(ref.anchorMessageId)))
     }
     fun summarySource(session:ChatSessionEntity,branch:List<ChatMessageEntity>):ChatSummarySource =
-        if(looksLikeReference(session.compactedSummary)) ChatSummarySource("",branch)
+        if(looksLikeReference(session.compactedSummary) || session.compactedSummary.isBlank() || session.compactedUpToOrder<=0)
+            ChatSummarySource("",branch)
         else ChatSummarySource(session.compactedSummary,branch.filter {it.orderIndex>=session.compactedUpToOrder})
     fun recallBudget(configured:Int,contextWindow:Int)=
         minOf(if(configured>0) configured else 1536,(contextWindow/32).coerceIn(256,2048),

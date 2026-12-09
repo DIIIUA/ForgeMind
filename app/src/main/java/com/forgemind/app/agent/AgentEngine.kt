@@ -1445,16 +1445,17 @@ class AgentEngine(
                 handoffTarget = activeModel
                 session = sessionDao.getById(session.id) ?: break
             }
-            val baseSystemPrompt = buildSystemPrompt(session, providerCfg, tools) +
+            val baseSystemPromptCore = buildSystemPrompt(session, providerCfg, tools) +
                 toolRegistry.memoryRequestContext(session, providerCfg) +
-                (taskPlans?.get(session.id)?.let(TaskPlanPolicy::prompt) ?: "") +
-                (savedHandoff?.let { "\n\n" + ModelHandoffPolicy.prompt(it.first, it.second, providerCfg.contextWindow) } ?: "")
+                (taskPlans?.get(session.id)?.let(TaskPlanPolicy::prompt) ?: "")
+            val baseSystemPromptForBudget = baseSystemPromptCore +
+                (savedHandoff?.let { "\n\n" + ModelHandoffPolicy.prompt(it.first, it.second, providerCfg.contextWindow, includeMemoryPreview = false) } ?: "")
             val compactSettings = settingsRepo.agentSettings.value
             val compactKey=com.forgemind.app.llm.CompactionFailureIdentity.key(
                 runCatching {compactionConfig(session,providerCfg,compactSettings)}.getOrNull(),compactSettings)
             session = try {
                 if (compactionFailures.isBlocked(session.id,compactKey)) session
-                else maybeAutoCompact(session, compactSettings, providerCfg, baseSystemPrompt, nextParentId, tools).also {
+                else maybeAutoCompact(session, compactSettings, providerCfg, baseSystemPromptForBudget, nextParentId, tools).also {
                     compactionFailures.clear(session.id)
                 }
             } catch (cancelled: CancellationException) {
@@ -1481,12 +1482,21 @@ class AgentEngine(
             }
 
             // Recall uses the actual post-compaction boundary, never the previous summary window.
-            val sysPrompt=baseSystemPrompt + toolRegistry.historyRequestContext(session,providerCfg,nextParentId) +
-                toolRegistry.knowledgeRequestContext(session,providerCfg,nextParentId)
             val requestView=requestHistoryView(session,providerCfg,nextParentId)
             val history=requestView.history
             val currentMsgs=history.messages
             val pinnedUserTurns=requestView.pinnedUserTurns
+            val handoffBlock = savedHandoff?.let {
+                "\n\n" + ModelHandoffPolicy.prompt(
+                    event = it.first,
+                    packet = it.second,
+                    contextTokens = providerCfg.contextWindow,
+                    includeMemoryPreview = false,
+                    includedMessageIds = currentMsgs.mapTo(hashSetOf()) { m -> m.id }
+                )
+            } ?: ""
+            val sysPrompt=baseSystemPromptCore + handoffBlock + toolRegistry.historyRequestContext(session,providerCfg,nextParentId) +
+                toolRegistry.knowledgeRequestContext(session,providerCfg,nextParentId)
             val isReflectionStep = forceThinkTurn
             val baseWireMessages = if (isReflectionStep) {
                 buildReflectionWireHistory(
@@ -1904,7 +1914,7 @@ class AgentEngine(
         if (!agentSettings.autoCompactContext || !compactor.shouldAutoCompact(estimate, inputWindow, agentSettings.compactThresholdPercent, active.size)) {
             return@withLock fresh.copy(estimatedContextTokens = estimate)
         }
-        val split = usableCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(0, 100))
+        val split = autoCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(0, 100))
         if (split <= 0) return@withLock fresh.copy(estimatedContextTokens = estimate)
         _statusBanner.value = uiStr(
             R.string.agent_status_compacting,
@@ -3735,6 +3745,21 @@ class AgentEngine(
             return if (preferred > 0) preferred else msgs.size
         }
 
+        /**
+         * Auto-compaction runs immediately before sending the active turn to the model.
+         * Unlike explicit between-turn compaction, it must never leave the outgoing message window
+         * empty (e.g. swallowing the live unanswered user prompt when keepTail == 0 or msgs.size <= keepTail).
+         */
+        fun autoCompactionSplitIndex(msgs: List<ChatMessageEntity>, keepTail: Int): Int {
+            if (msgs.size <= 1) return 0
+            val preferred = safeCompactionSplitIndex(msgs, keepTail.coerceAtLeast(1))
+            if (preferred in 1 until msgs.size) return preferred
+            val lastUser = msgs.indexOfLast { it.role == LlmRole.USER.name }
+            if (lastUser in 1 until msgs.size) return lastUser
+            val minimal = safeCompactionSplitIndex(msgs, 1)
+            return if (minimal in 1 until msgs.size) minimal else 0
+        }
+
         fun safeCompactionSplitIndex(msgs: List<ChatMessageEntity>, keepTail: Int): Int {
             val safeKeep = keepTail.coerceAtLeast(0)
             if (safeKeep == 0) return msgs.size
@@ -4150,7 +4175,7 @@ class AgentEngine(
             activeTools.any { it.name == CodeModeEngine.TOOL_EXECUTE }
         val applicationInstructions = buildString {
             appendLine(buildModelIdentity(session, providerCfg))
-            appendLine("Сохраняемый план — отдельный режим, который включает пользователь в меню чата. Без явной просьбы о таком режиме не вызывай plan_enable/plan_set/plan_step и не превращай обычный ответ в задачу с продолжениями. Если пользователь попросил вести многоэтапный план, а режим ещё выключен, chat_manage(action=plan_enable, goal, expected_revision) запросит свежее подтверждение владельца. plan_get возвращает planning_enabled, revision и страницы шагов. Только при planning_enabled=true используй plan_set(plan={goal,steps:[{id,title,dependsOn,status,note}]}, expected_revision) и plan_step(step_id,step_status,note,expected_revision). Перед этапом отмечай RUNNING, после проверки — DONE с доказательством; BLOCKED требует уточнения. Сохраняй завершённые шаги при пересмотре плана.")
+            appendLine("Сохраняемый план — отдельный режим, который включает пользователь в меню чата. Без явной просьбы о таком режиме не вызывай plan_enable/plan_reset/plan_set/plan_step и не превращай обычный ответ в задачу с продолжениями. Если пользователь попросил вести многоэтапный план, а режим ещё выключен, chat_manage(action=plan_enable, goal, session_id?, expected_revision?, reset_completed?) запросит свежее подтверждение владельца (если в чате остался старый завершённый план, новая цель с reset_completed=true или plan_reset начнёт чистый список шагов). Задачи можно назначать не только текущему чату, но и его веткам, созданным дочерним/соседним чатам и основному родительскому чату дерева (передай session_id; chat_manage(action=plan_list_family) покажет всё дерево и планы; create_session по умолчанию связывает новый чат с деревом). plan_get возвращает planning_enabled, revision и страницы шагов. Только при planning_enabled=true используй plan_set(plan={goal,steps:[{id,title,dependsOn,status,note}]}, expected_revision, session_id?) и plan_step(step_id,step_status,note,expected_revision, session_id?). Перед этапом отмечай RUNNING, после проверки — DONE с доказательством; BLOCKED требует уточнения. Сохраняй завершённые шаги активного плана при его пересмотре.")
             if (codeModeActive) {
                 appendLine("=== CLOUDFLARE-STYLE CODE MODE (ЕДИНЫЙ КОНТУР ВСЕХ ИНСТРУМЕНТОВ И MCP) ===")
                 appendLine("Все ${toolRegistry.builtInToolCount()} встроенных инструмента приложения И все внешние/локальные MCP-серверы объединены за двумя инструментами:")

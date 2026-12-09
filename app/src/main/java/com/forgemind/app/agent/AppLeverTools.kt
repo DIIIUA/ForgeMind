@@ -505,12 +505,16 @@ internal class AppLeverTools(
         ),
         spec(
             "chat_manage",
-            "Organize chats/folders and user-enabled task plans. Ordinary chat is not a planned task. plan_get reads state/revision; plan_enable requests fresh owner approval with goal and expected_revision; only then plan_set/plan_step can edit the plan. Completed steps must remain recorded. handoff_get reads a saved model handoff, not user profile notes or the entire chat history.",
+            "Organize chats/folders and user-enabled task plans across the current chat, its main/root chat, branches, siblings, and child chats. Ordinary chat is not a planned task. plan_list_family inspects the whole chat tree (root, branches, siblings, children) and their task plan states; plan_get reads state/revision of any session; plan_enable/plan_reset request fresh owner approval with goal on the current chat or any branch/child/sibling/main chat (optional expected_revision/reset_completed when starting fresh over an inactive completed plan); once planning_enabled=true on that target session, plan_set/plan_step edit its plan. Completed steps of an active plan must remain recorded. create_session creates a linked child or sibling chat by default (link_to_parent=true) so tasks can be assigned to it immediately. handoff_get reads a saved model handoff, not user profile notes or the entire chat history.",
             objSchema(
                 mapOf(
-                    "action" to strProp("create_session | rename_session | create_folder | update_folder | assign_folder | pin | unpin | plan_get | plan_enable | plan_set | plan_step | handoff_get"),
-                    "goal" to strProp("For plan_enable: the user's explicit task goal. Requires fresh owner approval and expected_revision from plan_get."),
-                    "session_id" to strProp("Session ID (defaults to current session)"),
+                    "action" to strProp("create_session | rename_session | create_folder | update_folder | assign_folder | pin | unpin | plan_list_family | plan_get | plan_enable | plan_reset | plan_set | plan_step | handoff_get"),
+                    "goal" to strProp("For plan_enable / plan_reset: the user's explicit task goal. Requires fresh owner approval."),
+                    "reset_completed" to boolProp("For plan_enable: reset previous completed steps to start a fresh plan in the target chat (auto-true when starting a new goal over an inactive completed plan)."),
+                    "session_id" to strProp("Target session ID (defaults to current session; can target main/root chat, branches, siblings, or child chats)"),
+                    "parent_session_id" to strProp("For create_session: explicit parent session ID to attach the new chat under"),
+                    "relation" to strProp("For create_session: child (default, attaches under current chat) | sibling (attaches under current chat's parent/main chat) | standalone"),
+                    "link_to_parent" to boolProp("For create_session: link new session into the current chat tree (default true; false creates an unlinked root chat)"),
                     "title" to strProp("New session or folder title"),
                     "folder_id" to strProp("Folder ID (for assign_folder / create_session / update_folder)"),
                     "parent_folder_id" to strProp("Parent for create_folder/update_folder; max 3 levels; empty string moves to root"),
@@ -584,9 +588,13 @@ internal class AppLeverTools(
         ),
         spec(
             "agent_workspace_status",
-            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Also supports unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, close_terminal_tab_ids, cleanup_dry_run).",
+            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Supports compact/section projections (compact, sections, max_tasks, max_snapshots) and unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, close_terminal_tab_ids, cleanup_dry_run).",
             objSchema(
                 mapOf(
+                    "compact" to boolProp("Compact projection: prints only the active browser tab (with total count) and trims tasks/snapshots lists (default false)"),
+                    "sections" to strArrayProp("Optional subset of sections to include: runtime, terminal, tasks, editor, browser, preview, snapshots, mcp (omit for all)"),
+                    "max_tasks" to intProp("Maximum saved async command tasks to include (0..50; default 10, or 3 when compact=true)"),
+                    "max_snapshots" to intProp("Maximum session snapshots to include (0..50; default 8, or 3 when compact=true)"),
                     "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)"),
                     "cleanup_scope" to strProp("Optional relative subfolder under '_temp/' (e.g. 'audit_round2') to remove in one call, or 'all_temp' to empty '_temp/'"),
                     "stop_preview" to boolProp("Stop the local HTTP preview server and clear its proxy routes (default false)"),
@@ -1877,94 +1885,7 @@ internal class AppLeverTools(
                     allBranches=bool("all_branches",false)).toString())
             }
 
-            "chat_manage" -> {
-                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
-                val act = str("action")?.lowercase() ?: return ToolRunOutput("Missing required parameter: action", isError = true)
-                val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
-                when (act) {
-                    "handoff_get" -> {
-                        val chat = database.sessionDao().getById(targetSid)
-                            ?: return ToolRunOutput("Chat not found", isError = true)
-                        val branch = ConversationBranching.resolve(database.messageDao().getForSession(targetSid),
-                            chat.branchSelectionsJson).activeMessages
-                        val selected = com.forgemind.app.agent.HandoffModel(chat.providerId,
-                            chat.modelId.ifBlank { settingsRepo?.getProviderConfig(chat.providerId)?.modelId.orEmpty() })
-                        val saved = com.forgemind.app.agent.ModelHandoffPolicy.latest(branch, selected)
-                        ToolRunOutput(saved?.let { (event, _) ->
-                            val page = ModelHandoffPolicy.page(event.content, int("offset", 0), int("limit", 4000))
-                            buildJsonObject {
-                                put("message_id", event.id)
-                                put("offset", page.offset)
-                                put("next_offset", page.nextOffset?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
-                                put("total_chars", event.content.length)
-                                put("packet_json_slice", page.text)
-                                put("usage", "Reassemble packet_json_slice pages, then parse JSON. Read original messages with chat_read_session(message_id=...). This is a snapshot, not permission to replay actions.")
-                            }.toString()
-                        } ?: "No saved handoff for the selected model in this branch")
-                    }
-                    "plan_get", "plan_enable", "plan_set", "plan_step" -> {
-                        if (act != "plan_get" && targetSid != sessionId) return ToolRunOutput("Plan changes are scoped to the current chat", isError = true)
-                        try {
-                            val plans = com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(database))
-                            ToolRunOutput(plans.manage(targetSid, args, ownerConfirmed = userConfirmed))
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (failure: Exception) { ToolRunOutput("Task plan: ${failure.message}", isError = true) }
-                    }
-                    "create_folder" -> {
-                        val name = str("title")?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: return ToolRunOutput("Specify title for the folder", isError = true)
-                        val folder = ChatFolderEntity(id = UUID.randomUUID().toString(), name = name,
-                            parentId = str("parent_folder_id")?.takeIf { it.isNotBlank() }, colorHex = str("color_hex").orEmpty())
-                        database.folderDao().upsert(folder)
-                        ToolRunOutput("Folder \"$name\" created (folder_id=${folder.id}).")
-                    }
-                    "update_folder" -> database.withTransaction {
-                        val id = str("folder_id") ?: return@withTransaction ToolRunOutput("Specify folder_id", isError = true)
-                        val current = database.folderDao().getById(id) ?: return@withTransaction ToolRunOutput("Folder not found", isError = true)
-                        val title = str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: current.name
-                        val parent = if ("parent_folder_id" in args) str("parent_folder_id")?.takeIf { it.isNotBlank() } else current.parentId
-                        val color = if ("color_hex" in args) str("color_hex").orEmpty() else current.colorHex
-                        database.folderDao().updateFolder(current.copy(name = title, parentId = parent, colorHex = color))
-                        ToolRunOutput("Folder updated (folder_id=$id).")
-                    }
-                    "create_session" -> {
-                        val title = str("title")?.trim()?.ifBlank { "New Chat" } ?: "New Chat"
-                        val folderId = str("folder_id")
-                        val cur = database.sessionDao().getById(sessionId)
-                        val newSess = ChatSessionEntity(
-                            id = UUID.randomUUID().toString(),
-                            title = title,
-                            folderId = folderId,
-                            providerId = cur?.providerId ?: settingsRepo?.activeProviderId?.value ?: "openrouter",
-                            modelId = cur?.modelId ?: ""
-                        )
-                        database.sessionDao().upsert(newSess)
-                        ToolRunOutput("Created session \"$title\" (session_id=${newSess.id}).")
-                    }
-                    "rename_session" -> {
-                        val title = str("title")?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: return ToolRunOutput("Specify title", isError = true)
-                        database.sessionDao().getById(targetSid)
-                            ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
-                        database.sessionDao().updateTitle(targetSid, title)
-                        ToolRunOutput("Session $targetSid renamed to \"$title\".")
-                    }
-                    "assign_folder" -> {
-                        val s = database.sessionDao().getById(targetSid)
-                            ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
-                        val fid = str("folder_id")?.takeIf { it.isNotBlank() }
-                        database.sessionDao().upsert(s.copy(folderId = fid, updatedAt = System.currentTimeMillis()))
-                        ToolRunOutput("Session \"${s.title}\" moved to folder ${fid ?: "unassigned"}.")
-                    }
-                    "pin", "unpin" -> {
-                        database.sessionDao().getById(targetSid)
-                            ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
-                        database.sessionDao().setPinned(targetSid, act == "pin")
-                        ToolRunOutput(if (act == "pin") "Session $targetSid pinned." else "Session $targetSid unpinned.")
-                    }
-                    else -> ToolRunOutput("Unknown chat_manage action: $act", isError = true)
-                }
-            }
+            "chat_manage" -> handleChatManage(args, sessionId, userConfirmed, ::str, ::int, ::bool)
 
             "chat_export_markdown" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
@@ -2049,267 +1970,7 @@ internal class AppLeverTools(
                 }
             }
 
-            "agent_workspace_status" -> {
-                val includeEditorContent = bool("include_editor_content", false)
-                val cleanupScope = str("cleanup_scope")?.trim()?.takeIf { it.isNotEmpty() }
-                val stopPreview = bool("stop_preview", false)
-                val resetBrowser = bool("reset_browser_tabs", false)
-                val closeTerminalIds = parseStringListArg(args["close_terminal_tab_ids"])
-                val cleanupDryRun = bool("cleanup_dry_run", false)
-                val cleanupNotes = mutableListOf<String>()
-                var removedTempEntries = 0
-                var previewStopped = false
-                var browserReset = false
-                val closedTerminalTabs = mutableListOf<String>()
-
-                if (cleanupScope != null) {
-                    val tempRoot = File(workspaceManager.getInternalProjectDir(internalProject), WorkspaceManager.TEMP_ROOT_REL).canonicalFile
-                    if (cleanupScope.equals("all_temp", ignoreCase = true) || cleanupScope == "*") {
-                        val children = tempRoot.listFiles().orEmpty()
-                        removedTempEntries = children.size
-                        if (!cleanupDryRun) {
-                            children.forEach { it.deleteRecursively() }
-                        }
-                        cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} $removedTempEntries item(s) under _temp/"
-                    } else {
-                        val normalized = cleanupScope.replace('\\', '/')
-                            .removePrefix("${WorkspaceManager.TEMP_ROOT_REL}/")
-                            .trim('/')
-                        if (normalized.isEmpty() || normalized.split('/').any { it == ".." || it == "." }) {
-                            return ToolRunOutput(
-                                "Invalid cleanup_scope '$cleanupScope': must stay inside '${WorkspaceManager.TEMP_ROOT_REL}/'.",
-                                isError = true,
-                                errorCode = "INVALID_CLEANUP_SCOPE"
-                            )
-                        }
-                        val target = File(tempRoot, normalized).canonicalFile
-                        if (target != tempRoot && !target.path.startsWith(tempRoot.path + File.separator)) {
-                            return ToolRunOutput(
-                                "Refused cleanup_scope '$cleanupScope': escapes '${WorkspaceManager.TEMP_ROOT_REL}/'.",
-                                isError = true,
-                                errorCode = "INVALID_CLEANUP_SCOPE"
-                            )
-                        }
-                        if (target.exists()) {
-                            removedTempEntries = if (target.isDirectory) target.walkTopDown().count() else 1
-                            if (!cleanupDryRun) {
-                                target.deleteRecursively()
-                            }
-                            cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} '_temp/$normalized' ($removedTempEntries item(s))"
-                        } else {
-                            cleanupNotes += "'_temp/$normalized' already absent"
-                        }
-                    }
-                }
-                if (stopPreview) {
-                    val srv = localPreviewServer
-                    if (srv != null && srv.port > 0) {
-                        previewStopped = true
-                        if (!cleanupDryRun) {
-                            srv.clearProxyRoutes()
-                            srv.stop()
-                        }
-                        cleanupNotes += if (cleanupDryRun) "[DRY RUN] would stop preview server" else "stopped preview server & cleared proxy routes"
-                    } else {
-                        cleanupNotes += "preview server already stopped"
-                    }
-                }
-                if (resetBrowser) {
-                    val ctrl = browserController
-                    if (ctrl != null) {
-                        browserReset = true
-                        if (!cleanupDryRun) {
-                            runCatching { ctrl.navigate("about:blank", waitFinishMs = 2_000L) }
-                        }
-                        cleanupNotes += if (cleanupDryRun) "[DRY RUN] would reset active browser tab to about:blank" else "reset active browser tab to about:blank"
-                    }
-                }
-                if (closeTerminalIds.isNotEmpty()) {
-                    val tm = terminalManager
-                    if (tm != null) {
-                        val openIds = tm.tabs.value.map { it.id }.toSet()
-                        for (tid in closeTerminalIds) {
-                            if (tid.equals("embedded", ignoreCase = true)) {
-                                cleanupNotes += "skipped protected 'embedded' shell"
-                                continue
-                            }
-                            if (tid !in openIds) {
-                                cleanupNotes += "terminal tab '$tid' already absent"
-                                continue
-                            }
-                            closedTerminalTabs += tid
-                            if (!cleanupDryRun) {
-                                runCatching { tm.closeManagedTermux(tid) }
-                            }
-                            cleanupNotes += if (cleanupDryRun) "[DRY RUN] would close terminal tab '$tid'" else "closed terminal tab '$tid'"
-                        }
-                    }
-                }
-
-                val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
-                val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
-                val helperInfo = if (bridgeReady) runCatching { termuxBridge.remote.infoOrNull() }.getOrNull() else null
-                val expectedHelperSha = runCatching { com.forgemind.app.setup.TermuxHelperSetup.expectedScriptSha256(termuxBridge.appContext) }.getOrDefault("")
-                val runningHelperVer = helperInfo?.getString("version").orEmpty()
-                val runningHelperSha = helperInfo?.getString("scriptSha256").orEmpty()
-                val runningHelperPid = helperInfo?.takeIf { it.containsKey("pid") }?.getInt("pid")
-                val runningHelperStartedAtMs = helperInfo?.takeIf { it.containsKey("startedAtMs") }?.getLong("startedAtMs")
-                val runningHelperPath = helperInfo?.getString("scriptPath").orEmpty()
-                val runningHelperRoot = helperInfo?.getString("root").orEmpty()
-                val helperUpToDate = helperInfo != null && com.forgemind.app.setup.TermuxHelperSetup.isDaemonUpToDate(helperInfo, expectedHelperSha)
-                val appPackageName = runCatching { termuxBridge.appContext.packageName }.getOrDefault("unknown")
-                val tabs = reconcileOpenTabsWithDisk(internalProject)
-                val snapshots = workspaceManager.listSessionSnapshots(sessionId, 8)
-                val savedTasks = runCatching { summarizeCommandTasks(10) }.getOrDefault(emptyList())
-                val mcpServers = runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList())
-                val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.value
-                val out = buildString {
-                    if (cleanupNotes.isNotEmpty()) {
-                        appendLine("=== WORKSPACE CLEANUP (${if (cleanupDryRun) "DRY RUN" else "APPLIED"}) ===")
-                        cleanupNotes.forEach { appendLine("- $it") }
-                        appendLine()
-                    }
-                    appendLine("=== UNIFIED AGENT WORKSPACE STATUS ===")
-                    appendLine("Runtime: package=$appPackageName, version=${com.forgemind.app.BuildConfig.VERSION_NAME} (code=${com.forgemind.app.BuildConfig.VERSION_CODE}), demo=${com.forgemind.app.BuildConfig.DEMO_BUILD}, play=${com.forgemind.app.BuildConfig.PLAY_STORE_BUILD}")
-                    appendLine(
-                        "Termux helper daemon: expected=${com.forgemind.app.setup.TermuxHelperSetup.VERSION} (sha256=${expectedHelperSha.take(12)}), " +
-                            if (helperInfo != null) {
-                                "running=${runningHelperVer.ifBlank { "?" }} (pid=${runningHelperPid ?: "?"}, sha256=${runningHelperSha.take(12).ifBlank { "?" }}, started_at_ms=${runningHelperStartedAtMs ?: 0L}, matches_expected=$helperUpToDate)"
-                            } else {
-                                "running=disconnected"
-                            }
-                    )
-                    appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
-                    termuxPackageInventory?.let { inv ->
-                        appendLine("Termux packages snapshot: ${inv.formatStatusLine(internalProject)}")
-                    }
-                    appendLine("Window-Tag DOM (Accessibility): ${if (a11yActive) "ACTIVE (ForgeMind windows always hidden)" else "OFF"}")
-                    appendLine()
-                    appendLine("-- Terminal & Background Tasks --")
-                    val tm = terminalManager
-                    if (tm != null) {
-                        val ai = tm.aiTerminalState.value
-                        appendLine("Embedded AI shell: alive=${ai.isAlive}, pid=${ai.pid ?: "?"}, cwd=${ai.workDir}, running=${ai.isRunningCommand}")
-                        val tTabs = tm.tabs.value
-                        if (tTabs.isEmpty()) {
-                            appendLine("Interactive terminal tabs: none")
-                        } else {
-                            tTabs.forEach { t ->
-                                val act = if (t.id == tm.activeTabId.value) " *ACTIVE*" else ""
-                                appendLine("  - [${t.id}$act] ${t.title} (${t.mode.name}, alive=${t.isAlive}, dir=${t.workDir})")
-                            }
-                        }
-                    } else {
-                        appendLine("Terminal manager: unavailable")
-                    }
-                    if (savedTasks.isEmpty()) {
-                        appendLine("Saved async command tasks: none")
-                    } else {
-                        appendLine("Saved async command tasks (${savedTasks.size}):")
-                        savedTasks.forEach { appendLine("  - $it") }
-                    }
-                    appendLine()
-                    appendLine("-- Background Code Editor (${tabs.size} tabs) --")
-                    if (tabs.isEmpty()) {
-                        appendLine("No editor tabs open.")
-                    } else {
-                        tabs.forEach { t ->
-                            val flags = listOfNotNull(
-                                if (t.isActive) "ACTIVE" else null,
-                                if (t.isDirty) "UNSAVED" else null,
-                                if (t.externalChanged) "EXTERNAL_CHANGED" else null,
-                                if (t.hasConflict) "CONFLICT" else null
-                            ).joinToString(",")
-                            appendLine("  - [${t.id}] ${t.title} (${t.env.id}:${t.path}) (bufRev=${t.bufferRevision},diskRev=${t.diskRevision}) ${if (flags.isNotBlank()) "[$flags]" else ""}".trimEnd())
-                            if (includeEditorContent) {
-                                appendLine("    preview: ${t.content.take(300).replace('\n', ' ')}")
-                            }
-                        }
-                    }
-                    appendLine()
-                    appendLine("-- Agent Browser --")
-                    val ctrl = browserController
-                    if (ctrl != null) {
-                        appendLine(ctrl.listTabsSummary())
-                        appendLine("Captured network log entries across tabs: ${ctrl.totalNetworkLogCount()}")
-                    } else {
-                        appendLine("Browser controller: unavailable")
-                    }
-                    appendLine()
-                    appendLine("-- Local HTTP Preview Server --")
-                    val srv = localPreviewServer
-                    if (srv != null && srv.port > 0) {
-                        appendLine("Active: http://127.0.0.1:${srv.port}/")
-                    } else {
-                        appendLine("Stopped")
-                    }
-                    val proxies = srv?.listProxyRoutes().orEmpty()
-                    if (proxies.isNotEmpty()) {
-                        proxies.forEach { r -> appendLine("  proxy: ${r.prefix} -> ${r.targetBaseUrl} (strip_prefix=${r.stripPrefix})") }
-                    }
-                    appendLine()
-                    appendLine("-- Session Snapshots (recent ${snapshots.size}) --")
-                    if (snapshots.isEmpty()) {
-                        appendLine("None in this session.")
-                    } else {
-                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
-                        snapshots.forEach { s ->
-                            val st = if (s.restored) "restored" else "ready"
-                            appendLine("  - id=${s.id} | ${s.envType}:${s.filePath} | ${fmt.format(Date(s.createdAt))} [$st]")
-                        }
-                    }
-                    appendLine()
-                    appendLine("-- Connected MCP Servers (${mcpServers.size}) --")
-                    if (mcpServers.isEmpty()) {
-                        appendLine("None configured.")
-                    } else {
-                        mcpServers.forEach { s ->
-                            val st = when {
-                                !s.enabled -> "disabled"
-                                !s.lastError.isNullOrBlank() -> "error: ${s.lastError.take(60)}"
-                                else -> "enabled"
-                            }
-                            appendLine("  - ${s.name} (id=${s.id}, transport=${s.transport}, $st)")
-                        }
-                    }
-                }.trimEnd()
-                ToolRunOutput(
-                    text = out,
-                    structuredData = buildJsonObject {
-                        put("ok", JsonPrimitive(true))
-                        put("runtime_identity", buildJsonObject {
-                            put("package_name", JsonPrimitive(appPackageName))
-                            put("app_version", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_NAME))
-                            put("version_code", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_CODE))
-                            put("demo_build", JsonPrimitive(com.forgemind.app.BuildConfig.DEMO_BUILD))
-                            put("play_store_build", JsonPrimitive(com.forgemind.app.BuildConfig.PLAY_STORE_BUILD))
-                            put("expected_helper_version", JsonPrimitive(com.forgemind.app.setup.TermuxHelperSetup.VERSION))
-                            put("expected_helper_sha256", JsonPrimitive(expectedHelperSha))
-                            put("running_helper", buildJsonObject {
-                                put("connected", JsonPrimitive(helperInfo != null))
-                                if (runningHelperVer.isNotBlank()) put("version", JsonPrimitive(runningHelperVer))
-                                if (runningHelperSha.isNotBlank()) put("script_sha256", JsonPrimitive(runningHelperSha))
-                                runningHelperPid?.let { put("pid", JsonPrimitive(it)) }
-                                runningHelperStartedAtMs?.let { put("started_at_ms", JsonPrimitive(it)) }
-                                if (runningHelperPath.isNotBlank()) put("script_path", JsonPrimitive(runningHelperPath))
-                                if (runningHelperRoot.isNotBlank()) put("root", JsonPrimitive(runningHelperRoot))
-                                put("matches_expected", JsonPrimitive(helperUpToDate))
-                            })
-                        })
-                        if (cleanupNotes.isNotEmpty()) {
-                            put("cleanup", buildJsonObject {
-                                put("dry_run", JsonPrimitive(cleanupDryRun))
-                                cleanupScope?.let { put("scope", JsonPrimitive(it)) }
-                                put("removed_temp_entries", JsonPrimitive(removedTempEntries))
-                                put("preview_stopped", JsonPrimitive(previewStopped))
-                                put("browser_reset", JsonPrimitive(browserReset))
-                                put("closed_terminal_tabs", buildJsonArray { closedTerminalTabs.forEach { add(JsonPrimitive(it)) } })
-                                put("notes", buildJsonArray { cleanupNotes.forEach { add(JsonPrimitive(it)) } })
-                            })
-                        }
-                    }
-                )
-            }
+            "agent_workspace_status" -> handleAgentWorkspaceStatus(args, defaultEnv, internalProject, sessionId, ::str, ::int, ::bool)
 
             "session_audit_log" -> {
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true, errorCode = "DB_UNAVAILABLE")
@@ -2457,6 +2118,529 @@ internal class AppLeverTools(
 
             else -> null
         }
+    }
+
+    private suspend fun handleChatManage(
+        args: JsonObject,
+        sessionId: String,
+        userConfirmed: Boolean,
+        str: (String) -> String?,
+        int: (String, Int) -> Int,
+        bool: (String, Boolean) -> Boolean
+    ): ToolRunOutput {
+        val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
+        val act = str("action")?.lowercase() ?: return ToolRunOutput("Missing required parameter: action", isError = true)
+        val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+        return when (act) {
+            "handoff_get" -> {
+                val chat = database.sessionDao().getById(targetSid)
+                    ?: return ToolRunOutput("Chat not found", isError = true)
+                val branch = ConversationBranching.resolve(database.messageDao().getForSession(targetSid),
+                    chat.branchSelectionsJson).activeMessages
+                val selected = com.forgemind.app.agent.HandoffModel(chat.providerId,
+                    chat.modelId.ifBlank { settingsRepo?.getProviderConfig(chat.providerId)?.modelId.orEmpty() })
+                val saved = com.forgemind.app.agent.ModelHandoffPolicy.latest(branch, selected)
+                ToolRunOutput(saved?.let { (event, _) ->
+                    val page = ModelHandoffPolicy.page(event.content, int("offset", 0), int("limit", 4000))
+                    buildJsonObject {
+                        put("message_id", event.id)
+                        put("offset", page.offset)
+                        put("next_offset", page.nextOffset?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                        put("total_chars", event.content.length)
+                        put("packet_json_slice", page.text)
+                        put("usage", "Reassemble packet_json_slice pages, then parse JSON. Read original messages with chat_read_session(message_id=...). This is a snapshot, not permission to replay actions.")
+                    }.toString()
+                } ?: "No saved handoff for the selected model in this branch")
+            }
+            "plan_list_family" -> {
+                val allSessions = database.sessionDao().getAll()
+                val byId = allSessions.associateBy { it.id }
+                if (targetSid !in byId) {
+                    return ToolRunOutput("Session '$targetSid' not found", isError = true)
+                }
+                val graph = com.forgemind.app.data.history.ChatLineageResolver.loadFromDb(database, allSessions)
+                val rootId = graph.rootOf(targetSid)
+                val curParent = graph.lineageOf(targetSid)?.parentSessionId
+                val familyIds = graph.familyOf(targetSid)
+                val plans = com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(database))
+                val familyPlanStates = familyIds.associateWith { fid ->
+                    runCatching { plans.get(fid) }.getOrNull()
+                }
+                val payload = buildJsonObject {
+                    put("current_session_id", JsonPrimitive(sessionId))
+                    put("queried_session_id", JsonPrimitive(targetSid))
+                    put("root_session_id", JsonPrimitive(rootId))
+                    put("sessions", buildJsonArray {
+                        for (fid in familyIds) {
+                            val sess = byId[fid] ?: continue
+                            val lin = graph.lineageOf(fid)
+                            val st = familyPlanStates[fid]
+                            val doneCount = st?.plan?.steps?.count { it.status == com.forgemind.app.agent.tasks.PlanStepStatus.DONE } ?: 0
+                            val totalSteps = st?.plan?.steps?.size ?: 0
+                            val relation = when {
+                                fid == targetSid -> "self"
+                                fid == rootId -> "root"
+                                fid == curParent -> "parent"
+                                lin?.parentSessionId == targetSid -> "child"
+                                curParent != null && lin?.parentSessionId == curParent -> "sibling"
+                                else -> "descendant"
+                            }
+                            add(buildJsonObject {
+                                put("session_id", JsonPrimitive(fid))
+                                put("title", JsonPrimitive(sess.title))
+                                put("relation", JsonPrimitive(relation))
+                                lin?.parentSessionId?.let { put("parent_session_id", JsonPrimitive(it)) }
+                                lin?.relationKind?.let { put("relation_kind", JsonPrimitive(it.name)) }
+                                if (st != null) {
+                                    put("planning_enabled", JsonPrimitive(st.planningEnabled))
+                                    put("revision", JsonPrimitive(st.revision))
+                                    put("run_status", JsonPrimitive(st.status.name))
+                                    put("goal", JsonPrimitive(st.plan.goal))
+                                    put("completed_steps", JsonPrimitive(doneCount))
+                                    put("total_steps", JsonPrimitive(totalSteps))
+                                    put("unfinished", JsonPrimitive(st.unfinished))
+                                }
+                            })
+                        }
+                    })
+                }
+                ToolRunOutput(payload.toString(), structuredData = payload)
+            }
+            "plan_get", "plan_enable", "plan_reset", "plan_set", "plan_step" -> {
+                val targetSess = database.sessionDao().getById(targetSid)
+                    ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
+                if (act != "plan_get" && targetSid != sessionId) {
+                    val allSessions = database.sessionDao().getAll()
+                    val graph = com.forgemind.app.data.history.ChatLineageResolver.loadFromDb(database, allSessions)
+                    val inFamily = graph.areInSameFamily(sessionId, targetSid)
+                    if (!inFamily && act in setOf("plan_set", "plan_step") && !userConfirmed) {
+                        return ToolRunOutput(
+                            "Session '$targetSid' (${targetSess.title}) is outside this chat's branch/child family; use plan_enable with owner approval or link it under this chat tree first.",
+                            isError = true
+                        )
+                    }
+                }
+                try {
+                    val plans = com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(database))
+                    ToolRunOutput(plans.manage(targetSid, args, ownerConfirmed = userConfirmed))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (failure: Exception) { ToolRunOutput("Task plan: ${failure.message}", isError = true) }
+            }
+            "create_folder" -> {
+                val name = str("title")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return ToolRunOutput("Specify title for the folder", isError = true)
+                val folder = ChatFolderEntity(id = UUID.randomUUID().toString(), name = name,
+                    parentId = str("parent_folder_id")?.takeIf { it.isNotBlank() }, colorHex = str("color_hex").orEmpty())
+                database.folderDao().upsert(folder)
+                ToolRunOutput("Folder \"$name\" created (folder_id=${folder.id}).")
+            }
+            "update_folder" -> database.withTransaction {
+                val id = str("folder_id") ?: return@withTransaction ToolRunOutput("Specify folder_id", isError = true)
+                val current = database.folderDao().getById(id) ?: return@withTransaction ToolRunOutput("Folder not found", isError = true)
+                val title = str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: current.name
+                val parent = if ("parent_folder_id" in args) str("parent_folder_id")?.takeIf { it.isNotBlank() } else current.parentId
+                val color = if ("color_hex" in args) str("color_hex").orEmpty() else current.colorHex
+                database.folderDao().updateFolder(current.copy(name = title, parentId = parent, colorHex = color))
+                ToolRunOutput("Folder updated (folder_id=$id).")
+            }
+            "create_session" -> {
+                val title = str("title")?.trim()?.ifBlank { "New Chat" } ?: "New Chat"
+                val cur = database.sessionDao().getById(sessionId)
+                val folderId = str("folder_id")?.takeIf { it.isNotBlank() } ?: cur?.folderId
+                val relationArg = str("relation")?.trim()?.lowercase().orEmpty()
+                val linkToParent = if (relationArg == "standalone") false else bool("link_to_parent", true)
+                val explicitParentId = str("parent_session_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val allSessions = if (linkToParent) database.sessionDao().getAll() else emptyList()
+                val graph = if (linkToParent) {
+                    com.forgemind.app.data.history.ChatLineageResolver.loadFromDb(database, allSessions)
+                } else null
+                val resolvedParentId = when {
+                    !linkToParent -> null
+                    explicitParentId != null && database.sessionDao().getById(explicitParentId) != null -> explicitParentId
+                    relationArg == "sibling" -> graph?.lineageOf(sessionId)?.parentSessionId ?: sessionId
+                    else -> sessionId
+                }
+                val parentSess = resolvedParentId?.let { database.sessionDao().getById(it) }
+                val now = System.currentTimeMillis()
+                val newSess = ChatSessionEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = title,
+                    folderId = folderId,
+                    providerId = cur?.providerId ?: settingsRepo?.activeProviderId?.value ?: "openrouter",
+                    modelId = cur?.modelId ?: "",
+                    workspaceEnv = cur?.workspaceEnv ?: "internal",
+                    workspacePath = cur?.workspacePath ?: "default",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                database.withTransaction {
+                    database.sessionDao().upsert(newSess)
+                    if (resolvedParentId != null) {
+                        val meta = com.forgemind.app.data.history.ChatOriginMeta(
+                            kind = com.forgemind.app.data.history.ChatRelationKind.FRAGMENT_BRANCH.name,
+                            parentSessionId = resolvedParentId,
+                            parentTitleSnapshot = parentSess?.title.orEmpty(),
+                            createdAt = now,
+                            mode = if (relationArg == "sibling") "sibling_chat" else "child_chat"
+                        )
+                        database.messageDao().upsert(
+                            com.forgemind.app.data.history.ChatLineagePolicy.originRow(newSess.id, meta, now)
+                        )
+                    }
+                }
+                val rootId = if (resolvedParentId != null) graph?.rootOf(resolvedParentId) ?: resolvedParentId else newSess.id
+                val data = buildJsonObject {
+                    put("ok", JsonPrimitive(true))
+                    put("session_id", JsonPrimitive(newSess.id))
+                    put("title", JsonPrimitive(title))
+                    put("linked_to_family", JsonPrimitive(resolvedParentId != null))
+                    resolvedParentId?.let { put("parent_session_id", JsonPrimitive(it)) }
+                    put("root_session_id", JsonPrimitive(rootId))
+                }
+                ToolRunOutput(
+                    text = "Created session \"$title\" (session_id=${newSess.id}" +
+                        (resolvedParentId?.let { ", parent_session_id=$it, root_session_id=$rootId" } ?: "") + ").",
+                    structuredData = data
+                )
+            }
+            "rename_session" -> {
+                val title = str("title")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return ToolRunOutput("Specify title", isError = true)
+                database.sessionDao().getById(targetSid)
+                    ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
+                database.sessionDao().updateTitle(targetSid, title)
+                ToolRunOutput("Session $targetSid renamed to \"$title\".")
+            }
+            "assign_folder" -> {
+                val s = database.sessionDao().getById(targetSid)
+                    ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
+                val fid = str("folder_id")?.takeIf { it.isNotBlank() }
+                database.sessionDao().upsert(s.copy(folderId = fid, updatedAt = System.currentTimeMillis()))
+                ToolRunOutput("Session \"${s.title}\" moved to folder ${fid ?: "unassigned"}.")
+            }
+            "pin", "unpin" -> {
+                database.sessionDao().getById(targetSid)
+                    ?: return ToolRunOutput("Session '$targetSid' not found", isError = true)
+                database.sessionDao().setPinned(targetSid, act == "pin")
+                ToolRunOutput(if (act == "pin") "Session $targetSid pinned." else "Session $targetSid unpinned.")
+            }
+            else -> ToolRunOutput("Unknown chat_manage action: $act", isError = true)
+        }
+    }
+
+    private suspend fun handleAgentWorkspaceStatus(
+        args: JsonObject,
+        defaultEnv: WorkspaceEnvType,
+        internalProject: String,
+        sessionId: String,
+        str: (String) -> String?,
+        int: (String, Int) -> Int,
+        bool: (String, Boolean) -> Boolean
+    ): ToolRunOutput {
+        val compact = bool("compact", false)
+        val rawSections = parseStringListArg(args["sections"]).flatMap { it.split(',') }
+            .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.map {
+                when (it) {
+                    "env", "environments", "helper" -> "runtime"
+                    "commands", "async_tasks" -> "tasks"
+                    "tabs" -> "browser"
+                    else -> it
+                }
+            }.toSet()
+        fun includeSection(name: String): Boolean = rawSections.isEmpty() || name in rawSections
+        val maxTasks = int("max_tasks", if (compact) 3 else 10).coerceIn(0, 50)
+        val maxSnapshots = int("max_snapshots", if (compact) 3 else 8).coerceIn(0, 50)
+        val includeEditorContent = bool("include_editor_content", false)
+        val cleanupScope = str("cleanup_scope")?.trim()?.takeIf { it.isNotEmpty() }
+        val stopPreview = bool("stop_preview", false)
+        val resetBrowser = bool("reset_browser_tabs", false)
+        val closeTerminalIds = parseStringListArg(args["close_terminal_tab_ids"])
+        val cleanupDryRun = bool("cleanup_dry_run", false)
+        val cleanupNotes = mutableListOf<String>()
+        var removedTempEntries = 0
+        var previewStopped = false
+        var browserReset = false
+        val closedTerminalTabs = mutableListOf<String>()
+
+        if (cleanupScope != null) {
+            val tempRoot = File(workspaceManager.getInternalProjectDir(internalProject), WorkspaceManager.TEMP_ROOT_REL).canonicalFile
+            if (cleanupScope.equals("all_temp", ignoreCase = true) || cleanupScope == "*") {
+                val children = tempRoot.listFiles().orEmpty()
+                removedTempEntries = children.size
+                if (!cleanupDryRun) {
+                    children.forEach { it.deleteRecursively() }
+                }
+                cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} $removedTempEntries item(s) under _temp/"
+            } else {
+                val normalized = cleanupScope.replace('\\', '/')
+                    .removePrefix("${WorkspaceManager.TEMP_ROOT_REL}/")
+                    .trim('/')
+                if (normalized.isEmpty() || normalized.split('/').any { it == ".." || it == "." }) {
+                    return ToolRunOutput(
+                        "Invalid cleanup_scope '$cleanupScope': must stay inside '${WorkspaceManager.TEMP_ROOT_REL}/'.",
+                        isError = true,
+                        errorCode = "INVALID_CLEANUP_SCOPE"
+                    )
+                }
+                val target = File(tempRoot, normalized).canonicalFile
+                if (target != tempRoot && !target.path.startsWith(tempRoot.path + File.separator)) {
+                    return ToolRunOutput(
+                        "Refused cleanup_scope '$cleanupScope': escapes '${WorkspaceManager.TEMP_ROOT_REL}/'.",
+                        isError = true,
+                        errorCode = "INVALID_CLEANUP_SCOPE"
+                    )
+                }
+                if (target.exists()) {
+                    removedTempEntries = if (target.isDirectory) target.walkTopDown().count() else 1
+                    if (!cleanupDryRun) {
+                        target.deleteRecursively()
+                    }
+                    cleanupNotes += "${if (cleanupDryRun) "[DRY RUN] would remove" else "removed"} '_temp/$normalized' ($removedTempEntries item(s))"
+                } else {
+                    cleanupNotes += "'_temp/$normalized' already absent"
+                }
+            }
+        }
+        if (stopPreview) {
+            val srv = localPreviewServer
+            if (srv != null && srv.port > 0) {
+                previewStopped = true
+                if (!cleanupDryRun) {
+                    srv.clearProxyRoutes()
+                    srv.stop()
+                }
+                cleanupNotes += if (cleanupDryRun) "[DRY RUN] would stop preview server" else "stopped preview server & cleared proxy routes"
+            } else {
+                cleanupNotes += "preview server already stopped"
+            }
+        }
+        if (resetBrowser) {
+            val ctrl = browserController
+            if (ctrl != null) {
+                browserReset = true
+                if (!cleanupDryRun) {
+                    runCatching { ctrl.navigate("about:blank", waitFinishMs = 2_000L) }
+                }
+                cleanupNotes += if (cleanupDryRun) "[DRY RUN] would reset active browser tab to about:blank" else "reset active browser tab to about:blank"
+            }
+        }
+        if (closeTerminalIds.isNotEmpty()) {
+            val tm = terminalManager
+            if (tm != null) {
+                val openIds = tm.tabs.value.map { it.id }.toSet()
+                for (tid in closeTerminalIds) {
+                    if (tid.equals("embedded", ignoreCase = true)) {
+                        cleanupNotes += "skipped protected 'embedded' shell"
+                        continue
+                    }
+                    if (tid !in openIds) {
+                        cleanupNotes += "terminal tab '$tid' already absent"
+                        continue
+                    }
+                    closedTerminalTabs += tid
+                    if (!cleanupDryRun) {
+                        runCatching { tm.closeManagedTermux(tid) }
+                    }
+                    cleanupNotes += if (cleanupDryRun) "[DRY RUN] would close terminal tab '$tid'" else "closed terminal tab '$tid'"
+                }
+            }
+        }
+
+        val internalDir = workspaceManager.getInternalProjectDir(internalProject).absolutePath
+        val bridgeReady = termuxBridge.isTermuxInstalled() && termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true)
+        val helperInfo = if (bridgeReady) runCatching { termuxBridge.remote.infoOrNull() }.getOrNull() else null
+        val expectedHelperSha = runCatching { com.forgemind.app.setup.TermuxHelperSetup.expectedScriptSha256(termuxBridge.appContext) }.getOrDefault("")
+        val runningHelperVer = helperInfo?.getString("version").orEmpty()
+        val runningHelperSha = helperInfo?.getString("scriptSha256").orEmpty()
+        val runningHelperPid = helperInfo?.takeIf { it.containsKey("pid") }?.getInt("pid")
+        val runningHelperStartedAtMs = helperInfo?.takeIf { it.containsKey("startedAtMs") }?.getLong("startedAtMs")
+        val runningHelperPath = helperInfo?.getString("scriptPath").orEmpty()
+        val runningHelperRoot = helperInfo?.getString("root").orEmpty()
+        val helperUpToDate = helperInfo != null && com.forgemind.app.setup.TermuxHelperSetup.isDaemonUpToDate(helperInfo, expectedHelperSha)
+        val appPackageName = runCatching { termuxBridge.appContext.packageName }.getOrDefault("unknown")
+        val tabs = if (includeSection("editor")) reconcileOpenTabsWithDisk(internalProject) else emptyList()
+        val snapshots = if (includeSection("snapshots") && maxSnapshots > 0) workspaceManager.listSessionSnapshots(sessionId, maxSnapshots) else emptyList()
+        val savedTasks = if (includeSection("tasks") && maxTasks > 0) runCatching { summarizeCommandTasks(maxTasks) }.getOrDefault(emptyList()) else emptyList()
+        val mcpServers = if (includeSection("mcp")) runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList()) else emptyList()
+        val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.value
+        val out = buildString {
+            if (cleanupNotes.isNotEmpty()) {
+                appendLine("=== WORKSPACE CLEANUP (${if (cleanupDryRun) "DRY RUN" else "APPLIED"}) ===")
+                cleanupNotes.forEach { appendLine("- $it") }
+                appendLine()
+            }
+            appendLine("=== UNIFIED AGENT WORKSPACE STATUS${if (compact) " (COMPACT)" else ""} ===")
+            if (includeSection("runtime")) {
+                appendLine("Runtime: package=$appPackageName, version=${com.forgemind.app.BuildConfig.VERSION_NAME} (code=${com.forgemind.app.BuildConfig.VERSION_CODE}), demo=${com.forgemind.app.BuildConfig.DEMO_BUILD}, play=${com.forgemind.app.BuildConfig.PLAY_STORE_BUILD}")
+                appendLine(
+                    "Termux helper daemon: expected=${com.forgemind.app.setup.TermuxHelperSetup.VERSION} (sha256=${expectedHelperSha.take(12)}), " +
+                        if (helperInfo != null) {
+                            "running=${runningHelperVer.ifBlank { "?" }} (pid=${runningHelperPid ?: "?"}, sha256=${runningHelperSha.take(12).ifBlank { "?" }}, started_at_ms=${runningHelperStartedAtMs ?: 0L}, matches_expected=$helperUpToDate)"
+                        } else {
+                            "running=disconnected"
+                        }
+                )
+                appendLine("Environments: default=${defaultEnv.id}, internal=$internalDir, temp_folder=$internalDir/${WorkspaceManager.TEMP_ROOT_REL} (browser/scraped/images/downloads/exports), device_storage=${if (workspaceManager.hasFullDeviceStorageAccess()) "full" else "limited"}, saf=${if (workspaceManager.safRootUri != null) "selected" else "not_selected"}, termux_bridge=${if (bridgeReady) "connected" else "off"}")
+                termuxPackageInventory?.let { inv ->
+                    appendLine("Termux packages snapshot: ${inv.formatStatusLine(internalProject)}")
+                }
+                appendLine("Window-Tag DOM (Accessibility): ${if (a11yActive) "ACTIVE (ForgeMind windows always hidden)" else "OFF"}")
+                appendLine()
+            }
+            if (includeSection("terminal") || includeSection("tasks")) {
+                appendLine("-- Terminal & Background Tasks --")
+                if (includeSection("terminal")) {
+                    val tm = terminalManager
+                    if (tm != null) {
+                        val ai = tm.aiTerminalState.value
+                        appendLine("Embedded AI shell: alive=${ai.isAlive}, pid=${ai.pid ?: "?"}, cwd=${ai.workDir}, running=${ai.isRunningCommand}")
+                        val tTabs = tm.tabs.value
+                        if (tTabs.isEmpty()) {
+                            appendLine("Interactive terminal tabs: none")
+                        } else {
+                            tTabs.forEach { t ->
+                                val act = if (t.id == tm.activeTabId.value) " *ACTIVE*" else ""
+                                appendLine("  - [${t.id}$act] ${t.title} (${t.mode.name}, alive=${t.isAlive}, dir=${t.workDir})")
+                            }
+                        }
+                    } else {
+                        appendLine("Terminal manager: unavailable")
+                    }
+                }
+                if (includeSection("tasks")) {
+                    if (savedTasks.isEmpty()) {
+                        appendLine("Saved async command tasks: none")
+                    } else {
+                        appendLine("Saved async command tasks (${savedTasks.size}, max=$maxTasks):")
+                        savedTasks.forEach { appendLine("  - $it") }
+                    }
+                }
+                appendLine()
+            }
+            if (includeSection("editor")) {
+                appendLine("-- Background Code Editor (${tabs.size} tabs) --")
+                if (tabs.isEmpty()) {
+                    appendLine("No editor tabs open.")
+                } else {
+                    tabs.forEach { t ->
+                        val flags = listOfNotNull(
+                            if (t.isActive) "ACTIVE" else null,
+                            if (t.isDirty) "UNSAVED" else null,
+                            if (t.externalChanged) "EXTERNAL_CHANGED" else null,
+                            if (t.hasConflict) "CONFLICT" else null
+                        ).joinToString(",")
+                        appendLine("  - [${t.id}] ${t.title} (${t.env.id}:${t.path}) (bufRev=${t.bufferRevision},diskRev=${t.diskRevision}) ${if (flags.isNotBlank()) "[$flags]" else ""}".trimEnd())
+                        if (includeEditorContent) {
+                            appendLine("    preview: ${t.content.take(300).replace('\n', ' ')}")
+                        }
+                    }
+                }
+                appendLine()
+            }
+            if (includeSection("browser")) {
+                appendLine("-- Agent Browser --")
+                val ctrl = browserController
+                if (ctrl != null) {
+                    appendLine(ctrl.listTabsSummary(compact = compact))
+                    appendLine("Captured network log entries across tabs: ${ctrl.totalNetworkLogCount()}")
+                } else {
+                    appendLine("Browser controller: unavailable")
+                }
+                appendLine()
+            }
+            if (includeSection("preview")) {
+                appendLine("-- Local HTTP Preview Server --")
+                val srv = localPreviewServer
+                if (srv != null && srv.port > 0) {
+                    appendLine("Active: http://127.0.0.1:${srv.port}/")
+                } else {
+                    appendLine("Stopped")
+                }
+                val proxies = srv?.listProxyRoutes().orEmpty()
+                if (proxies.isNotEmpty()) {
+                    proxies.forEach { r -> appendLine("  proxy: ${r.prefix} -> ${r.targetBaseUrl} (strip_prefix=${r.stripPrefix})") }
+                }
+                appendLine()
+            }
+            if (includeSection("snapshots")) {
+                appendLine("-- Session Snapshots (recent ${snapshots.size}, max=$maxSnapshots) --")
+                if (snapshots.isEmpty()) {
+                    appendLine("None in this session.")
+                } else {
+                    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+                    snapshots.forEach { s ->
+                        val st = if (s.restored) "restored" else "ready"
+                        appendLine("  - id=${s.id} | ${s.envType}:${s.filePath} | ${fmt.format(Date(s.createdAt))} [$st]")
+                    }
+                }
+                appendLine()
+            }
+            if (includeSection("mcp")) {
+                appendLine("-- Connected MCP Servers (${mcpServers.size}) --")
+                if (mcpServers.isEmpty()) {
+                    appendLine("None configured.")
+                } else {
+                    mcpServers.forEach { s ->
+                        val st = when {
+                            !s.enabled -> "disabled"
+                            !s.lastError.isNullOrBlank() -> "error: ${s.lastError.take(60)}"
+                            else -> "enabled"
+                        }
+                        appendLine("  - ${s.name} (id=${s.id}, transport=${s.transport}, $st)")
+                    }
+                }
+            }
+        }.trimEnd()
+        return ToolRunOutput(
+            text = out,
+            structuredData = buildJsonObject {
+                put("ok", JsonPrimitive(true))
+                put("compact", JsonPrimitive(compact))
+                if (rawSections.isNotEmpty()) {
+                    put("sections", buildJsonArray { rawSections.sorted().forEach { add(JsonPrimitive(it)) } })
+                }
+                put("counts", buildJsonObject {
+                    put("editor_tabs", JsonPrimitive(tabs.size))
+                    put("saved_tasks", JsonPrimitive(savedTasks.size))
+                    put("snapshots", JsonPrimitive(snapshots.size))
+                    put("mcp_servers", JsonPrimitive(mcpServers.size))
+                    browserController?.let {
+                        put("browser_tabs", JsonPrimitive(it.agentTabs.value.size))
+                        put("network_log_entries", JsonPrimitive(it.totalNetworkLogCount()))
+                    }
+                })
+                put("runtime_identity", buildJsonObject {
+                    put("package_name", JsonPrimitive(appPackageName))
+                    put("app_version", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_NAME))
+                    put("version_code", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_CODE))
+                    put("demo_build", JsonPrimitive(com.forgemind.app.BuildConfig.DEMO_BUILD))
+                    put("play_store_build", JsonPrimitive(com.forgemind.app.BuildConfig.PLAY_STORE_BUILD))
+                    put("expected_helper_version", JsonPrimitive(com.forgemind.app.setup.TermuxHelperSetup.VERSION))
+                    put("expected_helper_sha256", JsonPrimitive(expectedHelperSha))
+                    put("running_helper", buildJsonObject {
+                        put("connected", JsonPrimitive(helperInfo != null))
+                        if (runningHelperVer.isNotBlank()) put("version", JsonPrimitive(runningHelperVer))
+                        if (runningHelperSha.isNotBlank()) put("script_sha256", JsonPrimitive(runningHelperSha))
+                        runningHelperPid?.let { put("pid", JsonPrimitive(it)) }
+                        runningHelperStartedAtMs?.let { put("started_at_ms", JsonPrimitive(it)) }
+                        if (runningHelperPath.isNotBlank()) put("script_path", JsonPrimitive(runningHelperPath))
+                        if (runningHelperRoot.isNotBlank()) put("root", JsonPrimitive(runningHelperRoot))
+                        put("matches_expected", JsonPrimitive(helperUpToDate))
+                    })
+                })
+                if (cleanupNotes.isNotEmpty()) {
+                    put("cleanup", buildJsonObject {
+                        put("dry_run", JsonPrimitive(cleanupDryRun))
+                        cleanupScope?.let { put("scope", JsonPrimitive(it)) }
+                        put("removed_temp_entries", JsonPrimitive(removedTempEntries))
+                        put("preview_stopped", JsonPrimitive(previewStopped))
+                        put("browser_reset", JsonPrimitive(browserReset))
+                        put("closed_terminal_tabs", buildJsonArray { closedTerminalTabs.forEach { add(JsonPrimitive(it)) } })
+                        put("notes", buildJsonArray { cleanupNotes.forEach { add(JsonPrimitive(it)) } })
+                    })
+                }
+            }
+        )
     }
 
     private fun spec(name: String, description: String, schema: JsonObject) =

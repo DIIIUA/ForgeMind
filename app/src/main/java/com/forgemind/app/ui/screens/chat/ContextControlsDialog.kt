@@ -36,6 +36,7 @@ fun ContextControlsDialog(
     compactionHistory: List<CompactionEvent> = emptyList(),
     autoCompactionPaused: Boolean = false,
     databaseMode: Boolean = false,
+    effectiveSummaryLength: Int = session.compactedSummary.length,
     onLimit: (Int) -> Unit,
     onCompact: () -> Unit,
     onArchive: () -> Unit,
@@ -53,7 +54,7 @@ fun ContextControlsDialog(
                     Text(stringResource(R.string.context_dlg_near_limit), color = ForgeColors.DangerRed, fontSize = ForgeType.Meta)
                 }
                 Text(
-                    stringResource(R.string.context_dlg_stats_fmt, session.compactedSummary.length, omitted, folded),
+                    stringResource(R.string.context_dlg_stats_fmt, effectiveSummaryLength, omitted, folded),
                     fontSize = ForgeType.Meta,
                     color = ForgeColors.TextSecondary
                 )

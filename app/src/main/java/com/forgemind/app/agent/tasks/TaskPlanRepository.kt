@@ -77,10 +77,20 @@ class TaskPlanRepository(private val storage: TaskPlanStorage, val processId: St
     }
 
     /** Owner entrypoints; model calls can enable planning only through freshly approved plan_enable. */
-    suspend fun enablePlanning(sessionId: String, goal: String? = null) = edit(sessionId) {
-        val next = it.plan.copy(goal = goal?.trim()?.takeIf(String::isNotBlank) ?: it.plan.goal)
-        check(next.goal.isNotBlank() || next.steps.isNotEmpty()) { "Specify a task goal" }
-        TaskPlanPolicy.replace(it, next, it.revision).copy(planningEnabled = true)
+    suspend fun enablePlanning(sessionId: String, goal: String? = null, resetCompleted: Boolean = true) = edit(sessionId) {
+        val cleanGoal = goal?.trim()?.takeIf(String::isNotBlank) ?: it.plan.goal
+        check(cleanGoal.isNotBlank() || it.plan.steps.isNotEmpty()) { "Specify a task goal" }
+        val shouldReset = resetCompleted &&
+            it.plan.steps.isNotEmpty() &&
+            !it.unfinished &&
+            it.status !in setOf(TaskRunStatus.RUNNING, TaskRunStatus.PAUSED) &&
+            cleanGoal != it.plan.goal
+        if (shouldReset) {
+            TaskPlanPolicy.resetForNewPlan(it, cleanGoal, expectedRevision = it.revision, enablePlanning = true)
+        } else {
+            val next = it.plan.copy(goal = cleanGoal)
+            TaskPlanPolicy.replace(it, next, it.revision).copy(planningEnabled = true)
+        }
     }
 
     suspend fun disablePlanning(sessionId: String) = edit(sessionId) {
@@ -90,17 +100,50 @@ class TaskPlanRepository(private val storage: TaskPlanStorage, val processId: St
 
     suspend fun manage(sessionId: String, args: JsonObject, ownerConfirmed: Boolean = false): String {
         fun text(key: String) = (args[key] as? JsonPrimitive)?.contentOrNull
-        fun revision() = (args["expected_revision"] as? JsonPrimitive)?.longOrNull
+        fun bool(key: String): Boolean? = (args[key] as? JsonPrimitive)?.booleanOrNull
+        fun optionalRevision(): Long? = (args["expected_revision"] as? JsonPrimitive)?.longOrNull
+        fun revision() = optionalRevision()
             ?: error("Read plan_get first; expected_revision is required for plan changes")
         val state = when (text("action")?.trim()?.lowercase()) {
             "plan_get" -> get(sessionId)
             "plan_enable" -> {
                 check(ownerConfirmed) { "Enabling task mode needs fresh owner approval" }
-                val goal = text("goal") ?: error("goal is required")
+                val goal = text("goal")?.trim() ?: error("goal is required")
                 require(goal.isNotBlank()) { "goal must not be empty" }
-                val expected = revision()
+                val explicitReset = bool("reset_completed")
+                val expectedArg = optionalRevision()
                 edit(sessionId) {
-                    TaskPlanPolicy.replace(it, it.plan.copy(goal = goal), expected).copy(planningEnabled = true)
+                    // When task mode is off and no live run is active, fresh owner approval authorizes
+                    // starting from the latest revision even if the caller didn't pre-read an old completed plan.
+                    val effectiveExpected = when {
+                        it.planningEnabled -> expectedArg ?: error("Read plan_get first; expected_revision is required while task mode is active")
+                        expectedArg == null -> it.revision
+                        expectedArg == 0L && it.status !in setOf(TaskRunStatus.RUNNING, TaskRunStatus.PAUSED) -> it.revision
+                        else -> expectedArg
+                    }
+                    val oldCompletedPlan = it.plan.steps.isNotEmpty() &&
+                        !it.unfinished &&
+                        it.status !in setOf(TaskRunStatus.RUNNING, TaskRunStatus.PAUSED)
+                    val shouldReset = explicitReset ?: (oldCompletedPlan && !it.planningEnabled && goal != it.plan.goal)
+                    if (shouldReset) {
+                        TaskPlanPolicy.resetForNewPlan(it, goal, expectedRevision = effectiveExpected, enablePlanning = true)
+                    } else {
+                        TaskPlanPolicy.replace(it, it.plan.copy(goal = goal), effectiveExpected).copy(planningEnabled = true)
+                    }
+                }
+            }
+            "plan_reset" -> {
+                check(ownerConfirmed) { "Resetting a task plan needs fresh owner approval" }
+                val goal = text("goal")?.trim().orEmpty()
+                val expectedArg = optionalRevision()
+                edit(sessionId) {
+                    val effectiveExpected = expectedArg ?: it.revision
+                    TaskPlanPolicy.resetForNewPlan(
+                        state = it,
+                        goal = goal,
+                        expectedRevision = effectiveExpected,
+                        enablePlanning = goal.isNotEmpty()
+                    )
                 }
             }
             "plan_set" -> {
@@ -125,6 +168,7 @@ class TaskPlanRepository(private val storage: TaskPlanStorage, val processId: St
         val limit = ((args["limit"] as? JsonPrimitive)?.intOrNull ?: 30).coerceIn(1, 100)
         val page = state.plan.steps.drop(offset).take(limit)
         return buildJsonObject {
+            put("session_id", sessionId)
             put("revision", state.revision); put("goal", state.plan.goal); put("run_status", state.status.name)
             put("planning_enabled", state.planningEnabled)
             put("recovery_guard", state.recoveryGuard); put("total_steps", state.plan.steps.size); put("offset", offset)

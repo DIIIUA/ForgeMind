@@ -1663,7 +1663,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val before = ConversationBranching.resolve(messages, session.branchSelectionsJson)
             val after = ConversationBranching.resolve(messages, next)
             c.db.sessionDao().updateBranchSelections(sessionId, next)
-            if (session.compactedSummary.isNotBlank() && ConversationBranching.changesCompactedPrefix(before, after, session.compactedUpToOrder)) {
+            if ((session.compactedSummary.isNotBlank() || session.compactedUpToOrder > 0) &&
+                ConversationBranching.changesCompactedPrefix(before, after, session.compactedUpToOrder)) {
                 c.db.sessionDao().updateCompaction(sessionId, "", 0, 0)
                 c.db.sessionDao().invalidateCompactions(sessionId)
             } else if (after.activeMessages.isEmpty() && session.compactedSummary.isBlank() && session.estimatedContextTokens != 0) {

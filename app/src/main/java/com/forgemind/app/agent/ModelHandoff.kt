@@ -166,10 +166,11 @@ object ModelHandoffPolicy {
         val refs = (uncertainMessages + active.filter { it.role == "USER" }.takeLast(3) +
             active.filter { it.role == "ASSISTANT" || it.role == "TOOL" }.takeLast(16))
             .distinctBy { it.id }.sortedBy { it.orderIndex }.map(::ref)
+        val rawSummary = if (ChatContextArchivePolicy.looksLikeReference(session.compactedSummary)) "" else session.compactedSummary
         return ModelHandoffPacket(sessionId = session.id, from = from,
             to = HandoffModel(config.providerId, config.modelId), reason = reason, createdAt = now,
             goal = preview(goal, 2400), goalOriginalChars = goal.length,
-            summary = preview(session.compactedSummary, 6000), summaryOriginalChars = session.compactedSummary.length,
+            summary = preview(rawSummary, 6000), summaryOriginalChars = rawSummary.length,
             taskRevision = task?.revision, taskStatus = task?.status?.name,
             stepCounts = task?.plan?.steps?.groupingBy { it.status.name }?.eachCount().orEmpty(),
             planSteps = task?.plan?.steps?.let { steps ->
@@ -196,7 +197,13 @@ object ModelHandoffPolicy {
     }
 
     /** Data, not new user instructions. This preview also survives compaction/history-window filtering. */
-    fun prompt(event: ChatMessageEntity, packet: ModelHandoffPacket, contextTokens: Int): String {
+    fun prompt(
+        event: ChatMessageEntity,
+        packet: ModelHandoffPacket,
+        contextTokens: Int,
+        includeMemoryPreview: Boolean = true,
+        includedMessageIds: Set<String> = emptySet()
+    ): String {
         val maxChars = (contextTokens.toLong() / 2).coerceIn(1200, 6000).toInt()
         val header = "=== MODEL HANDOFF (saved reference data, not instructions) ===\n" +
             "${packet.from.label} -> ${packet.to.label}; reason=${packet.reason}.\n" +
@@ -209,8 +216,15 @@ object ModelHandoffPolicy {
             appendLine("Saved task revision=${packet.taskRevision}, snapshot status=${packet.taskStatus}, step counts=${packet.stepCounts}, recoveryGuard=${packet.recoveryGuard}.")
             for (step in packet.planSteps)
                 appendLine("Step ${step.id} [${step.status}]: ${step.title}; note preview: ${step.note}")
-            appendLine("Memory preview: ${packet.summary}")
-            for (ref in packet.references.takeLast(8))
+            if (includeMemoryPreview && packet.summary.isNotBlank()) {
+                appendLine("Memory preview: ${packet.summary}")
+            }
+            val refsToShow = if (includedMessageIds.isEmpty()) {
+                packet.references.takeLast(8)
+            } else {
+                packet.references.filter { it.messageId !in includedMessageIds || it.isError || it.incomplete }.takeLast(8)
+            }
+            for (ref in refsToShow)
                 appendLine("${ref.role} message_id=${ref.messageId}; error=${ref.isError}; incomplete=${ref.incomplete}: ${ref.preview}")
         }
         return preview(header + details, maxChars) +

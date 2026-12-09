@@ -1027,7 +1027,7 @@ class AgentBrowserController(
         ))
     }
 
-    fun listTabsSummary(): String {
+    fun listTabsSummary(compact: Boolean = false): String {
         val tabs = _agentTabs.value
         val turbo = _turboModeEnabled.value
         val live = _agentModeEnabled.value
@@ -1036,12 +1036,16 @@ class AgentBrowserController(
                 "Agent Browser Tabs (${tabs.size}/$MAX_AGENT_TABS, active=[${_activeAgentTabId.value}], " +
                     "⚡ Turbo=${if (turbo) "ON" else "off"}, UserWatchingLive=$live, persisted across restarts):"
             )
-            tabs.forEach { t ->
+            val toRender = if (compact) tabs.filter { it.isActive }.ifEmpty { tabs.take(1) } else tabs
+            toRender.forEach { t ->
                 val activeMark = if (t.isActive) " *ACTIVE*" else ""
                 val stateStr = if (t.isLoading) "loading ${t.progress}%" else "ready"
                 val urlStr = t.url.ifBlank { "(blank)" }
                 val titleStr = if (t.title.isNotBlank()) " \"${t.title.take(70)}\"" else ""
                 appendLine("- [${t.id}$activeMark]$titleStr — $urlStr ($stateStr)")
+            }
+            if (compact && tabs.size > toRender.size) {
+                appendLine("  (${tabs.size - toRender.size} other tab(s) omitted in compact mode; use compact=false or browser_agent_tabs_list for all)")
             }
         }.trimEnd()
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.21-alpha / 0.2.21-alpha-demo (25) — 2026-12-09
+
+- **Strict local-only privacy isolation:** new `localOnlyMode` toggle enforced at `ProviderLocalityPolicy`, `ModelFallbackSequence`, `AgentEngine`, and a hard `LlmRouter` killswitch preventing automatic cloud fallback, compaction, or auxiliary model requests when local/LAN endpoints fail.
+- **Unified ForgeMind status notification with Stop controls:** consolidated Agent, Edge Workspace, Floating Chat, Termux helper, Preview server, and MCP host into one HyperOS-safe notification (`forgemind_status`) with direct Stop actions for every active background service (plus Stop on scheduled runs), localized across all 13 bundled languages.
+- **Context compaction & handoff integrity:** hardened `ChatContextArchivePolicy` so a missing/blank summary never hides initial messages behind a stale cutoff and a mismatched cutoff never double-sends both full history and summary; added `autoCompactionSplitIndex` so mid-turn auto-compaction never empties the outgoing prompt window; eliminated duplicate/stale summaries in `ModelHandoffPolicy` and `BranchMergeRepository`.
+- **Task plan lifecycle & cross-chat family orchestration:** added owner-confirmed `plan_reset`, automatic reset of completed plans on new goals (`reset_completed`), actionable revision-conflict diagnostics, tree-wide `chat_manage` planning across main chat, branches, siblings and child chats (`plan_list_family`), and default lineage linking in `create_session`.
+- **Concurrent `operation_id` atomicity, compact workspace projections & UI polish:** serialized concurrent `run_command_async` calls per `operation_id` (`withOperationIdLock` + `OPERATION_ID_CONFLICT`) to eliminate parallel duplicate launches; added `compact`, `sections`, `max_tasks`, `max_snapshots` projections and `counts` to `agent_workspace_status`; and compacted windowed/internal dialogs (`TaskPlanStrip`, `TaskPlanDialog`, `TaskJournalPanel`, `ApiJournalDialog`, `MemoryManagerDialog`, `SkillsSettingsPane`, `TempStorageSettingsPane`, `EdgeWorkspaceScreen`).
+
 ## 0.2.20-alpha / 0.2.20-alpha-demo (24) — 2026-12-07
 
 - **Instant tail-first chat switching & storage reliability:** two-stage tail-first history loading (last 12 messages on frame 0 from an isolated 6-chat LRU cache, followed by background backfill), read-first snapshots avoiding blocking write locks, and fixes for stale history projection crashes and backup DB contention.

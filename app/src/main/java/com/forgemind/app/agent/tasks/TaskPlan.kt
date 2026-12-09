@@ -106,8 +106,15 @@ object TaskPlanPolicy {
         require(visited == plan.steps.size) { "Plan dependencies contain a cycle" }
     }
 
+    private fun revisionMismatchMessage(state: TaskPlanState, expectedRevision: Long): String {
+        val doneCount = state.plan.steps.count { it.status == PlanStepStatus.DONE }
+        return "Plan changed (expected_revision=$expectedRevision, current_revision=${state.revision}, " +
+            "planning_enabled=${state.planningEnabled}, run_status=${state.status.name}, " +
+            "completed_steps=$doneCount/${state.plan.steps.size}); retry with expected_revision=${state.revision} or read plan_get"
+    }
+
     fun replace(state: TaskPlanState, plan: PlanDefinition, expectedRevision: Long): TaskPlanState {
-        require(state.revision == expectedRevision) { "Plan changed; read plan_get and retry with its revision" }
+        require(state.revision == expectedRevision) { revisionMismatchMessage(state, expectedRevision) }
         validate(plan)
         // Completed work stays recorded even when the remaining plan is revised.
         val next = plan.steps.associateBy { it.id }
@@ -115,6 +122,36 @@ object TaskPlanPolicy {
             next[it.id]?.status == PlanStepStatus.DONE
         }) { "Retain completed steps and their IDs when revising the plan" }
         return state.copy(plan = plan, revision = state.revision + 1, updatedAt = System.currentTimeMillis())
+    }
+
+    /**
+     * Starts a fresh plan (or clears an inactive completed plan) inside the same chat,
+     * only after explicit owner confirmation and never while a live run is active.
+     */
+    fun resetForNewPlan(
+        state: TaskPlanState,
+        goal: String,
+        expectedRevision: Long? = null,
+        enablePlanning: Boolean = goal.isNotBlank()
+    ): TaskPlanState {
+        check(state.status !in setOf(TaskRunStatus.RUNNING, TaskRunStatus.PAUSED)) {
+            "Stop the live run before resetting the task plan"
+        }
+        if (expectedRevision != null) {
+            require(state.revision == expectedRevision) { revisionMismatchMessage(state, expectedRevision) }
+        }
+        val cleanGoal = goal.trim()
+        val freshPlan = PlanDefinition(goal = cleanGoal, steps = emptyList())
+        if (cleanGoal.isNotEmpty()) validate(freshPlan)
+        return state.copy(
+            plan = freshPlan,
+            planningEnabled = enablePlanning,
+            status = TaskRunStatus.IDLE,
+            phase = TaskPhase.READY,
+            recoveryGuard = false,
+            revision = state.revision + 1,
+            updatedAt = System.currentTimeMillis()
+        )
     }
 
     fun updateStep(state: TaskPlanState, id: String, status: PlanStepStatus, note: String?, expectedRevision: Long): TaskPlanState {

@@ -65,6 +65,43 @@ data class ChatLineageGraph(
 ) {
     fun childrenOf(sessionId: String): List<String> = childrenByParent[sessionId].orEmpty()
     fun lineageOf(sessionId: String): ChatSessionLineage? = bySessionId[sessionId]
+
+    /** Walks parentSessionId links upward (cycle-safe) to find the root/main chat of this tree. */
+    fun rootOf(sessionId: String): String {
+        var cur = sessionId
+        val visited = hashSetOf(cur)
+        while (true) {
+            val parent = bySessionId[cur]?.parentSessionId?.takeIf { it.isNotBlank() } ?: return cur
+            if (!visited.add(parent)) return cur
+            cur = parent
+        }
+    }
+
+    /** Returns all direct and nested child sessions (branches, created sub-chats, team/group children). */
+    fun descendantsOf(sessionId: String): Set<String> {
+        val out = linkedSetOf<String>()
+        val queue = ArrayDeque(childrenOf(sessionId))
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            if (id != sessionId && out.add(id)) {
+                childrenOf(id).forEach { queue.addLast(it) }
+            }
+        }
+        return out
+    }
+
+    /** Returns the whole tree containing [sessionId]: root/main chat + all branches, children, and siblings. */
+    fun familyOf(sessionId: String): Set<String> {
+        val root = rootOf(sessionId)
+        val out = linkedSetOf(root)
+        out.addAll(descendantsOf(root))
+        out.add(sessionId)
+        return out
+    }
+
+    /** True when [a] and [b] belong to the same main-chat / branch / child / sibling family. */
+    fun areInSameFamily(a: String, b: String): Boolean = a == b || rootOf(a) == rootOf(b)
+
     fun hasBranchActivity(sessionId: String): Boolean {
         val item = bySessionId[sessionId] ?: return false
         return item.parentSessionId != null ||

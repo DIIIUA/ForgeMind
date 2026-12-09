@@ -1877,11 +1877,11 @@ fun ChatScreen(
         val activeBranchForDialog = if (historyPage.sessionId == session.id) historyPage.branch.activeMessages else emptyList()
         val hasDialogHistory = historyPage.sessionId != session.id ||
             activeBranchForDialog.isNotEmpty() ||
-            session.compactedSummary.isNotBlank()
+            chatArchiveContext.summary.isNotBlank()
         val dialogTokens = if (hasDialogHistory) session.estimatedContextTokens.coerceAtLeast(0) else 0
         val effectiveReserve = ContextWindowResolver.effectiveOutputReserve(activeProvCfg.maxTokens, contextWindow)
         val contextSelection = com.forgemind.app.agent.ContextHistoryPolicy.select(
-            com.forgemind.app.agent.ContextExclusionPolicy.eligible(activeBranchForDialog).filter { it.orderIndex >= session.compactedUpToOrder },
+            com.forgemind.app.agent.ContextExclusionPolicy.eligible(activeBranchForDialog).filter { it.orderIndex >= chatArchiveContext.upToOrder },
             effectiveDialogLimit,false,contextSettings.keepRecentToolResults)
         val recentTools=contextSelection.messages.filter {it.role=="TOOL"}.takeLast(contextSettings.keepRecentToolResults.coerceIn(1,100)).map {it.id}.toSet()
         val longIds=if (historyPage.sessionId == session.id) historyPage.fullHeaders.filter {it.longContent}.map {it.graph.id}.toSet() else emptySet()
@@ -1902,6 +1902,7 @@ fun ChatScreen(
             compactionHistory = compressionEvents.filter { it.sessionId == session.id },
             autoCompactionPaused = session.id in compactionFailures,
             databaseMode = chatArchiveContext.databaseMode,
+            effectiveSummaryLength = chatArchiveContext.summary.length,
             onLimit = vm::updateChatHistoryLimit,
             onCompact = vm::compactContextNow,
             onArchive = vm::archiveContextNow,

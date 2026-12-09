@@ -411,7 +411,14 @@ class BranchMergeRepository(
             session: ChatSessionEntity,
             messages: List<ChatMessageEntity>
         ): String = buildString {
-            if (session.compactedSummary.isNotBlank()) {
+            val hasUsableSummary = session.compactedSummary.isNotBlank() &&
+                !com.forgemind.app.agent.ChatContextArchivePolicy.looksLikeReference(session.compactedSummary)
+            // Originals are preserved in ForgeMind; never emit both compactedSummary and the full
+            // pre-compaction messages together. Only fall back to compactedSummary when originals
+            // before compactedUpToOrder are actually absent.
+            val originalsCoverCompactedPrefix = messages.isNotEmpty() &&
+                (session.compactedUpToOrder <= 0 || messages.any { it.orderIndex < session.compactedUpToOrder })
+            if (hasUsableSummary && !originalsCoverCompactedPrefix) {
                 appendLine("=== Earlier compacted context ===")
                 appendLine(session.compactedSummary.trim())
                 appendLine()
