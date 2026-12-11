@@ -2725,4 +2725,22 @@
     <string name="media_gen_local_http_off">在设置中开启内置 MCP 主机即可暴露本地 HTTP 路由（/api/media/* 与 /v1/images/generations）。即使关闭 MCP 主机，聊天工具仍可正常工作。</string>
     <string name="media_gen_toast_saved">媒体端点已保存</string>
     <string name="media_gen_toast_deleted">媒体端点已删除</string>
+    <string name="media_gen_models_btn">模型</string>
+    <string name="media_gen_discover_btn">自动探测</string>
+    <string name="media_gen_discover_running">正在自动追踪端点并分析可用模型…</string>
+    <string name="media_gen_discover_summary_fmt">从 %4$d 条记录中识别到 %1$d 个媒体模型（图像 %2$d · 视频 %3$d）</string>
+    <string name="media_gen_discovered_badge_fmt">图像 %1$d · 视频 %2$d</string>
+    <string name="media_gen_filter_all_fmt">全部 (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">图像 (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">视频 (%1$d)</string>
+    <string name="media_gen_discover_search_hint">按 ID、名称或标签筛选模型…</string>
+    <string name="media_gen_discover_no_matches">没有符合当前筛选条件的模型。</string>
+    <string name="media_gen_kind_other_badge">其他类型</string>
+    <string name="media_gen_trace_show_fmt">显示探测追踪 (%1$d 步)</string>
+    <string name="media_gen_trace_hide_fmt">隐藏探测追踪 (%1$d 步)</string>
+    <string name="media_gen_browser_title_fmt">模型 · %1$s</string>
+    <string name="media_gen_browser_subtitle">自动探测目录 — 点击模型即可选用</string>
+    <string name="media_gen_field_models_url">模型目录 URL（可选覆盖）</string>
+    <string name="sched_status_queued">排队中</string>
+    <string name="sched_status_queued_pos_fmt">正在当前任务后排队 (#%1$d)</string>
 </resources>

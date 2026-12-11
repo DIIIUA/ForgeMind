@@ -1276,44 +1276,72 @@ class AgentEngine(
     ): Pair<String, Pair<ChatMessageEntity, ModelHandoffPacket>?> {
         val target = HandoffModel(config.providerId, config.modelId)
         val decision = retryOnStaleHistory {
-            val history = branchHistory(session, parentId)
+            val liveSession = sessionDao.getById(session.id) ?: session
+            val history = branchHistory(liveSession, parentId)
             var branch = history.graph
             val headers = history.headers
-            val previous = if (headers == null) ModelHandoffPolicy.previousModel(branch) else branch.asReversed().firstNotNullOfOrNull { row ->
+
+            // If the branch tail is already an unanswered model_handoff (e.g. rapid A -> B -> C or A -> B -> A
+            // before B replied), unwind trailing unanswered handoff(s) so we never stack duplicate handoff chains.
+            var effectiveParentId = parentId
+            var trimmedBranch = branch
+            var unwoundOrigin: HandoffModel? = null
+            while (trimmedBranch.isNotEmpty()) {
+                val tail = trimmedBranch.last()
+                if (tail.role == LlmRole.SYSTEM.name && tail.toolName == ModelHandoffPolicy.EVENT_TOOL_NAME) {
+                    val hydratedTail = if (headers == null) tail else hydrateHistory(history, listOf(tail)).single()
+                    val tailPacket = ModelHandoffPolicy.packet(hydratedTail)
+                    if (tailPacket != null && tailPacket.to == target && trimmedBranch.size == branch.size) {
+                        // Already pointing directly to target on this exact tail handoff: keep it as-is.
+                        break
+                    }
+                    if (tailPacket != null) {
+                        unwoundOrigin = tailPacket.from
+                    }
+                    effectiveParentId = tail.parentMessageId ?: ConversationBranching.ROOT_KEY
+                    trimmedBranch = trimmedBranch.dropLast(1)
+                } else {
+                    break
+                }
+            }
+
+            val previous = if (headers == null) ModelHandoffPolicy.previousModel(trimmedBranch) else trimmedBranch.asReversed().firstNotNullOfOrNull { row ->
                 headers[row.id]?.handoffTarget ?: if (row.role == "ASSISTANT" && !row.providerId.isNullOrBlank() && !row.modelId.isNullOrBlank())
                     HandoffModel(row.providerId, row.modelId) else null
-            }
+            } ?: unwoundOrigin
+
             if (previous == null || previous == target) {
-                val eligibleIds = branch.mapTo(hashSetOf()) { it.id }
-                val latest = (if (headers == null) ModelHandoffPolicy.latest(branch, target) else {
-                    val row = branch.asReversed().firstOrNull { headers[it.id]?.handoffTarget == target }
+                val eligibleIds = trimmedBranch.mapTo(hashSetOf()) { it.id }
+                val latest = (if (headers == null) ModelHandoffPolicy.latest(trimmedBranch, target) else {
+                    val row = trimmedBranch.asReversed().firstOrNull { headers[it.id]?.handoffTarget == target }
                     row?.let { hydrateHistory(history, listOf(it)).single() }?.let { original ->
                         ModelHandoffPolicy.packet(original)?.let { packet -> original to packet }
                     }
                 })?.takeUnless { (_, pkt) -> ModelHandoffPolicy.isStaleForBranch(pkt, eligibleIds) }
-                Triple<Pair<ChatMessageEntity, ModelHandoffPacket>?, HandoffModel?, List<ChatMessageEntity>>(latest, null, emptyList())
+                Triple(effectiveParentId to latest, null as HandoffModel?, emptyList<ChatMessageEntity>())
             } else {
                 if (headers != null) {
-                    val ids = ModelHandoffPolicy.referenceIds(branch)
-                    val bodies = hydrateHistory(history, branch.filter { it.id in ids }).associateBy { it.id }
-                    branch = branch.map { bodies[it.id] ?: it }
+                    val ids = ModelHandoffPolicy.referenceIds(trimmedBranch)
+                    val bodies = hydrateHistory(history, trimmedBranch.filter { it.id in ids }).associateBy { it.id }
+                    trimmedBranch = trimmedBranch.map { bodies[it.id] ?: it }
                 }
-                Triple(null, previous, branch)
+                Triple(effectiveParentId to null, previous, trimmedBranch)
             }
         }
-        val previous = decision.second ?: return parentId to decision.first
+        val effectiveParentId = decision.first.first
+        val previous = decision.second ?: return effectiveParentId to decision.first.second
         val packet = ModelHandoffPolicy.create(session, config, previous, decision.third,
             taskPlans?.get(session.id), tools.map { it.name }, modelCapabilities.get(config), reason)
         val event = ChatMessageEntity(id = UUID.randomUUID().toString(), sessionId = session.id,
             orderIndex = messageDao.getMaxOrderIndex(session.id) + 1,
             role = LlmRole.SYSTEM.name, toolName = ModelHandoffPolicy.EVENT_TOOL_NAME,
-            content = ModelHandoffPolicy.encode(packet), parentMessageId = parentId)
+            content = ModelHandoffPolicy.encode(packet), parentMessageId = effectiveParentId)
         // Finish both local writes even if Stop arrives between them; this never starts a model/tool.
         withContext(NonCancellable) {
             messageDao.upsert(event)
             val fresh = sessionDao.getById(session.id) ?: error("Chat no longer exists")
             sessionDao.updateBranchSelections(session.id, ConversationBranching.withSelection(
-                fresh.branchSelectionsJson, parentId, event.id))
+                fresh.branchSelectionsJson, effectiveParentId, event.id))
         }
         return event.id to (event to packet)
     }
@@ -1359,6 +1387,124 @@ class AgentEngine(
             }
         }
         return result.spokenText
+    }
+
+    private sealed interface FailureFallbackAction {
+        data object Stop : FailureFallbackAction
+        data class RetryWithNewSelection(val nextParentId: String) : FailureFallbackAction
+        data class SwitchModel(
+            val session: ChatSessionEntity,
+            val providerCfg: ProviderConfig,
+            val nextParentId: String
+        ) : FailureFallbackAction
+    }
+
+    private suspend fun resolveFailureFallback(
+        session: ChatSessionEntity,
+        providerCfg: ProviderConfig,
+        fallbacks: ModelFallbackSequence,
+        generationPreset: com.forgemind.app.data.model.GenerationPreset?,
+        hasProgress: Boolean,
+        currentNextParentId: String,
+        prevParentBeforeTurn: String,
+        prevBranchSelections: String
+    ): FailureFallbackAction {
+        suspend fun rollbackIfNoProgress(): String {
+            if (!hasProgress) {
+                sessionDao.updateBranchSelections(session.id, prevBranchSelections)
+                return prevParentBeforeTurn
+            }
+            return currentNextParentId
+        }
+        sessionDao.touchUpdatedAt(session.id)
+        val currentAgentSettings = settingsRepo.agentSettings.value
+        val liveLocalOnly = currentAgentSettings.localOnlyMode
+        if (liveLocalOnly && !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)) {
+            return FailureFallbackAction.Stop
+        }
+        val rawStep = fallbacks.afterFailure(currentAgentSettings.askBeforeModelFallback)
+            ?: return FailureFallbackAction.Stop
+        val candidateConfig = settingsRepo.providerConfigs.value[rawStep.to.providerId]
+            ?: return FailureFallbackAction.Stop
+        val step = com.forgemind.app.llm.ProviderLocalityPolicy.guardFallbackStep(
+            fromConfig = providerCfg,
+            toConfig = candidateConfig,
+            rawStep = rawStep,
+            localOnlyMode = liveLocalOnly
+        ) ?: return FailureFallbackAction.Stop
+        if (step.requiresConfirmation) {
+            _statusBanner.value = context.getString(
+                when {
+                    step.crossesToExternal -> R.string.fallback_external_guard_title
+                    step.mandatoryGuard -> R.string.fallback_guard_title
+                    else -> R.string.fallback_title
+                }
+            )
+            val allowed = fallbackApproval.await(PendingModelFallback(
+                UUID.randomUUID().toString(), session.id, step
+            ), stillRelevant = {
+                val current = sessionDao.getById(session.id)
+                current != null && current.providerId == providerCfg.providerId &&
+                    current.modelId.ifBlank { settingsRepo.getProviderConfig(current.providerId).modelId } == providerCfg.modelId
+            })
+            if (!allowed) {
+                val current = sessionDao.getById(session.id)
+                if (current != null && (current.providerId != providerCfg.providerId ||
+                    current.modelId.ifBlank { settingsRepo.getProviderConfig(current.providerId).modelId } != providerCfg.modelId)) {
+                    return FailureFallbackAction.RetryWithNewSelection(rollbackIfNoProgress())
+                }
+                if (hasNextStepInput(session.id)) return FailureFallbackAction.Stop
+                throw CancellationException("Model fallback cancelled")
+            }
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val selectedNow = sessionDao.getById(session.id) ?: return FailureFallbackAction.Stop
+        val selectedNowModel = selectedNow.modelId.ifBlank {
+            settingsRepo.getProviderConfig(selectedNow.providerId).modelId
+        }
+        if (selectedNow.providerId != providerCfg.providerId || selectedNowModel != providerCfg.modelId) {
+            return FailureFallbackAction.RetryWithNewSelection(rollbackIfNoProgress())
+        }
+        val nextConfig = settingsRepo.providerConfigs.value[step.to.providerId] ?: return FailureFallbackAction.Stop
+        if (settingsRepo.agentSettings.value.localOnlyMode &&
+            !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(nextConfig)
+        ) {
+            return FailureFallbackAction.Stop
+        }
+        val fallbackScannedCtx = modelCapabilities.contextLength(nextConfig, step.to.modelId)
+        val candidateProviderCfg = nextConfig.copy(
+            modelId = step.to.modelId,
+            contextWindow = nextConfig.resolveContextWindowForModel(
+                targetModelId = step.to.modelId,
+                scannedContextLength = fallbackScannedCtx,
+                preferStoredCurrent = (nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
+                    nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && fallbackScannedCtx == null
+            )
+        ).let { generationPreset?.apply(it) ?: it }
+        if (sessionDao.updateModelIfMatches(session.id, selectedNow.providerId, selectedNow.modelId,
+                candidateProviderCfg.providerId, candidateProviderCfg.modelId) != 1) {
+            return FailureFallbackAction.RetryWithNewSelection(rollbackIfNoProgress())
+        }
+        val effectiveParent = rollbackIfNoProgress()
+        val refreshed = sessionDao.getById(session.id) ?: return FailureFallbackAction.Stop
+        fallbacks.accept(step)
+        val event = ChatMessageEntity(
+            id = UUID.randomUUID().toString(), sessionId = refreshed.id,
+            orderIndex = messageDao.getMaxOrderIndex(refreshed.id) + 1,
+            role = LlmRole.SYSTEM.name, toolName = ModelFallbackSequence.EVENT_TOOL_NAME,
+            content = context.getString(R.string.fallback_event,
+                step.from.label, step.to.label, step.attempt, ModelFallbackSequence.MAX_FAILED_SWITCHES),
+            parentMessageId = effectiveParent
+        )
+        messageDao.upsert(event)
+        sessionDao.updateBranchSelections(refreshed.id, ConversationBranching.withSelection(
+            refreshed.branchSelectionsJson, effectiveParent, event.id
+        ))
+        return FailureFallbackAction.SwitchModel(
+            session = sessionDao.getById(refreshed.id) ?: refreshed,
+            providerCfg = candidateProviderCfg,
+            nextParentId = event.id
+        )
     }
 
     private suspend fun runAgentLoop(
@@ -1420,6 +1566,7 @@ class AgentEngine(
         var forceThinkTurn = false
         var didNudgePlainShellOnce = false
         var generationFailures = 0
+        var consecutiveRecoveryContinues = 0
         val reconnectBudget=com.forgemind.app.llm.ReconnectBudget()
         var finalizingThinkingOnly = false
         var transientNudgePrompt: String? = null
@@ -1662,106 +1809,45 @@ class AgentEngine(
                         turn--;continue
                     }
                 }
-                sessionDao.touchUpdatedAt(session.id)
-                val currentAgentSettings = settingsRepo.agentSettings.value
-                val liveLocalOnly = currentAgentSettings.localOnlyMode
-                if (liveLocalOnly && !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(providerCfg)) {
-                    return ""
-                }
-                val rawStep = fallbacks.afterFailure(currentAgentSettings.askBeforeModelFallback)
-                    ?: return ""
-                val candidateConfig = settingsRepo.providerConfigs.value[rawStep.to.providerId] ?: return ""
-                val step = com.forgemind.app.llm.ProviderLocalityPolicy.guardFallbackStep(
-                    fromConfig = providerCfg,
-                    toConfig = candidateConfig,
-                    rawStep = rawStep,
-                    localOnlyMode = liveLocalOnly
-                ) ?: return ""
-                if (step.requiresConfirmation) {
-                    _statusBanner.value = context.getString(
-                        when {
-                            step.crossesToExternal -> R.string.fallback_external_guard_title
-                            step.mandatoryGuard -> R.string.fallback_guard_title
-                            else -> R.string.fallback_title
-                        }
-                    )
-                    val allowed = fallbackApproval.await(PendingModelFallback(
-                        UUID.randomUUID().toString(), session.id, step
-                    ), stillRelevant = {
-                        val current = sessionDao.getById(session.id)
-                        current != null && current.providerId == providerCfg.providerId &&
-                            current.modelId.ifBlank { settingsRepo.getProviderConfig(current.providerId).modelId } == providerCfg.modelId
-                    })
-                    if (!allowed) {
-                        val current = sessionDao.getById(session.id)
-                        if (current != null && (current.providerId != providerCfg.providerId ||
-                            current.modelId.ifBlank { settingsRepo.getProviderConfig(current.providerId).modelId } != providerCfg.modelId)) {
-                            turn--
-                            continue
-                        }
-                        if (hasNextStepInput(session.id)) return ""
-                        throw CancellationException("Model fallback cancelled")
+                when (val fb = resolveFailureFallback(
+                    session = session,
+                    providerCfg = providerCfg,
+                    fallbacks = fallbacks,
+                    generationPreset = generationPreset,
+                    hasProgress = hasProgress,
+                    currentNextParentId = nextParentId,
+                    prevParentBeforeTurn = prevParentBeforeTurn,
+                    prevBranchSelections = prevBranchSelections
+                )) {
+                    is FailureFallbackAction.Stop -> return ""
+                    is FailureFallbackAction.RetryWithNewSelection -> {
+                        if (++consecutiveRecoveryContinues > MAX_CONSECUTIVE_RECOVERY_CONTINUES) return ""
+                        nextParentId = fb.nextParentId
+                        turn--
+                        continue
+                    }
+                    is FailureFallbackAction.SwitchModel -> {
+                        if (++consecutiveRecoveryContinues > MAX_CONSECUTIVE_RECOVERY_CONTINUES) return ""
+                        session = fb.session
+                        providerCfg = fb.providerCfg
+                        nextParentId = fb.nextParentId
+                        tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, settingsRepo.agentSettings.value)
+                        handoffReason = "fallback"
+                        generationFailures = 0
+                        reconnectBudget.reset()
+                        finalizingThinkingOnly = false
+                        didNudgePlainShellOnce = false
+                        transientNudgePrompt = if (hasProgress)
+                            GenerationRecoveryPolicy.continuation(savedAttempt, outcome.cleanedText.isNotBlank(), activeNudge)
+                        else activeNudge
+                        turn--
+                        continue
                     }
                 }
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val selectedNow = sessionDao.getById(session.id) ?: return ""
-                val selectedNowModel = selectedNow.modelId.ifBlank {
-                    settingsRepo.getProviderConfig(selectedNow.providerId).modelId }
-                if (selectedNow.providerId != providerCfg.providerId || selectedNowModel != providerCfg.modelId) {
-                    turn-- // A newer explicit selection supersedes this fallback approval.
-                    continue
-                }
-                val nextConfig = settingsRepo.providerConfigs.value[step.to.providerId] ?: return ""
-                if (settingsRepo.agentSettings.value.localOnlyMode &&
-                    !com.forgemind.app.llm.ProviderLocalityPolicy.isLocalOrPrivate(nextConfig)
-                ) {
-                    return ""
-                }
-                reconnectBudget.reset()
-                val fallbackScannedCtx = modelCapabilities.contextLength(nextConfig, step.to.modelId)
-                providerCfg = nextConfig.copy(
-                    modelId = step.to.modelId,
-                    contextWindow = nextConfig.resolveContextWindowForModel(
-                        targetModelId = step.to.modelId,
-                        scannedContextLength = fallbackScannedCtx,
-                        preferStoredCurrent = (nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.LOCAL_LAN ||
-                            nextConfig.effectiveCategory() == com.forgemind.app.data.model.ProviderCategory.CUSTOM) && fallbackScannedCtx == null
-                    )
-                )
-                providerCfg = generationPreset?.apply(providerCfg) ?: providerCfg
-                if (sessionDao.updateModelIfMatches(session.id, selectedNow.providerId, selectedNow.modelId,
-                        providerCfg.providerId, providerCfg.modelId) != 1) {
-                    turn-- // The explicit selection won the atomic compare-and-set race.
-                    continue
-                }
-                session = sessionDao.getById(session.id) ?: return ""
-                fallbacks.accept(step)
-                tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, settingsRepo.agentSettings.value)
-                handoffReason = "fallback"
-                val event = ChatMessageEntity(
-                    id = UUID.randomUUID().toString(), sessionId = session.id,
-                    orderIndex = messageDao.getMaxOrderIndex(session.id) + 1,
-                    role = LlmRole.SYSTEM.name, toolName = ModelFallbackSequence.EVENT_TOOL_NAME,
-                    content = context.getString(R.string.fallback_event,
-                        step.from.label, step.to.label, step.attempt, ModelFallbackSequence.MAX_FAILED_SWITCHES),
-                    parentMessageId = nextParentId
-                )
-                messageDao.upsert(event)
-                sessionDao.updateBranchSelections(session.id, ConversationBranching.withSelection(
-                    session.branchSelectionsJson, nextParentId, event.id
-                ))
-                nextParentId = event.id
-                generationFailures = 0
-                reconnectBudget.reset()
-                finalizingThinkingOnly = false
-                didNudgePlainShellOnce = false
-                transientNudgePrompt = if(hasProgress)
-                    GenerationRecoveryPolicy.continuation(savedAttempt,outcome.cleanedText.isNotBlank(),activeNudge) else activeNudge
-                turn-- // Provider failures do not consume tool/agent turns.
-                continue
             }
             fallbacks.succeeded()
             generationFailures = 0
+            consecutiveRecoveryContinues = 0
             reconnectBudget.reset()
 
             val (noToolCleaned, hasNoToolNeededMarker) = stripNoToolNeededMarker(outcome.cleanedText)
@@ -3868,7 +3954,9 @@ class AgentEngine(
 
             val pendingToolResults = StringBuilder()
             val pendingToolAttachments = mutableListOf<ChatAttachment>()
+            var lastWireWasErrorRef = false
             fun appendOrMergeUser(text: String, atts: List<ChatAttachment> = emptyList()) {
+                lastWireWasErrorRef = false
                 val prev = wire.lastOrNull()
                 if (prev != null && prev.role == LlmRole.USER) {
                     val combinedText = listOf(prev.content, text).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -3878,6 +3966,46 @@ class AgentEngine(
                     )
                 } else {
                     wire += LlmWireMessage(role = LlmRole.USER, content = text, attachments = atts)
+                }
+            }
+
+            fun appendOrMergeAssistant(
+                text: String,
+                toolCalls: List<ToolCallInfo> = emptyList(),
+                atts: List<ChatAttachment> = emptyList(),
+                reasoningContent: String? = null,
+                isErrorReference: Boolean = false
+            ) {
+                val prev = wire.lastOrNull()
+                if (prev != null && prev.role == LlmRole.ASSISTANT && prev.toolCalls.isEmpty() && toolCalls.isEmpty()) {
+                    if (isErrorReference && !lastWireWasErrorRef) {
+                        // A real assistant message already occupies this turn boundary; do not corrupt it or stack a second ASSISTANT row.
+                        return
+                    }
+                    val combinedText = when {
+                        text.isBlank() -> prev.content
+                        prev.content.isBlank() -> text
+                        prev.content.contains(text) -> prev.content
+                        else -> "${prev.content}\n\n$text"
+                    }
+                    wire[wire.lastIndex] = prev.copy(
+                        content = combinedText,
+                        attachments = prev.attachments + atts,
+                        reasoningContent = listOfNotNull(prev.reasoningContent, reasoningContent)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                            .takeIf { it.isNotBlank() }
+                    )
+                    if (!isErrorReference) lastWireWasErrorRef = false
+                } else {
+                    wire += LlmWireMessage(
+                        role = LlmRole.ASSISTANT,
+                        content = text,
+                        toolCalls = toolCalls,
+                        attachments = atts,
+                        reasoningContent = reasoningContent
+                    )
+                    lastWireWasErrorRef = isErrorReference
                 }
             }
 
@@ -3935,7 +4063,7 @@ class AgentEngine(
                     flushDanglingToolCallsAsInterrupted()
                     flushPendingToolAttachments()
                     flushPendingToolResults()
-                    wire += LlmWireMessage(LlmRole.ASSISTANT,GenerationRecoveryPolicy.failedAttemptReference(m))
+                    appendOrMergeAssistant(GenerationRecoveryPolicy.failedAttemptReference(m), isErrorReference = true)
                     continue
                 }
                 if ((role == LlmRole.ASSISTANT || role == LlmRole.USER) && m.content.isBlank() && tcs.isEmpty() && atts.isEmpty()) continue
@@ -3980,6 +4108,8 @@ class AgentEngine(
                     } else m.content
                     if (role == LlmRole.USER) {
                         appendOrMergeUser(plainContent, wireAttachments)
+                    } else if (role == LlmRole.ASSISTANT) {
+                        appendOrMergeAssistant(plainContent, atts = wireAttachments)
                     } else {
                         wire += LlmWireMessage(role = role, content = plainContent, attachments = wireAttachments)
                     }
@@ -4003,14 +4133,20 @@ class AgentEngine(
                         val combinedContent = listOf(m.content.trim(), inlineCalls)
                             .filter { it.isNotEmpty() }
                             .joinToString("\n\n")
-                        wire += LlmWireMessage(
-                            role = LlmRole.ASSISTANT,
-                            content = combinedContent,
+                        appendOrMergeAssistant(
+                            text = combinedContent,
                             toolCalls = emptyList(),
-                            attachments = wireAttachments
+                            atts = wireAttachments
                         )
                     } else if (role == LlmRole.USER) {
                         appendOrMergeUser(m.content, wireAttachments)
+                    } else if (role == LlmRole.ASSISTANT && tcs.isEmpty()) {
+                        appendOrMergeAssistant(
+                            text = m.content,
+                            toolCalls = emptyList(),
+                            atts = wireAttachments,
+                            reasoningContent = m.thinking.takeIf { it.isNotBlank() }
+                        )
                     } else {
                         wire += LlmWireMessage(
                             role = role,
@@ -4046,6 +4182,8 @@ class AgentEngine(
 
         /** How many images / inline PDFs from the history are re-sent to the model with each request. */
         const val MAX_RESENT_MEDIA = 4
+        /** Hard ceiling on consecutive zero-turn recovery/model-switch retries to prevent infinite error loops. */
+        const val MAX_CONSECUTIVE_RECOVERY_CONTINUES = 12
 
         /**
          * Every request re-reads and base64-encodes the attachments of the whole history, which in a
@@ -4145,7 +4283,7 @@ class AgentEngine(
             appendLine("     • `transfer_file(source_env, source_path, target_env, target_path, move?, source_server?, target_server?)` свободно переносит файлы и папки между средами с разными UID (`internal` ↔ `termux_ssh` ↔ `device_storage` ↔ `saf`). ВАЖНО: `move=true` из `source_env='termux_ssh'` ВСЕГДА требует подтверждения владельца на удаление исходника в Termux (даже в автопилоте).")
             appendLine("     • `file_inspect_image(path, target_env?, server?, max_edge?, quality?, attach_to_chat?)` — просмотреть изображение (`png`/`jpg`/`webp`/`gif`/`bmp`) в своём vision-контексте БЕЗ засорения чата пользователя (`attach_to_chat=false` по умолчанию); крупный файл автоматически масштабируется до `max_edge` (256..2048, по умолчанию 1280) и сжимается во временную копию `_temp/images/`. Чтобы отправить файл/картинку пользователю в чат — вызывай `send_file_to_chat(path, target_env?, server?, caption?)`.")
             appendLine("     • Локальные on-device модели анализа (LiteRT-LM) и внутренний HTTP-эндпоинт: `local_ai_status()` проверяет установленные локальные Vision/Text модели и активные сессии; `local_analyze_image(path?|image_base64?, prompt, crop_box?, max_edge?, session_id?, reset_session?, target_env?)` анализирует изображения прямо на устройстве (`max_edge=512` для быстрого режима, `1024` для детального; `session_id` сохраняет многошаговый контекст в RAM для уточняющих вопросов); `local_analyze_images(paths, prompt?, per_image_prompts?, mode=per_image|compare_grid, max_edge?, max_tokens?, session_id?, target_env?)` разбирает серию до 20 кадров на прогретом движке без перезагрузки из RAM или склеивает 2..6 кадров на контакт-лист `#1..#N` для сравнения; `local_analyze_text(text?|path?, prompt, session_id?, reset_session?, target_env?)` анализирует текст/PDF локально и умеет продолжать `session_id` от картинки. Когда встроенный локальный сервер включён (порт `FORGEMIND_MCP_PORT`, по умолчанию `8765`), те же модели доступны по HTTP: `GET /api/local-ai/status`, `POST /api/local-ai/analyze-image`, `POST /api/local-ai/analyze-images`, `POST /api/local-ai/analyze-text`, `GET /v1/models` и OpenAI-совместимому `POST /v1/chat/completions` (`\$FORGEMIND_LOCAL_AI_URL`, `\$FORGEMIND_LOCAL_OPENAI_URL`).")
-            appendLine("     • Генерация изображений и видео через подключённые API-эндпоинты (доступно и текстовой модели в чате): `media_endpoints()` показывает подключённые эндпоинты изображений/видео (OpenAI Images/Sora, OpenRouter Image, Venice Image/Video, Google Imagen/Veo, Custom/LAN HTTP) и локальные HTTP-адреса; `media_generate_image(prompt, endpoint?, model?, negative_prompt?, size?, aspect_ratio?, count?, quality?, style?, seed?, source_image_path?, source_env?, save_to_path?, target_env?, attach_to_chat?)` создаёт или редактирует картинку, сохраняет в `internal/_temp/media/` и прикрепляет в чат (`attach_to_chat=true` по умолчанию); `media_generate_video(prompt?, endpoint?, model?, negative_prompt?, aspect_ratio?, duration_seconds?, resolution?, audio?, seed?, source_image_path?, source_env?, save_to_path?, target_env?, attach_to_chat?, wait_timeout_seconds?, poll_only_job_id?)` генерирует видео (text-to-video / image-to-video), при таймауте ожидания возвращает `job_id` для продолжения через `poll_only_job_id` без повторной отправки. При включённом встроенном HTTP-сервере те же эндпоинты доступны по `GET /api/media/endpoints`, `POST /api/media/generate-image`, `POST /api/media/generate-video` и OpenAI-совместимому `POST /v1/images/generations`.")
+            appendLine("     • Генерация изображений и видео через подключённые API-эндпоинты (доступно и текстовой модели в чате): `media_endpoints(action='list'|'discover', endpoint?, kind?, query?, limit?)` показывает подключённые эндпоинты изображений/видео И умеет автоматически трассировать и анализировать доступные image/video модели на сервере (OpenAI, OpenRouter, Venice, Gemini, ComfyUI, A1111, Custom/LAN) с пошаговым trace; `media_generate_image(prompt, endpoint?, model?, negative_prompt?, size?, aspect_ratio?, count?, quality?, style?, seed?, source_image_path?, source_env?, save_to_path?, target_env?, attach_to_chat?)` создаёт или редактирует картинку, сохраняет в `internal/_temp/media/` и прикрепляет в чат (`attach_to_chat=true` по умолчанию); `media_generate_video(prompt?, endpoint?, model?, negative_prompt?, aspect_ratio?, duration_seconds?, resolution?, audio?, seed?, source_image_path?, source_env?, save_to_path?, target_env?, attach_to_chat?, wait_timeout_seconds?, poll_only_job_id?)` генерирует видео (text-to-video / image-to-video), при таймауте ожидания возвращает `job_id` для продолжения через `poll_only_job_id` без повторной отправки. При включённом встроенном HTTP-сервере те же эндпоинты доступны по `GET /api/media/endpoints`, `POST /api/media/discover`, `POST /api/media/generate-image`, `POST /api/media/generate-video` и OpenAI-совместимому `POST /v1/images/generations`.")
             appendLine("   - Снэпшоты и журнал аудита: `snapshot_list(limit?, include_diff?)` (список точек отката с опциональным diff); `snapshot_restore(snapshot_id?, snapshot_ids?, dry_run?)` (при пакетном `snapshot_ids` снимки восстанавливаются строго по порядку, но НЕ атомарно — каждый ID даёт свой статус; `dry_run=true` показывает точный diff без изменения файлов); `session_audit_log(session_id?, limit?, category?)` (журнал результатов и снимков вызывающего или явно указанного чата; общие фоновые команды показываются отдельно в agent_workspace_status).")
             appendLine("   - Правки без перезаписи файла: `file_patch(path, diff, expected_sha256?, dry_run?)` — unified diff, несколько правок за вызов, защита от устаревшей версии по sha256 из `file_info`; `file_append(path, text)` — дописать лог, заметку или JSONL; у `file_edit` и `file_write` есть `dry_run=true` для предпросмотра diff; `search_codebase(query, context_lines?)` сразу показывает строки вокруг совпадения.")
             appendLine("   - Скачивание и единая папка временных файлов (`internal/_temp/`): `web_download(url, path?, target_env?, max_mb?)` скачивает файл по прямой ссылке сразу в нужную среду (в `'internal'` по умолчанию в `_temp/downloads/`); curl во встроенной оболочке не нужен. Распределение подпапок `_temp/`: `_temp/browser` (скриншоты и cookies браузера), `_temp/scraped` (скрапинг сайтов/страниц), `_temp/images` (скриншоты экрана и копии `file_inspect_image`), `_temp/downloads` (загрузки `web_download`), `_temp/exports` (экспорты чатов). Пользователь может просматривать и очищать всё это в «Настройки -> Временные файлы и кэш» или во вкладке «Файлы ИИ».")

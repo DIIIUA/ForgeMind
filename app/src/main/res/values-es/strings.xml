@@ -2725,4 +2725,22 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="media_gen_local_http_off">Activa el Host MCP integrado en Ajustes para exponer rutas HTTP locales (/api/media/* y /v1/images/generations). Las herramientas del chat funcionan incluso con el Host MCP desactivado.</string>
     <string name="media_gen_toast_saved">Endpoint multimedia guardado</string>
     <string name="media_gen_toast_deleted">Endpoint multimedia eliminado</string>
+    <string name="media_gen_models_btn">Modelos</string>
+    <string name="media_gen_discover_btn">Analizar y trazar</string>
+    <string name="media_gen_discover_running">Trazando endpoints y analizando modelos disponibles…</string>
+    <string name="media_gen_discover_summary_fmt">Se encontraron %1$d modelos multimedia (%2$d imagen · %3$d video) de %4$d entradas</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d img · %2$d vid</string>
+    <string name="media_gen_filter_all_fmt">Todos (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Imagen (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Video (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Filtrar modelos por ID, nombre o etiqueta…</string>
+    <string name="media_gen_discover_no_matches">Ningún modelo coincide con el filtro actual.</string>
+    <string name="media_gen_kind_other_badge">Otro tipo</string>
+    <string name="media_gen_trace_show_fmt">Mostrar traza de descubrimiento (%1$d)</string>
+    <string name="media_gen_trace_hide_fmt">Ocultar traza de descubrimiento (%1$d)</string>
+    <string name="media_gen_browser_title_fmt">Modelos · %1$s</string>
+    <string name="media_gen_browser_subtitle">Catálogo detectado — toca un modelo para elegirlo</string>
+    <string name="media_gen_field_models_url">URL del catálogo de modelos (opcional)</string>
+    <string name="sched_status_queued">En cola</string>
+    <string name="sched_status_queued_pos_fmt">En cola tras la ejecución activa (#%1$d)</string>
 </resources>

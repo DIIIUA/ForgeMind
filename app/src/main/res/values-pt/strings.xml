@@ -2725,4 +2725,22 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="media_gen_local_http_off">Ative o Host MCP integrado nas Configurações para expor rotas HTTP locais (/api/media/* e /v1/images/generations). As ferramentas do chat funcionam mesmo com o Host MCP desligado.</string>
     <string name="media_gen_toast_saved">Endpoint de mídia salvo</string>
     <string name="media_gen_toast_deleted">Endpoint de mídia excluído</string>
+    <string name="media_gen_models_btn">Modelos</string>
+    <string name="media_gen_discover_btn">Rastrear e analisar</string>
+    <string name="media_gen_discover_running">Rastreando endpoints e analisando modelos disponíveis…</string>
+    <string name="media_gen_discover_summary_fmt">%1$d modelos de mídia encontrados (%2$d imagem · %3$d vídeo) de %4$d registros</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d img · %2$d vid</string>
+    <string name="media_gen_filter_all_fmt">Todos (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Imagem (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Vídeo (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Filtrar modelos por ID, nome ou tag…</string>
+    <string name="media_gen_discover_no_matches">Nenhum modelo corresponde ao filtro atual.</string>
+    <string name="media_gen_kind_other_badge">Outro tipo</string>
+    <string name="media_gen_trace_show_fmt">Mostrar rastreamento (%1$d etapas)</string>
+    <string name="media_gen_trace_hide_fmt">Ocultar rastreamento (%1$d etapas)</string>
+    <string name="media_gen_browser_title_fmt">Modelos · %1$s</string>
+    <string name="media_gen_browser_subtitle">Catálogo detectado — toque em um modelo para selecionar</string>
+    <string name="media_gen_field_models_url">URL do catálogo de modelos (opcional)</string>
+    <string name="sched_status_queued">Na fila</string>
+    <string name="sched_status_queued_pos_fmt">Na fila após a execução ativa (#%1$d)</string>
 </resources>

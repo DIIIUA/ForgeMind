@@ -2725,4 +2725,22 @@
     <string name="media_gen_local_http_off">Увімкніть вбудований MCP-хост у Налаштуваннях, щоб відкрити локальні HTTP-маршрути (/api/media/* та /v1/images/generations). Інструменти чату працюють і без MCP-хоста.</string>
     <string name="media_gen_toast_saved">Медіа-ендпоінт збережено</string>
     <string name="media_gen_toast_deleted">Медіа-ендпоінт видалено</string>
+    <string name="media_gen_models_btn">Моделі</string>
+    <string name="media_gen_discover_btn">Автоаналіз</string>
+    <string name="media_gen_discover_running">Трасую ендпоінти та аналізую доступні моделі…</string>
+    <string name="media_gen_discover_summary_fmt">Знайдено %1$d медіа-моделей (%2$d фото · %3$d відео) із %4$d записів</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d фото · %2$d відео</string>
+    <string name="media_gen_filter_all_fmt">Усі (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Фото (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Відео (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Пошук за ID, назвою або тегами…</string>
+    <string name="media_gen_discover_no_matches">За поточним фільтром моделей не знайдено.</string>
+    <string name="media_gen_kind_other_badge">Інший тип</string>
+    <string name="media_gen_trace_show_fmt">Показати трасування (%1$d)</string>
+    <string name="media_gen_trace_hide_fmt">Сховати трасування (%1$d)</string>
+    <string name="media_gen_browser_title_fmt">Моделі · %1$s</string>
+    <string name="media_gen_browser_subtitle">Автоаналіз каталогу — торкнись моделі для вибору</string>
+    <string name="media_gen_field_models_url">URL каталогу моделей (необов’язково)</string>
+    <string name="sched_status_queued">У черзі</string>
+    <string name="sched_status_queued_pos_fmt">У черзі після активного запуску (#%1$d)</string>
 </resources>

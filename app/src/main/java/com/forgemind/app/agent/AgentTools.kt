@@ -1638,8 +1638,24 @@ class AgentToolRegistry(
             ?: return ToolRunOutput("Движок API-генерации медиа недоступен в этом контексте.", isError = true, errorCode = "MEDIA_ENGINE_UNAVAILABLE")
         return when (toolName) {
             "media_endpoints" -> {
-                val statusJson = eng.buildEndpointsStatusJson()
-                ToolRunOutput(statusJson.toString(), structuredData = statusJson)
+                val action = str("action")?.trim()?.lowercase().orEmpty().ifBlank { "list" }
+                if (action == "discover" || action == "scan" || action == "trace") {
+                    val epQuery = str("endpoint")?.trim()?.takeIf { it.isNotEmpty() }
+                    val kindFilter = str("kind")?.trim()?.lowercase().orEmpty().ifBlank { "all" }
+                    val searchQuery = str("query")?.trim().orEmpty()
+                    val limit = int("limit", 50).coerceIn(1, 200)
+                    val res = eng.discoverModelsByQuery(epQuery)
+                    val json = eng.buildDiscoveryJson(res, kindFilter = kindFilter, query = searchQuery, limit = limit)
+                    ToolRunOutput(
+                        text = json.toString(),
+                        isError = !res.ok,
+                        structuredData = json,
+                        errorCode = res.errorCode
+                    )
+                } else {
+                    val statusJson = eng.buildEndpointsStatusJson()
+                    ToolRunOutput(statusJson.toString(), structuredData = statusJson)
+                }
             }
             "media_generate_image" -> {
                 val prompt = str("prompt")?.trim().orEmpty()
@@ -4127,8 +4143,16 @@ class AgentToolRegistry(
         ),
         spec(
             "media_endpoints",
-            "Показать подключённые API-эндпоинты генерации изображений и видео (OpenAI Images/Sora, OpenRouter Image, Venice Image/Video, Google Imagen/Veo, Custom/LAN HTTP), их статус готовности, модели по умолчанию и локальные HTTP-адреса (/api/media/*, /v1/images/generations). Никогда не раскрывает API-ключи.",
-            objSchema(emptyMap())
+            "Показать подключённые API-эндпоинты генерации изображений и видео (action='list') ИЛИ выполнить автоматическую трассировку и анализ доступных моделей на сервере (action='discover', включая OpenAI/OpenRouter/Venice/Gemini/ComfyUI/A1111/LAN, с классификацией image/video и пошаговым trace). Никогда не раскрывает API-ключи и соблюдает localOnlyMode.",
+            objSchema(
+                mapOf(
+                    "action" to strProp("list (по умолчанию) — список подключённых эндпоинтов; discover — авто-трассировка и анализ доступных image/video моделей на сервере"),
+                    "endpoint" to strProp("Для action='discover': ID или имя конкретного эндпоинта (если не указан — эндпоинт по умолчанию)"),
+                    "kind" to strProp("Для action='discover': фильтр 'all' (по умолчанию), 'image' или 'video'"),
+                    "query" to strProp("Для action='discover': подстрока для фильтрации по ID/имени/тегам модели"),
+                    "limit" to intProp("Для action='discover': максимум моделей в ответе (1..200, по умолчанию 50)")
+                )
+            )
         ),
         spec(
             "media_generate_image",

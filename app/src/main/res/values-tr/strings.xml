@@ -2725,4 +2725,22 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="media_gen_local_http_off">Yerel HTTP yollarını (/api/media/* ve /v1/images/generations) açmak için Ayarlarda Dahili MCP Host seçeneğini etkinleştirin. Sohbet araçları MCP Host kapalıyken de çalışır.</string>
     <string name="media_gen_toast_saved">Medya uç noktası kaydedildi</string>
     <string name="media_gen_toast_deleted">Medya uç noktası silindi</string>
+    <string name="media_gen_models_btn">Modeller</string>
+    <string name="media_gen_discover_btn">Tara ve izle</string>
+    <string name="media_gen_discover_running">Uç noktalar izleniyor ve modeller analiz ediliyor…</string>
+    <string name="media_gen_discover_summary_fmt">%4$d kayıttan %1$d medya modeli bulundu (%2$d görsel · %3$d video)</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d görsel · %2$d video</string>
+    <string name="media_gen_filter_all_fmt">Tümü (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Görsel (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Video (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Modelleri ID, ad veya etikete göre filtrele…</string>
+    <string name="media_gen_discover_no_matches">Mevcut filtreyle eşleşen model yok.</string>
+    <string name="media_gen_kind_other_badge">Diğer tür</string>
+    <string name="media_gen_trace_show_fmt">Keşif izini göster (%1$d adım)</string>
+    <string name="media_gen_trace_hide_fmt">Keşif izini gizle (%1$d adım)</string>
+    <string name="media_gen_browser_title_fmt">Modeller · %1$s</string>
+    <string name="media_gen_browser_subtitle">Otomatik taranan katalog — seçmek için modele dokunun</string>
+    <string name="media_gen_field_models_url">Model katalog URL’si (isteğe bağlı)</string>
+    <string name="sched_status_queued">Sırada</string>
+    <string name="sched_status_queued_pos_fmt">Aktif görevden sonra sırada (#%1$d)</string>
 </resources>

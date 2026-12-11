@@ -417,6 +417,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val mediaTestBusy: StateFlow<Boolean> = _mediaTestBusy.asStateFlow()
     private val _mediaLastTestResult = MutableStateFlow<com.forgemind.app.media.MediaGenerationResult?>(null)
     val mediaLastTestResult: StateFlow<com.forgemind.app.media.MediaGenerationResult?> = _mediaLastTestResult.asStateFlow()
+    private val _mediaDiscoverBusy = MutableStateFlow(false)
+    val mediaDiscoverBusy: StateFlow<Boolean> = _mediaDiscoverBusy.asStateFlow()
+    private val _mediaDiscoveredModels = MutableStateFlow<Map<String, com.forgemind.app.data.model.MediaDiscoveryResult>>(emptyMap())
+    val mediaDiscoveredModels: StateFlow<Map<String, com.forgemind.app.data.model.MediaDiscoveryResult>> = _mediaDiscoveredModels.asStateFlow()
+    val pendingScheduleQueue: StateFlow<List<com.forgemind.app.scheduling.PendingScheduledRun>> = c.conversationFeatures.pendingScheduleQueue
     val mcpHostSettings = c.settingsRepo.mcpHostSettings
     val mcpHostRuntime = c.mcpHostServer.runtimeState
     val editorTheme = c.settingsRepo.editorTheme
@@ -590,6 +595,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _mediaLastTestResult.value = res
             } finally {
                 _mediaTestBusy.value = false
+            }
+        }
+    }
+
+    fun discoverMediaModels(
+        endpoint: com.forgemind.app.data.model.MediaEndpointConfig,
+        onResult: ((com.forgemind.app.data.model.MediaDiscoveryResult) -> Unit)? = null
+    ) {
+        if (_mediaDiscoverBusy.value) return
+        viewModelScope.launch {
+            _mediaDiscoverBusy.value = true
+            try {
+                val res = c.mediaGenerationEngine.discoverModels(endpoint)
+                _mediaDiscoveredModels.update { it + (endpoint.id to res) }
+                onResult?.invoke(res)
+            } finally {
+                _mediaDiscoverBusy.value = false
             }
         }
     }
@@ -2206,8 +2228,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var modelSwitchJob: Job? = null
+    private val modelSwitchSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun updateSessionModel(providerId: String, modelId: String) {
-        viewModelScope.launch {
+        val seq = modelSwitchSeq.incrementAndGet()
+        modelSwitchJob?.cancel()
+        modelSwitchJob = viewModelScope.launch {
             c.settingsRepo.setActiveProvider(providerId)
             val cfg = c.settingsRepo.getProviderConfig(providerId)
             val scannedCtx = _scannedModels.value[providerId]
@@ -2220,16 +2247,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val nextCtx = cfg.resolveContextWindowForModel(modelId, scannedCtx, preferStoredCurrent = preferStored)
             val updatedCfg = cfg.copy(modelId = modelId, contextWindow = nextCtx)
             c.settingsRepo.saveProviderConfig(updatedCfg)
+            if (modelSwitchSeq.get() != seq) return@launch
             probeProvidersHealth(providerId)
             val sid = _currentSessionId.value
             val s = sid?.let { c.db.sessionDao().getById(it) }
-            if (s != null) {
+            if (s != null && modelSwitchSeq.get() == seq) {
                 c.db.sessionDao().updateModel(s.id, providerId, modelId)
                 c.agentEngine.onModelSelectionChanged(s.id, providerId, modelId)
                 if (c.agentEngine.isRunning.value && c.agentEngine.runningSessionId.value == s.id)
                     showToast(str(R.string.handoff_switch_boundary))
             }
-            if (updatedCfg.autoContextWindow &&
+            if (modelSwitchSeq.get() == seq &&
+                updatedCfg.autoContextWindow &&
                 !updatedCfg.isManualContextForModel(modelId) &&
                 scannedCtx == null
             ) {

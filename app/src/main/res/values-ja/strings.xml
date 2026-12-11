@@ -2725,4 +2725,22 @@
     <string name="media_gen_local_http_off">ローカル HTTP ルート (/api/media/*、/v1/images/generations) を公開するには設定で内蔵 MCP ホストを有効にしてください。チャットツールは MCP ホストがオフでも動作します。</string>
     <string name="media_gen_toast_saved">メディアエンドポイントを保存しました</string>
     <string name="media_gen_toast_deleted">メディアエンドポイントを削除しました</string>
+    <string name="media_gen_models_btn">モデル</string>
+    <string name="media_gen_discover_btn">自動解析</string>
+    <string name="media_gen_discover_running">エンドポイントをトレースし利用可能なモデルを解析中…</string>
+    <string name="media_gen_discover_summary_fmt">%4$d 件中 %1$d 件のメディアモデルを検出（画像 %2$d · 動画 %3$d）</string>
+    <string name="media_gen_discovered_badge_fmt">画像 %1$d · 動画 %2$d</string>
+    <string name="media_gen_filter_all_fmt">すべて (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">画像 (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">動画 (%1$d)</string>
+    <string name="media_gen_discover_search_hint">ID・名前・タグでモデルを絞り込み…</string>
+    <string name="media_gen_discover_no_matches">現在のフィルターに一致するモデルがありません。</string>
+    <string name="media_gen_kind_other_badge">別種別</string>
+    <string name="media_gen_trace_show_fmt">検出トレースを表示 (%1$d ステップ)</string>
+    <string name="media_gen_trace_hide_fmt">検出トレースを隠す (%1$d ステップ)</string>
+    <string name="media_gen_browser_title_fmt">モデル · %1$s</string>
+    <string name="media_gen_browser_subtitle">自動解析カタログ — タップしてモデルを選択</string>
+    <string name="media_gen_field_models_url">モデルカタログ URL（任意）</string>
+    <string name="sched_status_queued">待機キュー</string>
+    <string name="sched_status_queued_pos_fmt">実行中タスクの後に待機中 (#%1$d)</string>
 </resources>

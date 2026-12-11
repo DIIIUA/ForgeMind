@@ -2725,4 +2725,22 @@
     <string name="media_gen_local_http_off">लोकल HTTP रूट (/api/media/* और /v1/images/generations) खोलने के लिए सेटिंग्स में बिल्ट-इन MCP होस्ट सक्षम करें। चैट टूल MCP होस्ट बंद होने पर भी काम करते हैं।</string>
     <string name="media_gen_toast_saved">मीडिया एंडपॉइंट सहेजा गया</string>
     <string name="media_gen_toast_deleted">मीडिया एंडपॉइंट हटाया गया</string>
+    <string name="media_gen_models_btn">मॉडल</string>
+    <string name="media_gen_discover_btn">स्कैन और ट्रेस</string>
+    <string name="media_gen_discover_running">एंडपॉइंट ट्रेस और उपलब्ध मॉडल का विश्लेषण जारी…</string>
+    <string name="media_gen_discover_summary_fmt">%4$d प्रविष्टियों में से %1$d मीडिया मॉडल मिले (%2$d इमेज · %3$d वीडियो)</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d इमेज · %2$d वीडियो</string>
+    <string name="media_gen_filter_all_fmt">सभी (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">इमेज (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">वीडियो (%1$d)</string>
+    <string name="media_gen_discover_search_hint">ID, नाम या टैग से मॉडल खोजें…</string>
+    <string name="media_gen_discover_no_matches">वर्तमान फ़िल्टर से कोई मॉडल मेल नहीं खाया।</string>
+    <string name="media_gen_kind_other_badge">अन्य प्रकार</string>
+    <string name="media_gen_trace_show_fmt">खोज ट्रेस दिखाएं (%1$d चरण)</string>
+    <string name="media_gen_trace_hide_fmt">खोज ट्रेस छिपाएं (%1$d चरण)</string>
+    <string name="media_gen_browser_title_fmt">मॉडल · %1$s</string>
+    <string name="media_gen_browser_subtitle">स्वतः खोजा गया कैटलॉग — चुनने के लिए मॉडल पर टैप करें</string>
+    <string name="media_gen_field_models_url">मॉडल कैटलॉग URL (वैकल्पिक)</string>
+    <string name="sched_status_queued">कतार में</string>
+    <string name="sched_status_queued_pos_fmt">सक्रिय कार्य के बाद कतार में (#%1$d)</string>
 </resources>

@@ -2756,4 +2756,22 @@
     <string name="media_gen_local_http_off">Enable Built-in MCP Host in Settings to expose local HTTP routes (/api/media/* and /v1/images/generations). Chat tools work even while MCP Host is off.</string>
     <string name="media_gen_toast_saved">Media endpoint saved</string>
     <string name="media_gen_toast_deleted">Media endpoint deleted</string>
+    <string name="media_gen_models_btn">Models</string>
+    <string name="media_gen_discover_btn">Scan &amp; trace</string>
+    <string name="media_gen_discover_running">Tracing endpoints and analyzing available models…</string>
+    <string name="media_gen_discover_summary_fmt">Found %1$d media models (%2$d image · %3$d video) out of %4$d raw entries</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d img · %2$d vid</string>
+    <string name="media_gen_filter_all_fmt">All (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Image (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Video (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Filter models by ID, name, or tag…</string>
+    <string name="media_gen_discover_no_matches">No models match the current filter.</string>
+    <string name="media_gen_kind_other_badge">Other type</string>
+    <string name="media_gen_trace_show_fmt">Show discovery trace (%1$d steps)</string>
+    <string name="media_gen_trace_hide_fmt">Hide discovery trace (%1$d steps)</string>
+    <string name="media_gen_browser_title_fmt">Models · %1$s</string>
+    <string name="media_gen_browser_subtitle">Auto-traced catalog — tap any model to select it</string>
+    <string name="media_gen_field_models_url">Models catalog URL (optional override)</string>
+    <string name="sched_status_queued">Queued</string>
+    <string name="sched_status_queued_pos_fmt">Queued after active run (#%1$d)</string>
 </resources>

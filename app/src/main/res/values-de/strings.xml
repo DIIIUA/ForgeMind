@@ -2725,4 +2725,22 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="media_gen_local_http_off">Aktiviere den integrierten MCP-Host in den Einstellungen für lokale HTTP-Routen (/api/media/* und /v1/images/generations). Chat-Tools funktionieren auch ohne MCP-Host.</string>
     <string name="media_gen_toast_saved">Medien-Endpunkt gespeichert</string>
     <string name="media_gen_toast_deleted">Medien-Endpunkt gelöscht</string>
+    <string name="media_gen_models_btn">Modelle</string>
+    <string name="media_gen_discover_btn">Scannen &amp; Trace</string>
+    <string name="media_gen_discover_running">Endpunkte werden verfolgt und Modelle analysiert…</string>
+    <string name="media_gen_discover_summary_fmt">%1$d Medienmodelle gefunden (%2$d Bild · %3$d Video) aus %4$d Einträgen</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d Bild · %2$d Video</string>
+    <string name="media_gen_filter_all_fmt">Alle (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Bild (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Video (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Modelle nach ID, Name oder Tag filtern…</string>
+    <string name="media_gen_discover_no_matches">Keine Modelle für den aktuellen Filter.</string>
+    <string name="media_gen_kind_other_badge">Anderer Typ</string>
+    <string name="media_gen_trace_show_fmt">Erkennungs-Trace anzeigen (%1$d)</string>
+    <string name="media_gen_trace_hide_fmt">Erkennungs-Trace ausblenden (%1$d)</string>
+    <string name="media_gen_browser_title_fmt">Modelle · %1$s</string>
+    <string name="media_gen_browser_subtitle">Automatisch erkannter Katalog — Modell antippen</string>
+    <string name="media_gen_field_models_url">Modellkatalog-URL (optional)</string>
+    <string name="sched_status_queued">In Warteschlange</string>
+    <string name="sched_status_queued_pos_fmt">In Warteschlange nach aktivem Lauf (#%1$d)</string>
 </resources>

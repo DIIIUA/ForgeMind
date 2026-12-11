@@ -337,6 +337,13 @@ class ForgeMcpHostServer(
                     writeJsonResponse(out, 200, "OK", eng.buildEndpointsStatusJson().toString())
                 }
 
+                (method == "GET" || method == "POST") && path == "/api/media/discover" -> {
+                    if (method == "POST" && req.body.isNotEmpty() && !verifyJsonContentTypeOrWrite415(req, out)) return
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleMediaDiscover(req, out)
+                }
+
                 method == "POST" && path == "/api/media/generate-image" -> {
                     if (!verifyJsonContentTypeOrWrite415(req, out)) return
                     val cfg = activeSettings
@@ -955,6 +962,52 @@ class ForgeMcpHostServer(
             })
         }.toString()
         writeJsonResponse(out, 200, "OK", completion)
+    }
+
+    private suspend fun handleMediaDiscover(req: RawHttpRequest, out: OutputStream) {
+        val eng = mediaGenerationEngineProvider()
+        if (eng == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Media generation engine unavailable"}""")
+            return
+        }
+        val queryParams = runCatching {
+            val q = req.target.substringAfter('?', "")
+            if (q.isBlank()) emptyMap()
+            else q.split('&').mapNotNull { pair ->
+                val idx = pair.indexOf('=')
+                if (idx <= 0) null
+                else java.net.URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
+                    java.net.URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            }.toMap()
+        }.getOrDefault(emptyMap())
+
+        val bodyObj = if (req.body.isNotEmpty()) {
+            runCatching { json.parseToJsonElement(req.body.toString(Charsets.UTF_8)).jsonObject }.getOrNull()
+        } else null
+
+        val endpointQuery = bodyObj?.get("endpoint")?.jsonPrimitive?.contentOrNull
+            ?: queryParams["endpoint"]
+        val kindFilter = bodyObj?.get("kind")?.jsonPrimitive?.contentOrNull
+            ?: queryParams["kind"]
+            ?: "all"
+        val query = bodyObj?.get("query")?.jsonPrimitive?.contentOrNull
+            ?: queryParams["query"]
+            ?: ""
+        val limit = bodyObj?.get("limit")?.jsonPrimitive?.intOrNull
+            ?: queryParams["limit"]?.toIntOrNull()
+            ?: 50
+
+        val count = requestCounter.incrementAndGet()
+        _runtimeState.update { it.copy(requestsHandled = count, lastToolCalled = "api:media_discover") }
+        val res = eng.discoverModelsByQuery(endpointQuery)
+        val payload = eng.buildDiscoveryJson(res, kindFilter = kindFilter, query = query, limit = limit).toString()
+        val code = when {
+            res.ok -> 200
+            res.errorCode == "LOCAL_ONLY_BLOCKED" -> 403
+            res.errorCode == "NO_MEDIA_ENDPOINT" -> 404
+            else -> 502
+        }
+        writeJsonResponse(out, code, if (res.ok) "OK" else "Error", payload)
     }
 
     private suspend fun handleMediaGenerateImage(req: RawHttpRequest, out: OutputStream, openAiFormat: Boolean) {

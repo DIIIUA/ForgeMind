@@ -84,6 +84,8 @@ data class MediaEndpointConfig(
     /** Optional ID of an existing ProviderConfig (e.g. "openai", "openrouter", "venice", "gemini") to reuse its key/proxy/headers. */
     val linkedProviderId: String = "",
     val baseUrl: String = "",
+    /** Optional explicit catalog URL for auto-discovering available image/video models (e.g. `https://api.example.com/v1/models`). */
+    val modelsEndpointUrl: String = "",
     /** For CUSTOM_VIDEO_ASYNC: polling URL template containing `{id}`, e.g. `https://api.example.com/v1/jobs/{id}`. */
     val statusUrlTemplate: String = "",
     /** Dedicated secret API key — hydrated from EncryptedSharedPreferences only; always empty in DataStore JSON. */
@@ -92,6 +94,7 @@ data class MediaEndpointConfig(
     val customAuthHeader: String = "Authorization",
     val customAuthPrefix: String = "Bearer ",
     val modelId: String = "",
+    val savedModels: List<String> = emptyList(),
     val defaultSize: String = "1024x1024",
     val defaultAspectRatio: String = "1:1",
     val defaultDurationSeconds: Int = 5,
@@ -115,8 +118,10 @@ data class MediaEndpointConfig(
             kind = cleanKind,
             linkedProviderId = linkedProviderId.trim(),
             baseUrl = baseUrl.trim(),
+            modelsEndpointUrl = modelsEndpointUrl.trim(),
             statusUrlTemplate = statusUrlTemplate.trim(),
             modelId = modelId.trim(),
+            savedModels = savedModels.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             defaultSize = defaultSize.trim().ifBlank { "1024x1024" },
             defaultAspectRatio = defaultAspectRatio.trim().ifBlank { if (cleanKind == MediaEndpointKind.VIDEO) "16:9" else "1:1" },
             defaultDurationSeconds = defaultDurationSeconds.coerceIn(1, 60),
@@ -341,4 +346,64 @@ data class MediaGenerationSettings(
         return ofKind.firstOrNull { it.enabled && it.isDefault }
             ?: ofKind.firstOrNull { it.enabled }
     }
+
+    fun resolveAnyEndpoint(query: String? = null): MediaEndpointConfig? {
+        val q = query?.trim().orEmpty()
+        if (q.isEmpty()) {
+            return endpoints.firstOrNull { it.enabled && it.isDefault }
+                ?: endpoints.firstOrNull { it.enabled }
+                ?: endpoints.firstOrNull()
+        }
+        return endpoints.firstOrNull { it.id.equals(q, ignoreCase = true) }
+            ?: endpoints.firstOrNull { it.name.equals(q, ignoreCase = true) }
+            ?: endpoints.firstOrNull { it.name.contains(q, ignoreCase = true) || it.modelId.equals(q, ignoreCase = true) }
+    }
 }
+
+@Serializable
+data class DiscoveredMediaModel(
+    val id: String,
+    val name: String = id,
+    val kind: MediaEndpointKind = MediaEndpointKind.IMAGE,
+    val supportsImage: Boolean = kind == MediaEndpointKind.IMAGE,
+    val supportsVideo: Boolean = kind == MediaEndpointKind.VIDEO,
+    val supportsEdit: Boolean = false,
+    /** `"explicit"` when provider metadata declares modality/method, `"inferred"` when classified by ID/model family, `"endpoint_default"` for ComfyUI/SD checkpoints. */
+    val confidence: String = "explicit",
+    val sourceFormat: String = "",
+    val description: String = "",
+    val pricingHint: String = "",
+    val tags: List<String> = emptyList(),
+    val suggestedProtocol: MediaApiProtocol? = null
+)
+
+@Serializable
+data class MediaDiscoveryTraceStep(
+    val url: String,
+    val method: String = "GET",
+    val httpCode: Int? = null,
+    val latencyMs: Long = 0L,
+    /** `"ok"`, `"empty"`, `"http_error"`, `"network_error"`, `"blocked_local_only"`, `"skipped"`. */
+    val status: String,
+    val detectedFormat: String = "",
+    val rawEntriesCount: Int = 0,
+    val matchedImageCount: Int = 0,
+    val matchedVideoCount: Int = 0,
+    val detail: String = ""
+)
+
+@Serializable
+data class MediaDiscoveryResult(
+    val ok: Boolean,
+    val endpointId: String,
+    val endpointName: String,
+    val resolvedCatalogUrl: String = "",
+    val totalRawModels: Int = 0,
+    val models: List<DiscoveredMediaModel> = emptyList(),
+    val imageCount: Int = models.count { it.supportsImage },
+    val videoCount: Int = models.count { it.supportsVideo },
+    val trace: List<MediaDiscoveryTraceStep> = emptyList(),
+    val errorCode: String? = null,
+    val error: String? = null,
+    val scannedAtMs: Long = System.currentTimeMillis()
+)

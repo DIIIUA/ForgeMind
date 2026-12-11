@@ -35,6 +35,7 @@ private data class ScheduleEditorState(
 @Composable
 private fun localizedScheduleStatus(raw: String): String = when (raw.trim()) {
     SchedulePolicy.STATUS_WAITING, "Ожидает" -> stringResource(R.string.sched_status_waiting)
+    SchedulePolicy.STATUS_QUEUED, "В очереди" -> stringResource(R.string.sched_status_queued)
     SchedulePolicy.STATUS_DISABLED, "Отключено" -> stringResource(R.string.sched_status_disabled)
     SchedulePolicy.STATUS_RUNNING, "Выполняется" -> stringResource(R.string.sched_status_running)
     SchedulePolicy.STATUS_DONE, "Выполнено" -> stringResource(R.string.sched_status_done)
@@ -72,6 +73,7 @@ private fun buildOnceFromTime(rawTime: String): String {
 @Composable
 fun SchedulesDialog(vm: MainViewModel) {
     val tasks by vm.scheduledPrompts.collectAsState()
+    val pendingQueue by vm.pendingScheduleQueue.collectAsState()
     val session by vm.currentSession.collectAsState()
     val activeSessions by vm.activeSessions.collectAsState()
     val archivedSessions by vm.archivedSessions.collectAsState()
@@ -142,7 +144,15 @@ fun SchedulesDialog(vm: MainViewModel) {
                 tasks.forEach { task ->
                     val chatTitle = sessionTitles[task.sessionId]
                     val kindLabel = stringResource(if (task.kind == "daily") R.string.sched_kind_daily else R.string.sched_kind_once)
-                    val statusLabel = localizedScheduleStatus(task.lastStatus)
+                    val queuePos = remember(pendingQueue, task.id) {
+                        val idx = pendingQueue.indexOfFirst { it.taskId == task.id }
+                        if (idx >= 0) idx + 1 else 0
+                    }
+                    val statusLabel = if (queuePos > 0) {
+                        stringResource(R.string.sched_status_queued_pos_fmt, queuePos)
+                    } else {
+                        localizedScheduleStatus(task.lastStatus)
+                    }
                     OutlinedCard(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.outlinedCardColors(containerColor = ForgeColors.SurfaceElevated)
@@ -180,7 +190,11 @@ fun SchedulesDialog(vm: MainViewModel) {
                             Text(
                                 statusLabel + if (task.lastError.isNotBlank()) ": ${task.lastError}" else "",
                                 fontSize = ForgeType.Caption,
-                                color = if (task.lastError.isNotBlank()) ForgeColors.DangerRed else ForgeColors.TextSecondary
+                                color = when {
+                                    task.lastError.isNotBlank() -> ForgeColors.DangerRed
+                                    queuePos > 0 || task.lastStatus == SchedulePolicy.STATUS_QUEUED -> ForgeColors.AccentAmber
+                                    else -> ForgeColors.TextSecondary
+                                }
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),

@@ -2725,4 +2725,22 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="media_gen_local_http_off">Activez l\'hôte MCP intégré dans les Paramètres pour exposer les routes HTTP locales (/api/media/* et /v1/images/generations). Les outils du chat fonctionnent même sans l\'hôte MCP.</string>
     <string name="media_gen_toast_saved">Endpoint média enregistré</string>
     <string name="media_gen_toast_deleted">Endpoint média supprimé</string>
+    <string name="media_gen_models_btn">Modèles</string>
+    <string name="media_gen_discover_btn">Scanner et tracer</string>
+    <string name="media_gen_discover_running">Traçage des points d’accès et analyse des modèles…</string>
+    <string name="media_gen_discover_summary_fmt">%1$d modèles média trouvés (%2$d image · %3$d vidéo) sur %4$d entrées</string>
+    <string name="media_gen_discovered_badge_fmt">%1$d img · %2$d vid</string>
+    <string name="media_gen_filter_all_fmt">Tous (%1$d)</string>
+    <string name="media_gen_filter_image_fmt">Image (%1$d)</string>
+    <string name="media_gen_filter_video_fmt">Vidéo (%1$d)</string>
+    <string name="media_gen_discover_search_hint">Filtrer par ID, nom ou tag…</string>
+    <string name="media_gen_discover_no_matches">Aucun modèle ne correspond au filtre.</string>
+    <string name="media_gen_kind_other_badge">Autre type</string>
+    <string name="media_gen_trace_show_fmt">Afficher la trace (%1$d étapes)</string>
+    <string name="media_gen_trace_hide_fmt">Masquer la trace (%1$d étapes)</string>
+    <string name="media_gen_browser_title_fmt">Modèles · %1$s</string>
+    <string name="media_gen_browser_subtitle">Catalogue analysé — touchez un modèle pour le choisir</string>
+    <string name="media_gen_field_models_url">URL du catalogue de modèles (optionnel)</string>
+    <string name="sched_status_queued">En file d’attente</string>
+    <string name="sched_status_queued_pos_fmt">En file après la tâche active (#%1$d)</string>
 </resources>

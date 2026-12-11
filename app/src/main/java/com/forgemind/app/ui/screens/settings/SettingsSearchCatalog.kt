@@ -203,7 +203,7 @@ object SettingsSearchCatalog {
             titleRu = "Генерация изображений и видео (API-эндпоинты)",
             pathEn = "Models → Image & Video API",
             pathRu = "Модели → Изображения и видео (API)",
-            keywords = "image video generate openai dall-e gpt-image sora venice openrouter flux imagen veo comfyui sdapi картинки видео генерация эндпоинт",
+            keywords = "image video generate openai dall-e gpt-image sora venice openrouter flux imagen veo comfyui sdapi trace discover scan models картинки видео генерация эндпоинт трассировка анализ модели",
             actionType = SettingsSearchActionType.OPEN_TAB,
             target = "MEDIA_GEN"
         ),

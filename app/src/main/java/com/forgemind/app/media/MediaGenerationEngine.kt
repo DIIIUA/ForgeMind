@@ -3,7 +3,9 @@ package com.forgemind.app.media
 import com.forgemind.app.bridge.WorkspaceManager
 import com.forgemind.app.data.model.AttachmentKind
 import com.forgemind.app.data.model.ChatAttachment
+import com.forgemind.app.data.model.DiscoveredMediaModel
 import com.forgemind.app.data.model.MediaApiProtocol
+import com.forgemind.app.data.model.MediaDiscoveryResult
 import com.forgemind.app.data.model.MediaEndpointConfig
 import com.forgemind.app.data.model.MediaEndpointKind
 import com.forgemind.app.data.model.MediaGenerationSettings
@@ -153,6 +155,111 @@ class MediaGenerationEngine(
     private val localHttpBaseUrlProvider: () -> String? = { null },
     private val baseHttpClient: OkHttpClient = LlmHttpFactory.streamingClient
 ) {
+    private val modelScanner = MediaModelScanner(baseHttpClient)
+
+    suspend fun discoverModels(endpoint: MediaEndpointConfig): MediaDiscoveryResult {
+        val providers = providerConfigsProvider()
+        val clean = endpoint.normalized()
+        return withEndpointDiagnostics(clean, providers, clean.resolvedModel(), "", "media_discover") { client ->
+            modelScanner.discoverModels(
+                endpoint = clean,
+                providers = providers,
+                localOnlyMode = isLocalOnlyMode(),
+                httpClientOverride = client
+            )
+        }
+    }
+
+    suspend fun discoverModelsByQuery(endpointQuery: String? = null): MediaDiscoveryResult {
+        val settings = mediaSettingsProvider().normalized()
+        val ep = settings.resolveAnyEndpoint(endpointQuery)
+            ?: return MediaDiscoveryResult(
+                ok = false,
+                endpointId = "",
+                endpointName = endpointQuery.orEmpty(),
+                errorCode = "NO_MEDIA_ENDPOINT",
+                error = if (endpointQuery.isNullOrBlank()) {
+                    "No media generation endpoints configured. Add one in Settings -> Image & Video API."
+                } else {
+                    "No media endpoint matching '$endpointQuery'."
+                }
+            )
+        return discoverModels(ep)
+    }
+
+    fun buildDiscoveryJson(
+        result: MediaDiscoveryResult,
+        kindFilter: String = "all",
+        query: String = "",
+        limit: Int = 50
+    ): JsonObject {
+        val normKind = kindFilter.trim().lowercase()
+        val q = query.trim()
+        val filtered = result.models.filter { m ->
+            val kindOk = when (normKind) {
+                "image", "images" -> m.supportsImage
+                "video", "videos" -> m.supportsVideo
+                else -> true
+            }
+            val queryOk = q.isEmpty() ||
+                m.id.contains(q, ignoreCase = true) ||
+                m.name.contains(q, ignoreCase = true) ||
+                m.description.contains(q, ignoreCase = true) ||
+                m.tags.any { it.contains(q, ignoreCase = true) }
+            kindOk && queryOk
+        }
+        val capped = filtered.take(limit.coerceIn(1, 200))
+        return buildJsonObject {
+            put("ok", JsonPrimitive(result.ok))
+            put("endpoint_id", JsonPrimitive(result.endpointId))
+            put("endpoint_name", JsonPrimitive(result.endpointName))
+            if (result.resolvedCatalogUrl.isNotBlank()) put("resolved_catalog_url", JsonPrimitive(result.resolvedCatalogUrl))
+            put("total_raw_models", JsonPrimitive(result.totalRawModels))
+            put("matched_total", JsonPrimitive(filtered.size))
+            put("returned_count", JsonPrimitive(capped.size))
+            put("image_count", JsonPrimitive(result.imageCount))
+            put("video_count", JsonPrimitive(result.videoCount))
+            put("models", buildJsonArray {
+                capped.forEach { m ->
+                    add(buildJsonObject {
+                        put("id", JsonPrimitive(m.id))
+                        put("name", JsonPrimitive(m.name))
+                        put("kind", JsonPrimitive(m.kind.name.lowercase()))
+                        put("supports_image", JsonPrimitive(m.supportsImage))
+                        put("supports_video", JsonPrimitive(m.supportsVideo))
+                        put("supports_edit", JsonPrimitive(m.supportsEdit))
+                        put("confidence", JsonPrimitive(m.confidence))
+                        if (m.sourceFormat.isNotBlank()) put("source_format", JsonPrimitive(m.sourceFormat))
+                        if (m.pricingHint.isNotBlank()) put("pricing_hint", JsonPrimitive(m.pricingHint))
+                        if (m.description.isNotBlank()) put("description", JsonPrimitive(m.description))
+                        m.suggestedProtocol?.let { put("suggested_protocol", JsonPrimitive(it.name)) }
+                        if (m.tags.isNotEmpty()) {
+                            put("tags", buildJsonArray { m.tags.forEach { add(JsonPrimitive(it)) } })
+                        }
+                    })
+                }
+            })
+            put("trace", buildJsonArray {
+                result.trace.forEach { step ->
+                    add(buildJsonObject {
+                        put("url", JsonPrimitive(step.url))
+                        put("method", JsonPrimitive(step.method))
+                        step.httpCode?.let { put("http_code", JsonPrimitive(it)) }
+                        put("latency_ms", JsonPrimitive(step.latencyMs))
+                        put("status", JsonPrimitive(step.status))
+                        if (step.detectedFormat.isNotBlank()) put("detected_format", JsonPrimitive(step.detectedFormat))
+                        put("raw_entries", JsonPrimitive(step.rawEntriesCount))
+                        put("matched_images", JsonPrimitive(step.matchedImageCount))
+                        put("matched_videos", JsonPrimitive(step.matchedVideoCount))
+                        if (step.detail.isNotBlank()) put("detail", JsonPrimitive(step.detail))
+                    })
+                }
+            })
+            result.errorCode?.let { put("error_code", JsonPrimitive(it)) }
+            result.error?.let { put("error", JsonPrimitive(it)) }
+        }
+    }
+
     companion object {
         const val MAX_IMAGE_DOWNLOAD_BYTES = 32L * 1024 * 1024
         const val MAX_VIDEO_DOWNLOAD_BYTES = 150L * 1024 * 1024
@@ -242,6 +349,7 @@ class MediaGenerationEngine(
             if (!localBase.isNullOrBlank()) {
                 put("local_http_endpoints", buildJsonObject {
                     put("endpoints", JsonPrimitive("$localBase/api/media/endpoints"))
+                    put("discover_models", JsonPrimitive("$localBase/api/media/discover"))
                     put("generate_image", JsonPrimitive("$localBase/api/media/generate-image"))
                     put("generate_video", JsonPrimitive("$localBase/api/media/generate-video"))
                     put("openai_images", JsonPrimitive("$localBase/v1/images/generations"))
