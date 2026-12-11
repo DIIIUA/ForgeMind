@@ -366,7 +366,7 @@ fun SettingsScreen(
                 onOpen = { activeTab = it },
                 onLanguage = { showLanguageDialog = true },
                 onAssistants = { showAssistantsDialog = true },
-                onMemory = { showMemoryDialog = true }
+                onMemory = { activeTab = SettingsTab.MEMORY }
             )
         } else {
             val tabTitle = stringResource(tab.labelRes)
@@ -488,10 +488,11 @@ fun SettingsScreen(
                         }
                     }
                     SettingsTab.MEMORY -> {
-                        LaunchedEffect(Unit) { showMemoryDialog = true }
-                        Button(onClick = { showMemoryDialog = true }) {
-                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
-                        }
+                        com.forgemind.app.ui.screens.chat.MemoryManagerContent(
+                            vm = vm,
+                            embedded = true,
+                            onDismiss = null
+                        )
                     }
                     SettingsTab.SCHEDULES -> {
                         LaunchedEffect(Unit) { vm.showSchedules.value = true }
@@ -583,6 +584,12 @@ private fun SettingsHub(
             (activeLang == AppLanguage.SYSTEM && java.util.Locale.getDefault().language.equals("ru", ignoreCase = true))
     }
 
+    val memoryProposals by vm.memoryProposals.collectAsState()
+    val memoryNotes by vm.memoryNotes.collectAsState()
+    val currentSidForMem by vm.currentSessionId.collectAsState()
+    val pendingMemProposals = memoryProposals.count { it.sourceSessionId == currentSidForMem }
+    val activeMemNotes = memoryNotes.count { it.enabled }
+
     val rows = buildList {
         val connections = R.string.settings_group_connections_hub
         add(HubRow(connections, FmIcons.Refresh, stringResource(R.string.settings_tab_reconnect_center), stringResource(R.string.settings_row_reconnect_center_sub), trailing = {
@@ -666,7 +673,18 @@ private fun SettingsHub(
         add(HubRow(agent, FmIcons.Instruction, stringResource(R.string.skills_title), stringResource(R.string.skills_subtitle)) { onOpen(SettingsTab.SKILLS) })
         add(HubRow(agent, FmIcons.Key, stringResource(R.string.credentials_title), stringResource(R.string.credentials_subtitle)) { onOpen(SettingsTab.CREDENTIALS) })
         add(HubRow(agent, FmIcons.WebSearch, stringResource(R.string.settings_tab_web_search), stringResource(R.string.settings_row_web_search_sub)) { onOpen(SettingsTab.WEB_SEARCH) })
-        add(HubRow(agent, FmIcons.Memory, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), onClick = onMemory))
+        add(HubRow(agent, FmIcons.Memory, stringResource(R.string.chat_menu_memory), stringResource(R.string.settings_row_memory_sub), trailing = {
+            when {
+                pendingMemProposals > 0 -> ForgeBadge(
+                    stringResource(R.string.memory_pending_badge_fmt, pendingMemProposals),
+                    ForgeColors.AccentAmber
+                )
+                activeMemNotes > 0 -> ForgeBadge(
+                    stringResource(R.string.memory_active_count_fmt, activeMemNotes),
+                    ForgeColors.AccentEmerald
+                )
+            }
+        }, onClick = onMemory))
         add(HubRow(agent, FmIcons.Clock, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
 
         val ui = R.string.settings_group_interface

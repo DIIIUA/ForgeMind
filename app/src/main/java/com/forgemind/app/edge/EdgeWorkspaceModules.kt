@@ -981,7 +981,15 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
 @Composable
 private fun EdgeMemoryPane(vm: MainViewModel) {
     val notes by vm.memoryNotes.collectAsState()
+    val proposals by vm.memoryProposals.collectAsState()
+    val currentSid by vm.currentSessionId.collectAsState()
+    val busy by vm.memoryBusy.collectAsState()
     var showFullDialog by remember { mutableStateOf(false) }
+
+    val activeProposals = remember(proposals, currentSid) {
+        val sid = currentSid ?: return@remember emptyList()
+        proposals.filter { it.sourceSessionId == sid }
+    }
 
     if (showFullDialog) {
         MemoryManagerDialog(vm) { showFullDialog = false }
@@ -999,9 +1007,25 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(stringResource(R.string.chat_menu_memory), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.chat_menu_memory), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                if (activeProposals.isNotEmpty()) {
+                    Surface(color = ForgeColors.AccentAmber.copy(alpha = 0.2f), shape = ForgeRadius.ShapeXS) {
+                        Text(
+                            text = stringResource(R.string.memory_pending_badge_fmt, activeProposals.size),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ForgeColors.AccentAmber,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             OutlinedButton(
-                onClick = { showFullDialog = true },
+                onClick = {
+                    vm.memoryInitialTab.value = if (activeProposals.isNotEmpty()) 1 else 0
+                    showFullDialog = true
+                },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 modifier = Modifier.height(28.dp)
             ) {
@@ -1009,6 +1033,20 @@ private fun EdgeMemoryPane(vm: MainViewModel) {
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.action_edit), fontSize = ForgeType.Caption)
             }
+        }
+        if (activeProposals.isNotEmpty() && currentSid != null) {
+            com.forgemind.app.ui.screens.chat.MemoryProposalNotificationBanner(
+                proposals = activeProposals,
+                currentChatId = currentSid!!,
+                busy = busy,
+                onApprove = { vm.approveMemoryProposal(it) },
+                onReject = { vm.rejectMemoryProposal(it) },
+                onOpenProposals = {
+                    vm.memoryInitialTab.value = 1
+                    showFullDialog = true
+                },
+                modifier = Modifier.padding(0.dp)
+            )
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),

@@ -2653,4 +2653,30 @@
     <string name="archive_preset_unlimited">무제한</string>
     <string name="archive_preset_days_fmt">%1$d일</string>
     <string name="archive_apply_now_btn">보관 규칙 지금 적용</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">메모 (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">제안 (%1$d)</string>
+    <string name="memory_tab_settings">설정</string>
+    <string name="memory_filter_all">전체</string>
+    <string name="memory_filter_chat">이 채팅</string>
+    <string name="memory_filter_profile">프로필</string>
+    <string name="memory_filter_legacy_fmt">기존 (%1$d)</string>
+    <string name="memory_proposals_empty">대기 중인 메모리 제안이 없습니다. 모델이 memory_propose로 저장을 제안하면 여기에 표시됩니다.</string>
+    <string name="memory_banner_title_fmt">메모리 제안 (%1$d)</string>
+    <string name="memory_banner_review_all">검토</string>
+    <string name="memory_approve_all_fmt">모두 승인 (%1$d)</string>
+    <string name="memory_reject_all">모두 거절</string>
+    <string name="memory_details_btn">자세히</string>
+    <string name="memory_folder_shared_context_hint">이 폴더는 폴더 공유 컨텍스트와 보관 DB를 사용합니다(폴더 설정). 아래 메모는 현재 채팅 및 사용자 프로필에 속합니다.</string>
+    <string name="memory_toast_approved_fmt">메모리에 저장됨: %1$s</string>
+    <string name="memory_toast_rejected">메모리 제안을 거절했습니다</string>
+    <string name="memory_toast_approved_all_fmt">%1$d개의 메모리 제안을 승인했습니다</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d개의 메모리 제안을 거절했습니다</string>
+    <string name="memory_settings_legend_chat">채팅 메모리: 이 대화에만 적용되는 정보.</string>
+    <string name="memory_settings_legend_profile">사용자 프로필: 모든 채팅에서 공유되는 승인된 정보.</string>
+    <string name="memory_active_count_fmt">%1$d 활성</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">현재 연결됨: %1$s</string>
+    <string name="chat_empty_stack_minimal">현재 연결됨: 채팅만 (다른 도구는 설정에서 연결할 수 있습니다)</string>
 </resources>

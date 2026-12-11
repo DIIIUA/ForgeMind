@@ -592,6 +592,11 @@ class ForgeMindApp : Application() {
 
     private val memoryTrimListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
+    companion object {
+        /** Wall-clock timestamp when this Android process started (used for unambiguous restart verification). */
+        val PROCESS_STARTED_AT_MS: Long = System.currentTimeMillis()
+    }
+
     fun registerMemoryTrimListener(listener: () -> Unit): () -> Unit {
         memoryTrimListeners.add(listener)
         return { memoryTrimListeners.remove(listener) }

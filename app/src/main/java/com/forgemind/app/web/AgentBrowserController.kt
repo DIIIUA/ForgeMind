@@ -2890,7 +2890,8 @@ class AgentBrowserController(
             wv.settings.blockNetworkImage = false
             wv.settings.loadsImagesAutomatically = true
             layoutIfDetached(wv)
-            awaitVisualFrameOnMain(wv)
+            wv.invalidate()
+            awaitVisualFrameOnMain(wv, timeoutMs = 450L)
             val protectedRects=runCatching {
                 Json.parseToJsonElement(evalJsOnSession(session,CredentialBrowserScripts.protectedRects,protectOutput=false).getOrThrow()).jsonArray
             }.getOrElse { error("Could not verify screenshot credential masking") }
@@ -2898,12 +2899,32 @@ class AgentBrowserController(
             val h = if (wv.height > 0) wv.height else 1920
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
+                fun drawFrameIntoBitmap(targetBmp: Bitmap) {
+                    val canvas = Canvas(targetBmp)
+                    canvas.drawColor(Color.WHITE)
+                    canvas.save()
+                    canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+                    wv.draw(canvas)
+                    canvas.restore()
+                }
+                drawFrameIntoBitmap(bmp)
+                // Guard against first-frame white raster race on newly JS-injected / about:blank pages.
+                if (isSolidColorBitmap(bmp)) {
+                    val hasVisibleDom = runCatching {
+                        evalJsOnSession(
+                            session,
+                            "Boolean((document.body && (document.body.innerText || '').trim().length > 0) || document.images.length > 0)",
+                            protectOutput = false
+                        ).getOrNull()?.trim() == "true"
+                    }.getOrDefault(false)
+                    if (hasVisibleDom) {
+                        wv.invalidate()
+                        delay(220L)
+                        awaitVisualFrameOnMain(wv, timeoutMs = 600L)
+                        drawFrameIntoBitmap(bmp)
+                    }
+                }
                 val canvas = Canvas(bmp)
-                canvas.drawColor(Color.WHITE)
-                canvas.save()
-                canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
-                wv.draw(canvas)
-                canvas.restore()
                 val privacyPaint=android.graphics.Paint().apply { color=Color.BLACK }
                 protectedRects.forEach { raw ->
                     val rect=raw.jsonArray.mapNotNull { it.jsonPrimitive.content.toFloatOrNull() }
@@ -2923,10 +2944,10 @@ class AgentBrowserController(
         }
     }
 
-    private suspend fun awaitVisualFrameOnMain(wv: WebView) {
+    private suspend fun awaitVisualFrameOnMain(wv: WebView, timeoutMs: Long = 450L) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val reqId = visualFrameCounter.getAndIncrement()
-            withTimeoutOrNull(220L) {
+            withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine<Unit> { cont ->
                     wv.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
                         override fun onComplete(requestId: Long) {
@@ -2936,6 +2957,25 @@ class AgentBrowserController(
                 }
             }
         }
+    }
+
+    internal fun isSolidColorBitmap(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return true
+        val first = bmp.getPixel(0, 0)
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                if (bmp.getPixel(x, y) != first) return false
+                x += stepX
+            }
+            y += stepY
+        }
+        return true
     }
 
     private fun layoutIfDetached(wv: WebView) {

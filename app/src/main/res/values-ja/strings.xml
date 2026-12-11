@@ -2653,4 +2653,30 @@
     <string name="archive_preset_unlimited">無制限</string>
     <string name="archive_preset_days_fmt">%1$d日</string>
     <string name="archive_apply_now_btn">アーカイブルールを今すぐ適用</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">メモ (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">提案 (%1$d)</string>
+    <string name="memory_tab_settings">設定</string>
+    <string name="memory_filter_all">すべて</string>
+    <string name="memory_filter_chat">このチャット</string>
+    <string name="memory_filter_profile">プロフィール</string>
+    <string name="memory_filter_legacy_fmt">旧メモ (%1$d)</string>
+    <string name="memory_proposals_empty">保留中のメモリ提案はありません。モデルが memory_propose で保存を提案するとここに表示されます。</string>
+    <string name="memory_banner_title_fmt">メモリ提案 (%1$d)</string>
+    <string name="memory_banner_review_all">確認</string>
+    <string name="memory_approve_all_fmt">すべて承認 (%1$d)</string>
+    <string name="memory_reject_all">すべて却下</string>
+    <string name="memory_details_btn">詳細</string>
+    <string name="memory_folder_shared_context_hint">このフォルダはフォルダ共有コンテキストとアーカイブDBを使用します（フォルダ設定）。下のメモは現在のチャットとプロフィール用です。</string>
+    <string name="memory_toast_approved_fmt">メモリに保存しました: %1$s</string>
+    <string name="memory_toast_rejected">メモリ提案を却下しました</string>
+    <string name="memory_toast_approved_all_fmt">%1$d 件のメモリ提案を承認しました</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d 件のメモリ提案を却下しました</string>
+    <string name="memory_settings_legend_chat">チャットメモリ: この会話のみに適用される情報。</string>
+    <string name="memory_settings_legend_profile">ユーザープロフィール: 全チャットで共有される承認済み情報。</string>
+    <string name="memory_active_count_fmt">%1$d 件有効</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">現在接続中: %1$s</string>
+    <string name="chat_empty_stack_minimal">現在接続中: チャットのみ（他のツールは設定から接続できます）</string>
 </resources>

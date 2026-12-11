@@ -462,7 +462,15 @@ private fun SetupWelcomeStep(
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
     }
 
-    // 1. Primary question: which interface mode to work in
+    // 1. Primary question: choose what scenario the user wants FIRST (so Chat-only users aren't buried in stack details)
+    SetupProfileSelectorBlock(
+        selectedProfile = selectedProfile,
+        onSelectProfile = onSelectProfile
+    )
+
+    HorizontalDivider(color = ForgeColors.Divider)
+
+    // 2. Choose interface mode (Classic / Edge / Both)
     Text(
         text = stringResource(R.string.setup_choose_mode_title),
         style = MaterialTheme.typography.titleMedium,
@@ -564,13 +572,6 @@ private fun SetupWelcomeStep(
             }
         }
     }
-
-    HorizontalDivider(color = ForgeColors.Divider)
-
-    SetupProfileSelectorBlock(
-        selectedProfile = selectedProfile,
-        onSelectProfile = onSelectProfile
-    )
 
     HorizontalDivider(color = ForgeColors.Divider)
 

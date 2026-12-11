@@ -35,6 +35,11 @@ Model adherence, tool support, network latency, Android background limits and lo
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
 
+## In 0.2.25
+
+- **Redesigned Memory Hub, entry points & actionable notifications:** unified 3-tab Memory UI (`Notes` with scope filters, `Proposals` with inline content/diff previews and 1-tap/bulk Approve & Reject, `Settings`) embedded inline in Settings → Memory and in the Chat Memory dialog; added an actionable inline proposal banner in Chat and Edge Memory, amber pending badges on the chat `⋮` button, chat menu, and Settings Hub, plus scenario-first Setup Wizard ordering and a live connected-stack status pill on the empty chat screen.
+- **Audit-hardened tools & runtime contracts:** structured PDF provenance in `file_read` (`extraction_method`, `text_layer_present`, `ocr_used`, `page_count`, `empty_pages`, scanned-PDF warning), unified `file_info` metadata parity (`SHA-256`, `Lines`, `Type`, `Size`, `Modified`) for `termux_ssh`, separate Code Mode human approval wait budget (`approval_wait_ms` vs `execution_ms`), ForgeMind process lifecycle identity (`app_pid`, `app_started_at_ms`) in `agent_workspace_status`, blank-frame retry protection in browser screenshots, synchronized `ToolCatalog`, and 13-locale parity (24 new keys).
+
 ## In 0.2.24
 
 - **Fast cold-start & tiered lazy chat loading:** deferred heavy DB maintenance off `onOpen(db)` and startup, added lightweight header projections that keep unopened chat context blobs and archived chats completely out of RAM until opened, staged active chat list loading (top 30 immediate + background backfill), and hooked Android `onTrimMemory` into `LazyChatHistory`.

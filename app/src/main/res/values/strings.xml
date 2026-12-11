@@ -2684,4 +2684,30 @@
     <string name="archive_preset_unlimited">Unlimited</string>
     <string name="archive_preset_days_fmt">%1$dd</string>
     <string name="archive_apply_now_btn">Apply archiving rules now</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Notes (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Proposals (%1$d)</string>
+    <string name="memory_tab_settings">Settings</string>
+    <string name="memory_filter_all">All</string>
+    <string name="memory_filter_chat">This chat</string>
+    <string name="memory_filter_profile">Profile</string>
+    <string name="memory_filter_legacy_fmt">Legacy (%1$d)</string>
+    <string name="memory_proposals_empty">No pending memory proposals. When a model proposes saving a fact via memory_propose, it appears here for your confirmation.</string>
+    <string name="memory_banner_title_fmt">Memory proposal (%1$d)</string>
+    <string name="memory_banner_review_all">Review</string>
+    <string name="memory_approve_all_fmt">Approve all (%1$d)</string>
+    <string name="memory_reject_all">Reject all</string>
+    <string name="memory_details_btn">Details</string>
+    <string name="memory_folder_shared_context_hint">This folder uses Shared Folder Context &amp; Archive Database (configured in folder settings). Notes below belong to the current chat and your user profile.</string>
+    <string name="memory_toast_approved_fmt">Saved to memory: %1$s</string>
+    <string name="memory_toast_rejected">Memory proposal rejected</string>
+    <string name="memory_toast_approved_all_fmt">Approved %1$d memory proposal(s)</string>
+    <string name="memory_toast_rejected_all_fmt">Rejected %1$d memory proposal(s)</string>
+    <string name="memory_settings_legend_chat">Chat memory: facts scoped strictly to this conversation.</string>
+    <string name="memory_settings_legend_profile">User profile: approved facts shared across all chats.</string>
+    <string name="memory_active_count_fmt">%1$d active</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Connected now: %1$s</string>
+    <string name="chat_empty_stack_minimal">Connected now: chat only (other tools activate as you configure them in Settings)</string>
 </resources>

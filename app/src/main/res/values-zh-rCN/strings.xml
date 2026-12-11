@@ -2653,4 +2653,30 @@
     <string name="archive_preset_unlimited">不限</string>
     <string name="archive_preset_days_fmt">%1$d天</string>
     <string name="archive_apply_now_btn">立即应用归档规则</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">笔记 (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">建议 (%1$d)</string>
+    <string name="memory_tab_settings">设置</string>
+    <string name="memory_filter_all">全部</string>
+    <string name="memory_filter_chat">当前对话</string>
+    <string name="memory_filter_profile">个人档案</string>
+    <string name="memory_filter_legacy_fmt">旧记录 (%1$d)</string>
+    <string name="memory_proposals_empty">暂无待确认的记忆建议。当模型通过 memory_propose 提议保存信息时，会显示在这里等待确认。</string>
+    <string name="memory_banner_title_fmt">记忆建议 (%1$d)</string>
+    <string name="memory_banner_review_all">查看</string>
+    <string name="memory_approve_all_fmt">全部批准 (%1$d)</string>
+    <string name="memory_reject_all">全部拒绝</string>
+    <string name="memory_details_btn">详情</string>
+    <string name="memory_folder_shared_context_hint">此文件夹使用文件夹共享上下文与归档库（在文件夹设置中配置）。下方笔记属于当前对话与个人档案。</string>
+    <string name="memory_toast_approved_fmt">已保存到记忆：%1$s</string>
+    <string name="memory_toast_rejected">已拒绝记忆建议</string>
+    <string name="memory_toast_approved_all_fmt">已批准 %1$d 条记忆建议</string>
+    <string name="memory_toast_rejected_all_fmt">已拒绝 %1$d 条记忆建议</string>
+    <string name="memory_settings_legend_chat">对话记忆：仅限当前对话使用的事实。</string>
+    <string name="memory_settings_legend_profile">个人档案：经批准后跨所有对话共享的事实。</string>
+    <string name="memory_active_count_fmt">%1$d 启用</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">当前已连接：%1$s</string>
+    <string name="chat_empty_stack_minimal">当前已连接：仅对话（其他工具可在设置中配置启用）</string>
 </resources>

@@ -448,10 +448,15 @@ class CodeModeEngine(
         val combinedDiff = diffs.takeIf { it.isNotEmpty() }
             ?.joinToString("\n\n")
         val childSnapshot = synchronized(recordedChildEvents) { recordedChildEvents.toList() }
+        val approvalWaitMs = approvalTracker.totalApprovalWaitMs()
+        val executionMs = (runResult.durationMs - approvalWaitMs).coerceAtLeast(0L)
         val structured = buildJsonObject {
             put("ok", JsonPrimitive(runResult.ok))
             put("parent_execution_id", JsonPrimitive(effectiveParentId))
             put("duration_ms", JsonPrimitive(runResult.durationMs))
+            put("execution_ms", JsonPrimitive(executionMs))
+            put("approval_wait_ms", JsonPrimitive(approvalWaitMs))
+            put("max_approval_wait_ms", JsonPrimitive(approvalTracker.maxApprovalWaitMs))
             put("timed_out", JsonPrimitive(timedOut))
             put("timed_out_waiting_approval", JsonPrimitive(timedOutWaitingApproval))
             if (expiredApprovals.isNotEmpty()) {
@@ -461,6 +466,8 @@ class CodeModeEngine(
                             put("approval_id", JsonPrimitive(ap.approvalId))
                             put("tool_name", JsonPrimitive(ap.toolName))
                             put("status", JsonPrimitive(ap.status))
+                            if (ap.registeredAtMs > 0L) put("registered_at_ms", JsonPrimitive(ap.registeredAtMs))
+                            if (ap.expiresAtMs > 0L) put("expires_at_ms", JsonPrimitive(ap.expiresAtMs))
                         })
                     }
                 })

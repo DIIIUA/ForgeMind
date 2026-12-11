@@ -2653,4 +2653,30 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="archive_preset_unlimited">Ilimitado</string>
     <string name="archive_preset_days_fmt">%1$dd</string>
     <string name="archive_apply_now_btn">Aplicar regras de arquivamento agora</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Notas (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Propostas (%1$d)</string>
+    <string name="memory_tab_settings">Configurações</string>
+    <string name="memory_filter_all">Todas</string>
+    <string name="memory_filter_chat">Este chat</string>
+    <string name="memory_filter_profile">Perfil</string>
+    <string name="memory_filter_legacy_fmt">Legado (%1$d)</string>
+    <string name="memory_proposals_empty">Nenhuma proposta de memória pendente. Quando um modelo sugerir salvar algo via memory_propose, aparecerá aqui.</string>
+    <string name="memory_banner_title_fmt">Proposta de memória (%1$d)</string>
+    <string name="memory_banner_review_all">Revisar</string>
+    <string name="memory_approve_all_fmt">Aprovar todas (%1$d)</string>
+    <string name="memory_reject_all">Rejeitar todas</string>
+    <string name="memory_details_btn">Detalhes</string>
+    <string name="memory_folder_shared_context_hint">Esta pasta usa Contexto compartilhado e Base de arquivo (nas configurações da pasta). As notas abaixo pertencem ao chat atual e ao perfil.</string>
+    <string name="memory_toast_approved_fmt">Salvo na memória: %1$s</string>
+    <string name="memory_toast_rejected">Proposta de memória rejeitada</string>
+    <string name="memory_toast_approved_all_fmt">%1$d proposta(s) de memória aprovada(s)</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d proposta(s) de memória rejeitada(s)</string>
+    <string name="memory_settings_legend_chat">Memória do chat: fatos restritos a esta conversa.</string>
+    <string name="memory_settings_legend_profile">Perfil do usuário: fatos aprovados compartilhados entre chats.</string>
+    <string name="memory_active_count_fmt">%1$d ativas</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Conectado agora: %1$s</string>
+    <string name="chat_empty_stack_minimal">Conectado agora: apenas chat (outras ferramentas são ativadas nas Configurações)</string>
 </resources>

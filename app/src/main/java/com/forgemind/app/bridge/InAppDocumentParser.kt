@@ -13,7 +13,12 @@ import javax.xml.parsers.DocumentBuilderFactory
 data class ParsedDocumentResult(
     val text: String,
     val pageCount: Int = 0,
-    val entryCount: Int = 0
+    val entryCount: Int = 0,
+    val extractionMethod: String = "",
+    val textLayerPresent: Boolean = true,
+    val ocrUsed: Boolean = false,
+    val emptyPages: Int = 0,
+    val warning: String? = null
 )
 
 /**
@@ -47,14 +52,83 @@ object InAppDocumentParser {
         return File(dir, "${hash}_$safeName").apply { writeBytes(bytes) }
     }
 
-    fun parsePdf(bytes: ByteArray): ParsedDocumentResult = runCatching {
+    fun parsePdf(bytes: ByteArray): ParsedDocumentResult {
+        val stripper = PDFTextStripper()
+        return parsePdfWithPageExtractor(
+            bytes = bytes,
+            extractPage = { doc, page ->
+                stripper.startPage = page
+                stripper.endPage = page
+                stripper.getText(doc)
+            },
+            extractFull = { doc -> stripper.getText(doc) }
+        )
+    }
+
+    internal fun parsePdfWithPageExtractor(
+        bytes: ByteArray,
+        extractPage: (PDDocument, Int) -> String,
+        extractFull: (PDDocument) -> String = { doc ->
+            buildString {
+                for (p in 1..doc.numberOfPages) {
+                    val t = extractPage(doc, p).trim()
+                    if (t.isNotEmpty()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append(t)
+                    }
+                }
+            }
+        }
+    ): ParsedDocumentResult = runCatching {
         PDDocument.load(bytes).use { doc ->
-            val stripper = PDFTextStripper()
-            val text = stripper.getText(doc).trim()
-            ParsedDocumentResult(text = text, pageCount = doc.numberOfPages)
+            val pages = doc.numberOfPages
+            var emptyPages = 0
+            val text = if (pages in 1..60) {
+                buildString {
+                    for (p in 1..pages) {
+                        val pageText = extractPage(doc, p).trim()
+                        if (pageText.isEmpty()) {
+                            emptyPages++
+                        } else {
+                            if (pages > 1) {
+                                if (isNotEmpty()) append("\n\n")
+                                append("--- Page $p ---\n")
+                            }
+                            append(pageText)
+                        }
+                    }
+                }.trim()
+            } else {
+                val full = extractFull(doc).trim()
+                if (full.isEmpty() && pages > 0) emptyPages = pages
+                full
+            }
+            val hasLayer = text.isNotBlank()
+            val warn = when {
+                !hasLayer -> "No extractable PDF text layer found (scanned/image-only PDF; OCR was not run)."
+                emptyPages > 0 -> "$emptyPages of $pages page(s) had no extractable text layer (OCR was not run)."
+                else -> null
+            }
+            ParsedDocumentResult(
+                text = text,
+                pageCount = pages,
+                extractionMethod = "pdfbox_text_layer",
+                textLayerPresent = hasLayer,
+                ocrUsed = false,
+                emptyPages = emptyPages,
+                warning = warn
+            )
         }
     }.getOrElse { e ->
-        ParsedDocumentResult(text = "PDF parse error: ${e.message}", pageCount = 0)
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+        ParsedDocumentResult(
+            text = "PDF parse error: $detail",
+            pageCount = 0,
+            extractionMethod = "pdfbox_text_layer",
+            textLayerPresent = false,
+            ocrUsed = false,
+            warning = "PDF parse error: $detail"
+        )
     }
 
     private const val MAX_OFFICE_EXPANDED_BYTES = 32L * 1024 * 1024

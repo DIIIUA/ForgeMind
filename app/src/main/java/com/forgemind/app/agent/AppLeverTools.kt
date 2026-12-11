@@ -178,7 +178,7 @@ internal class AppLeverTools(
                 "time_zone" to strProp("IANA timezone such as Europe/London")),listOf("action"))),
         spec(
             "file_info",
-            "Get detailed metadata for a file or folder (type, size, line count, last modified time).",
+            "Get detailed metadata for a file or folder (type, size, SHA-256 up to 32 MB, logical line count for text files, items inside for directories, last modified time) in a unified structured format across internal, device_storage, saf, and termux_ssh.",
             objSchema(
                 mapOf(
                     "path" to strProp("Path to the file or folder"),
@@ -596,7 +596,7 @@ internal class AppLeverTools(
         ),
         spec(
             "agent_workspace_status",
-            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reads current file environments & '_temp/' paths, Termux bridge, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Supports compact/section projections (compact, sections, max_tasks, max_snapshots) and unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, close_terminal_tab_ids, cleanup_dry_run).",
+            "Live real-time snapshot (never cached) of the entire isolated agent workspace in one call. Reports runtime identity (app_version, version_code, app_pid, app_started_at_ms, Termux helper version/PID/started_at_ms/SHA-256), file environments & '_temp/' paths, terminal tabs, background command tasks, editor buffers, Agent Browser tabs & network log counts, preview server & proxy routes, session snapshots, MCP servers, and Window-Tag DOM status. Supports compact/section projections (compact, sections, max_tasks, max_snapshots) and unified cleanup of temporary resources (cleanup_scope inside '_temp/', stop_preview, reset_browser_tabs, close_terminal_tab_ids, cleanup_dry_run).",
             objSchema(
                 mapOf(
                     "compact" to boolProp("Compact projection: prints only the active browser tab (with total count) and trims tasks/snapshots lists (default false)"),
@@ -2633,6 +2633,8 @@ internal class AppLeverTools(
         val runningHelperRoot = helperInfo?.getString("root").orEmpty()
         val helperUpToDate = helperInfo != null && com.forgemind.app.setup.TermuxHelperSetup.isDaemonUpToDate(helperInfo, expectedHelperSha)
         val appPackageName = runCatching { termuxBridge.appContext.packageName }.getOrDefault("unknown")
+        val appPid = runCatching { android.os.Process.myPid() }.getOrDefault(0)
+        val appStartedAtMs = com.forgemind.app.ForgeMindApp.PROCESS_STARTED_AT_MS
         val tabs = if (includeSection("editor")) reconcileOpenTabsWithDisk(internalProject) else emptyList()
         val snapshots = if (includeSection("snapshots") && maxSnapshots > 0) workspaceManager.listSessionSnapshots(sessionId, maxSnapshots) else emptyList()
         val savedTasks = if (includeSection("tasks") && maxTasks > 0) runCatching { summarizeCommandTasks(maxTasks) }.getOrDefault(emptyList()) else emptyList()
@@ -2646,7 +2648,7 @@ internal class AppLeverTools(
             }
             appendLine("=== UNIFIED AGENT WORKSPACE STATUS${if (compact) " (COMPACT)" else ""} ===")
             if (includeSection("runtime")) {
-                appendLine("Runtime: package=$appPackageName, version=${com.forgemind.app.BuildConfig.VERSION_NAME} (code=${com.forgemind.app.BuildConfig.VERSION_CODE}), demo=${com.forgemind.app.BuildConfig.DEMO_BUILD}, play=${com.forgemind.app.BuildConfig.PLAY_STORE_BUILD}")
+                appendLine("Runtime: package=$appPackageName, version=${com.forgemind.app.BuildConfig.VERSION_NAME} (code=${com.forgemind.app.BuildConfig.VERSION_CODE}), app_pid=$appPid, app_started_at_ms=$appStartedAtMs, demo=${com.forgemind.app.BuildConfig.DEMO_BUILD}, play=${com.forgemind.app.BuildConfig.PLAY_STORE_BUILD}")
                 appendLine(
                     "Termux helper daemon: expected=${com.forgemind.app.setup.TermuxHelperSetup.VERSION} (sha256=${expectedHelperSha.take(12)}), " +
                         if (helperInfo != null) {
@@ -2788,6 +2790,8 @@ internal class AppLeverTools(
                     put("package_name", JsonPrimitive(appPackageName))
                     put("app_version", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_NAME))
                     put("version_code", JsonPrimitive(com.forgemind.app.BuildConfig.VERSION_CODE))
+                    put("app_pid", JsonPrimitive(appPid))
+                    put("app_started_at_ms", JsonPrimitive(appStartedAtMs))
                     put("demo_build", JsonPrimitive(com.forgemind.app.BuildConfig.DEMO_BUILD))
                     put("play_store_build", JsonPrimitive(com.forgemind.app.BuildConfig.PLAY_STORE_BUILD))
                     put("expected_helper_version", JsonPrimitive(com.forgemind.app.setup.TermuxHelperSetup.VERSION))

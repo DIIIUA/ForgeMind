@@ -538,6 +538,11 @@ fun ChatScreen(
                 sshReachability = sshReachability,
                 safTreeUri = safTreeUri
             )
+            val currentChatProposals = remember(memoryProposals, session?.id) {
+                val sid = session?.id ?: return@remember emptyList()
+                memoryProposals.filter { it.sourceSessionId == sid }
+            }
+            val memoryBusy by vm.memoryBusy.collectAsState()
             val hasActiveContextHistory = !pageReady ||
                 branchView.activeMessages.isNotEmpty() ||
                 !session?.compactedSummary.isNullOrBlank()
@@ -690,12 +695,23 @@ fun ChatScreen(
                     iconSize = 22.dp
                 )
                 Box {
-                    ForgeIconButton(
-                        icon = FmIcons.More,
-                        contentDescription = stringResource(R.string.chat_more),
-                        onClick = { showChatMenu = true },
-                        size = 44.dp
-                    )
+                    Box {
+                        ForgeIconButton(
+                            icon = FmIcons.More,
+                            contentDescription = stringResource(R.string.chat_more),
+                            onClick = { showChatMenu = true },
+                            size = 44.dp
+                        )
+                        if (currentChatProposals.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 8.dp, end = 8.dp)
+                                    .size(9.dp)
+                                    .background(ForgeColors.AccentAmber, CircleShape)
+                            )
+                        }
+                    }
                     DropdownMenu(
                         expanded = showChatMenu,
                         onDismissRequest = { showChatMenu = false },
@@ -756,6 +772,47 @@ fun ChatScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(stringResource(R.string.chat_menu_memory))
+                                    if (currentChatProposals.isNotEmpty()) {
+                                        Surface(
+                                            color = ForgeColors.AccentAmber.copy(alpha = 0.2f),
+                                            shape = ForgeRadius.ShapeXS
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.memory_pending_badge_fmt, currentChatProposals.size),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ForgeColors.AccentAmber,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    FmIcons.Memory,
+                                    contentDescription = null,
+                                    tint = if (currentChatProposals.isNotEmpty()) ForgeColors.AccentAmber else ForgeColors.TextSecondary
+                                )
+                            },
+                            onClick = {
+                                showChatMenu = false
+                                vm.memoryInitialTab.value = if (currentChatProposals.isNotEmpty()) 1 else 0
+                                showMemory = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.knowledge_title)) },
+                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
+                            onClick = { showChatMenu = false; vm.openKnowledge() }
+                        )
+                        DropdownMenuItem(
                             text={Text(stringResource(R.string.team_workspace_title))},
                             leadingIcon={Icon(FmIcons.Assistant,contentDescription=null)},
                             onClick={showChatMenu=false;vm.openTeamWorkspace()})
@@ -763,16 +820,6 @@ fun ChatScreen(
                             text = { Text(stringResource(R.string.chat_menu_assistants)) },
                             leadingIcon = { Icon(FmIcons.Assistant, contentDescription = null) },
                             onClick = { showChatMenu = false; showAssistants = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_memory)) },
-                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
-                            onClick = { showChatMenu = false; showMemory = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.knowledge_title)) },
-                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
-                            onClick = { showChatMenu = false; vm.openKnowledge() }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_menu_context)) },
@@ -871,11 +918,18 @@ fun ChatScreen(
                     TextButton(onClick = { showAssistants = true }) { Text(stringResource(R.string.chat_assistant_chip_fmt, profile.name)) }
                 }
             }
-            val pendingMemoryCount = memoryProposals.count { it.sourceSessionId == currentSession?.id }
-            if (pendingMemoryCount > 0) {
-                TextButton(onClick = { showMemory = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.chat_memory_pending_fmt, pendingMemoryCount))
-                }
+            if (currentChatProposals.isNotEmpty() && session != null) {
+                MemoryProposalNotificationBanner(
+                    proposals = currentChatProposals,
+                    currentChatId = session.id,
+                    busy = memoryBusy,
+                    onApprove = { vm.approveMemoryProposal(it) },
+                    onReject = { vm.rejectMemoryProposal(it) },
+                    onOpenProposals = {
+                        vm.memoryInitialTab.value = 1
+                        showMemory = true
+                    }
+                )
             }
 
             com.forgemind.app.ui.components.TaskPlanStrip(vm)
@@ -959,6 +1013,48 @@ fun ChatScreen(
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.widthIn(max = 320.dp)
                                 )
+                                val connectedParts = remember(
+                                    needsKey, needsSetup, activeProvCfg, sshProfiles,
+                                    connectedSshIds, sshReachability, safTreeUri, mcpServers, a11yConnected
+                                ) {
+                                    val liveSsh = sshProfiles.filter {
+                                        it.enabled && (it.id in connectedSshIds || sshReachability[it.id] == true)
+                                    }
+                                    val isTermux: (com.forgemind.app.data.db.SshProfileEntity) -> Boolean = { p ->
+                                        p.host == "127.0.0.1" || p.host.equals("localhost", ignoreCase = true) ||
+                                            p.name.contains("termux", ignoreCase = true)
+                                    }
+                                    val termuxReady = liveSsh.any(isTermux)
+                                    val remoteSshCount = liveSsh.count { !isTermux(it) }
+                                    val connectedMcpCount = mcpServers.count {
+                                        it.enabled && it.lastError.isNullOrBlank() && it.lastConnectedAt != null
+                                    }
+                                    buildList {
+                                        if (!needsKey && !needsSetup) add(activeProvCfg.resolvedDisplayName(context))
+                                        if (termuxReady) add("Termux")
+                                        if (remoteSshCount > 0) add(if (remoteSshCount == 1) "SSH" else "SSH ($remoteSshCount)")
+                                        if (!safTreeUri.isNullOrBlank()) add("SAF")
+                                        if (connectedMcpCount > 0) add("MCP ($connectedMcpCount)")
+                                        if (a11yConnected) add("Screen")
+                                    }
+                                }
+                                Surface(
+                                    color = ForgeColors.SurfaceCard,
+                                    shape = ForgeRadius.ShapeM,
+                                    border = BorderStroke(1.dp, ForgeColors.BorderSubtle)
+                                ) {
+                                    Text(
+                                        text = if (connectedParts.isNotEmpty()) {
+                                            stringResource(R.string.chat_empty_stack_ready_fmt, connectedParts.joinToString(" · "))
+                                        } else {
+                                            stringResource(R.string.chat_empty_stack_minimal)
+                                        },
+                                        fontSize = ForgeType.Caption,
+                                        color = if (connectedParts.isNotEmpty()) ForgeColors.AccentEmerald else ForgeColors.TextSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                             WorkModeSelectorRow(
                                 selected = currentWorkMode,

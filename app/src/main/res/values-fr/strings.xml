@@ -2653,4 +2653,30 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="archive_preset_unlimited">Illimité</string>
     <string name="archive_preset_days_fmt">%1$dj</string>
     <string name="archive_apply_now_btn">Appliquer les règles d’archivage maintenant</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Notes (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Propositions (%1$d)</string>
+    <string name="memory_tab_settings">Paramètres</string>
+    <string name="memory_filter_all">Toutes</string>
+    <string name="memory_filter_chat">Ce chat</string>
+    <string name="memory_filter_profile">Profil</string>
+    <string name="memory_filter_legacy_fmt">Anciennes (%1$d)</string>
+    <string name="memory_proposals_empty">Aucune proposition mémoire en attente. Lorsqu’un modèle propose de mémoriser un fait via memory_propose, il apparaît ici.</string>
+    <string name="memory_banner_title_fmt">Proposition mémoire (%1$d)</string>
+    <string name="memory_banner_review_all">Ouvrir</string>
+    <string name="memory_approve_all_fmt">Tout approuver (%1$d)</string>
+    <string name="memory_reject_all">Tout refuser</string>
+    <string name="memory_details_btn">Détails</string>
+    <string name="memory_folder_shared_context_hint">Ce dossier utilise le Contexte partagé et la Base d’archive (paramètres du dossier). Les notes ci-dessous concernent le chat actif et votre profil.</string>
+    <string name="memory_toast_approved_fmt">Enregistré en mémoire : %1$s</string>
+    <string name="memory_toast_rejected">Proposition mémoire refusée</string>
+    <string name="memory_toast_approved_all_fmt">%1$d proposition(s) mémoire approuvée(s)</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d proposition(s) mémoire refusée(s)</string>
+    <string name="memory_settings_legend_chat">Mémoire du chat : faits limités à cette conversation.</string>
+    <string name="memory_settings_legend_profile">Profil utilisateur : faits approuvés partagés entre tous les chats.</string>
+    <string name="memory_active_count_fmt">%1$d act.</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Connecté maintenant : %1$s</string>
+    <string name="chat_empty_stack_minimal">Connecté maintenant : chat uniquement (configurez les autres outils dans Paramètres)</string>
 </resources>

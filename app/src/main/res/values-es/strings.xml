@@ -2653,4 +2653,30 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="archive_preset_unlimited">Sin límite</string>
     <string name="archive_preset_days_fmt">%1$dd</string>
     <string name="archive_apply_now_btn">Aplicar reglas de archivo ahora</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Notas (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Propuestas (%1$d)</string>
+    <string name="memory_tab_settings">Ajustes</string>
+    <string name="memory_filter_all">Todas</string>
+    <string name="memory_filter_chat">Este chat</string>
+    <string name="memory_filter_profile">Perfil</string>
+    <string name="memory_filter_legacy_fmt">Anteriores (%1$d)</string>
+    <string name="memory_proposals_empty">No hay propuestas de memoria pendientes. Cuando un modelo proponga guardar un dato mediante memory_propose, aparecerá aquí.</string>
+    <string name="memory_banner_title_fmt">Propuesta de memoria (%1$d)</string>
+    <string name="memory_banner_review_all">Revisar</string>
+    <string name="memory_approve_all_fmt">Aprobar todas (%1$d)</string>
+    <string name="memory_reject_all">Rechazar todas</string>
+    <string name="memory_details_btn">Detalles</string>
+    <string name="memory_folder_shared_context_hint">Esta carpeta usa Contexto compartido y Base de archivo (en ajustes de carpeta). Las notas de abajo pertenecen al chat actual y a tu perfil.</string>
+    <string name="memory_toast_approved_fmt">Guardado en memoria: %1$s</string>
+    <string name="memory_toast_rejected">Propuesta de memoria rechazada</string>
+    <string name="memory_toast_approved_all_fmt">%1$d propuesta(s) de memoria aprobada(s)</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d propuesta(s) de memoria rechazada(s)</string>
+    <string name="memory_settings_legend_chat">Memoria del chat: datos limitados solo a esta conversación.</string>
+    <string name="memory_settings_legend_profile">Perfil de usuario: datos aprobados compartidos entre chats.</string>
+    <string name="memory_active_count_fmt">%1$d act.</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Conectado ahora: %1$s</string>
+    <string name="chat_empty_stack_minimal">Conectado ahora: solo chat (otras herramientas se activan en Ajustes)</string>
 </resources>

@@ -1123,6 +1123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val memoryProposals = _currentSessionId.flatMapLatest { id ->
         if (id == null) flowOf(emptyList()) else c.db.memoryDao().observeProposals(id)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val memoryInitialTab = MutableStateFlow<Int?>(null)
     val memoryBusy = MutableStateFlow(false)
     val memoryError = MutableStateFlow<String?>(null)
     val legacyMemoryNotes = MutableStateFlow<List<com.forgemind.app.data.db.MemoryNoteEntity>>(emptyList())
@@ -1143,6 +1144,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             memoryRepository.deleteLegacy(note)
             legacyMemoryNotes.value = memoryRepository.legacyNotes()
         })
+    }
+    fun approveMemoryProposal(
+        proposal: com.forgemind.app.data.db.MemoryProposalEntity,
+        onDone: () -> Unit = {}
+    ) {
+        val chatId = _currentSessionId.value ?: proposal.sourceSessionId
+        memoryAction(
+            action = { memoryRepository.approve(chatId, proposal.id) },
+            onDone = {
+                showToast(str(R.string.memory_toast_approved_fmt, proposal.title.ifBlank { proposal.scopeType }))
+                onDone()
+            }
+        )
+    }
+    fun rejectMemoryProposal(
+        proposal: com.forgemind.app.data.db.MemoryProposalEntity,
+        onDone: () -> Unit = {}
+    ) {
+        val chatId = _currentSessionId.value ?: proposal.sourceSessionId
+        memoryAction(
+            action = { memoryRepository.reject(chatId, proposal.id) },
+            onDone = {
+                showToast(str(R.string.memory_toast_rejected))
+                onDone()
+            }
+        )
+    }
+    fun approveAllApplicableMemoryProposals(proposals: List<com.forgemind.app.data.db.MemoryProposalEntity>) {
+        val chatId = _currentSessionId.value ?: return
+        val applicable = proposals.filter {
+            it.scopeType == "CHAT" && it.scopeKey == chatId ||
+                it.scopeType == "GLOBAL" && it.scopeKey == com.forgemind.app.data.memory.MemoryPolicy.USER_PROFILE_KEY
+        }
+        if (applicable.isEmpty()) return
+        memoryAction(
+            action = {
+                for (p in applicable) {
+                    memoryRepository.approve(chatId, p.id)
+                }
+            },
+            onDone = {
+                showToast(str(R.string.memory_toast_approved_all_fmt, applicable.size))
+            }
+        )
+    }
+    fun rejectAllMemoryProposals(proposals: List<com.forgemind.app.data.db.MemoryProposalEntity>) {
+        val chatId = _currentSessionId.value ?: return
+        if (proposals.isEmpty()) return
+        memoryAction(
+            action = {
+                for (p in proposals) {
+                    memoryRepository.reject(chatId, p.id)
+                }
+            },
+            onDone = {
+                showToast(str(R.string.memory_toast_rejected_all_fmt, proposals.size))
+            }
+        )
     }
     fun memoryAction(action: suspend () -> Unit, onDone: () -> Unit = {}) {
         if (memoryBusy.value) return

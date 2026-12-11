@@ -584,6 +584,15 @@ class WorkspaceManager(
             }
     }
 
+    data class PdfReadProvenance(
+        val extractionMethod: String = "pdfbox_text_layer",
+        val textLayerPresent: Boolean,
+        val ocrUsed: Boolean = false,
+        val pageCount: Int,
+        val emptyPages: Int = 0,
+        val warning: String? = null
+    )
+
     data class FileReadPage(
         val text: String,
         val path: String,
@@ -596,7 +605,8 @@ class WorkspaceManager(
         val hasMore: Boolean,
         val nextOffsetLine: Int?,
         val truncatedByCharBudget: Boolean,
-        val lineTruncated: Boolean = false
+        val lineTruncated: Boolean = false,
+        val pdfProvenance: PdfReadProvenance? = null
     )
 
     suspend fun readFile(
@@ -629,7 +639,7 @@ class WorkspaceManager(
             val bytes = readRawBytes(env, path, internalProject, sshServer).getOrThrow()
             val sha = sha256Hex(bytes)
             if (path.lowercase().endsWith(".pdf")) {
-                val pdfText = extractPdfText(bytes, path)
+                val (pdfText, prov) = extractPdfDetailed(bytes, path)
                 val pdfLines = splitLogicalLines(pdfText)
                 return@runCatching FileReadPage(
                     text = pdfText,
@@ -642,7 +652,8 @@ class WorkspaceManager(
                     returnedLines = pdfLines.size,
                     hasMore = false,
                     nextOffsetLine = null,
-                    truncatedByCharBudget = false
+                    truncatedByCharBudget = false,
+                    pdfProvenance = prov
                 )
             }
             if (isLikelyBinary(path) || looksBinaryBytes(bytes)) {
@@ -1913,9 +1924,38 @@ class WorkspaceManager(
                 }
                 WorkspaceEnvType.TERMUX_SSH -> {
                     val remote = termuxBridge.withSftp(sshServer) { _, baseDir -> resolveRemotePath(baseDir, path) }
+                    val q = TermuxBridge.shellSingleQuote(remote)
+                    val pyProbe = "if command -v python3 >/dev/null 2>&1; then python3 -c " +
+                        TermuxBridge.shellSingleQuote(
+                            "import hashlib,os,sys,datetime\n" +
+                                "p=sys.argv[1]\n" +
+                                "if not os.path.exists(p): sys.stderr.write('Object not found: '+p+'\\n'); sys.exit(1)\n" +
+                                "st=os.stat(p); is_dir=os.path.isdir(p); kind='directory' if is_dir else 'file'\n" +
+                                "print('Absolute path: '+os.path.realpath(p))\n" +
+                                "print('Type: '+kind)\n" +
+                                "print('Size: '+str(st.st_size)+' bytes')\n" +
+                                "if not is_dir and st.st_size<=33554432:\n" +
+                                "  h=hashlib.sha256()\n" +
+                                "  with open(p,'rb') as f:\n" +
+                                "    for b in iter(lambda: f.read(65536), b''): h.update(b)\n" +
+                                "  print('SHA-256: '+h.hexdigest())\n" +
+                                "if not is_dir and st.st_size<2097152:\n" +
+                                "  try:\n" +
+                                "    raw=open(p,'rb').read()\n" +
+                                "    if b'\\x00' not in raw[:8192]:\n" +
+                                "      txt=raw.decode('utf-8')\n" +
+                                "      ls=txt.splitlines()\n" +
+                                "      print('Lines: '+str(len(ls)))\n" +
+                                "  except Exception: pass\n" +
+                                "if is_dir:\n" +
+                                "  try: print('Items inside: '+str(len(os.listdir(p))))\n" +
+                                "  except Exception: pass\n" +
+                                "print('Modified: '+datetime.datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S'))\n"
+                        ) +
+                        " $q; else ls -ld --full-time $q 2>/dev/null || stat $q; fi"
                     val res = termuxBridge.runCommand(
-                        "ls -ld --full-time ${TermuxBridge.shellSingleQuote(remote)} 2>/dev/null || stat ${TermuxBridge.shellSingleQuote(remote)}",
-                        timeoutSeconds = 12,
+                        pyProbe,
+                        timeoutSeconds = 15,
                         serverHint = sshServer
                     )
                     if (res.error != null || res.exitCode != 0) {
@@ -2683,12 +2723,35 @@ class WorkspaceManager(
     }
 
     private fun extractPdfText(bytes: ByteArray, path: String): String =
-        runCatching {
-            PDDocument.load(bytes).use { doc ->
-                val text = PDFTextStripper().getText(doc)
-                "PDF '$path' (${doc.numberOfPages} pages):\n\n$text"
+        extractPdfDetailed(bytes, path).first
+
+    internal fun extractPdfDetailed(bytes: ByteArray, path: String): Pair<String, PdfReadProvenance> =
+        formatPdfProvenance(InAppDocumentParser.parsePdf(bytes), path)
+
+    internal fun formatPdfProvenance(parsed: ParsedDocumentResult, path: String): Pair<String, PdfReadProvenance> {
+        val prov = PdfReadProvenance(
+            extractionMethod = parsed.extractionMethod.ifBlank { "pdfbox_text_layer" },
+            textLayerPresent = parsed.textLayerPresent,
+            ocrUsed = parsed.ocrUsed,
+            pageCount = parsed.pageCount,
+            emptyPages = parsed.emptyPages,
+            warning = parsed.warning
+        )
+        val formatted = buildString {
+            append(
+                "PDF '$path' (pages=${prov.pageCount}, extraction_method=${prov.extractionMethod}, " +
+                    "text_layer_present=${prov.textLayerPresent}, ocr_used=${prov.ocrUsed}, empty_pages=${prov.emptyPages}):"
+            )
+            if (!prov.warning.isNullOrBlank()) {
+                append("\nWarning: ${prov.warning}")
             }
-        }.getOrElse { "PDF read error for '$path': ${it.message}" }
+            if (parsed.text.isNotBlank()) {
+                append("\n\n")
+                append(parsed.text)
+            }
+        }
+        return formatted to prov
+    }
 
     private fun resolveSafeInternal(root: File, relPath: String): File {
         val clean = relPath.trim().trimStart('/')

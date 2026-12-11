@@ -1,12 +1,14 @@
 # ForgeMind tool protocol
 
-The 0.2.24 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The 0.2.25 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
 
 ## Calling tools
 
 Use native provider tool calling where supported. Text-only models can use the explicit XML/JSON protocol supported by the app. Plain chat text and fenced code examples are not terminal commands. An explicit `/term <command>` request opens a separate target/command confirmation.
 
-Code Mode exposes `codemode_search` and `codemode_execute`; each inner call obeys the current chat's permissions and edition capacity. An omitted chat ID means the calling chat, never the chat that happens to be visible in another window. An explicit ID selects another stored chat.
+Code Mode exposes `codemode_search` and `codemode_execute`; each inner call obeys the current chat's permissions and edition capacity. Human confirmation waits inside `codemode_execute` pause the JS execution countdown and use a separate approval wait budget (`approval_wait_ms`, `execution_ms`, `max_approval_wait_ms`). An omitted chat ID means the calling chat, never the chat that happens to be visible in another window. An explicit ID selects another stored chat.
+
+`file_read` on PDF files reports extraction provenance (`extraction_method`, `text_layer_present`, `ocr_used`, `page_count`, `empty_pages`, and scanned/empty-page warnings). `file_info` returns unified `Type`, `Size`, `SHA-256`, `Lines`, `Items inside`, and `Modified` fields across internal workspaces and `termux_ssh`. `agent_workspace_status` exposes ForgeMind process identity (`app_pid`, `app_started_at_ms`) alongside Termux helper identity.
 
 ## Browsing several pages
 

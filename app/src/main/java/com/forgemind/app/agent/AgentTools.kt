@@ -1936,8 +1936,10 @@ class AgentToolRegistry(
         val server = str("server")
         return workspaceManager.readFilePaged(env, path, off, lim, maxChars, internalProject, sshServer = server).fold(
             onSuccess = { page ->
+                val pdfProv = page.pdfProvenance
                 ToolRunOutput(
                     text = page.text,
+                    warnings = listOfNotNull(pdfProv?.warning),
                     structuredData = buildJsonObject {
                         put("ok", JsonPrimitive(true))
                         put("env", JsonPrimitive(env.id))
@@ -1956,6 +1958,14 @@ class AgentToolRegistry(
                         }
                         put("truncated_by_char_budget", JsonPrimitive(page.truncatedByCharBudget))
                         put("line_truncated", JsonPrimitive(page.lineTruncated))
+                        if (pdfProv != null) {
+                            put("extraction_method", JsonPrimitive(pdfProv.extractionMethod))
+                            put("text_layer_present", JsonPrimitive(pdfProv.textLayerPresent))
+                            put("ocr_used", JsonPrimitive(pdfProv.ocrUsed))
+                            put("page_count", JsonPrimitive(pdfProv.pageCount))
+                            put("empty_pages", JsonPrimitive(pdfProv.emptyPages))
+                            pdfProv.warning?.let { put("warning", JsonPrimitive(it)) }
+                        }
                     }
                 )
             },
@@ -3571,7 +3581,7 @@ class AgentToolRegistry(
             objSchema(mapOf("action" to strProp("index | remove | set_enabled"), "session_id" to strProp("Required for external MCP calls; ignored for in-chat calls"), "path" to strProp("File path for index"), "target_env" to strProp("internal | device_storage | saf | termux_ssh"), "server" to strProp("SSH profile ID"), "scope" to strProp("CHAT | FOLDER | ASSISTANT | MODEL | GLOBAL"), "title" to strProp("Optional title, up to 160 characters"), "document_id" to strProp("Existing ID for replacement/remove/toggle"), "expected_revision" to intProp("Existing revision from knowledge_search(action=list)"), "enabled" to boolProp("New enabled state")), emptyList())),
         spec("memory_search", "Читать подтверждённые заметки: CHAT — только эта беседа, GLOBAL — профиль пользователя между чатами. Это не история и не сводка контекста: их читай через chat_read_session. Пустой результат не означает отсутствия истории. Для внешних MCP-вызовов передай явный session_id (у MCP нет текущего чата). mode='auto' (по умолчанию) использует локальную ONNX-модель эмбеддингов, а если она не загружена — автоматически переключается (fallback) на mode='text' (подстрока без учёта регистра); явный mode='semantic' без модели вернёт ошибку. note_id возвращает полный текст одной доступной записи; предложения и чужие области не возвращаются.",
             objSchema(mapOf("session_id" to strProp("Обязателен для внешних MCP-вызовов (узнать ID через chat_list_sessions); внутри чата игнорируется"), "query" to strProp("Что нужно вспомнить; можно другими словами"), "mode" to strProp("auto (по умолчанию: semantic с авто-fallback на text, если локальная модель не загружена), semantic или text (подстрока)"), "note_id" to strProp("ID записи"), "limit" to intProp("Размер страницы (1..100, по умолчанию 20)"), "offset" to intProp("Смещение, по умолчанию 0")), emptyList())),
-        spec("memory_propose", "Предложить create/update/delete записи памяти в «Меню чата → Память». Приложение НЕ применяет её до явного подтверждения пользователем (даже в автопилоте), push-уведомление Android не отправляется, а само предложение хранится бессрочно без срока истечения. create: scope CHAT (по умолчанию, записи только этой беседы) или GLOBAL (только явно разрешённые пользователем сведения о нём для всех чатов, не содержание переписки); update/delete: note_id. Не отправляй одно предложение повторно.",
+        spec("memory_propose", "Предложить create/update/delete записи памяти: предложение сразу отображается в чате компактным баннером с быстрым подтверждением/отклонением и на вкладке «Память → Предложения». Приложение НЕ применяет его до явного подтверждения владельцем (даже в автопилоте), системное push-уведомление Android не отправляется, а само предложение хранится бессрочно. create: scope CHAT (по умолчанию, только эта беседа) или GLOBAL (только явно разрешённые пользователем сведения о нём для всех чатов, не переписка); update/delete: note_id. Не отправляй одно предложение повторно.",
             objSchema(mapOf("session_id" to strProp("Обязателен для внешних MCP-вызовов; внутри чата игнорируется"), "action" to strProp("create, update или delete"), "scope" to strProp("CHAT (по умолчанию: только эта беседа) | GLOBAL (явно одобренный профиль пользователя)"), "title" to strProp("Название до 120 символов"), "content" to strProp("Полный текст до 8000 символов"), "note_id" to strProp("ID изменяемой или удаляемой записи")), emptyList())),
         spec(
             "web_download",
@@ -3702,7 +3712,7 @@ class AgentToolRegistry(
         ),
         spec(
             "file_read",
-            "Прочитать текстовый файл, код или PDF по строкам с однозначной пагинацией (total_lines, offset_line, end_line, has_more, next_offset_line, sha256) и остановкой по целой границе строки в пределах max_chars.",
+            "Прочитать текстовый файл, код или PDF по строкам с однозначной пагинацией (total_lines, offset_line, end_line, has_more, next_offset_line, sha256) и остановкой по целой границе строки в пределах max_chars. Для PDF возвращает метаданные извлечения (extraction_method, text_layer_present, ocr_used=false, page_count, empty_pages) и явное предупреждение, если текстовый слой отсутствует (скан).",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу"),

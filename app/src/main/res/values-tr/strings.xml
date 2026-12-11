@@ -2653,4 +2653,30 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="archive_preset_unlimited">Sınırsız</string>
     <string name="archive_preset_days_fmt">%1$dg</string>
     <string name="archive_apply_now_btn">Arşivleme kurallarını şimdi uygula</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Notlar (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Öneriler (%1$d)</string>
+    <string name="memory_tab_settings">Ayarlar</string>
+    <string name="memory_filter_all">Tümü</string>
+    <string name="memory_filter_chat">Bu sohbet</string>
+    <string name="memory_filter_profile">Profil</string>
+    <string name="memory_filter_legacy_fmt">Eski (%1$d)</string>
+    <string name="memory_proposals_empty">Bekleyen bellek önerisi yok. Bir model memory_propose ile bilgi kaydetmeyi önerdiğinde onayınız için burada görünür.</string>
+    <string name="memory_banner_title_fmt">Bellek önerisi (%1$d)</string>
+    <string name="memory_banner_review_all">İncele</string>
+    <string name="memory_approve_all_fmt">Tümünü onayla (%1$d)</string>
+    <string name="memory_reject_all">Tümünü reddet</string>
+    <string name="memory_details_btn">Detaylar</string>
+    <string name="memory_folder_shared_context_hint">Bu klasör Ortak Klasör Bağlamı ve Arşiv DB kullanır (klasör ayarlarından yapılandırılır). Aşağıdaki notlar mevcut sohbet ve profilinize aittir.</string>
+    <string name="memory_toast_approved_fmt">Belleğe kaydedildi: %1$s</string>
+    <string name="memory_toast_rejected">Bellek önerisi reddedildi</string>
+    <string name="memory_toast_approved_all_fmt">%1$d bellek önerisi onaylandı</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d bellek önerisi reddedildi</string>
+    <string name="memory_settings_legend_chat">Sohbet belleği: yalnızca bu sohbete özel bilgiler.</string>
+    <string name="memory_settings_legend_profile">Kullanıcı profili: tüm sohbetlerde paylaşılan onaylı bilgiler.</string>
+    <string name="memory_active_count_fmt">%1$d aktif</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Şu an bağlı: %1$s</string>
+    <string name="chat_empty_stack_minimal">Şu an bağlı: yalnızca sohbet (diğer araçlar Ayarlar üzerinden etkinleştirilir)</string>
 </resources>

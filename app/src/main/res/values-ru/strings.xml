@@ -2683,4 +2683,30 @@
     <string name="archive_preset_unlimited">Без лимита</string>
     <string name="archive_preset_days_fmt">%1$dд</string>
     <string name="archive_apply_now_btn">Применить правила архивации сейчас</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">Заметки (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">Предложения (%1$d)</string>
+    <string name="memory_tab_settings">Настройки</string>
+    <string name="memory_filter_all">Все</string>
+    <string name="memory_filter_chat">Этот чат</string>
+    <string name="memory_filter_profile">Профиль</string>
+    <string name="memory_filter_legacy_fmt">Наследие (%1$d)</string>
+    <string name="memory_proposals_empty">Нет ожидающих предложений памяти. Когда модель предложит сохранить факт через memory_propose, он появится здесь для подтверждения.</string>
+    <string name="memory_banner_title_fmt">Предложение памяти (%1$d)</string>
+    <string name="memory_banner_review_all">Открыть</string>
+    <string name="memory_approve_all_fmt">Принять все (%1$d)</string>
+    <string name="memory_reject_all">Отклонить все</string>
+    <string name="memory_details_btn">Подробнее</string>
+    <string name="memory_folder_shared_context_hint">Эта папка использует Общий контекст папки и архив-базу (настраивается в параметрах папки). Заметки ниже относятся к текущему чату и профилю пользователя.</string>
+    <string name="memory_toast_approved_fmt">Сохранено в память: %1$s</string>
+    <string name="memory_toast_rejected">Предложение памяти отклонено</string>
+    <string name="memory_toast_approved_all_fmt">Принято предложений памяти: %1$d</string>
+    <string name="memory_toast_rejected_all_fmt">Отклонено предложений памяти: %1$d</string>
+    <string name="memory_settings_legend_chat">Память чата: факты только для этой беседы.</string>
+    <string name="memory_settings_legend_profile">Профиль пользователя: одобренные факты для всех чатов.</string>
+    <string name="memory_active_count_fmt">%1$d акт.</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">Подключено сейчас: %1$s</string>
+    <string name="chat_empty_stack_minimal">Подключено сейчас: только чат (остальные инструменты подключаются в Настройках)</string>
 </resources>

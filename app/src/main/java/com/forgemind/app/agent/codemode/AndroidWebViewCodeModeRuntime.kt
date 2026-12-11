@@ -181,9 +181,10 @@ class AndroidWebViewCodeModeRuntime(
         val resultDeferred = CompletableDeferred<Pair<Boolean, String>>()
         val webViewRef = java.util.concurrent.atomic.AtomicReference<WebView?>(null)
 
+        val approvalTracker = kotlinx.coroutines.currentCoroutineContext()[CodeModeApprovalTracker]
         try {
-            return withTimeout(timeoutMs) {
-                val createdView = withContext(Dispatchers.Main) {
+            val createdView = withTimeout(15_000L) {
+                val view = withContext(Dispatchers.Main) {
                     WebView(context.applicationContext).apply {
                         webViewRef.set(this)
                         settings.apply {
@@ -324,27 +325,48 @@ class AndroidWebViewCodeModeRuntime(
                     }
                 }
                 pageReady.await()
+                view
+            }
 
-                val codeB64 = CodeModeSandboxJs.toBase64Utf8(code)
-                val slugsB64 = CodeModeSandboxJs.toBase64Utf8(CodeModeSandboxJs.encodeServerSlugs(serverSlugs))
-                withContext(Dispatchers.Main) {
-                    createdView.evaluateJavascript(
-                        "window.__fmRunCodeMode('$runId','$codeB64','$slugsB64');",
-                        null
-                    )
-                }
-
-                val (ok, payloadJson) = resultDeferred.await()
-                parseJsPayload(
-                    ok = ok,
-                    payloadJson = payloadJson,
-                    trace = traceList.toList(),
-                    durationMs = System.currentTimeMillis() - startedMs
+            val codeB64 = CodeModeSandboxJs.toBase64Utf8(code)
+            val slugsB64 = CodeModeSandboxJs.toBase64Utf8(CodeModeSandboxJs.encodeServerSlugs(serverSlugs))
+            withContext(Dispatchers.Main) {
+                createdView.evaluateJavascript(
+                    "window.__fmRunCodeMode('$runId','$codeB64','$slugsB64');",
+                    null
                 )
             }
+
+            val (ok, payloadJson) = if (approvalTracker != null) {
+                approvalTracker.awaitWithSeparateBudgets(resultDeferred, timeoutMs)
+            } else {
+                withTimeout(timeoutMs) { resultDeferred.await() }
+            }
+            return parseJsPayload(
+                ok = ok,
+                payloadJson = payloadJson,
+                trace = traceList.toList(),
+                durationMs = System.currentTimeMillis() - startedMs
+            )
+        } catch (apTimeout: ApprovalWaitTimeoutException) {
+            approvalTracker?.expireAllPending("expired_on_approval_timeout")
+            return CodeModeRunResult(
+                ok = false,
+                errorMessage = apTimeout.message ?: "Code Mode approval wait timed out.",
+                trace = traceList.toList(),
+                durationMs = System.currentTimeMillis() - startedMs
+            )
+        } catch (execTimeout: ExecutionBudgetTimeoutException) {
+            approvalTracker?.expireAllPending("expired_on_timeout")
+            return CodeModeRunResult(
+                ok = false,
+                errorMessage = execTimeout.message ?: "Code Mode execution timed out after ${timeoutMs / 1000}s.",
+                trace = traceList.toList(),
+                durationMs = System.currentTimeMillis() - startedMs
+            )
         } catch (_: TimeoutCancellationException) {
             // Atomically expire any pending owner approvals BEFORE returning so a late tap can never mutate state.
-            kotlinx.coroutines.currentCoroutineContext()[CodeModeApprovalTracker]?.expireAllPending("expired_on_timeout")
+            approvalTracker?.expireAllPending("expired_on_timeout")
             return CodeModeRunResult(
                 ok = false,
                 errorMessage = "Code Mode execution timed out after ${timeoutMs / 1000}s.",

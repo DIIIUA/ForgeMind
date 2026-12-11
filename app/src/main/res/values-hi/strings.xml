@@ -2653,4 +2653,30 @@
     <string name="archive_preset_unlimited">असीमित</string>
     <string name="archive_preset_days_fmt">%1$dदि</string>
     <string name="archive_apply_now_btn">आर्काइव नियम अभी लागू करें</string>
+
+    <!-- Memory UI overhaul & chat stack status (0.2.25) -->
+    <string name="memory_tab_notes_fmt">नोट्स (%1$d)</string>
+    <string name="memory_tab_proposals_fmt">प्रस्ताव (%1$d)</string>
+    <string name="memory_tab_settings">सेटिंग्स</string>
+    <string name="memory_filter_all">सभी</string>
+    <string name="memory_filter_chat">यह चैट</string>
+    <string name="memory_filter_profile">प्रोफ़ाइल</string>
+    <string name="memory_filter_legacy_fmt">पुराने (%1$d)</string>
+    <string name="memory_proposals_empty">कोई लंबित मेमोरी प्रस्ताव नहीं। जब मॉडल memory_propose से कुछ सहेजने का सुझाव देगा, वह यहाँ दिखेगा।</string>
+    <string name="memory_banner_title_fmt">मेमोरी प्रस्ताव (%1$d)</string>
+    <string name="memory_banner_review_all">देखें</string>
+    <string name="memory_approve_all_fmt">सभी स्वीकारें (%1$d)</string>
+    <string name="memory_reject_all">सभी अस्वीकारें</string>
+    <string name="memory_details_btn">विवरण</string>
+    <string name="memory_folder_shared_context_hint">यह फ़ोल्डर साझा संदर्भ और आर्काइव डेटाबेस उपयोग करता है (फ़ोल्डर सेटिंग्स में)। नीचे के नोट्स वर्तमान चैट और आपकी प्रोफ़ाइल के हैं।</string>
+    <string name="memory_toast_approved_fmt">मेमोरी में सहेजा गया: %1$s</string>
+    <string name="memory_toast_rejected">मेमोरी प्रस्ताव अस्वीकृत</string>
+    <string name="memory_toast_approved_all_fmt">%1$d मेमोरी प्रस्ताव स्वीकृत</string>
+    <string name="memory_toast_rejected_all_fmt">%1$d मेमोरी प्रस्ताव अस्वीकृत</string>
+    <string name="memory_settings_legend_chat">चैट मेमोरी: केवल इस बातचीत के तथ्य।</string>
+    <string name="memory_settings_legend_profile">उपयोगकर्ता प्रोफ़ाइल: सभी चैट में साझा स्वीकृत तथ्य।</string>
+    <string name="memory_active_count_fmt">%1$d सक्रिय</string>
+    <string name="memory_pending_badge_fmt">+%1$d</string>
+    <string name="chat_empty_stack_ready_fmt">अभी जुड़ा हुआ: %1$s</string>
+    <string name="chat_empty_stack_minimal">अभी जुड़ा हुआ: केवल चैट (अन्य टूल सेटिंग्स से जुड़ते हैं)</string>
 </resources>
