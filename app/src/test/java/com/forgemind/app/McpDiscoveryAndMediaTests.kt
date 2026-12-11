@@ -278,7 +278,7 @@ class McpDiscoveryAndMediaTests {
 
             // 2) Outgoing LLM tool specs must stay strictly built-in (78), NOT bloated by MCP schemas
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
-            assertEquals(81, specs.size)
+            assertEquals(84, specs.size)
             assertFalse(specs.any { it.name.contains("secret_mcp_tool") })
 
             // 2b) Calling mcp_list_servers() with no args reveals configured server names only on demand

@@ -90,6 +90,7 @@ class AgentToolRegistry(
     private val archiveManager: ChatArchiveManager? = null,
     private val semanticSearch: com.forgemind.app.data.memory.LocalSemanticSearch? = null,
     private val localAiManager: com.forgemind.app.localai.LocalAiModelManager? = null,
+    private val mediaGenerationEngine: com.forgemind.app.media.MediaGenerationEngine? = null,
     private val termuxPackageInventory: TermuxPackageInventoryManager? = null,
     private val appContext: android.content.Context? = null,
     private val codeModeJsRuntime: CodeModeJsRuntime? = null,
@@ -380,6 +381,15 @@ class AgentToolRegistry(
             runCatching { termuxBridge.remote.installed() && termuxBridge.remote.available(forCommands = true) }.getOrDefault(false)
         val localState = localAiManager?.state?.value
         val enabledMcp = runCatching { mcpManager.getAllServers().count { it.enabled } }.getOrDefault(0)
+        val mediaCfg = settingsRepo?.mediaGenerationSettings?.value
+        val provs = settingsRepo?.providerConfigs?.value.orEmpty()
+        val localOnly = settingsRepo?.agentSettings?.value?.localOnlyMode == true
+        val readyImg = mediaCfg?.endpoints?.count {
+            it.kind == com.forgemind.app.data.model.MediaEndpointKind.IMAGE && it.isReady(provs, localOnly)
+        } ?: 0
+        val readyVid = mediaCfg?.endpoints?.count {
+            it.kind == com.forgemind.app.data.model.MediaEndpointKind.VIDEO && it.isReady(provs, localOnly)
+        } ?: 0
         return LiveCapabilityAvailability(
             accessibilityConnected = ForgeAccessibilityService.isConnected.value,
             termuxBridgeReady = bridgeReady,
@@ -389,6 +399,8 @@ class AgentToolRegistry(
             safConnected = !workspaceManager.safRootUri?.toString().isNullOrBlank(),
             localAiVisionReady = localState?.visionReady == true,
             localAiTextReady = localState?.textReady == true,
+            readyImageEndpoints = readyImg,
+            readyVideoEndpoints = readyVid,
             enabledMcpServers = enabledMcp,
             playStoreBuild = com.forgemind.app.BuildConfig.PLAY_STORE_BUILD
         )
@@ -1612,6 +1624,171 @@ class AgentToolRegistry(
         )
     }
 
+    private suspend fun executeMediaTool(
+        toolName: String,
+        args: JsonObject,
+        str: (String) -> String?,
+        int: (String, Int) -> Int,
+        bool: (String, Boolean) -> Boolean,
+        resolveEnv: () -> WorkspaceEnvType,
+        internalProject: String,
+        sessionId: String
+    ): ToolRunOutput {
+        val eng = mediaGenerationEngine
+            ?: return ToolRunOutput("Движок API-генерации медиа недоступен в этом контексте.", isError = true, errorCode = "MEDIA_ENGINE_UNAVAILABLE")
+        return when (toolName) {
+            "media_endpoints" -> {
+                val statusJson = eng.buildEndpointsStatusJson()
+                ToolRunOutput(statusJson.toString(), structuredData = statusJson)
+            }
+            "media_generate_image" -> {
+                val prompt = str("prompt")?.trim().orEmpty()
+                if (prompt.isBlank()) {
+                    return ToolRunOutput("Отсутствует обязательный параметр prompt для media_generate_image.", isError = true, errorCode = "MISSING_PROMPT")
+                }
+                val env = resolveEnv()
+                val server = str("server")
+                val sourcePath = str("source_image_path")?.trim()?.takeIf { it.isNotEmpty() }
+                var srcBytes: ByteArray? = null
+                var srcMime = "image/png"
+                var srcName = "source.png"
+                if (sourcePath != null) {
+                    val srcEnv = WorkspaceEnvType.fromId(str("source_env")) ?: env
+                    val loaded = workspaceManager.readRawBytes(srcEnv, sourcePath, internalProject, server, maxBytes = MAX_LOCAL_AI_IMAGE_BYTES)
+                        .getOrElse { err ->
+                            return ToolRunOutput("Не удалось прочитать source_image_path '$sourcePath': ${err.message}", isError = true, errorCode = "SOURCE_IMAGE_READ_FAILED")
+                        }
+                    srcBytes = loaded
+                    srcName = sourcePath.substringAfterLast('/').ifBlank { "source.png" }
+                    srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(loaded, "image/png")
+                }
+                val seedLong = (args["seed"] as? JsonPrimitive)?.longOrNull
+                val res = eng.generateImage(
+                    com.forgemind.app.media.ImageGenerationRequest(
+                        prompt = prompt,
+                        endpointQuery = str("endpoint"),
+                        modelOverride = str("model"),
+                        negativePrompt = str("negative_prompt"),
+                        size = str("size"),
+                        aspectRatio = str("aspect_ratio"),
+                        count = int("count", 1),
+                        quality = str("quality"),
+                        style = str("style"),
+                        seed = seedLong,
+                        sourceImageBytes = srcBytes,
+                        sourceImageMime = srcMime,
+                        sourceImageName = srcName,
+                        saveToPath = str("save_to_path"),
+                        targetEnv = env,
+                        internalProject = internalProject,
+                        sshServer = server,
+                        attachToChat = bool("attach_to_chat", true),
+                        sessionId = sessionId
+                    )
+                )
+                if (!res.ok) {
+                    ToolRunOutput(
+                        text = "Ошибка media_generate_image (${res.errorCode ?: "ERROR"}): ${res.error}",
+                        isError = true,
+                        errorCode = res.errorCode,
+                        structuredData = res.toStructuredJson()
+                    )
+                } else {
+                    val fileSummary = res.files.joinToString("\n") { f ->
+                        "- ${f.targetEnv}/${f.workspacePath} (${f.sizeBytes} байт, ${f.mimeType}, sha256=${f.sha256.take(12)}…)"
+                    }
+                    val txt = buildString {
+                        appendLine("Изображение сгенерировано через '${res.endpointName}' (${res.model}, ${res.elapsedMs} мс):")
+                        append(fileSummary)
+                        res.revisedPrompt?.takeIf { it.isNotBlank() }?.let {
+                            appendLine()
+                            append("Уточнённый промпт: $it")
+                        }
+                    }
+                    ToolRunOutput(
+                        text = txt,
+                        outgoingAttachments = res.files.mapNotNull { it.attachment },
+                        structuredData = res.toStructuredJson()
+                    )
+                }
+            }
+            "media_generate_video" -> {
+                val prompt = str("prompt")?.trim().orEmpty()
+                val pollJobId = str("poll_only_job_id")?.trim()?.takeIf { it.isNotEmpty() }
+                if (prompt.isBlank() && pollJobId == null) {
+                    return ToolRunOutput("Укажи prompt (для запуска генерации) или poll_only_job_id (для продолжения ожидания).", isError = true, errorCode = "MISSING_PROMPT")
+                }
+                val env = resolveEnv()
+                val server = str("server")
+                val sourcePath = str("source_image_path")?.trim()?.takeIf { it.isNotEmpty() }
+                var srcBytes: ByteArray? = null
+                var srcMime = "image/png"
+                var srcName = "source.png"
+                if (sourcePath != null) {
+                    val srcEnv = WorkspaceEnvType.fromId(str("source_env")) ?: env
+                    val loaded = workspaceManager.readRawBytes(srcEnv, sourcePath, internalProject, server, maxBytes = MAX_LOCAL_AI_IMAGE_BYTES)
+                        .getOrElse { err ->
+                            return ToolRunOutput("Не удалось прочитать source_image_path '$sourcePath': ${err.message}", isError = true, errorCode = "SOURCE_IMAGE_READ_FAILED")
+                        }
+                    srcBytes = loaded
+                    srcName = sourcePath.substringAfterLast('/').ifBlank { "source.png" }
+                    srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(loaded, "image/png")
+                }
+                val durationOpt = (args["duration_seconds"] as? JsonPrimitive)?.intOrNull
+                val audioOpt = (args["audio"] as? JsonPrimitive)?.booleanOrNull
+                val seedLong = (args["seed"] as? JsonPrimitive)?.longOrNull
+                val res = eng.generateVideo(
+                    com.forgemind.app.media.VideoGenerationRequest(
+                        prompt = prompt,
+                        endpointQuery = str("endpoint"),
+                        modelOverride = str("model"),
+                        negativePrompt = str("negative_prompt"),
+                        aspectRatio = str("aspect_ratio"),
+                        durationSeconds = durationOpt,
+                        resolution = str("resolution"),
+                        audio = audioOpt,
+                        seed = seedLong,
+                        sourceImageBytes = srcBytes,
+                        sourceImageMime = srcMime,
+                        sourceImageName = srcName,
+                        saveToPath = str("save_to_path"),
+                        targetEnv = env,
+                        internalProject = internalProject,
+                        sshServer = server,
+                        attachToChat = bool("attach_to_chat", true),
+                        waitTimeoutSeconds = int("wait_timeout_seconds", 240),
+                        pollOnlyJobId = pollJobId,
+                        sessionId = sessionId
+                    )
+                )
+                if (!res.ok) {
+                    ToolRunOutput(
+                        text = "Ошибка media_generate_video (${res.errorCode ?: "ERROR"}): ${res.error}",
+                        isError = true,
+                        errorCode = res.errorCode,
+                        structuredData = res.toStructuredJson()
+                    )
+                } else if (res.status == "IN_PROGRESS") {
+                    ToolRunOutput(
+                        text = "Видео ещё генерируется на '${res.endpointName}' (job_id=${res.jobId}, ${res.elapsedMs} мс). " +
+                            "Повтори media_generate_video(poll_only_job_id='${res.jobId}', endpoint='${res.endpointId}') без повторной отправки.",
+                        structuredData = res.toStructuredJson()
+                    )
+                } else {
+                    val fileSummary = res.files.joinToString("\n") { f ->
+                        "- ${f.targetEnv}/${f.workspacePath} (${f.sizeBytes} байт, ${f.mimeType}, sha256=${f.sha256.take(12)}…)"
+                    }
+                    ToolRunOutput(
+                        text = "Видео сгенерировано через '${res.endpointName}' (${res.model}, ${res.elapsedMs} мс):\n$fileSummary",
+                        outgoingAttachments = res.files.mapNotNull { it.attachment },
+                        structuredData = res.toStructuredJson()
+                    )
+                }
+            }
+            else -> ToolRunOutput("Неизвестный медиа-инструмент: $toolName", isError = true)
+        }
+    }
+
     private suspend fun executeMemory(
         toolName: String,
         str: (String) -> String?,
@@ -2484,6 +2661,9 @@ class AgentToolRegistry(
                     ToolRunOutput(outJson)
                 }
             }
+
+            "media_endpoints", "media_generate_image", "media_generate_video" ->
+                executeMediaTool(toolName, args, str, int, bool, resolveEnv, internalProject, sessionId)
 
             "device_clipboard" -> {
                 val action = str("action")?.trim()?.lowercase().orEmpty()
@@ -3649,7 +3829,7 @@ class AgentToolRegistry(
             "Весь функционал приложения ForgeMind одним вызовом по 12 областям. capabilities_catalog({}) даёт компактный обзор всех встроенных инструментов и подключённых MCP-серверов; area — подробности одной области с параметрами и ограничениями; name — полное описание и JSON-схема инструмента; query — поиск (mode=auto с авто-fallback на text). Состояние сред — agent_workspace_status (в реальном времени) и check_environment_status.",
             objSchema(
                 mapOf(
-                    "area" to strProp("Область: files, terminal, browser, screen, chat, memory, editor, mcp, app, local_ai, environment, schedules"),
+                    "area" to strProp("Область: files, terminal, browser, screen, chat, memory, editor, mcp, app, local_ai, media, environment, schedules"),
                     "name" to strProp("Точное имя встроенного инструмента: полное описание и JSON-схема"),
                     "query" to strProp("Задача или смысл искомого инструмента"),
                     "mode" to strProp("auto (локальная модель, если загружена, иначе слова), semantic или text"),
@@ -3943,6 +4123,62 @@ class AgentToolRegistry(
                     "max_tokens" to intProp("Максимум токенов ответа (64..2048, по умолчанию 768)")
                 ),
                 listOf("prompt")
+            )
+        ),
+        spec(
+            "media_endpoints",
+            "Показать подключённые API-эндпоинты генерации изображений и видео (OpenAI Images/Sora, OpenRouter Image, Venice Image/Video, Google Imagen/Veo, Custom/LAN HTTP), их статус готовности, модели по умолчанию и локальные HTTP-адреса (/api/media/*, /v1/images/generations). Никогда не раскрывает API-ключи.",
+            objSchema(emptyMap())
+        ),
+        spec(
+            "media_generate_image",
+            "Сгенерировать или отредактировать изображение через подключённый API-эндпоинт генерации изображений (доступно любой текстовой модели в чате). Сохраняет результат в 'internal/_temp/media/' (или в save_to_path) и при attach_to_chat=true (по умолчанию) сразу прикрепляет картинку в чат. Уважает режим localOnlyMode.",
+            objSchema(
+                mapOf(
+                    "prompt" to strProp("Подробное описание изображения или инструкции редактирования"),
+                    "endpoint" to strProp("ID или имя конкретного подключённого эндпоинта (из media_endpoints); если не указан — используется эндпоинт по умолчанию"),
+                    "model" to strProp("Переопределить model_id эндпоинта (опционально)"),
+                    "negative_prompt" to strProp("Что исключить на изображении (поддерживается Venice / Custom / SD)"),
+                    "size" to strProp("Размер, например '1024x1024', '1536x1024', '1024x1536'"),
+                    "aspect_ratio" to strProp("Соотношение сторон, например '1:1', '16:9', '9:16'"),
+                    "count" to intProp("Количество изображений (1..4, по умолчанию 1)"),
+                    "quality" to strProp("Качество (например 'low' | 'medium' | 'high' | 'hd')"),
+                    "style" to strProp("Стиль (например 'vivid' | 'natural')"),
+                    "seed" to intProp("Опциональный seed для воспроизводимости"),
+                    "source_image_path" to strProp("Путь к исходному изображению в рабочей среде для редактирования / img2img"),
+                    "source_env" to envProp("Среда, из которой читать source_image_path (по умолчанию target_env)"),
+                    "save_to_path" to strProp("Путь сохранения в рабочей среде (по умолчанию 'internal/_temp/media/img_<ts>.png')"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (если используется termux_ssh)"),
+                    "attach_to_chat" to boolProp("Прикрепить сгенерированное изображение в чат пользователю (по умолчанию true)")
+                ),
+                listOf("prompt")
+            )
+        ),
+        spec(
+            "media_generate_video",
+            "Сгенерировать видео (text-to-video или image-to-video) через подключённый API-эндпоинт видео (OpenAI Sora, Venice Video, Google Veo, Custom/LAN async HTTP). Сохраняет видео в 'internal/_temp/media/' и прикрепляет в чат (attach_to_chat=true). Если рендеринг не уложился в wait_timeout_seconds, возвращает status='IN_PROGRESS' и job_id — передай poll_only_job_id чтобы дождаться готовности без повторной генерации.",
+            objSchema(
+                mapOf(
+                    "prompt" to strProp("Описание сцены и движения для видео (необязательно при poll_only_job_id)"),
+                    "endpoint" to strProp("ID или имя конкретного видео-эндпоинта (из media_endpoints); если не указан — используется эндпоинт по умолчанию"),
+                    "model" to strProp("Переопределить model_id видео-эндпоинта (опционально)"),
+                    "negative_prompt" to strProp("Чего избегать в видео (опционально)"),
+                    "aspect_ratio" to strProp("Соотношение сторон, например '16:9', '9:16', '1:1'"),
+                    "duration_seconds" to intProp("Длительность видео в секундах (1..60, по умолчанию настройка эндпоинта)"),
+                    "resolution" to strProp("Разрешение, например '480p', '720p', '1080p'"),
+                    "audio" to boolProp("Включить ли генерацию звука, если модель поддерживает (опционально)"),
+                    "seed" to intProp("Опциональный seed"),
+                    "source_image_path" to strProp("Путь к исходному изображению в рабочей среде для image-to-video"),
+                    "source_env" to envProp("Среда, из которой читать source_image_path (по умолчанию target_env)"),
+                    "save_to_path" to strProp("Путь сохранения видео (по умолчанию 'internal/_temp/media/vid_<ts>.mp4')"),
+                    "target_env" to envProp(),
+                    "server" to strProp("Имя или ID SSH-сервера (если используется termux_ssh)"),
+                    "attach_to_chat" to boolProp("Прикрепить готовое видео в чат пользователю (по умолчанию true)"),
+                    "wait_timeout_seconds" to intProp("Сколько секунд ждать завершения генерации за этот вызов (10..600, по умолчанию 240)"),
+                    "poll_only_job_id" to strProp("ID уже запущенной задачи из предыдущего status='IN_PROGRESS' для продолжения ожидания без повторной отправки")
+                ),
+                emptyList()
             )
         ),
         spec(
@@ -4325,12 +4561,14 @@ class AgentToolRegistry(
             "mcp" to "внешние MCP-серверы: подключение и вызов их инструментов",
             "app" to "уведомления, буфер обмена, голос, навигация по приложению, отзывы разработчику",
             "local_ai" to "локальные on-device модели анализа изображений (Vision), пакетного сравнения и текста с многошаговыми сессиями + встроенный HTTP-эндпоинт",
+            "media" to "API-генерация изображений и видео (OpenAI/OpenRouter/Venice/Gemini/Custom/LAN) + локальные HTTP-эндпоинты",
             "environment" to "карта сред и этот каталог",
-            "schedules" to "расписание отложенных и ежедневных запусков промптов"
+            "schedules" to "расписание отложенных и ежедневных запусков промптов (FIFO-очередь при пересечении с активным прогоном)"
         )
 
         fun toolArea(name: String): String = when {
             name.startsWith("local_") -> "local_ai"
+            name.startsWith("media_") -> "media"
             name.startsWith("memory_") || name.startsWith("knowledge_") -> "memory"
             name.startsWith("schedule_") -> "schedules"
             name in setOf("check_environment_status", "capabilities_catalog", "agent_workspace_status", "codemode_search", "codemode_execute") -> "environment"
@@ -4402,7 +4640,9 @@ class AgentToolRegistry(
             "report_tool_issue",
             "web_download",
             "file_patch",
-            "file_append"
+            "file_append",
+            "media_generate_image",
+            "media_generate_video"
         )
 
         private val DANGEROUS_CMD_REGEX = Regex(
@@ -4461,6 +4701,9 @@ class AgentToolRegistry(
             "local_analyze_image",
             "local_analyze_images",
             "local_analyze_text",
+            "media_endpoints",
+            "media_generate_image",
+            "media_generate_video",
             "device_clipboard",
             "send_file_to_chat",
             "agent_workspace_status",

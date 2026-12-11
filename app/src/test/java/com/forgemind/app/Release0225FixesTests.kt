@@ -330,9 +330,9 @@ class Release0225FixesTests {
             )
             val specs = registry.buildToolSpecs(AgentSettings(autoApproveAll = true))
             val distinctNames = specs.map { it.name }.distinct()
-            assertEquals("ForgeMind 0.2.25 must preserve exactly 81 built-in tools", 81, distinctNames.size)
+            assertEquals("ForgeMind 0.2.26+ must expose exactly 84 built-in tools", 84, distinctNames.size)
             val distinctAreas = distinctNames.map { AgentToolRegistry.toolArea(it) }.distinct()
-            assertEquals("ForgeMind 0.2.25 must preserve exactly 12 tool areas", 12, distinctAreas.size)
+            assertEquals("ForgeMind 0.2.26+ must expose exactly 13 tool areas", 13, distinctAreas.size)
 
             val fileReadJson = Json.parseToJsonElement(
                 ToolCatalog.render(specs, emptyMap(), name = "file_read")

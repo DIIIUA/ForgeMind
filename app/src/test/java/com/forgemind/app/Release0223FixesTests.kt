@@ -230,7 +230,7 @@ class Release0223FixesTests {
             )
             val settings = AgentSettings(autoApproveAll = true)
             val specs = registry.buildToolSpecs(settings)
-            assertEquals(81, specs.size)
+            assertEquals(84, specs.size)
             val compactSpec = specs.first { it.name == "context_compact" }
             val props = compactSpec.parametersSchema["properties"]!!.jsonObject
             assertTrue(props.containsKey("mode"))

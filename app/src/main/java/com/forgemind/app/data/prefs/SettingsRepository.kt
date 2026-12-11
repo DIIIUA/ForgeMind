@@ -9,6 +9,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.ChatArchiveSettings
+import com.forgemind.app.data.model.MediaEndpointConfig
+import com.forgemind.app.data.model.MediaGenerationSettings
 import com.forgemind.app.data.model.EdgeWorkspaceConfig
 import com.forgemind.app.data.model.McpHostSettings
 import com.forgemind.app.data.model.ProviderConfig
@@ -67,6 +69,7 @@ class SettingsRepository(private val context: Context,
         val MCP_HOST_SETTINGS = stringPreferencesKey("mcp_host_settings_json")
         val LOCAL_AI_SETTINGS = stringPreferencesKey("local_ai_settings_json")
         val CHAT_ARCHIVE_SETTINGS = stringPreferencesKey("chat_archive_settings_json")
+        val MEDIA_GEN_SETTINGS = stringPreferencesKey("media_gen_settings_json")
         val UI_THEME_SETTINGS = stringPreferencesKey("ui_theme_settings_json")
         val EDGE_WORKSPACE_CONFIG = stringPreferencesKey("edge_workspace_config_json")
         val CONNECTION_STRIP_EXPANDED = booleanPreferencesKey("connection_strip_expanded")
@@ -77,6 +80,7 @@ class SettingsRepository(private val context: Context,
         val SAVED_SSH_PASSWORD_PREFIX = "ssh_pwd_"
         val SAVED_SSH_KEY_PREFIX = "ssh_key_"
         const val MCP_HEADERS_PREFIX = "mcp_headers_"
+        const val MEDIA_KEY_PREFIX = "media_key_"
         const val LICENSE_TOKEN_SF1 = "license_token_sf1"
     }
 
@@ -135,6 +139,9 @@ class SettingsRepository(private val context: Context,
 
     private val _chatArchiveSettings = MutableStateFlow(ChatArchiveSettings())
     val chatArchiveSettings: StateFlow<ChatArchiveSettings> = _chatArchiveSettings.asStateFlow()
+
+    private val _mediaGenerationSettings = MutableStateFlow(MediaGenerationSettings())
+    val mediaGenerationSettings: StateFlow<MediaGenerationSettings> = _mediaGenerationSettings.asStateFlow()
 
     private val _uiThemeSettings = MutableStateFlow(UiThemeSettings())
     val uiThemeSettings: StateFlow<UiThemeSettings> = _uiThemeSettings.asStateFlow()
@@ -302,6 +309,15 @@ class SettingsRepository(private val context: Context,
         _chatArchiveSettings.value = prefs[Keys.CHAT_ARCHIVE_SETTINGS]?.let { raw ->
             runCatching { json.decodeFromString<ChatArchiveSettings>(raw).normalized() }.getOrNull()
         } ?: ChatArchiveSettings()
+        val mediaBase = prefs[Keys.MEDIA_GEN_SETTINGS]?.let { raw ->
+            runCatching { json.decodeFromString<MediaGenerationSettings>(raw).normalized() }.getOrNull()
+        } ?: MediaGenerationSettings()
+        _mediaGenerationSettings.value = mediaBase.copy(
+            endpoints = mediaBase.endpoints.map { ep ->
+                val secKey = secretPrefs.getString("${Keys.MEDIA_KEY_PREFIX}${ep.id}", "") ?: ep.apiKey
+                ep.copy(apiKey = secKey)
+            }
+        ).normalized()
         _initialization.value=true
     } }
 
@@ -405,6 +421,13 @@ class SettingsRepository(private val context: Context,
         value.strings[Keys.MCP_HOST_SETTINGS.name]?.let { json.decodeFromString<McpHostSettings>(it) }
         value.strings[Keys.LOCAL_AI_SETTINGS.name]?.let { json.decodeFromString<LocalAiSettings>(it) }
         value.strings[Keys.CHAT_ARCHIVE_SETTINGS.name]?.let { json.decodeFromString<ChatArchiveSettings>(it) }
+        value.strings[Keys.MEDIA_GEN_SETTINGS.name]?.let { raw ->
+            val decoded = json.decodeFromString<MediaGenerationSettings>(raw)
+            require(decoded.endpoints.size <= 40)
+            decoded.endpoints.forEach { ep ->
+                require(ep.apiKey.isEmpty()) { "Media endpoint secrets must not be in ordinary settings" }
+            }
+        }
         value.strings[Keys.UI_THEME_SETTINGS.name]?.let { json.decodeFromString<UiThemeSettings>(it) }
         value.strings[Keys.FAVORITE_MODELS_JSON.name]?.let { json.decodeFromString<List<String>>(it) }
         value.strings[Keys.HIDDEN_BUILTIN_PROVIDERS.name]?.let { json.decodeFromString<List<String>>(it) }
@@ -718,6 +741,56 @@ class SettingsRepository(private val context: Context,
         dataStore.edit {
             it[Keys.CHAT_ARCHIVE_SETTINGS] = json.encodeToString(normalized)
         }
+    }
+
+    suspend fun saveMediaGenerationSettings(settings: MediaGenerationSettings) = configurationGate.write {
+        val normalized = settings.normalized()
+        val activeIds = normalized.endpoints.map { it.id }.toSet()
+        val editor = secretPrefs.edit()
+        secretPrefs.all.keys
+            .filter { it.startsWith(Keys.MEDIA_KEY_PREFIX) && it.removePrefix(Keys.MEDIA_KEY_PREFIX) !in activeIds }
+            .forEach { editor.remove(it) }
+        normalized.endpoints.forEach { ep ->
+            val keyName = "${Keys.MEDIA_KEY_PREFIX}${ep.id}"
+            val cleanKey = ep.apiKey.trim()
+            if (cleanKey.isEmpty()) editor.remove(keyName) else editor.putString(keyName, cleanKey)
+        }
+        check(editor.commit()) { "Could not save media endpoint keys" }
+        val sanitized = normalized.sanitizedForDataStore()
+        _mediaGenerationSettings.value = normalized
+        dataStore.edit {
+            it[Keys.MEDIA_GEN_SETTINGS] = json.encodeToString(sanitized)
+        }
+    }
+
+    suspend fun upsertMediaEndpoint(endpoint: MediaEndpointConfig) {
+        val clean = endpoint.normalized()
+        val current = _mediaGenerationSettings.value.endpoints
+        val replaced = if (current.any { it.id == clean.id }) {
+            current.map { if (it.id == clean.id) clean else it }
+        } else {
+            current + clean
+        }
+        val withDefault = if (clean.isDefault) {
+            replaced.map { if (it.kind == clean.kind && it.id != clean.id) it.copy(isDefault = false) else it }
+        } else {
+            replaced
+        }
+        saveMediaGenerationSettings(MediaGenerationSettings(withDefault))
+    }
+
+    suspend fun deleteMediaEndpoint(endpointId: String) {
+        val next = _mediaGenerationSettings.value.endpoints.filterNot { it.id == endpointId }
+        saveMediaGenerationSettings(MediaGenerationSettings(next))
+    }
+
+    suspend fun setMediaEndpointDefault(endpointId: String) {
+        val target = _mediaGenerationSettings.value.endpoints.firstOrNull { it.id == endpointId } ?: return
+        val next = _mediaGenerationSettings.value.endpoints.map { ep ->
+            if (ep.kind == target.kind) ep.copy(isDefault = ep.id == endpointId, enabled = if (ep.id == endpointId) true else ep.enabled)
+            else ep
+        }
+        saveMediaGenerationSettings(MediaGenerationSettings(next))
     }
 
     suspend fun setEditorTheme(theme: String) = configurationGate.write {

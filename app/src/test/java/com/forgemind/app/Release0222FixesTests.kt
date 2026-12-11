@@ -166,7 +166,7 @@ class Release0222FixesTests {
     @Test
     fun `knowledge and memory tool schemas expose session_id while total built-in count stays 81`() {
         val (registry, _) = testRegistry("mcp_schemas")
-        assertEquals(81, registry.builtInToolCount())
+        assertEquals(84, registry.builtInToolCount())
         val specs = registry.permissionToolSpecs().associateBy { it.name }
         for (toolName in listOf("knowledge_search", "knowledge_manage", "memory_search", "memory_propose")) {
             val props = specs.getValue(toolName).parametersSchema.jsonObject.getValue("properties").jsonObject

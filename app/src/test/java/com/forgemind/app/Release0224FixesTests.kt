@@ -243,8 +243,8 @@ class Release0224FixesTests {
             )
             val settings = AgentSettings(autoApproveAll = true)
             val specs = registry.buildToolSpecs(settings)
-            assertEquals(81, specs.size)
-            assertEquals(12, AgentToolRegistry.AREA_TITLES.size)
+            assertEquals(84, specs.size)
+            assertEquals(13, AgentToolRegistry.AREA_TITLES.size)
 
             val searchSpec = specs.first { it.name == "chat_search_history" }
             val searchProps = searchSpec.parametersSchema["properties"]!!.jsonObject

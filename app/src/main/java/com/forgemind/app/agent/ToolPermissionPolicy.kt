@@ -31,6 +31,8 @@ object ToolPermissionPolicy {
             name == "report_tool_issue" -> setOf(ToolPermissionGroup.WRITE)
             name in setOf("notify_user", "memory_propose", "knowledge_manage", "schedule_manage") -> setOf(ToolPermissionGroup.CHAT)
             name.startsWith("chat_") || name in setOf("context_compact", "voice_speak", "preview_server_control", "app_navigate") -> setOf(ToolPermissionGroup.CHAT)
+            name == "media_endpoints" -> setOf(ToolPermissionGroup.READ)
+            name in setOf("media_generate_image", "media_generate_video") -> setOf(ToolPermissionGroup.CHAT, ToolPermissionGroup.WRITE)
             name == "editor_list_tabs" -> setOf(ToolPermissionGroup.READ, ToolPermissionGroup.CHAT)
             name.startsWith("editor_") -> setOf(ToolPermissionGroup.CHAT)
             else -> setOf(ToolPermissionGroup.READ)

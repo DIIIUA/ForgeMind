@@ -430,7 +430,7 @@ class Round2AuditAndContextSyncTests {
     @Test
     fun browserBatchPreflightRejects101StepsBeforeExecutionAndSchemaInvariantHolds() = runTest {
         val (_, _, _, reg) = buildRegistryHarness()
-        assertEquals(83, reg.permissionToolSpecs().size)
+        assertEquals(86, reg.permissionToolSpecs().size)
         val specs = reg.buildToolSpecs(AgentSettings())
         val batchSpec = specs.first { it.name == "browser_agent_batch" }
         val props = batchSpec.parametersSchema["properties"]?.jsonObject

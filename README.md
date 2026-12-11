@@ -22,7 +22,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 | Chat and context | Streaming responses/reasoning, attachments, branches, folders, search, follow-up queue, immediate intervention, Stop, context controls, compaction and checkpoint restoration |
 | Models and assistants | OpenAI Chat/Responses, Anthropic, Gemini, Ollama and custom gateways; discovery, manual context settings, assistant profiles and additive global/chat instructions |
 | Memory and retrieval | Approved global user facts, isolated chat memory/context, local document knowledge base (RAG), semantic/text search and optional on-device ONNX reranking |
-| Agent tools | **81 built-in tools across 12 areas**; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
+| Agent tools | **84 built-in tools across 13 areas**; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
 | Terminal and Termux | Android shell, SSH and live Termux PTYs, separate managed sessions, Ctrl+C/four arrows, confirmed `/term` chat commands and durable command tasks |
 | Files and editor | App/shared/SAF/SFTP workspaces, dual panes, Sora editor, search, patches, pre-edit snapshots, archives and document text extraction |
 | Browser and screen | Separate user/agent browsers; up to 20 AI tabs and 20 parallel page loads in Full; all-page literal search, parallel per-tab action lanes, DOM, screenshots, JavaScript and optional Android Accessibility actions |
@@ -34,6 +34,11 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.26
+
+- **API Image & Video generation endpoints for chat models & local HTTP:** connect cloud or LAN image/video APIs (**OpenAI Images & Edits**, **OpenAI Sora Videos**, **OpenRouter Image**, **Venice Image & Video**, **Google Imagen & Veo**, and **Custom / LAN HTTP + async polling**) in **Settings → Image & Video API** (reusing existing provider keys/proxies or dedicated encrypted keys, with strict `localOnlyMode` isolation). Exposed as built-in **`media_endpoints`**, **`media_generate_image`**, and **`media_generate_video`** tools (**84 built-in tools across 13 areas**) so any text model in chat can generate images/videos directly into the conversation, plus loopback HTTP routes (`/api/media/endpoints`, `/api/media/generate-image`, `/api/media/generate-video`, `/v1/images/generations`) when MCP Host is enabled.
+- **Persistent FIFO queue for overlapping scheduled tasks:** scheduled runs overlapping with an active agent turn are queued persistently (`STATUS_QUEUED` with `queuePosition`/`queuedCount`) instead of being cancelled or stalled on WorkManager backoff, and execute automatically in strict FIFO order the instant the active run finishes (with WorkManager crash/Doze backup and atomic deduplication).
 
 ## In 0.2.25
 

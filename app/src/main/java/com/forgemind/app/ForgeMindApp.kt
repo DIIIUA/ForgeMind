@@ -51,7 +51,25 @@ class AppContainer(app: Application) {
     }
     val conversationFeatures by lazy { com.forgemind.app.data.prefs.ConversationFeatureStore(app, editionAccess) }
     val chatDrafts by lazy { com.forgemind.app.data.prefs.ChatDraftStore(app, appScope) }
-    val schedules by lazy { com.forgemind.app.scheduling.ScheduleService(app, conversationFeatures, db) { agentEngine.isRunning.value } }
+    val schedules by lazy {
+        com.forgemind.app.scheduling.ScheduleService(
+            context = app,
+            store = conversationFeatures,
+            db = db,
+            isAgentRunningProvider = { engineDelegate.isInitialized() && engineDelegate.value.isRunning.value },
+            executeQueuedRun = { pending ->
+                com.forgemind.app.scheduling.ScheduledPromptWorker.executeOccurrence(
+                    appContext = app,
+                    c = this,
+                    taskId = pending.taskId,
+                    expectedRevision = pending.revision,
+                    expectedDue = pending.dueAt,
+                    runNowNonce = if (pending.isRunNow) pending.occurrenceId.substringAfter(":now:", "") else null,
+                    cancelRedundantWork = true
+                )
+            }
+        )
+    }
     val semanticSearch by lazy { com.forgemind.app.data.memory.LocalSemanticSearch(app) }
     val knowledgeRepository by lazy { com.forgemind.app.data.knowledge.KnowledgeRepository(db,
         com.forgemind.app.data.knowledge.KnowledgeSourceStore(java.io.File(app.filesDir, "knowledge_sources")), semanticSearch) }
@@ -187,7 +205,8 @@ class AppContainer(app: Application) {
             toolRegistryProvider = { toolRegistry },
             searchSettingsProvider = { settingsRepo.searchSettings.value },
             localAiManagerProvider = { localAiManager },
-            workspaceManagerProvider = { workspaceManager }
+            workspaceManagerProvider = { workspaceManager },
+            mediaGenerationEngineProvider = { mediaGenerationEngine }
         )
     }
     val webScraper: WebScraperEngine by lazy { WebScraperEngine(app) }
@@ -245,6 +264,20 @@ class AppContainer(app: Application) {
             isLocalOnlyMode = { settingsRepo.agentSettings.value.localOnlyMode }
         )
     }
+    val mediaGenerationEngine: com.forgemind.app.media.MediaGenerationEngine by lazy {
+        com.forgemind.app.media.MediaGenerationEngine(
+            workspaceManager = workspaceManager,
+            mediaSettingsProvider = { settingsRepo.mediaGenerationSettings.value },
+            providerConfigsProvider = { settingsRepo.providerConfigs.value },
+            isLocalOnlyMode = { settingsRepo.agentSettings.value.localOnlyMode },
+            diagnostics = apiJournal.hub,
+            localHttpBaseUrlProvider = {
+                val st = mcpHostServer.runtimeState.value
+                val port = st.boundPort.takeIf { it > 0 } ?: settingsRepo.mcpHostSettings.value.port
+                if (st.isRunning && port > 0) "http://127.0.0.1:$port" else null
+            }
+        )
+    }
     val modelScanner: ModelScanner by lazy { ModelScanner() }
     val lanAiScanner: LanAiScanner by lazy { LanAiScanner() }
     val compactor: ContextCompactor by lazy { ContextCompactor(llmRouter) }
@@ -274,6 +307,7 @@ class AppContainer(app: Application) {
             knowledgeRepository = knowledgeRepository,
             teamController = agentTeam,
             localAiManager = localAiManager,
+            mediaGenerationEngine = mediaGenerationEngine,
             termuxPackageInventory = termuxPackageInventory,
             editionAccess = editionAccess,
             appContext = app,
@@ -419,6 +453,9 @@ class AppContainer(app: Application) {
                 if (localBackupsDelegate.isInitialized()) {
                     localBackups.yieldToInteractiveAgent()
                 }
+            },
+            onRunBecameIdle = {
+                schedules.onAgentIdle()
             }
         )
     }

@@ -1616,6 +1616,7 @@ internal fun EdgeTriggerEditorDialog(
                             add("SCREEN_CONTROL" to stringResource(R.string.settings_tab_screen_control))
                             add("PROVIDERS" to stringResource(R.string.settings_tab_providers))
                             add("LOCAL_AI" to stringResource(R.string.settings_tab_local_ai))
+                            add("MEDIA_GEN" to stringResource(R.string.settings_tab_media_gen))
                             add("ASSISTANTS" to stringResource(R.string.chat_menu_assistants))
                             add("AGENT_PERMISSIONS" to stringResource(R.string.settings_tab_agent_permissions))
                             add("AGENT_CONTEXT" to stringResource(R.string.settings_tab_agent_context))

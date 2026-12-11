@@ -619,7 +619,7 @@ internal class AppLeverTools(
                 mapOf(
                     "session_id" to strProp("Optional; omitted or current means the calling chat"),
                     "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
-                    "category" to strProp("all | files | commands | browser | codemode | local_ai | other | snapshots (default all)"),
+                    "category" to strProp("all | files | commands | browser | codemode | local_ai | media | other | snapshots (default all)"),
                     "only_errors" to boolProp("Return only failed tool calls including handled inner Code Mode errors (default false)"),
                     "include_tools" to boolProp("Include top-level Room TOOL messages on this page (default true; next_cursor sets false when only child events remain)"),
                     "include_codemode_children" to boolProp("Include inner tool calls executed inside codemode_execute (default true)"),
@@ -2917,6 +2917,7 @@ internal class AppLeverTools(
         internal fun classifyAuditTool(tool: String): String = when {
             tool.startsWith("codemode_") -> "codemode"
             tool.startsWith("local_") -> "local_ai"
+            tool.startsWith("media_") -> "media"
             tool.startsWith("file_") || tool.startsWith("archive_") || tool.startsWith("snapshot_") ||
                 tool in setOf("transfer_file", "create_folder", "send_file_to_chat", "list_files", "search_files", "search_codebase") -> "files"
             tool.startsWith("run_command") || tool.startsWith("terminal_") ||

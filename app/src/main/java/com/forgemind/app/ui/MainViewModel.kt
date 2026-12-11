@@ -412,6 +412,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val searchSettings = c.settingsRepo.searchSettings
     val agentSettings = c.settingsRepo.agentSettings
     val chatArchiveSettings: StateFlow<com.forgemind.app.data.model.ChatArchiveSettings> = c.settingsRepo.chatArchiveSettings
+    val mediaGenerationSettings: StateFlow<com.forgemind.app.data.model.MediaGenerationSettings> = c.settingsRepo.mediaGenerationSettings
+    private val _mediaTestBusy = MutableStateFlow(false)
+    val mediaTestBusy: StateFlow<Boolean> = _mediaTestBusy.asStateFlow()
+    private val _mediaLastTestResult = MutableStateFlow<com.forgemind.app.media.MediaGenerationResult?>(null)
+    val mediaLastTestResult: StateFlow<com.forgemind.app.media.MediaGenerationResult?> = _mediaLastTestResult.asStateFlow()
     val mcpHostSettings = c.settingsRepo.mcpHostSettings
     val mcpHostRuntime = c.mcpHostServer.runtimeState
     val editorTheme = c.settingsRepo.editorTheme
@@ -526,6 +531,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveChatArchiveSettings(settings: com.forgemind.app.data.model.ChatArchiveSettings) {
         viewModelScope.launch {
             c.settingsRepo.saveChatArchiveSettings(settings)
+        }
+    }
+
+    fun upsertMediaEndpoint(endpoint: com.forgemind.app.data.model.MediaEndpointConfig) {
+        viewModelScope.launch {
+            runCatching { c.settingsRepo.upsertMediaEndpoint(endpoint) }
+                .onSuccess { showToast(str(R.string.media_gen_toast_saved)) }
+                .onFailure { showToast(it.message ?: "Error saving media endpoint") }
+        }
+    }
+
+    fun deleteMediaEndpoint(endpointId: String) {
+        viewModelScope.launch {
+            runCatching { c.settingsRepo.deleteMediaEndpoint(endpointId) }
+                .onSuccess { showToast(str(R.string.media_gen_toast_deleted)) }
+                .onFailure { showToast(it.message ?: "Error deleting media endpoint") }
+        }
+    }
+
+    fun setMediaEndpointDefault(endpointId: String) {
+        viewModelScope.launch {
+            runCatching { c.settingsRepo.setMediaEndpointDefault(endpointId) }
+                .onFailure { showToast(it.message ?: "Error updating default media endpoint") }
+        }
+    }
+
+    fun clearMediaTestResult() {
+        _mediaLastTestResult.value = null
+    }
+
+    fun testMediaEndpoint(endpoint: com.forgemind.app.data.model.MediaEndpointConfig, prompt: String) {
+        if (_mediaTestBusy.value) return
+        viewModelScope.launch {
+            _mediaTestBusy.value = true
+            _mediaLastTestResult.value = null
+            try {
+                val res = if (endpoint.kind == com.forgemind.app.data.model.MediaEndpointKind.IMAGE) {
+                    c.mediaGenerationEngine.generateImage(
+                        com.forgemind.app.media.ImageGenerationRequest(
+                            prompt = prompt,
+                            endpointQuery = endpoint.id,
+                            attachToChat = false,
+                            sessionId = _currentSessionId.value.orEmpty()
+                        )
+                    )
+                } else {
+                    c.mediaGenerationEngine.generateVideo(
+                        com.forgemind.app.media.VideoGenerationRequest(
+                            prompt = prompt,
+                            endpointQuery = endpoint.id,
+                            attachToChat = false,
+                            waitTimeoutSeconds = 90,
+                            sessionId = _currentSessionId.value.orEmpty()
+                        )
+                    )
+                }
+                _mediaLastTestResult.value = res
+            } finally {
+                _mediaTestBusy.value = false
+            }
         }
     }
 

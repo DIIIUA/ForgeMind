@@ -23,6 +23,8 @@ data class LiveCapabilityAvailability(
     val safConnected: Boolean = true,
     val localAiVisionReady: Boolean = false,
     val localAiTextReady: Boolean = false,
+    val readyImageEndpoints: Int = 0,
+    val readyVideoEndpoints: Int = 0,
     val enabledMcpServers: Int = 0,
     val playStoreBuild: Boolean = false
 ) {
@@ -32,6 +34,9 @@ data class LiveCapabilityAvailability(
     val anyLocalAiReady: Boolean
         get() = localAiVisionReady || localAiTextReady
 
+    val anyMediaReady: Boolean
+        get() = readyImageEndpoints > 0 || readyVideoEndpoints > 0
+
     /** Areas that are currently disconnected and should not be called until enabled by the user. */
     fun unavailableAreas(): Map<String, String> = buildMap {
         if (!accessibilityConnected) {
@@ -39,6 +44,9 @@ data class LiveCapabilityAvailability(
         }
         if (!anyLocalAiReady) {
             put("local_ai", "No on-device LiteRT-LM model is installed (download in Settings -> Local AI)")
+        }
+        if (!anyMediaReady) {
+            put("media", "No enabled API image/video generation endpoint is configured (add in Settings -> Image & Video API)")
         }
     }
 
@@ -62,6 +70,15 @@ data class LiveCapabilityAvailability(
         if (name == "local_analyze_text" && !localAiTextReady) {
             return "UNAVAILABLE_CAPABILITY: '$toolName' requires an installed on-device Text/Vision model (LiteRT-LM), which is not installed yet. " +
                 "Do not retry; inform the user or handle the text directly."
+        }
+        // 2b. API Media generation tools (media_endpoints is always allowed!)
+        if (name == "media_generate_image" && readyImageEndpoints <= 0) {
+            return "UNAVAILABLE_CAPABILITY: '$toolName' has no ready API image generation endpoint right now. " +
+                "Use media_endpoints to inspect configuration or ask the user to add/enable an image endpoint in Settings -> Image & Video API."
+        }
+        if (name == "media_generate_video" && readyVideoEndpoints <= 0) {
+            return "UNAVAILABLE_CAPABILITY: '$toolName' has no ready API video generation endpoint right now. " +
+                "Use media_endpoints to inspect configuration or ask the user to add/enable a video endpoint in Settings -> Image & Video API."
         }
         // 3. MCP call / resource when zero servers are enabled (mcp_list_servers and mcp_connect stay available!)
         if (name in setOf("mcp_call_tool", "mcp_read_resource") && enabledMcpServers <= 0) {
@@ -104,6 +121,8 @@ data class LiveCapabilityAvailability(
         if (name.startsWith("screen_") && !accessibilityConnected) return true
         if (name in setOf("local_analyze_image", "local_analyze_images") && !localAiVisionReady) return true
         if (name == "local_analyze_text" && !localAiTextReady) return true
+        if (name == "media_generate_image" && readyImageEndpoints <= 0) return true
+        if (name == "media_generate_video" && readyVideoEndpoints <= 0) return true
         if (name in setOf("mcp_call_tool", "mcp_read_resource") && enabledMcpServers <= 0) return true
         return false
     }
@@ -131,6 +150,15 @@ data class LiveCapabilityAvailability(
             active += "local_ai($kinds)"
         } else {
             unavailable += "local_analyze_* (no LiteRT-LM model installed)"
+        }
+        if (anyMediaReady) {
+            val parts = buildList {
+                if (readyImageEndpoints > 0) add("image=$readyImageEndpoints")
+                if (readyVideoEndpoints > 0) add("video=$readyVideoEndpoints")
+            }.joinToString(",")
+            active += "media($parts)"
+        } else {
+            unavailable += "media_generate_image/media_generate_video (no API media endpoints configured)"
         }
         if (enabledMcpServers > 0) active += "mcp($enabledMcpServers enabled)" else unavailable += "mcp_call_tool/mcp_read_resource (0 enabled MCP servers)"
 

@@ -3,11 +3,22 @@ package com.forgemind.app.scheduling
 import android.content.Context
 import androidx.work.*
 import com.forgemind.app.data.prefs.ConversationFeatureStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-class ScheduleService(private val context: Context, private val store: ConversationFeatureStore,
+class ScheduleService(
+    private val context: Context,
+    private val store: ConversationFeatureStore,
     private val db: com.forgemind.app.data.db.ForgeMindDatabase,
-    private val isAgentRunningProvider: () -> Boolean = { false }) {
+    private val isAgentRunningProvider: () -> Boolean = { false },
+    private val executeQueuedRun: (suspend (PendingScheduledRun) -> Unit)? = null
+) {
+    private val drainScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val draining = AtomicBoolean(false)
     suspend fun manage(sessionId: String, args: kotlinx.serialization.json.JsonObject): String {
         fun text(key: String) = (args[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
         val action = text("action").lowercase().ifBlank { "list" }
@@ -18,10 +29,17 @@ class ScheduleService(private val context: Context, private val store: Conversat
             val rows = store.schedules.value.let { list ->
                 if (filterId != null) list.filter { it.id == filterId } else list
             }
+            val queuedCount = store.pendingScheduleQueueSnapshot().size
             return kotlinx.serialization.json.buildJsonArray {
                 rows.forEach { task ->
                     val recentRuns = store.runsForTask(task.id, limit = 5)
-                    val effectiveBlocked = SchedulePolicy.computeBlockedReason(task, agentRunning = agentBusy, nowMs = nowMs)
+                    val queuePos = store.queuePositionForTask(task.id)
+                    val effectiveBlocked = SchedulePolicy.computeBlockedReason(
+                        task = task,
+                        agentRunning = agentBusy,
+                        nowMs = nowMs,
+                        queuePosition = queuePos
+                    )
                     add(kotlinx.serialization.json.buildJsonObject {
                         put("id", kotlinx.serialization.json.JsonPrimitive(task.id))
                         put("sessionId", kotlinx.serialization.json.JsonPrimitive(task.sessionId))
@@ -33,11 +51,13 @@ class ScheduleService(private val context: Context, private val store: Conversat
                         put("enabled", kotlinx.serialization.json.JsonPrimitive(task.enabled))
                         put("revision", kotlinx.serialization.json.JsonPrimitive(task.revision))
                         put("nextRunAt", kotlinx.serialization.json.JsonPrimitive(task.nextRunAt))
-                        put("lastStatus", kotlinx.serialization.json.JsonPrimitive(task.lastStatus))
+                        put("lastStatus", kotlinx.serialization.json.JsonPrimitive(if (queuePos > 0) SchedulePolicy.STATUS_QUEUED else task.lastStatus))
                         put("lastError", kotlinx.serialization.json.JsonPrimitive(task.lastError))
                         put("lastRunAt", kotlinx.serialization.json.JsonPrimitive(task.lastRunAt))
                         put("lastRunId", kotlinx.serialization.json.JsonPrimitive(task.lastRunId))
                         put("blockedReason", kotlinx.serialization.json.JsonPrimitive(effectiveBlocked))
+                        put("queuePosition", kotlinx.serialization.json.JsonPrimitive(queuePos))
+                        put("queuedCount", kotlinx.serialization.json.JsonPrimitive(queuedCount))
                         put("lastResultSessionId", kotlinx.serialization.json.JsonPrimitive(task.lastResultSessionId))
                         put("lastResultMessageId", kotlinx.serialization.json.JsonPrimitive(task.lastResultMessageId))
                         put("recentRuns", kotlinx.serialization.json.buildJsonArray {
@@ -72,7 +92,8 @@ class ScheduleService(private val context: Context, private val store: Conversat
                 require(db.sessionDao().getById(old!!.sessionId) != null) { "Укажите существующий чат" }
                 val runId = enqueueRunNow(old)
                 val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
-                val blockedReason = if (agentBusy) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+                val queuePos = store.queuePositionForOccurrence(runId)
+                val blockedReason = if (agentBusy) SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN else "queued_waiting_workmanager"
                 return kotlinx.serialization.json.buildJsonObject {
                     put("ok", kotlinx.serialization.json.JsonPrimitive(true))
                     put("action", kotlinx.serialization.json.JsonPrimitive("run_now"))
@@ -81,13 +102,14 @@ class ScheduleService(private val context: Context, private val store: Conversat
                     put("session_id", kotlinx.serialization.json.JsonPrimitive(old.sessionId))
                     put("status", kotlinx.serialization.json.JsonPrimitive(SchedulePolicy.STATUS_QUEUED))
                     put("blocked_reason", kotlinx.serialization.json.JsonPrimitive(blockedReason))
+                    put("queue_position", kotlinx.serialization.json.JsonPrimitive(queuePos))
                     put(
                         "note",
                         kotlinx.serialization.json.JsonPrimitive(
                             if (agentBusy) {
-                                "run_now enqueued as $runId; execution will start via WorkManager retry once the current active chat turn finishes."
+                                "run_now queued as $runId (position #$queuePos); it will start automatically in FIFO order immediately after the current active run finishes."
                             } else {
-                                "run_now enqueued as $runId; WorkManager will execute once network/OS constraints allow."
+                                "run_now enqueued as $runId; starting immediately (with WorkManager backup)."
                             }
                         )
                     )
@@ -129,11 +151,13 @@ class ScheduleService(private val context: Context, private val store: Conversat
         )
         val saved = if (current == null) { store.saveSchedule(next); true } else store.replaceSchedule(next, current.revision)
         check(saved) { "Расписание изменилось" }
+        store.removePendingScheduleRunsForTask(clean.id)
         WorkManager.getInstance(context).cancelAllWorkByTag(tag(clean.id))
         if (next.enabled) enqueue(next)
     }
 
     fun delete(id: String) {
+        store.removePendingScheduleRunsForTask(id)
         WorkManager.getInstance(context).cancelAllWorkByTag(tag(id))
         store.removeSchedule(id)
     }
@@ -152,6 +176,10 @@ class ScheduleService(private val context: Context, private val store: Conversat
         all.filter { it.id !in activeIds }.forEach { wm.cancelAllWorkByTag(tag(it.id)) }
         wm.cancelAllWorkByTag(TAG_ALL)
         all.filter { it.enabled && it.nextRunAt > 0 }.forEach(::enqueue)
+        // Re-trigger any persisted overlapping scheduled runs that survived a process restart.
+        if (store.pendingScheduleQueueSnapshot().isNotEmpty()) {
+            onAgentIdle()
+        }
     }
 
     fun enqueue(task: ScheduledPrompt) {
@@ -179,7 +207,16 @@ class ScheduleService(private val context: Context, private val store: Conversat
         val nonce = java.util.UUID.randomUUID().toString()
         val runId = "${task.id}:now:$nonce"
         val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
-        val reason = if (agentBusy) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+        val reason = if (agentBusy) SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN else "queued_waiting_workmanager"
+        store.enqueuePendingScheduleRun(
+            PendingScheduledRun(
+                occurrenceId = runId,
+                taskId = task.id,
+                revision = task.revision,
+                dueAt = task.nextRunAt,
+                isRunNow = true
+            )
+        )
         store.upsertRunMeta(
             ScheduledRun(
                 id = runId,
@@ -212,11 +249,59 @@ class ScheduleService(private val context: Context, private val store: Conversat
             .addTag(tag(task.id))
             .addTag(TAG_ALL)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(runId, ExistingWorkPolicy.KEEP, request)
+        runCatching {
+            WorkManager.getInstance(context).enqueueUniqueWork(runId, ExistingWorkPolicy.KEEP, request)
+        }
+        if (!agentBusy) {
+            onAgentIdle()
+        }
         return runId
     }
 
+    /**
+     * Records an overlapping scheduled occurrence into the durable FIFO queue so it runs automatically
+     * right after the currently running task finishes instead of being cancelled or dropped.
+     */
+    fun enqueueDeferredOnBusy(
+        task: ScheduledPrompt,
+        occurrenceId: String,
+        dueAt: Long = task.nextRunAt,
+        isRunNow: Boolean = false
+    ): Int {
+        val pos = store.enqueuePendingScheduleRun(
+            PendingScheduledRun(
+                occurrenceId = occurrenceId,
+                taskId = task.id,
+                revision = task.revision,
+                dueAt = dueAt,
+                isRunNow = isRunNow
+            )
+        )
+        store.upsertRunMeta(
+            ScheduledRun(
+                id = occurrenceId,
+                taskId = task.id,
+                status = SchedulePolicy.STATUS_QUEUED,
+                blockedReason = SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN,
+                resultSessionId = task.sessionId,
+                isRunNow = isRunNow
+            )
+        )
+        store.updateScheduleObservability(
+            taskId = task.id,
+            expectedRevision = task.revision,
+            lastRunId = occurrenceId,
+            blockedReason = SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN,
+            lastStatus = SchedulePolicy.STATUS_QUEUED
+        )
+        return pos
+    }
+
     fun recordDeferredReason(task: ScheduledPrompt, runId: String, reason: String, isRunNow: Boolean) {
+        if (reason == SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN || reason == "agent_busy_waiting_retry") {
+            enqueueDeferredOnBusy(task, runId, task.nextRunAt, isRunNow)
+            return
+        }
         store.upsertRunMeta(
             ScheduledRun(
                 id = runId,
@@ -232,8 +317,86 @@ class ScheduleService(private val context: Context, private val store: Conversat
             expectedRevision = task.revision,
             lastRunId = runId,
             blockedReason = reason,
-            lastStatus = if (isRunNow) SchedulePolicy.STATUS_QUEUED else task.lastStatus
+            lastStatus = SchedulePolicy.STATUS_QUEUED
         )
+    }
+
+    /**
+     * Non-blocking hook invoked when [com.forgemind.app.agent.AgentEngine] becomes idle.
+     * Drains valid queued scheduled occurrences sequentially in strict FIFO order until the queue is
+     * empty or the agent becomes busy again.
+     */
+    fun onAgentIdle() {
+        if (store.pendingScheduleQueueSnapshot().isEmpty()) return
+        drainScope.launch {
+            while (!runCatching { isAgentRunningProvider() }.getOrDefault(false) &&
+                store.pendingScheduleQueueSnapshot().isNotEmpty()
+            ) {
+                val ran = drainNextQueuedIfIdle() ?: break
+                // Guard against tight-looping if the runner deferred the same head item back onto the queue.
+                if (store.pendingScheduleQueueSnapshot().firstOrNull()?.occurrenceId == ran.occurrenceId) {
+                    break
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously drains at most one valid queued scheduled occurrence when the agent is idle.
+     * Exposed as `internal suspend` for deterministic JVM unit testing.
+     */
+    internal suspend fun drainNextQueuedIfIdle(): PendingScheduledRun? {
+        if (!draining.compareAndSet(false, true)) return null
+        try {
+            val snapshot = store.pendingScheduleQueueSnapshot()
+            for (item in snapshot) {
+                if (runCatching { isAgentRunningProvider() }.getOrDefault(false)) {
+                    return null
+                }
+                val task = store.schedules.value.firstOrNull { it.id == item.taskId }
+                if (task == null || task.revision != item.revision) {
+                    store.removePendingScheduleRun(item.occurrenceId)
+                    continue
+                }
+                if (!item.isRunNow && (!task.enabled || task.nextRunAt != item.dueAt)) {
+                    store.removePendingScheduleRun(item.occurrenceId)
+                    continue
+                }
+                val existingRunStatus = store.runStatus(item.occurrenceId)
+                if (existingRunStatus != null && existingRunStatus != SchedulePolicy.STATUS_QUEUED) {
+                    store.removePendingScheduleRun(item.occurrenceId)
+                    continue
+                }
+                val runner = executeQueuedRun
+                if (runner != null) {
+                    runCatching { runner(item) }
+                    return item
+                } else {
+                    // Fallback when no in-process runner is attached: enqueue immediate WorkManager run.
+                    val req = OneTimeWorkRequestBuilder<ScheduledPromptWorker>()
+                        .setInputData(
+                            workDataOf(
+                                "task_id" to task.id,
+                                "task_name" to task.name,
+                                "revision" to task.revision,
+                                "due" to item.dueAt,
+                                "run_now_nonce" to if (item.isRunNow) item.occurrenceId.substringAfter(":now:", "") else ""
+                            )
+                        )
+                        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                        .addTag(tag(task.id))
+                        .addTag(TAG_ALL)
+                        .build()
+                    runCatching {
+                        WorkManager.getInstance(context).enqueueUniqueWork(item.occurrenceId, ExistingWorkPolicy.REPLACE, req)
+                    }
+                    return item
+                }
+            }
+            return null
+        } finally {
+            draining.set(false)
+        }
     }
 
     fun disableOrphaned(task: ScheduledPrompt, error: String) {

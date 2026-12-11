@@ -18,6 +18,16 @@ data class ScheduledRun(val id: String, val taskId: String, val status: String =
     val resultSessionId: String = "", val resultMessageId: String = "",
     val isRunNow: Boolean = false)
 
+@Serializable
+data class PendingScheduledRun(
+    val occurrenceId: String,
+    val taskId: String,
+    val revision: Long,
+    val dueAt: Long,
+    val isRunNow: Boolean = false,
+    val queuedAt: Long = System.currentTimeMillis()
+)
+
 object SchedulePolicy {
     const val STATUS_WAITING = "WAITING"
     const val STATUS_QUEUED = "QUEUED"
@@ -28,21 +38,25 @@ object SchedulePolicy {
     const val STATUS_NEEDS_REVIEW = "NEEDS_REVIEW"
     const val STATUS_INTERRUPTED = "INTERRUPTED"
 
+    const val REASON_QUEUED_AFTER_ACTIVE_RUN = "queued_after_active_run"
+
     fun computeBlockedReason(
         task: ScheduledPrompt,
         agentRunning: Boolean,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        queuePosition: Int = 0
     ): String {
+        if (queuePosition > 0) return REASON_QUEUED_AFTER_ACTIVE_RUN
         if (task.blockedReason.isNotBlank()) return task.blockedReason
         return when (task.lastStatus) {
             STATUS_DISABLED -> "schedule_disabled"
-            STATUS_QUEUED -> if (agentRunning) "agent_busy_waiting_retry" else "queued_waiting_workmanager"
+            STATUS_QUEUED -> if (agentRunning) REASON_QUEUED_AFTER_ACTIVE_RUN else "queued_waiting_workmanager"
             STATUS_RUNNING -> ""
             STATUS_DONE, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_INTERRUPTED -> ""
             else -> when {
                 !task.enabled -> "schedule_disabled"
                 task.nextRunAt > nowMs -> "awaiting_scheduled_time"
-                agentRunning -> "agent_busy_waiting_retry"
+                agentRunning -> REASON_QUEUED_AFTER_ACTIVE_RUN
                 else -> "waiting_workmanager_or_network_constraint"
             }
         }

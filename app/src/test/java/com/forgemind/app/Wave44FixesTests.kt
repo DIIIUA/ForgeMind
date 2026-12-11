@@ -367,7 +367,7 @@ class Wave44FixesTests {
             nextRunAt = now + 60_000L,
             lastStatus = SchedulePolicy.STATUS_QUEUED
         )
-        assertEquals("agent_busy_waiting_retry", SchedulePolicy.computeBlockedReason(queuedTask, agentRunning = true, nowMs = now))
+        assertEquals(SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN, SchedulePolicy.computeBlockedReason(queuedTask, agentRunning = true, nowMs = now))
         assertEquals("queued_waiting_workmanager", SchedulePolicy.computeBlockedReason(queuedTask, agentRunning = false, nowMs = now))
 
         val waitingFuture = queuedTask.copy(lastStatus = SchedulePolicy.STATUS_WAITING)

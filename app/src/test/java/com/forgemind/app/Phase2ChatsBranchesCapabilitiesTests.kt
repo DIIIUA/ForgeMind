@@ -446,11 +446,15 @@ class Phase2ChatsBranchesCapabilitiesTests {
             safConnected = true,
             localAiVisionReady = true,
             localAiTextReady = true,
+            readyImageEndpoints = 1,
+            readyVideoEndpoints = 1,
             enabledMcpServers = 2
         )
         assertTrue(online.unavailableAreas().isEmpty())
         assertNull(online.unavailableReasonForTool("screen_read_windows"))
         assertNull(online.unavailableReasonForTool("local_analyze_image"))
+        assertNull(online.unavailableReasonForTool("media_generate_image"))
+        assertNull(online.unavailableReasonForTool("media_generate_video"))
         assertNull(online.unavailableReasonForTool("mcp_call_tool"))
         assertNull(online.unavailableReasonForTool("run_command", """{"command":"ls","target_env":"termux_ssh"}"""))
     }

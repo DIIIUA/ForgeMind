@@ -462,7 +462,7 @@ class Release0221FixesTests {
     @Test
     fun `agent_workspace_status exposes compact projection parameters while keeping 81 built-in tools`() {
         val registry = testRegistry("ws_schema")
-        assertEquals(81, registry.builtInToolCount())
+        assertEquals(84, registry.builtInToolCount())
         val statusSpec = registry.permissionToolSpecs().first { it.name == "agent_workspace_status" }
         val props = statusSpec.parametersSchema.jsonObject.getValue("properties").jsonObject
         assertTrue("compact" in props)

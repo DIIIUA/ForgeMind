@@ -492,7 +492,7 @@ class ReportAuditImprovementsTests {
     @Test
     fun builtInToolCountInvariantRemainsUnchanged() {
         val h = Harness(tempFolder.newFolder("tool-count"))
-        // 81 built-in tools + 2 Code Mode meta-tools = 83
-        assertEquals(83, h.registry.permissionToolSpecs().size)
+        // 84 built-in tools + 2 Code Mode meta-tools = 86
+        assertEquals(86, h.registry.permissionToolSpecs().size)
     }
 }

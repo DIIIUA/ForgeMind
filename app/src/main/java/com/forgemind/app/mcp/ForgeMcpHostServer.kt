@@ -32,6 +32,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -63,7 +64,8 @@ class ForgeMcpHostServer(
     private val defaultEnvProvider: () -> WorkspaceEnvType = { WorkspaceEnvType.INTERNAL },
     private val defaultProjectProvider: () -> String = { "default" },
     private val localAiManagerProvider: () -> LocalAiModelManager? = { null },
-    private val workspaceManagerProvider: () -> WorkspaceManager? = { null }
+    private val workspaceManagerProvider: () -> WorkspaceManager? = { null },
+    private val mediaGenerationEngineProvider: () -> com.forgemind.app.media.MediaGenerationEngine? = { null }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
@@ -241,7 +243,7 @@ class ForgeMcpHostServer(
                 writeJsonResponse(out, 403, "Forbidden", """{"error":"Forbidden cross-origin request"}""")
                 return
             }
-            if (path.startsWith("/api/local-ai") || path.startsWith("/v1/") || path == "/mcp" || path == "/") {
+            if (path.startsWith("/api/local-ai") || path.startsWith("/api/media") || path.startsWith("/v1/") || path == "/mcp" || path == "/") {
                 sock.soTimeout = 600_000
             }
 
@@ -269,6 +271,7 @@ class ForgeMcpHostServer(
                         mgr.refreshState()
                         mgr.state.value
                     }
+                    val mediaSt = mediaGenerationEngineProvider()?.buildEndpointsStatusJson()
                     val healthJson = buildJsonObject {
                         put("ok", JsonPrimitive(true))
                         put("server", JsonPrimitive(SERVER_NAME))
@@ -283,6 +286,8 @@ class ForgeMcpHostServer(
                         put("requestsHandled", JsonPrimitive(requestCounter.get()))
                         put("localAiVisionReady", JsonPrimitive(localSt?.visionReady == true))
                         put("localAiTextReady", JsonPrimitive(localSt?.textReady == true))
+                        put("readyImageEndpoints", JsonPrimitive(mediaSt?.get("ready_image_endpoints")?.jsonPrimitive?.intOrNull ?: 0))
+                        put("readyVideoEndpoints", JsonPrimitive(mediaSt?.get("ready_video_endpoints")?.jsonPrimitive?.intOrNull ?: 0))
                     }.toString()
                     writeJsonResponse(out, 200, "OK", healthJson)
                 }
@@ -319,6 +324,38 @@ class ForgeMcpHostServer(
                     val cfg = activeSettings
                     if (!verifyAuthOrWrite401(req, cfg, out)) return
                     handleLocalAiAnalyzeText(req, out)
+                }
+
+                method == "GET" && path == "/api/media/endpoints" -> {
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    val eng = mediaGenerationEngineProvider()
+                    if (eng == null) {
+                        writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Media generation engine unavailable"}""")
+                        return
+                    }
+                    writeJsonResponse(out, 200, "OK", eng.buildEndpointsStatusJson().toString())
+                }
+
+                method == "POST" && path == "/api/media/generate-image" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleMediaGenerateImage(req, out, openAiFormat = false)
+                }
+
+                method == "POST" && path == "/api/media/generate-video" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleMediaGenerateVideo(req, out)
+                }
+
+                method == "POST" && path == "/v1/images/generations" -> {
+                    if (!verifyJsonContentTypeOrWrite415(req, out)) return
+                    val cfg = activeSettings
+                    if (!verifyAuthOrWrite401(req, cfg, out)) return
+                    handleMediaGenerateImage(req, out, openAiFormat = true)
                 }
 
                 method == "GET" && path == "/v1/models" -> {
@@ -918,6 +955,188 @@ class ForgeMcpHostServer(
             })
         }.toString()
         writeJsonResponse(out, 200, "OK", completion)
+    }
+
+    private suspend fun handleMediaGenerateImage(req: RawHttpRequest, out: OutputStream, openAiFormat: Boolean) {
+        val eng = mediaGenerationEngineProvider()
+        if (eng == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Media generation engine unavailable"}""")
+            return
+        }
+        val bodyObj = runCatching { json.parseToJsonElement(req.body.toString(Charsets.UTF_8)).jsonObject }.getOrNull()
+        if (bodyObj == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid JSON request body"}""")
+            return
+        }
+        fun strField(k: String) = (bodyObj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val prompt = strField("prompt").orEmpty()
+        if (prompt.isBlank()) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Missing required field: prompt"}""")
+            return
+        }
+        val env = parseEnvOrDefault(strField("target_env"))
+        val wm = workspaceManagerProvider()
+        var srcBytes: ByteArray? = null
+        var srcMime = "image/png"
+        val srcB64 = strField("source_image_base64")
+        val srcPath = strField("source_image_path")
+        if (srcB64 != null) {
+            val clean = srcB64.substringAfter("base64,", srcB64).replace(Regex("\\s+"), "")
+            srcBytes = runCatching { Base64.getDecoder().decode(clean) }.getOrNull()
+            if (srcBytes == null) {
+                writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid source_image_base64"}""")
+                return
+            }
+            srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(srcBytes, "image/png")
+        } else if (srcPath != null && wm != null) {
+            val srcEnv = parseEnvOrDefault(strField("source_env") ?: strField("target_env"))
+            val loaded = wm.readRawBytes(srcEnv, srcPath, defaultProjectProvider(), strField("server"), maxBytes = MAX_LOCAL_AI_IMAGE_BYTES)
+            srcBytes = loaded.getOrElse { err ->
+                writeJsonResponse(out, 400, "Bad Request", buildJsonObject {
+                    put("ok", JsonPrimitive(false))
+                    put("error", JsonPrimitive("Cannot read source_image_path: ${err.message}"))
+                }.toString())
+                return
+            }
+            srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(srcBytes, "image/png")
+        }
+
+        val count = ((bodyObj["count"] ?: bodyObj["n"]) as? JsonPrimitive)?.intOrNull ?: 1
+        val seed = (bodyObj["seed"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+        val res = eng.generateImage(
+            com.forgemind.app.media.ImageGenerationRequest(
+                prompt = prompt,
+                endpointQuery = strField("endpoint"),
+                modelOverride = strField("model"),
+                negativePrompt = strField("negative_prompt"),
+                size = strField("size"),
+                aspectRatio = strField("aspect_ratio"),
+                count = count,
+                quality = strField("quality"),
+                style = strField("style"),
+                seed = seed,
+                sourceImageBytes = srcBytes,
+                sourceImageMime = srcMime,
+                saveToPath = strField("save_to_path"),
+                targetEnv = env,
+                internalProject = defaultProjectProvider(),
+                sshServer = strField("server"),
+                attachToChat = false,
+                sessionId = MCP_HOST_SESSION_ID
+            )
+        )
+        if (!res.ok) {
+            val statusCode = if (res.errorCode == "LOCAL_ONLY_BLOCKED") 403 else 502
+            val statusText = if (statusCode == 403) "Forbidden" else "Bad Gateway"
+            writeJsonResponse(out, statusCode, statusText, res.toStructuredJson().toString())
+            return
+        }
+        if (openAiFormat) {
+            val created = System.currentTimeMillis() / 1000L
+            val dataArr = buildJsonArray {
+                res.files.forEach { f ->
+                    val raw = wm?.readRawBytes(env, f.workspacePath, defaultProjectProvider(), strField("server"), maxBytes = MAX_LOCAL_AI_IMAGE_BYTES)?.getOrNull()
+                    add(buildJsonObject {
+                        if (raw != null) put("b64_json", JsonPrimitive(Base64.getEncoder().encodeToString(raw)))
+                        res.revisedPrompt?.let { put("revised_prompt", JsonPrimitive(it)) }
+                        put("workspace_path", JsonPrimitive(f.workspacePath))
+                        put("mime_type", JsonPrimitive(f.mimeType))
+                        put("sha256", JsonPrimitive(f.sha256))
+                    })
+                }
+            }
+            val respObj = buildJsonObject {
+                put("created", JsonPrimitive(created))
+                put("model", JsonPrimitive(res.model))
+                put("endpoint_id", JsonPrimitive(res.endpointId))
+                put("data", dataArr)
+            }.toString()
+            writeJsonResponse(out, 200, "OK", respObj)
+        } else {
+            writeJsonResponse(out, 200, "OK", res.toStructuredJson().toString())
+        }
+    }
+
+    private suspend fun handleMediaGenerateVideo(req: RawHttpRequest, out: OutputStream) {
+        val eng = mediaGenerationEngineProvider()
+        if (eng == null) {
+            writeJsonResponse(out, 503, "Service Unavailable", """{"ok":false,"error":"Media generation engine unavailable"}""")
+            return
+        }
+        val bodyObj = runCatching { json.parseToJsonElement(req.body.toString(Charsets.UTF_8)).jsonObject }.getOrNull()
+        if (bodyObj == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid JSON request body"}""")
+            return
+        }
+        fun strField(k: String) = (bodyObj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val prompt = strField("prompt").orEmpty()
+        val pollJobId = strField("poll_only_job_id")
+        if (prompt.isBlank() && pollJobId == null) {
+            writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Provide prompt or poll_only_job_id"}""")
+            return
+        }
+        val env = parseEnvOrDefault(strField("target_env"))
+        val wm = workspaceManagerProvider()
+        var srcBytes: ByteArray? = null
+        var srcMime = "image/png"
+        val srcB64 = strField("source_image_base64")
+        val srcPath = strField("source_image_path")
+        if (srcB64 != null) {
+            val clean = srcB64.substringAfter("base64,", srcB64).replace(Regex("\\s+"), "")
+            srcBytes = runCatching { Base64.getDecoder().decode(clean) }.getOrNull()
+            if (srcBytes == null) {
+                writeJsonResponse(out, 400, "Bad Request", """{"ok":false,"error":"Invalid source_image_base64"}""")
+                return
+            }
+            srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(srcBytes, "image/png")
+        } else if (srcPath != null && wm != null) {
+            val srcEnv = parseEnvOrDefault(strField("source_env") ?: strField("target_env"))
+            val loaded = wm.readRawBytes(srcEnv, srcPath, defaultProjectProvider(), strField("server"), maxBytes = MAX_LOCAL_AI_IMAGE_BYTES)
+            srcBytes = loaded.getOrElse { err ->
+                writeJsonResponse(out, 400, "Bad Request", buildJsonObject {
+                    put("ok", JsonPrimitive(false))
+                    put("error", JsonPrimitive("Cannot read source_image_path: ${err.message}"))
+                }.toString())
+                return
+            }
+            srcMime = com.forgemind.app.media.MediaGenerationEngine.sniffMimeFromBytes(srcBytes, "image/png")
+        }
+        val res = eng.generateVideo(
+            com.forgemind.app.media.VideoGenerationRequest(
+                prompt = prompt,
+                endpointQuery = strField("endpoint"),
+                modelOverride = strField("model"),
+                negativePrompt = strField("negative_prompt"),
+                aspectRatio = strField("aspect_ratio"),
+                durationSeconds = (bodyObj["duration_seconds"] as? JsonPrimitive)?.intOrNull,
+                resolution = strField("resolution"),
+                audio = (bodyObj["audio"] as? JsonPrimitive)?.booleanOrNull,
+                seed = (bodyObj["seed"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull(),
+                sourceImageBytes = srcBytes,
+                sourceImageMime = srcMime,
+                saveToPath = strField("save_to_path"),
+                targetEnv = env,
+                internalProject = defaultProjectProvider(),
+                sshServer = strField("server"),
+                attachToChat = false,
+                waitTimeoutSeconds = (bodyObj["wait_timeout_seconds"] as? JsonPrimitive)?.intOrNull ?: 240,
+                pollOnlyJobId = pollJobId,
+                sessionId = MCP_HOST_SESSION_ID
+            )
+        )
+        val statusCode = when {
+            res.ok && res.status == "IN_PROGRESS" -> 202
+            res.ok -> 200
+            res.errorCode == "LOCAL_ONLY_BLOCKED" -> 403
+            else -> 502
+        }
+        val statusText = when (statusCode) {
+            200 -> "OK"
+            202 -> "Accepted"
+            403 -> "Forbidden"
+            else -> "Bad Gateway"
+        }
+        writeJsonResponse(out, statusCode, statusText, res.toStructuredJson().toString())
     }
 
     private fun parseEnvOrDefault(raw: String?): WorkspaceEnvType = when (raw?.trim()?.lowercase()) {

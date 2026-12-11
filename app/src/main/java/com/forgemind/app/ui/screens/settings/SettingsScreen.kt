@@ -205,6 +205,7 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     CREDENTIALS(R.string.credentials_title),
     SKILLS(R.string.skills_title),
     LOCAL_AI(R.string.settings_tab_local_ai),
+    MEDIA_GEN(R.string.settings_tab_media_gen),
     ENVIRONMENTS(R.string.settings_tab_envs),
     TERMUX_SETUP(R.string.settings_tab_termux_setup),
     EDGE_WORKSPACE(R.string.settings_tab_edge_workspace),
@@ -425,6 +426,7 @@ fun SettingsScreen(
                     SettingsTab.CREDENTIALS -> CredentialsSettingsPane(vm)
                     SettingsTab.SKILLS -> SkillsSettingsPane(vm)
                     SettingsTab.LOCAL_AI -> LocalAiSettingsPane(vm)
+                    SettingsTab.MEDIA_GEN -> MediaEndpointsSettingsPane(vm)
                     SettingsTab.ENVIRONMENTS -> EnvironmentsSettingsPane(
                         vm = vm,
                         onPickSafFolder = onPickSafFolder,
@@ -586,6 +588,12 @@ private fun SettingsHub(
 
     val memoryProposals by vm.memoryProposals.collectAsState()
     val memoryNotes by vm.memoryNotes.collectAsState()
+    val mediaGenSettings by vm.mediaGenerationSettings.collectAsState()
+    val providerConfigsForHub by vm.providerConfigs.collectAsState()
+    val agentSettingsForHub by vm.agentSettings.collectAsState()
+    val readyMediaCount = remember(mediaGenSettings, providerConfigsForHub, agentSettingsForHub.localOnlyMode) {
+        mediaGenSettings.endpoints.count { it.isReady(providerConfigsForHub, agentSettingsForHub.localOnlyMode) }
+    }
     val currentSidForMem by vm.currentSessionId.collectAsState()
     val pendingMemProposals = memoryProposals.count { it.sourceSessionId == currentSidForMem }
     val activeMemNotes = memoryNotes.count { it.enabled }
@@ -664,6 +672,11 @@ private fun SettingsHub(
                 ForgeBadge(badge, ForgeColors.AccentEmerald)
             }
         }) { onOpen(SettingsTab.LOCAL_AI) })
+        add(HubRow(models, FmIcons.Palette, stringResource(R.string.settings_tab_media_gen), stringResource(R.string.settings_row_media_gen_sub), trailing = {
+            if (readyMediaCount > 0) {
+                ForgeBadge(stringResource(R.string.media_gen_ready_badge_fmt, readyMediaCount), ForgeColors.AccentEmerald)
+            }
+        }) { onOpen(SettingsTab.MEDIA_GEN) })
         add(HubRow(models, FmIcons.Assistant, stringResource(R.string.chat_menu_assistants), stringResource(R.string.settings_row_assistants_sub), onClick = onAssistants))
 
         val agent = R.string.settings_group_agent

@@ -19,6 +19,7 @@ data class CompactionEvent(val sessionId: String, val before: Int, val after: In
 private data class FeatureState(val grants: List<ToolGrant> = emptyList(), val compactions: List<CompactionEvent> = emptyList(),
     val schedules: List<com.forgemind.app.scheduling.ScheduledPrompt> = emptyList(),
     val runs: List<com.forgemind.app.scheduling.ScheduledRun> = emptyList(),
+    val pendingScheduleQueue: List<com.forgemind.app.scheduling.PendingScheduledRun> = emptyList(),
     val recoveryBinding:com.forgemind.app.data.recovery.RecoveryStorageBinding?=null)
 
 /** Private feature state. Grants contain no credentials or command arguments; schedules contain the user's own prompts. */
@@ -40,12 +41,14 @@ class ConversationFeatureStore(
     val compactions = _compactions.asStateFlow()
     private val _schedules = MutableStateFlow(state.schedules)
     val schedules = _schedules.asStateFlow()
+    private val _pendingScheduleQueue = MutableStateFlow(state.pendingScheduleQueue)
+    val pendingScheduleQueue = _pendingScheduleQueue.asStateFlow()
     private val syncJson=Json{ignoreUnknownKeys=false;encodeDefaults=true}
     private fun actualState():FeatureState=syncJson.decodeFromString(prefs.getString("state","{}").orEmpty())
     @Synchronized private fun save(next: FeatureState) {
         fun commit(value:FeatureState) {
             check(prefs.edit().putString("state",json.encodeToString(value)).commit()){"Не удалось сохранить настройки функций"}
-            state=value;_grants.value=state.grants;_compactions.value=state.compactions;_schedules.value=state.schedules
+            state=value;_grants.value=state.grants;_compactions.value=state.compactions;_schedules.value=state.schedules;_pendingScheduleQueue.value=state.pendingScheduleQueue
         }
         if(next.schedules!=state.schedules)historySyncScheduleGate.writeNow{commit(next)}
         else {
@@ -88,7 +91,12 @@ class ConversationFeatureStore(
         require(state.schedules.size < 100 || state.schedules.any { it.id == task.id }) { "Не больше 100 расписаний" }
         save(state.copy(schedules = state.schedules.filterNot { it.id == task.id } + task))
     }
-    @Synchronized fun removeSchedule(id: String) = save(state.copy(schedules = state.schedules.filterNot { it.id == id }))
+    @Synchronized fun removeSchedule(id: String) = save(
+        state.copy(
+            schedules = state.schedules.filterNot { it.id == id },
+            pendingScheduleQueue = state.pendingScheduleQueue.filterNot { it.taskId == id }
+        )
+    )
     /** Original bytes are retained by recovery before this explicit full-database switch. Grants are unchanged. */
     @Synchronized fun recoveryState(): String = prefs.getString("state", "{}").orEmpty()
     @Synchronized fun recoveryBinding()=state.recoveryBinding
@@ -153,5 +161,37 @@ class ConversationFeatureStore(
             lastStatus = lastStatus ?: current.lastStatus
         )
         save(state.copy(schedules = state.schedules.map { if (it.id == taskId) next else it }))
+    }
+
+    /** Appends an overlapping scheduled run to the persistent FIFO queue (idempotent by occurrenceId). Returns 1-based position. */
+    @Synchronized fun enqueuePendingScheduleRun(item: com.forgemind.app.scheduling.PendingScheduledRun): Int {
+        val existingIdx = state.pendingScheduleQueue.indexOfFirst { it.occurrenceId == item.occurrenceId }
+        if (existingIdx >= 0) return existingIdx + 1
+        val nextQueue = (state.pendingScheduleQueue + item).takeLast(200)
+        save(state.copy(pendingScheduleQueue = nextQueue))
+        return nextQueue.indexOfFirst { it.occurrenceId == item.occurrenceId } + 1
+    }
+
+    @Synchronized fun pendingScheduleQueueSnapshot(): List<com.forgemind.app.scheduling.PendingScheduledRun> =
+        state.pendingScheduleQueue.toList()
+
+    @Synchronized fun removePendingScheduleRun(occurrenceId: String) {
+        if (state.pendingScheduleQueue.none { it.occurrenceId == occurrenceId }) return
+        save(state.copy(pendingScheduleQueue = state.pendingScheduleQueue.filterNot { it.occurrenceId == occurrenceId }))
+    }
+
+    @Synchronized fun removePendingScheduleRunsForTask(taskId: String) {
+        if (state.pendingScheduleQueue.none { it.taskId == taskId }) return
+        save(state.copy(pendingScheduleQueue = state.pendingScheduleQueue.filterNot { it.taskId == taskId }))
+    }
+
+    @Synchronized fun queuePositionForTask(taskId: String): Int {
+        val idx = state.pendingScheduleQueue.indexOfFirst { it.taskId == taskId }
+        return if (idx >= 0) idx + 1 else 0
+    }
+
+    @Synchronized fun queuePositionForOccurrence(occurrenceId: String): Int {
+        val idx = state.pendingScheduleQueue.indexOfFirst { it.occurrenceId == occurrenceId }
+        return if (idx >= 0) idx + 1 else 0
     }
 }

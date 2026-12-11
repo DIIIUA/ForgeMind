@@ -90,8 +90,8 @@ class AppLeverToolsTests {
             val safeHost = registry.buildHostServerToolSpecs(exposeShellAndWrite = false).map { it.name }
             assertTrue("knowledge_search" in safeHost)
             assertFalse("knowledge_manage" in safeHost)
-            assertEquals(81, names.size)
-            assertEquals(81, names.toSet().size)
+            assertEquals(84, names.size)
+            assertEquals(84, names.toSet().size)
             assertTrue("file_inspect_image" in names)
             assertTrue("local_ai_status" in names)
             assertTrue("local_analyze_image" in names)

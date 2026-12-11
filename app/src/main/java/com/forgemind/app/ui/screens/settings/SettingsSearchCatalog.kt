@@ -198,6 +198,16 @@ object SettingsSearchCatalog {
             target = "LOCAL_AI"
         ),
         SettingsSearchEntry(
+            id = "media_gen",
+            titleEn = "Image & Video Generation API endpoints",
+            titleRu = "Генерация изображений и видео (API-эндпоинты)",
+            pathEn = "Models → Image & Video API",
+            pathRu = "Модели → Изображения и видео (API)",
+            keywords = "image video generate openai dall-e gpt-image sora venice openrouter flux imagen veo comfyui sdapi картинки видео генерация эндпоинт",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "MEDIA_GEN"
+        ),
+        SettingsSearchEntry(
             id = "assistants",
             titleEn = "Assistant profiles & model presets",
             titleRu = "Профили ассистентов и пресеты моделей",

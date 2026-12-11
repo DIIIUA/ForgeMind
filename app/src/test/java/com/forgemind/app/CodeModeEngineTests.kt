@@ -281,7 +281,7 @@ class CodeModeEngineTests {
             assertEquals(listOf(CodeModeEngine.TOOL_SEARCH, CodeModeEngine.TOOL_EXECUTE), cmTools.map { it.name })
 
             val classicTools = registry.selectToolsForProvider(all, cfg, AgentSettings(codeModeTools = false))
-            assertEquals(81, classicTools.size)
+            assertEquals(84, classicTools.size)
         } finally {
             dir.deleteRecursively()
         }
@@ -314,7 +314,7 @@ class CodeModeEngineTests {
 
             // 1) Overview lists all areas and MCP slug
             val overview = registry.codeModeEngine.search()
-            assertTrue(overview.contains("Built-in tools: 81"))
+            assertTrue(overview.contains("Built-in tools: 84"))
             assertTrue(overview.contains("mcp.cloudflare_docs"))
             assertTrue(overview.contains("files"))
             assertTrue(overview.contains("terminal"))
