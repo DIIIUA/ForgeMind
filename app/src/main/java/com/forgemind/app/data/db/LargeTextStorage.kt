@@ -196,6 +196,25 @@ class LargeTextStorage(private val room: RoomDatabase) {
             c.moveToFirst() && c.getInt(0) != 0
         }
 
+    /** Single indexed scan of externalized (ownerId, fieldName) keys for [table] to avoid N+1 lookups. */
+    fun externalFieldKeys(table: String): Set<Pair<String, String>> =
+        sqlite.query(
+            "SELECT ownerId, fieldName FROM large_text_fields WHERE ownerTable = ?",
+            arrayOf(table)
+        ).use { c ->
+            buildSet {
+                while (c.moveToNext()) add(c.getString(0) to c.getString(1))
+            }
+        }
+
+    fun textIfExternal(
+        table: String,
+        id: String,
+        field: String,
+        inlineValue: String?,
+        externalKeys: Set<Pair<String, String>>
+    ): String? = if ((id to field) in externalKeys) text(table, id, field, inlineValue) else inlineValue
+
     /** A missing/corrupt part is an explicit read error, never an empty or truncated replacement. */
     fun text(table: String, id: String, field: String, inlineValue: String?): String? {
         val db = sqlite

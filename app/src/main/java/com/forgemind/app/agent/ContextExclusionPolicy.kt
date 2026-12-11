@@ -37,4 +37,30 @@ object ContextExclusionPolicy {
         val end = (index + 1 until messages.size).firstOrNull { messages[it].role == "USER" } ?: messages.size
         return messages.subList(start, end).map { it.id }.toSet()
     }
+
+    /**
+     * Resolves message IDs affected by excluding/restoring a visual chat bubble.
+     * For a merged multi-step assistant bubble (`targetIds`), includes all assistant steps
+     * in that bubble plus their paired TOOL replies so partial tool steps never leak into
+     * wire history or ModelHandoff packets.
+     */
+    fun affectedGroup(
+        messages: List<ChatMessageEntity>,
+        targetIds: Set<String>,
+        anchorId: String,
+        wholeTurn: Boolean
+    ): Set<String> {
+        if (wholeTurn) return affected(messages, anchorId, wholeTurn = true)
+        val seed = targetIds.ifEmpty { setOf(anchorId) }
+        val inBranch = messages.filter { it.id in seed }
+        require(inBranch.isNotEmpty()) { "Сообщение больше не находится в активной ветке" }
+        val result = inBranch.mapTo(LinkedHashSet()) { it.id }
+        val repliesByCall = messages.filter { it.role == "TOOL" }.groupBy { it.toolCallId }
+        inBranch.filter { it.role == "ASSISTANT" }.forEach { assistant ->
+            calls(assistant).forEach { callId ->
+                repliesByCall[callId].orEmpty().forEach { result += it.id }
+            }
+        }
+        return result
+    }
 }

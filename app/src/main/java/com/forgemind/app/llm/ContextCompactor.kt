@@ -45,7 +45,15 @@ class ContextCompactor(
         val effectiveReserveOut = AuxiliaryCompletionPolicy.compactionOutputLimit(config)
         val requestConfig=config.copy(maxTokens=effectiveReserveOut)
         val reserve = effectiveReserveOut + estimateTokens(system) + 512
-        val maxInputChars = ((config.contextWindow.toLong() - reserve) * 2.4).toInt().coerceAtMost(120_000)
+        val maxChunkCap = when {
+            config.contextWindow >= 1_000_000 -> 500_000L
+            config.contextWindow >= 400_000 -> 300_000L
+            else -> 120_000L
+        }
+        val maxInputChars = ((config.contextWindow.toLong() - reserve) * 2.4).toLong()
+            .coerceAtMost(maxChunkCap)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
         // A memory made by a larger model can exceed the new model's input budget.
         // Repack it as source fragments rather than failing before the first call or truncating it.
         val repack = existingSummary.length > maxInputChars / 2
@@ -61,7 +69,7 @@ class ContextCompactor(
             val input = "=== PREVIOUS MEMORY ===\n$summary\n\n=== NEXT TRANSCRIPT FRAGMENT ===\n${source.substring(offset, end)}"
             val reply = complete(requestConfig, system, input).getOrElse {
                 if (it is kotlinx.coroutines.CancellationException) throw it
-                throw IllegalStateException("Compaction failed; the original history was kept. ${it.message.orEmpty()}", it)
+                throw IllegalStateException("Compaction failed (${config.providerId}/${config.modelId}); the original history was kept. ${it.message.orEmpty()}", it)
             }.trim()
             coroutineContext.ensureActive()
             check(reply.isNotEmpty()) { "Compaction returned an empty summary; the original history was kept." }

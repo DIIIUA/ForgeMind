@@ -85,7 +85,7 @@ internal class AppLeverTools(
         sshServerId: String?
     ) -> Boolean = { _, _, _, _ -> false },
     private val onPreviewPortChanged: (Int) -> Unit,
-    private val onCompactContext: suspend (String) -> Result<String>,
+    private val onCompactContext: suspend (sessionId: String, mode: String, keepMessages: Int?) -> Result<String>,
     private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
     private val mcpManager: com.forgemind.app.mcp.McpClientManager? = null,
     private val termuxPackageInventory: com.forgemind.app.bridge.TermuxPackageInventoryManager? = null,
@@ -564,8 +564,14 @@ internal class AppLeverTools(
         ),
         spec(
             "context_compact",
-            "Reduce context using this chat's selected mode: model summary or chat database. Original messages, reasoning and tool results are never deleted; read them with chat_read_session/chat_search_history in the current chat. Summary mode pins the last 3 user turns; database mode retains originals for retrieval. A failed compaction pauses automatic/tool retries until the user retries from the Context menu or changes compaction settings. This tool does not override that pause or switch database mode to a model summary.",
-            emptyObjSchema()
+            "Reduce context using either this chat's current mode ('auto'), lossless Chat Database archival ('database' — zero LLM call, folds older turns into the Chat Database and works even if summary compaction failed/paused), or model summary ('summary'). Original messages, reasoning and tool results are never deleted; read them with chat_read_session/chat_search_history. Summary mode pins the last 3 user turns; database mode retains originals for on-demand recall. Failed summary compaction pauses automatic/summary retries until the user retries from the Context menu or changes compaction settings; mode='database' stays available without calling an LLM.",
+            objSchema(
+                mapOf(
+                    "mode" to strProp("Optional: 'auto' (default, chat's current mode) | 'database' (fold older turns into lossless Chat Database with zero LLM call; switches chat to database mode) | 'summary' (model summary; respects failure pause)"),
+                    "keep_messages" to intProp("Optional count of recent non-streaming messages to keep uncompacted (0..100). The live active turn is always preserved."),
+                    "session_id" to strProp("Optional target chat session ID (defaults to current chat; required via MCP Host)")
+                )
+            )
         ),
         spec(
             "app_navigate",
@@ -1977,7 +1983,14 @@ internal class AppLeverTools(
             }
 
             "context_compact" -> {
-                onCompactContext(sessionId).fold(
+                val explicitSid = str("session_id")?.trim()?.takeIf { it.isNotEmpty() && !it.equals("current", ignoreCase = true) }
+                val targetSid = explicitSid ?: sessionId
+                if (targetSid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("context_compact")
+                }
+                val mode = str("mode")?.trim()?.lowercase()?.ifBlank { "auto" } ?: "auto"
+                val keepMessages = (args["keep_messages"] as? JsonPrimitive)?.intOrNull
+                onCompactContext(targetSid, mode, keepMessages).fold(
                     onSuccess = { ToolRunOutput(it) },
                     onFailure = { ToolRunOutput("Failed to compact context: ${it.message}", isError = true) }
                 )

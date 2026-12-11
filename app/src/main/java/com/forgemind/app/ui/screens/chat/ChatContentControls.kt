@@ -124,7 +124,7 @@ fun ContextExclusionDialog(vm: MainViewModel) {
         var wholeTurn by remember(message.id) { mutableStateOf(false) }
         val restoring = message.excludedFromContext
         AlertDialog(
-            onDismissRequest = { vm.exclusionRequest.value = null },
+            onDismissRequest = { vm.dismissExclusionRequest() },
             containerColor = ForgeColors.SurfaceCard,
             titleContentColor = ForgeColors.TextPrimary,
             textContentColor = ForgeColors.TextPrimary,
@@ -154,7 +154,7 @@ fun ContextExclusionDialog(vm: MainViewModel) {
                     vm.setMessageExclusion(message, wholeTurn, !restoring)
                 }) { Text(stringResource(if (restoring) R.string.context_excl_restore_btn else R.string.context_excl_exclude_btn)) }
             },
-            dismissButton = { TextButton(onClick = { vm.exclusionRequest.value = null }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = { TextButton(onClick = { vm.dismissExclusionRequest() }) { Text(stringResource(R.string.action_cancel)) } }
         )
     }
 }

@@ -1,6 +1,6 @@
 # ForgeMind tool protocol
 
-The 0.2.22 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The 0.2.23 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
 
 ## Calling tools
 
@@ -21,7 +21,7 @@ Original messages, thoughts and tool results are kept in chunked storage. Model 
 
 Global user facts require the owner's memory workflow. Chat memory, summaries and recalled history remain scoped to their chat. The document knowledge base has explicit owner-selected scopes and does not replace instructions.
 
-The context dialog can create a chat-database checkpoint without a model summary; validated originals remain available to read/search. A failed automatic compaction pauses further automatic retries for that chat/configuration until a manual retry or relevant configuration change. Originals are retained.
+The context dialog and `context_compact(mode="database", keep_messages?)` can create a chat-database checkpoint without a model summary; validated originals remain available to read/search. A failed automatic summary compaction pauses further automatic summary retries for that chat/configuration until a manual retry or relevant configuration change, while `context_compact(mode="database")` remains available without calling an LLM. Originals are retained.
 
 Planned-task mode requires owner opt-in. Its panel contains plan/progress, pause/resume, budgets and an Actions tab backed by stored TOOL results. The action journal includes that chat's earlier tasks and branches; it does not invent a per-step assignment. Full results open separately. HTTP requests remain in the separate API journal.
 

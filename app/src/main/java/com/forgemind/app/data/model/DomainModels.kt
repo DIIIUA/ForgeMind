@@ -353,7 +353,8 @@ object ContextWindowResolver {
         200_000,
         262_144,
         400_000,
-        1_000_000
+        1_000_000,
+        2_000_000
     )
 
     private val EXPLICIT_CTX_SUFFIX_REGEX = Regex(
@@ -413,7 +414,7 @@ object ContextWindowResolver {
             val unit = match.groupValues[2].lowercase()
             // Avoid mistaking parameter count (like 7b/8b) — regex only matches k/m!
             val tokens = if (unit == "m") num * 1_000_000 else if (num in listOf(4, 8, 16, 32, 64, 128, 256, 512)) num * 1_024 else num * 1_000
-            if (tokens in 2_048..2_097_152) return tokens
+            if (tokens in 2_048..16_777_216) return tokens
         }
 
         // 2) Local LAN / GGUF / Ollama / LM Studio conservative auto defaults (when server metadata wasn't reported)

@@ -76,10 +76,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -499,8 +502,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val lineageRefreshTick = MutableStateFlow(0L)
     val chatLineageGraph: StateFlow<com.forgemind.app.data.history.ChatLineageGraph> =
-        combine(activeSessions, archivedSessions, lineageRefreshTick) { active, archived, _ -> active + archived }
-            .mapLatest { all ->
+        combine(activeSessions, archivedSessions, lineageRefreshTick) { active, archived, tick ->
+            tick to (active + archived)
+        }
+            .distinctUntilChangedBy { (tick, all) ->
+                tick to all.map { s -> Triple(s.id, s.title, s.folderId) }
+            }
+            .conflate()
+            .mapLatest { (_, all) ->
                 withContext(Dispatchers.IO) {
                     runCatching { com.forgemind.app.data.history.ChatLineageResolver.loadFromDb(c.db, all) }
                         .getOrDefault(com.forgemind.app.data.history.ChatLineageGraph())
@@ -529,7 +538,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServers = c.db.mcpServerDao().observeAll()
-        .map { c.mcpManager.hydrateServers(it) }
+        .conflate()
+        .mapLatest { c.mcpManager.hydrateServers(it) }
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val sshProfiles = c.db.sshProfileDao().observeAll()
@@ -656,6 +667,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
 
 
+    private val pendingCreatedSession = MutableStateFlow<ChatSessionEntity?>(null)
+    private val sessionCreationGuard = SessionCreationGuard()
+
     private val selectedSessionRow = _currentSessionId.flatMapLatest { sid ->
         if (sid == null) flowOf(null) else c.db.sessionDao().observeById(sid)
     }
@@ -663,11 +677,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentSessionId,
         selectedSessionRow,
         activeSessions,
-        archivedSessions
-    ) { id, row, active, archived ->
+        archivedSessions,
+        pendingCreatedSession
+    ) { id, row, active, archived, pending ->
         when {
             id == null -> null
             row?.id == id -> row
+            pending?.id == id -> pending
             else -> active.firstOrNull { it.id == id } ?: archived.firstOrNull { it.id == id }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -1118,7 +1134,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     val historyPresentation = combine(historyPage,currentSessionId,currentSession,c.agentEngine.liveStreamingMessage) {page,id,session,live ->
         com.forgemind.app.data.history.ChatHistoryPresentation.resolve(page,id,session,live)
-    }.stateIn(viewModelScope,SharingStarted.Eagerly,com.forgemind.app.data.history.ChatHistoryPresentation())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope,SharingStarted.Eagerly,com.forgemind.app.data.history.ChatHistoryPresentation())
     val currentMessages:StateFlow<List<ChatMessageEntity>> = historyPresentation.map {it.branch.activeMessages}
         .stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
     val resolvedBranchView:StateFlow<ResolvedBranchView> = historyPresentation.map {it.branch}
@@ -1149,7 +1166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.e("MainViewModel", "Failed to observe snapshots for $sid", cause)
                 emit(emptyList())
             }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _commandMode = MutableStateFlow(false)
     val commandMode = _commandMode.asStateFlow()
@@ -1462,26 +1479,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Chat Sessions & Folders ----
     fun createNewSession(folderId: String? = null) {
-        viewModelScope.launch {
-            val prov = c.settingsRepo.getActiveProviderConfig()
-            val id = UUID.randomUUID().toString()
-            val session = ChatSessionEntity(
-                id = id,
-                title = str(R.string.floating_new_chat),
-                folderId = folderId,
-                providerId = prov.providerId,
-                modelId = prov.modelId,
-                workspaceEnv = WorkspaceEnvType.INTERNAL.id,
-                workspacePath = "default"
-            )
-            c.db.sessionDao().upsert(session)
-            selectSession(id)
+        if (!sessionCreationGuard.tryAcquire()) return
+        val prov = c.settingsRepo.getActiveProviderConfig()
+        val id = UUID.randomUUID().toString()
+        val session = ChatSessionEntity(
+            id = id,
+            title = str(R.string.floating_new_chat),
+            folderId = folderId,
+            providerId = prov.providerId,
+            modelId = prov.modelId,
+            workspaceEnv = WorkspaceEnvType.INTERNAL.id,
+            workspacePath = "default"
+        )
+        pendingCreatedSession.value = session
+        // Switch selection immediately so heavy flatMapLatest Room readers on the outgoing chat
+        // cancel right away instead of stalling the new-chat insert behind a busy transaction queue.
+        selectSession(id)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                c.db.sessionDao().insertIgnore(session)
+                c.settingsRepo.setActiveSessionId(id)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                if (pendingCreatedSession.value?.id == id) pendingCreatedSession.value = null
+                showToast(e.message ?: str(R.string.history_load_error))
+            } finally {
+                if (_currentSessionId.value != id && pendingCreatedSession.value?.id == id) {
+                    pendingCreatedSession.value = null
+                }
+                sessionCreationGuard.release()
+            }
         }
     }
 
     fun selectSession(sessionId: String) {
         fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
+            if (pendingCreatedSession.value?.id != sessionId) {
+                pendingCreatedSession.value = null
+            }
             if (!c.agentEngine.isRunning.value) {
                 c.ttsManager.stop()
             }
@@ -1503,6 +1540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatSearchTarget.value = null
             regenerationRequest.value = null
             exclusionRequest.value = null
+            exclusionTurnIds.value = emptySet()
             if (branchUndo.value?.sessionId != sessionId) {
                 branchUndo.value = null
             }
@@ -1576,7 +1614,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.agentEngine.clearQueuedForSessions(setOf(sessionId))
             if (regenerationRequest.value?.sessionId == sessionId) regenerationRequest.value = null
             if (branchUndo.value?.sessionId == sessionId) branchUndo.value = null
-            if (exclusionRequest.value?.sessionId == sessionId) exclusionRequest.value = null
+            if (exclusionRequest.value?.sessionId == sessionId) {
+                exclusionRequest.value = null
+                exclusionTurnIds.value = emptySet()
+            }
+            if (pendingCreatedSession.value?.id == sessionId) pendingCreatedSession.value = null
             if (_currentSessionId.value == sessionId) {
                 _composerText.value = ""; _draftAttachments.value = emptyList(); _commandMode.value = false
             }
@@ -1697,12 +1739,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.agentEngine.clearQueuedForSessions(ids)
             if (regenerationRequest.value?.sessionId in ids) regenerationRequest.value = null
             if (branchUndo.value?.sessionId in ids) branchUndo.value = null
-            if (exclusionRequest.value?.sessionId in ids) exclusionRequest.value = null
+            if (exclusionRequest.value?.sessionId in ids) {
+                exclusionRequest.value = null
+                exclusionTurnIds.value = emptySet()
+            }
+            if (pendingCreatedSession.value?.id in ids) pendingCreatedSession.value = null
             if (_currentSessionId.value in ids) {
                 _composerText.value = ""; _draftAttachments.value = emptyList(); _commandMode.value = false
             }
             if (knowledgeDialogSession.value in ids) forceCloseKnowledge()
             ids.forEach(drafts::remove)
+            ids.forEach(lazyChatHistory::evictSession)
             runCatching { c.schedules.deleteForSessions(ids) }
             c.db.sessionDao().deleteByIds(ids.toList())
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
@@ -1815,7 +1862,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val exclusionRequest = MutableStateFlow<ChatMessageEntity?>(null)
+    val exclusionTurnIds = MutableStateFlow<Set<String>>(emptySet())
+
+    fun requestMessageExclusion(message: ChatMessageEntity, turnMessageIds: Set<String> = emptySet()) {
+        exclusionTurnIds.value = turnMessageIds
+        exclusionRequest.value = message
+    }
+
+    fun dismissExclusionRequest() {
+        exclusionRequest.value = null
+        exclusionTurnIds.value = emptySet()
+    }
+
     fun setMessageExclusion(message: ChatMessageEntity, wholeTurn: Boolean, excluded: Boolean) {
+        val capturedTurnIds = exclusionTurnIds.value
         viewModelScope.launch {
             try {
                 check(!_compactionBusy.value) { str(R.string.vm_err_wait_compaction) }
@@ -1823,13 +1883,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     c.db.withTransaction {
                         val session = c.db.sessionDao().getById(message.sessionId) ?: error(str(R.string.vm_err_chat_deleted))
                         val view = ConversationBranching.resolve(c.db.messageDao().getForSession(session.id), session.branchSelectionsJson)
-                        val ids = com.forgemind.app.agent.ContextExclusionPolicy.affected(view.activeMessages, message.id, wholeTurn)
+                        val groupSeed = capturedTurnIds.takeIf { message.id in it }.orEmpty()
+                        val ids = com.forgemind.app.agent.ContextExclusionPolicy.affectedGroup(
+                            view.activeMessages, groupSeed, message.id, wholeTurn
+                        )
                         c.db.messageDao().setExcluded(session.id, ids, excluded)
+                        // Invalidate saved model_handoff packets on the active branch so switching models
+                        // (or continuing after an earlier switch) never re-sends excluded/deleted text.
+                        val staleHandoffs = view.activeMessages
+                            .filter {
+                                it.role == com.forgemind.app.data.model.LlmRole.SYSTEM.name &&
+                                    it.toolName == com.forgemind.app.agent.ModelHandoffPolicy.EVENT_TOOL_NAME &&
+                                    !it.excludedFromContext
+                            }
+                            .mapTo(hashSetOf()) { it.id }
+                        if (staleHandoffs.isNotEmpty()) {
+                            c.db.messageDao().setExcluded(session.id, staleHandoffs, true)
+                        }
                         c.db.sessionDao().updateCompaction(session.id, "", 0, 0)
                         c.db.sessionDao().invalidateCompactions(session.id)
                     }
                 } }
-                exclusionRequest.value = null
+                dismissExclusionRequest()
                 showToast(str(if (excluded) R.string.vm_toast_excluded else R.string.vm_toast_restored))
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { showToast(failure.message.orEmpty()) }
@@ -1990,7 +2065,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setModelContextWindowManual(providerId: String, modelId: String, tokens: Int) {
-        val safeTokens = tokens.coerceIn(1_024, 4_000_000)
+        val safeTokens = tokens.coerceIn(1_024, 16_777_216)
         viewModelScope.launch {
             val cfg = c.settingsRepo.getProviderConfig(providerId)
             val cleanModel = modelId.trim().ifBlank { cfg.modelId.trim() }

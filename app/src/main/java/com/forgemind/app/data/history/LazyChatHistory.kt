@@ -31,7 +31,9 @@ class StaleHistorySnapshotException : IllegalStateException("History source chan
  */
 class LazyChatHistory(
     private val source: LazyHistorySource,
-    private val maxCachedSessions: Int = DEFAULT_MAX_CACHED_SESSIONS
+    private val maxCachedSessions: Int = DEFAULT_MAX_CACHED_SESSIONS,
+    private val maxTotalCachedChars: Int = DEFAULT_MAX_TOTAL_CACHED_CHARS,
+    private val maxSingleSessionCachedChars: Int = DEFAULT_MAX_SINGLE_SESSION_CACHED_CHARS
 ) {
     private val lock = Mutex()
     private val cacheGuard = Any()
@@ -42,6 +44,7 @@ class LazyChatHistory(
             eldest: MutableMap.MutableEntry<String, Map<String, Pair<HistoryMessageHeader, ChatMessageEntity>>>?
         ): Boolean = size > maxCachedSessions.coerceAtLeast(1)
     }
+    private val sessionCharSizes = HashMap<String, Int>()
     private val recentLatestPages = object : LinkedHashMap<String, HistoryPage>(
         maxCachedSessions + 1, 0.75f, true
     ) {
@@ -56,7 +59,45 @@ class LazyChatHistory(
     fun evictSession(sessionId: String) {
         synchronized(cacheGuard) {
             sessionBodyCaches.remove(sessionId)
+            sessionCharSizes.remove(sessionId)
             recentLatestPages.remove(sessionId)
+        }
+    }
+
+    fun trimMemory(keepSessionId: String? = null) {
+        synchronized(cacheGuard) {
+            if (keepSessionId == null) {
+                sessionBodyCaches.clear()
+                sessionCharSizes.clear()
+                recentLatestPages.clear()
+            } else {
+                val toDrop = (sessionBodyCaches.keys + recentLatestPages.keys).filter { it != keepSessionId }
+                for (id in toDrop) {
+                    sessionBodyCaches.remove(id)
+                    sessionCharSizes.remove(id)
+                    recentLatestPages.remove(id)
+                }
+            }
+        }
+    }
+
+    fun cachedCharCount(): Int = synchronized(cacheGuard) {
+        sessionCharSizes.values.sum()
+    }
+
+    private fun messageCharCost(m: ChatMessageEntity): Int =
+        m.content.length + m.thinking.length + m.toolCallsJson.length + m.toolCardsJson.length + m.attachmentsJson.length + 128
+
+    private fun evictOldestIfOverBudgetLocked(activeSessionId: String) {
+        val totalBudget = maxTotalCachedChars.coerceAtLeast(64_000)
+        // Reconcile char sizes with LinkedHashMap automatic eldest eviction
+        sessionCharSizes.keys.retainAll(sessionBodyCaches.keys)
+        var total = sessionCharSizes.values.sum()
+        while (total > totalBudget && sessionBodyCaches.size > 1) {
+            val victim = sessionBodyCaches.keys.firstOrNull { it != activeSessionId } ?: break
+            sessionBodyCaches.remove(victim)
+            total -= (sessionCharSizes.remove(victim) ?: 0)
+            recentLatestPages.remove(victim)
         }
     }
 
@@ -73,19 +114,44 @@ class LazyChatHistory(
         }
         val hydratedPage = page.copy(messages = page.viewRows.subList(page.start, page.end).map { next.getValue(it.id).second })
         synchronized(cacheGuard) {
-            // Merge so tail-first followed by full-window backfill retains all hydrated rows up to MAX_WINDOW.
+            // Merge so tail-first followed by full-window backfill retains hydrated rows up to
+            // both MAX_WINDOW and the per-session / global RAM character budgets.
+            val singleBudget = maxSingleSessionCachedChars.coerceAtLeast(32_000)
             val merged = LinkedHashMap<String, Pair<HistoryMessageHeader, ChatMessageEntity>>(existingCache.size + next.size)
-            for ((k, v) in existingCache) {
-                if (k in next) continue
-                if (merged.size + next.size < ChatHistoryPaging.MAX_WINDOW) {
-                    merged[k] = v
+            var sessionChars = 0
+            // Prioritize the newly hydrated current-window entries from tail backwards so recent context stays warm.
+            val nextEntries = next.entries.toList()
+            val keptNext = ArrayList<Map.Entry<String, Pair<HistoryMessageHeader, ChatMessageEntity>>>(nextEntries.size)
+            for (i in nextEntries.lastIndex downTo 0) {
+                val entry = nextEntries[i]
+                val cost = messageCharCost(entry.value.second)
+                if (sessionChars + cost <= singleBudget || keptNext.isEmpty()) {
+                    keptNext.add(entry)
+                    sessionChars += cost
                 }
             }
-            merged.putAll(next)
-            sessionBodyCaches[sessionId] = merged
-            if (window.latest && window.anchorId == null) {
-                recentLatestPages[sessionId] = hydratedPage
+            for (i in keptNext.lastIndex downTo 0) {
+                val entry = keptNext[i]
+                merged[entry.key] = entry.value
             }
+            for ((k, v) in existingCache) {
+                if (k in merged) continue
+                if (merged.size >= ChatHistoryPaging.MAX_WINDOW) break
+                val cost = messageCharCost(v.second)
+                if (sessionChars + cost <= singleBudget) {
+                    merged[k] = v
+                    sessionChars += cost
+                }
+            }
+            sessionBodyCaches[sessionId] = merged
+            sessionCharSizes[sessionId] = sessionChars
+            val pageChars = hydratedPage.messages.sumOf { messageCharCost(it) }
+            if (window.latest && window.anchorId == null && pageChars <= singleBudget) {
+                recentLatestPages[sessionId] = hydratedPage
+            } else if (window.latest && window.anchorId == null) {
+                recentLatestPages.remove(sessionId)
+            }
+            evictOldestIfOverBudgetLocked(sessionId)
         }
         hydratedPage
     }
@@ -154,6 +220,8 @@ class LazyChatHistory(
 
     companion object {
         const val DEFAULT_MAX_CACHED_SESSIONS = 6
+        const val DEFAULT_MAX_TOTAL_CACHED_CHARS = 4_000_000
+        const val DEFAULT_MAX_SINGLE_SESSION_CACHED_CHARS = 1_500_000
     }
     /** Explicit search scans one original at a time, including thinking; opening a chat never calls this. */
     suspend fun search(snapshot:ChatHistorySnapshot,query:String):List<ChatSearchHit> {

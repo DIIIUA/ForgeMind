@@ -107,8 +107,9 @@ class ChatHistorySource(private val db: ForgeMindDatabase) : LazyHistorySource {
     }
 
     override suspend fun snapshot(sessionId: String): ChatHistorySnapshot? = db.withTransaction {
-        val session = db.sessionDao().getById(sessionId) ?: return@withTransaction null
         val job = currentCoroutineContext()
+        job.ensureActive()
+        val session = db.sessionDao().getById(sessionId) ?: return@withTransaction null
         val (initialRows, missingMeta) = readHeaderRows(sessionId, job)
         val rows = if (!missingMeta) {
             initialRows
@@ -150,12 +151,27 @@ class ChatHistorySource(private val db: ForgeMindDatabase) : LazyHistorySource {
     }
 
     override suspend fun hydrate(headers: List<HistoryMessageHeader>): List<ChatMessageEntity> {
+        if (headers.isEmpty()) return emptyList()
         var resyncTargets: MutableList<Pair<ChatMessageEntity, String>>? = null
         val rows = db.withTransaction {
+            val externalKeys = large.externalFieldKeys("chat_messages")
+            val sessionIds = headers.mapTo(linkedSetOf()) { it.graph.sessionId }
+            val revisionsById = HashMap<String, String>(headers.size * 2)
+            for (sid in sessionIds) {
+                db.openHelper.readableDatabase.query(
+                    "SELECT r.id, r.revision FROM message_read_metadata r INNER JOIN chat_messages m ON r.id = m.id WHERE m.sessionId = ?",
+                    arrayOf(sid)
+                ).use { c ->
+                    while (c.moveToNext()) revisionsById[c.getString(0)] = c.getString(1)
+                }
+            }
             headers.map { h ->
                 currentCoroutineContext().ensureActive()
-                checkRevision(h)
-                val m = db.messageDao().getMessage(h.graph.sessionId, h.graph.id) ?: throw StaleHistorySnapshotException()
+                if (h.revision.isNotEmpty() && revisionsById[h.graph.id] != h.revision) {
+                    throw StaleHistorySnapshotException()
+                }
+                val rawRow = db.rawGetMessage(h.graph.sessionId, h.graph.id) ?: throw StaleHistorySnapshotException()
+                val m = large.restore(rawRow, externalKeys)
                 if (m.excludedFromContext != h.graph.excludedFromContext || m.parentMessageId != h.graph.parentMessageId ||
                     m.isStreaming != h.graph.isStreaming || m.isError != h.graph.isError) throw StaleHistorySnapshotException()
                 // message_read_metadata is a disposable projection; if its cached contentHash drifted

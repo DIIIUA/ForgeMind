@@ -395,7 +395,7 @@ class AppContainer(app: Application) {
                 }
             },
             onPreviewPortChanged = { port -> previewPort.value = port },
-            onCompactContext = { sid -> agentEngine.compactSessionForTool(sid) },
+            onCompactContext = { sid, mode, keep -> agentEngine.compactSessionForTool(sid, mode, keep) },
             onManageSchedule = { sid, args -> schedules.manage(sid, args) }
         )
     }

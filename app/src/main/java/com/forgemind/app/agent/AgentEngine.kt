@@ -1043,45 +1043,82 @@ class AgentEngine(
     catch (failure: Exception) { Result.failure(failure) }
 
     /** Explicit context dialog/edge quick action: a model summary, including a manual retry. */
-    suspend fun compactSessionNow(sessionId: String): Result<String> = compactSession(sessionId,forceModelSummary=true)
-    /** Model/tool requests respect both the selected chat mode and its failure pause. */
-    suspend fun compactSessionForTool(sessionId:String):Result<String> = compactSession(sessionId,forceModelSummary=false)
-    private suspend fun compactSession(sessionId:String,forceModelSummary:Boolean):Result<String> {
-        if(forceModelSummary) compactionFailures.clear(sessionId)
-        var attemptKey:String?=null
+    suspend fun compactSessionNow(sessionId: String): Result<String> =
+        compactSession(sessionId, forceModelSummary = true, requestedMode = "summary", keepMessagesOverride = null, preserveLiveTurn = false)
+    /** Model/tool requests support auto (current chat mode), database (zero-LLM lossless archive), or summary. */
+    suspend fun compactSessionForTool(sessionId: String, mode: String = "auto", keepMessages: Int? = null): Result<String> =
+        compactSession(sessionId, forceModelSummary = false, requestedMode = mode, keepMessagesOverride = keepMessages, preserveLiveTurn = true)
+    private suspend fun compactSession(
+        sessionId: String,
+        forceModelSummary: Boolean,
+        requestedMode: String = "auto",
+        keepMessagesOverride: Int? = null,
+        preserveLiveTurn: Boolean = false
+    ): Result<String> {
+        val modeNormalized = requestedMode.trim().lowercase().ifBlank { "auto" }
+        if (modeNormalized !in setOf("auto", "database", "summary")) {
+            return Result.failure(IllegalArgumentException("Неизвестный режим сжатия '$requestedMode'. Доступно: auto, database, summary."))
+        }
+        if (forceModelSummary) compactionFailures.clear(sessionId)
+        var attemptKey: String? = null
         return try {
         val text = compactionMutex.withLock {
             val session = sessionDao.getById(sessionId) ?: error("Сессия не найдена")
             val settings = settingsRepo.agentSettings.value
             val activeBranch = ContextExclusionPolicy.eligible(ConversationBranching.resolve(messageDao.getForSession(sessionId), session.branchSelectionsJson).activeMessages)
-            val archive=archiveContext(session,activeBranch)
-            val useDatabase=archive.databaseMode && !forceModelSummary
-            val source=if(useDatabase) ChatSummarySource(archive.summary,activeBranch.filter {it.orderIndex>=archive.upToOrder})
-                else ChatContextArchivePolicy.summarySource(session,activeBranch)
+            val archive = archiveContext(session, activeBranch)
+            val useDatabase = when {
+                forceModelSummary -> false
+                modeNormalized == "database" -> true
+                modeNormalized == "summary" -> false
+                else -> archive.databaseMode
+            }
+            val source = if (useDatabase) {
+                val startOrder = if (archive.databaseMode) archive.upToOrder else 0
+                ChatSummarySource(archive.summary, activeBranch.filter { it.orderIndex >= startOrder })
+            } else {
+                ChatContextArchivePolicy.summarySource(session, activeBranch)
+            }
             val allMessages = source.messages
-            val split = usableCompactionSplitIndex(allMessages, settings.compactKeepMessages.coerceIn(0, 100))
+            val nonStreaming = allMessages.takeWhile { !it.isStreaming }
+            val compactable = if (preserveLiveTurn && nonStreaming.lastOrNull()?.let {
+                    it.role == LlmRole.ASSISTANT.name && it.toolCallsJson.isNotBlank() && it.toolCallsJson != "[]"
+                } == true
+            ) {
+                nonStreaming.dropLast(1)
+            } else {
+                nonStreaming
+            }
+            val keepTail = (keepMessagesOverride ?: settings.compactKeepMessages).coerceIn(0, 100)
+            val split = if (preserveLiveTurn) {
+                autoCompactionSplitIndex(compactable, keepTail)
+            } else {
+                usableCompactionSplitIndex(compactable, keepTail)
+            }
             check(split > 0) { "Диалог слишком короткий для сжатия" }
             val activeConfig = settingsRepo.getProviderConfig(session.providerId).let { it.copy(modelId = session.modelId.ifBlank { it.modelId }) }
-            val selected=runCatching {compactionConfig(session,activeConfig,settings)}
-            val key=com.forgemind.app.llm.CompactionFailureIdentity.key(selected.getOrNull(),settings)
-            if(!forceModelSummary && compactionFailures.isBlocked(sessionId,key)) error(context.getString(R.string.context_dlg_auto_paused))
-            attemptKey=key
-            val database=if(useDatabase) prepareDatabaseCompaction(session,allMessages.take(split)) else null
+            val selected = if (useDatabase) null else runCatching { compactionConfig(session, activeConfig, settings) }
+            if (!useDatabase) {
+                val key = com.forgemind.app.llm.CompactionFailureIdentity.key(selected?.getOrNull(), settings)
+                if (!forceModelSummary && compactionFailures.isBlocked(sessionId, key)) error(context.getString(R.string.context_dlg_auto_paused))
+                attemptKey = key
+            }
+            val database = if (useDatabase) prepareDatabaseCompaction(session, allMessages.take(split)) else null
             val outcome = database?.outcome ?: withContext(com.forgemind.app.llm.RequestSessionContext(sessionId)+
                 com.forgemind.app.llm.UsageOwnerContext(sessionId,UUID.randomUUID().toString())) {
-                compactor.compactMessages(selected.getOrThrow(), source.previousSummary,
+                compactor.compactMessages(requireNotNull(selected).getOrThrow(), source.previousSummary,
                     allMessages.take(split), settings.compactCustomPrompt)
             }
             val estimate = compactor.estimateSessionTokens(buildSystemPrompt(session, activeConfig, emptyList()), outcome.newSummary, allMessages.drop(split))
-            saveCompaction(session, outcome, estimate,checkpointId=database?.checkpointId ?: UUID.randomUUID().toString())
+            saveCompaction(session, outcome, estimate, checkpointId = database?.checkpointId ?: UUID.randomUUID().toString())
             compactionFailures.clear(sessionId)
-            if(database!=null) "Контекст свёрнут в базу этого чата. Оригиналы сохранены; доступна отмена."
+            if (database != null) "Контекст свёрнут в базу этого чата (оригиналов свёрнуто: $split). Сообщения, мысли и результаты инструментов сохранены; доступна отмена."
             else "Контекст сжат: ≈${outcome.tokensBefore} → ≈${outcome.tokensAfter} токенов. Доступна отмена сжатия."
         }
         Result.success(text)
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Exception) {
-        attemptKey?.let {compactionFailures.failed(sessionId,it)}
+        attemptKey?.let { compactionFailures.failed(sessionId, it) }
         Result.failure(failure)
     }
     }
@@ -1189,7 +1226,12 @@ class AgentEngine(
         throw checkNotNull(last)
     }
 
-    private data class RequestHistoryView(val history: ContextHistorySelection,val pinnedUserTurns: List<String>,val archive:ChatArchiveContext)
+    private data class RequestHistoryView(
+        val history: ContextHistorySelection,
+        val pinnedUserTurns: List<String>,
+        val archive: ChatArchiveContext,
+        val eligibleMessageIds: Set<String>
+    )
 
     private suspend fun archiveContext(session:ChatSessionEntity,branch:List<ChatMessageEntity>):ChatArchiveContext {
         val ref=ChatContextArchivePolicy.reference(session.compactedSummary)
@@ -1214,7 +1256,8 @@ class AgentEngine(
                 history.sourceMessages.take(history.omittedMessages).filter { it.role=="USER" }.takeLast(PINNED_USER_TURNS))
                 .distinctBy { it.id }.takeLast(PINNED_USER_TURNS)
             val originals=hydrateHistory(branch,pins)
-            RequestHistoryView(history,recentOmittedUserTurns(originals,originals.size),archive)
+            val eligibleIds = branch.graph.mapTo(hashSetOf()) { it.id }
+            RequestHistoryView(history,recentOmittedUserTurns(originals,originals.size),archive,eligibleIds)
         }
 
     /** Saves a branch-local packet before the new model sees any request. No external action is replayed. */
@@ -1232,12 +1275,13 @@ class AgentEngine(
                     HandoffModel(row.providerId, row.modelId) else null
             }
             if (previous == null || previous == target) {
-                val latest = if (headers == null) ModelHandoffPolicy.latest(branch, target) else {
+                val eligibleIds = branch.mapTo(hashSetOf()) { it.id }
+                val latest = (if (headers == null) ModelHandoffPolicy.latest(branch, target) else {
                     val row = branch.asReversed().firstOrNull { headers[it.id]?.handoffTarget == target }
                     row?.let { hydrateHistory(history, listOf(it)).single() }?.let { original ->
                         ModelHandoffPolicy.packet(original)?.let { packet -> original to packet }
                     }
-                }
+                })?.takeUnless { (_, pkt) -> ModelHandoffPolicy.isStaleForBranch(pkt, eligibleIds) }
                 Triple<Pair<ChatMessageEntity, ModelHandoffPacket>?, HandoffModel?, List<ChatMessageEntity>>(latest, null, emptyList())
             } else {
                 if (headers != null) {
@@ -1492,7 +1536,8 @@ class AgentEngine(
                     packet = it.second,
                     contextTokens = providerCfg.contextWindow,
                     includeMemoryPreview = false,
-                    includedMessageIds = currentMsgs.mapTo(hashSetOf()) { m -> m.id }
+                    includedMessageIds = currentMsgs.mapTo(hashSetOf()) { m -> m.id },
+                    eligibleMessageIds = requestView.eligibleMessageIds
                 )
             } ?: ""
             val sysPrompt=baseSystemPromptCore + handoffBlock + toolRegistry.historyRequestContext(session,providerCfg,nextParentId) +
@@ -4106,7 +4151,7 @@ class AgentEngine(
             appendLine("   - Диалоги и история: `chat_list_sessions(limit?, include_archived?, folder_id?)`, `chat_search_history(query, limit?)`, `chat_read_session(session_id, limit_messages?, message_id?, offset_char?, limit_chars?)` (с `message_id` читает полный несокращённый оригинал сообщения или вывода инструмента прямо из БД, даже если история была сжата), `chat_manage(action=create_session|rename_session|create_folder|assign_folder|pin|unpin, session_id?, title?, folder_id?)`, `chat_export_markdown(session_id?, filename?, attach_to_chat?)` (по умолчанию сохраняет в `_temp/exports/`).")
             appendLine("   - Восприятие открытых окон и управление экраном Android в реальном времени (Window-Tag DOM): `screen_read_windows(only_interactive?, window_filter?, max_nodes?)` читает все видимые внешние окна `[W1..Wn]` (основное приложение, split-screen, плавающие окна других приложений, клавиатуру; окна ForgeMind всегда скрыты) и их элементы `[#1..#k]` напрямую за миллисекунды; `screen_act_tag(action=click|long_click|set_text|append_text|scroll_forward|scroll_backward|focus|back|home|recents|notifications, tag?, text?, submit?)` выполняет точное действие по тегу `[#N]`; `screen_act_batch(steps, stop_on_error?, return_dom?)` выполняет цепочку кликов, ввода текста, свайпов и ожиданий `wait_text` за один вызов — если элемент исчез между шагами, при `stop_on_error=true` (по умолчанию) пакет останавливается с ошибкой и сразу возвращает свежий DOM, а при `stop_on_error=false` логирует ошибку и идёт дальше; `screen_capture(format?, max_edge?, quality?, include_dom?)` сохраняет быстрый аппаратный снимок экрана в `_temp/images/`.")
             appendLine("   - Два вида памяти: CHAT — заметки только этой беседы, GLOBAL — явно одобренный профиль пользователя между чатами. История, сводка сжатия и автоматический поиск старых сообщений относятся только к своему чату и не становятся профилем пользователя. `memory_search(query?, mode=auto|semantic|text, note_id?, limit?, offset?)` читает подтверждённые заметки, а не историю. Пустой поиск не означает пустой чат: `chat_read_session` читает историю и summary. `memory_propose(action=create|update|delete, scope=CHAT|GLOBAL, title?, content?, note_id?)` создаёт черновик в «Меню чата → Память», который принимает сам пользователь, в том числе в автопилоте. При просьбе сохранить что-то в этом чате выбирай CHAT. GLOBAL предлагай только для сведений о пользователе, которые он явно разрешил применять между чатами; не переноси туда задачи, ответы или сводки бесед.")
-            appendLine("   - Сжатие, навигация и голос: `context_compact()` сокращает контекст в выбранном режиме чата: сводка модели или база чата. Оригиналы, мысли и результаты инструментов НЕ удаляются; их можно прочитать через `chat_read_session` / `chat_search_history` без поиска ID текущего чата. В режиме сводки последние 3 сообщения пользователя закрепляются. Режим базы и пауза после ошибки сохраняются; не повторяй неудачное сжатие автоматически; `voice_speak(action=speak|stop|status, text?)` — озвучивание через TTS; `app_navigate(section=chat|files|terminal|preview|settings)` — переключение вкладки ТОЛЬКО по прямой текстовой просьбе пользователя в чате.")
+            appendLine("   - Сжатие, навигация и голос: `context_compact(mode=auto|database|summary, keep_messages?)` сокращает контекст: `mode='auto'` — текущий режим чата, `mode='database'` — сворачивает более старые ходы в lossless-базу этого чата без вызова LLM (работает даже при паузе/ошибке сводки, переключает чат в режим базы), `mode='summary'` — сводка модели. Оригиналы, мысли и результаты инструментов НЕ удаляются; их можно прочитать через `chat_read_session` / `chat_search_history` без поиска ID текущего чата. В режиме сводки последние 3 сообщения пользователя закрепляются; `voice_speak(action=speak|stop|status, text?)` — озвучивание через TTS; `app_navigate(section=chat|files|terminal|preview|settings)` — переключение вкладки ТОЛЬКО по прямой текстовой просьбе пользователя в чате.")
             appendLine("   - Связь с людьми и буфер обмена: `device_clipboard(action=get|set, text?, label?)` читает и записывает системный буфер обмена Android напрямую (на Android 10+ чтение доступно, когда приложение на переднем плане); `notify_user(text, level?, title?)` отправляет настоящее системное уведомление Android (работает и в фоне, и при выключенном экране — используй, когда долгая задача завершена или нужна помощь); `report_tool_issue(tool, problem, expected?)` записывает баг инструмента в `agent_feedback.md` и позволяет продолжить обходным путём.")
             append("- Внешние и локальные MCP (загружаются по запросу, без перегрузки базового контекста): `mcp_list_servers(server?, query?, tool_name?)`, `mcp_connect(name, url, transport?, headers_json?)` (подключает внешние/локальные HTTP/SSE вроде `http://127.0.0.1:<port>/mcp` — предпочтительно для постоянных серверов — или локальный скрипт Termux через `transport='SSH_STDIO'`, например `url='python3 ~/my_mcp.py'`, который запускается через Termux bridge/SSH и общается напрямую по `stdin`/`stdout` протоколом JSON-RPC 2.0, всегда требуя подтверждения владельца), `mcp_call_tool(server, tool_name, arguments_json?)`, `mcp_read_resource(server, uri)`. Настройку профилей пользователя (API-ключи, SSH-профили) ты не меняешь — это зона пользователя.")
         }

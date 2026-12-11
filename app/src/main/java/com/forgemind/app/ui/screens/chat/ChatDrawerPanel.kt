@@ -532,7 +532,10 @@ internal fun ChatDrawerPanel(
                                             collapsedFolders = if (isCollapsed) collapsedFolders - folder.id else collapsedFolders + folder.id
                                         },
                                         onContinueProject = { onContinueProjectFolder(folder.id) },
-                                        onNewChatInFolder = { onNewChat(folder.id) },
+                                        onNewChatInFolder = {
+                                            collapsedFolders = collapsedFolders - folder.id
+                                            onNewChat(folder.id)
+                                        },
                                         onOpenMemory = { onOpenFolderMemory(folder.id) },
                                         onEdit = { renameFolderTarget = folder },
                                         onDelete = { deleteFolderTarget = folder }

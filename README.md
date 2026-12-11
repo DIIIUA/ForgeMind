@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.23-alpha-demo/ForgeMind-0.2.23-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.23-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.22-alpha-demo, code 26.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo).
+- **Direct Demo: 0.2.23-alpha-demo, code 27.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.23-alpha-demo/ForgeMind-0.2.23-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.23-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
@@ -34,6 +34,12 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.23
+
+- **Compaction 404 recovery, Chat Database tool mode & 2M/16M context support:** OpenRouter compaction automatically falls back to `PROVIDER_DEFAULT` on HTTP 404 parameter-routing rejections; `context_compact` exposes `mode="database"` for zero-LLM mid-turn lossless archiving even if summary compaction failed; `ContextCompactor` scales chunk limits up to `500K` chars on `1M+` windows with `2M` presets and `16M` cap parity.
+- **Exclusion-safe model handoffs:** excluding a message or merged multi-step assistant bubble excludes all paired tool steps, invalidates stale `model_handoff` packets, and filters handoff prompt references strictly to currently eligible messages so removed context never reappears on model switch.
+- **Freeze, RAM & folder new-chat fixes:** batched `large_text_fields` reads and conflated IO-bound Room flows, added a `4M`-char LRU RAM cache cap to `LazyChatHistory`, offloaded heavy ViewModel pipelines, and coalesced rapid folder New Chat taps with immediate frame-0 switching.
 
 ## In 0.2.22
 

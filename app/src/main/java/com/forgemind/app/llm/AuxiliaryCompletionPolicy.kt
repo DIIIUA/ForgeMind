@@ -21,7 +21,9 @@ object AuxiliaryCompletionPolicy {
             else if(config.maxTokens<=0) 4096 else config.maxTokens.coerceIn(1024,4096)
         val base=config.copy(enableThinking=false,maxTokens=limit)
         if(purpose!="compaction" || !isRouter(config)) return base
-        val extra=runCatching {Json.parseToJsonElement(config.extraBodyJson).jsonObject}.getOrElse {return base}
+        val rawExtra=config.extraBodyJson.trim()
+        val extra=if(rawExtra.isEmpty()) JsonObject(emptyMap())
+            else runCatching {Json.parseToJsonElement(rawExtra).jsonObject}.getOrElse {return base}
         val fields=extra.toMutableMap()
         fields.remove("reasoning");fields.remove("reasoning_effort");fields.remove("include_reasoning")
         when(mode) {
@@ -33,10 +35,16 @@ object AuxiliaryCompletionPolicy {
     }
     fun nextMode(purpose:String,config:ProviderConfig,current:Reasoning,error:Throwable?,visited:Set<Reasoning>):Reasoning? {
         if(purpose!="compaction" || !isRouter(config)) return null
+        val msg=error?.message.orEmpty()
         val next=when {
             error is AuxiliaryOutputException -> Reasoning.LOW
-            error is AuxiliaryCompletionException && error.httpCode in setOf(400,422) &&
-                listOf("reasoning","thinking","effort").any {error.message.orEmpty().contains(it,true)} -> Reasoning.PROVIDER_DEFAULT
+            // OpenRouter returns HTTP 404 ("No endpoints found that can handle the requested parameters")
+            // when a preset or reasoning-required model has no endpoint supporting injected reasoning flags.
+            error is AuxiliaryCompletionException && current!=Reasoning.PROVIDER_DEFAULT && error.httpCode==404 ->
+                Reasoning.PROVIDER_DEFAULT
+            error is AuxiliaryCompletionException && current!=Reasoning.PROVIDER_DEFAULT && error.httpCode in setOf(400,422) &&
+                listOf("reasoning","thinking","effort","parameter","endpoint","unsupported").any {msg.contains(it,true)} ->
+                Reasoning.PROVIDER_DEFAULT
             else -> return null
         }
         return next.takeIf {it!=current && it !in visited}

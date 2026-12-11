@@ -1,6 +1,11 @@
 package com.forgemind.app.data.db
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 
 /** Raw Room queries only ever see bounded inline fields. All public reads restore their payloads. */
 internal class LosslessChatMessageDao(
@@ -20,17 +25,25 @@ internal class LosslessChatMessageDao(
     override suspend fun upsertAllRaw(messages: List<ChatMessageEntity>) = text.read { messages.forEach { upsertRaw(it) } }
     override suspend fun upsertAll(messages: List<ChatMessageEntity>) = upsertAllRaw(messages)
     override suspend fun getMessage(sessionId: String,messageId: String) = text.read { raw.getMessage(sessionId,messageId)?.let { text.restore(it) } }
-    override suspend fun getForSession(sessionId: String) = text.read { raw.getForSession(sessionId).map { text.restore(it) } }
-    override suspend fun getAll() = text.read { raw.getAll().map { text.restore(it) } }
+    override suspend fun getForSession(sessionId: String) = text.read { text.restoreAllMessages(raw.getForSession(sessionId)) }
+    override suspend fun getAll() = text.read { text.restoreAllMessages(raw.getAll()) }
     // Re-query within the same read transaction as the chunks. An old Flow emission must not be
     // combined with payloads from a newer checkpoint of the same message.
-    override fun observeForSession(sessionId: String) = raw.observeForSession(sessionId).map { getForSession(sessionId) }
-    override fun observeLatestAssistant(sessionId: String) = raw.observeLatestAssistant(sessionId).map {
-        text.read {
-            val id = db.openHelper.writableDatabase.query("SELECT id FROM chat_messages WHERE sessionId = ? AND role = 'ASSISTANT' ORDER BY orderIndex DESC, createdAt DESC LIMIT 1",arrayOf(sessionId)).use { c -> if(c.moveToFirst()) c.getString(0) else null }
-            id?.let { raw.getMessage(sessionId,it)?.let { row -> text.restore(row) } }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeForSession(sessionId: String) = raw.observeForSession(sessionId)
+        .conflate()
+        .mapLatest { getForSession(sessionId) }
+        .flowOn(Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeLatestAssistant(sessionId: String) = raw.observeLatestAssistant(sessionId)
+        .conflate()
+        .mapLatest {
+            text.read {
+                val id = db.openHelper.writableDatabase.query("SELECT id FROM chat_messages WHERE sessionId = ? AND role = 'ASSISTANT' ORDER BY orderIndex DESC, createdAt DESC LIMIT 1",arrayOf(sessionId)).use { c -> if(c.moveToFirst()) c.getString(0) else null }
+                id?.let { raw.getMessage(sessionId,it)?.let { row -> text.restore(row) } }
+            }
         }
-    }
+        .flowOn(Dispatchers.IO)
     override suspend fun searchPage(after: String) = text.read {
         raw.searchPage(after).map { r -> r.copy(
             content=requireNotNull(text.text("chat_messages",r.id,"content",r.content)),
@@ -113,12 +126,24 @@ internal class LosslessChatSessionDao(
     override suspend fun updateAgentTaskJson(id: String, value: String) = text.write("chat_sessions",id,mapOf("agentTaskJson" to value)) {
         db.openHelper.writableDatabase.execSQL("UPDATE chat_sessions SET agentTaskJson = ? WHERE id = ?", arrayOf(it.required("agentTaskJson"),id))
     }
-    override suspend fun getAll() = text.read { raw.getAll().map { text.restore(it) } }
+    override suspend fun getAll() = text.read { text.restoreAllSessions(raw.getAll()) }
     override suspend fun getById(id: String) = text.read { raw.getById(id)?.let { text.restore(it) } }
-    override fun observeById(id: String) = raw.observeById(id).map { getById(id) }
-    override fun observeByArchive(archived: Boolean) = raw.observeByArchive(archived).map {
-        getAll().filter { it.isArchived == archived }.sortedWith(compareByDescending<ChatSessionEntity> { it.isPinned }.thenByDescending { it.updatedAt })
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeById(id: String) = raw.observeById(id)
+        .conflate()
+        .mapLatest { getById(id) }
+        .flowOn(Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeByArchive(archived: Boolean) = raw.observeByArchive(archived)
+        .conflate()
+        .mapLatest {
+            text.read {
+                val filtered = raw.getAll().filter { it.isArchived == archived }
+                text.restoreAllSessions(filtered)
+                    .sortedWith(compareByDescending<ChatSessionEntity> { it.isPinned }.thenByDescending { it.updatedAt })
+            }
+        }
+        .flowOn(Dispatchers.IO)
     override suspend fun search(query: String) = text.read {
         val matched=db.messageDao().searchMessages(query,Int.MAX_VALUE).mapTo(mutableSetOf()) { it.sessionId }
         getAll().filter { it.title.contains(query,ignoreCase=true) || it.id in matched }
@@ -130,7 +155,7 @@ internal class LosslessChatSessionDao(
 
     override suspend fun insertCompactionCheckpoint(checkpoint: CompactionCheckpointEntity) =
         text.write("compaction_checkpoints",checkpoint.id,checkpoint.texts()) { raw.insertCompactionCheckpoint(checkpoint.withTexts(it)) }
-    override suspend fun allCompactionCheckpoints() = text.read { raw.allCompactionCheckpoints().map { text.restore(it) } }
+    override suspend fun allCompactionCheckpoints() = text.read { text.restoreAllCheckpoints(raw.allCompactionCheckpoints()) }
     override suspend fun latestCompactionCheckpoint(sessionId: String) = text.read { raw.latestCompactionCheckpoint(sessionId)?.let { text.restore(it) } }
     override suspend fun importCompactionCheckpoints(checkpoints: List<CompactionCheckpointEntity>) = text.read {
         for(row in checkpoints) {
@@ -162,9 +187,13 @@ internal class LosslessChatSessionDao(
 internal class LosslessFileSnapshotDao(private val raw: FileSnapshotDao,private val text: LargeTextStorage) : FileSnapshotDao by raw {
     override suspend fun upsert(snapshot: FileSnapshotEntity) = text.write("file_snapshots",snapshot.id,snapshot.texts()) { raw.upsert(snapshot.withTexts(it)) }
     override suspend fun getById(id: String) = text.read { raw.getById(id)?.let { text.restore(it) } }
-    override suspend fun getRecentForSession(sessionId: String,limit: Int) = text.read { raw.getRecentForSession(sessionId,limit).map { text.restore(it) } }
-    override fun observeForSession(sessionId: String) = raw.observeForSession(sessionId).map {
-        // The public interface does not need an extra generated raw query just for this re-read.
-        getRecentForSession(sessionId,Int.MAX_VALUE)
-    }
+    override suspend fun getRecentForSession(sessionId: String,limit: Int) = text.read { text.restoreAllSnapshots(raw.getRecentForSession(sessionId,limit)) }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeForSession(sessionId: String) = raw.observeForSession(sessionId)
+        .conflate()
+        .mapLatest {
+            // The public interface does not need an extra generated raw query just for this re-read.
+            getRecentForSession(sessionId,Int.MAX_VALUE)
+        }
+        .flowOn(Dispatchers.IO)
 }

@@ -2,13 +2,13 @@
 
 **Рабочая среда ИИ на Android: чат, ассистенты, память, инструменты, терминал, файлы и браузер.**
 
-[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
+[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.23-alpha-demo/ForgeMind-0.2.23-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.23-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
 
 ForgeMind — нативное приложение на Kotlin / Jetpack Compose для Android 10+. Подключай свои облачные API, серверы или совместимые модели внутри телефона. Аккаунт модели, личные пресеты и оплаченные API-запросы в сборку не входят.
 
 ## Установка и активация
 
-- **Прямое демо: 0.2.22-alpha-demo, код 26.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo).
+- **Прямое демо: 0.2.23-alpha-demo, код 27.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.23-alpha-demo/ForgeMind-0.2.23-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.23-alpha-demo).
 - **Закрытая альфа Google Play.** [Участие в тесте](https://play.google.com/apps/testing/com.forgemind.app) / [магазин](https://play.google.com/store/apps/details?id=com.forgemind.app). Это отдельный канал.
 - Прямой **SF1-ключ снимает ограничения демо в той же установке**, сохраняя чаты и настройки. Покупка и промокод Google Play этот APK не активируют. [Прямая лицензия](https://silentfish.dev/ru/buy).
 
@@ -31,6 +31,12 @@ ForgeMind — нативное приложение на Kotlin / Jetpack Compos
 Следование инструкциям, вызовы инструментов, сеть, фоновая работа Android и локальная генерация зависят от провайдера, модели и телефона. Microsoft иногда задерживает первый аудиопакет. GGUF для внешнего сервера не означает совместимость с LiteRT-LM. Длинные сообщения, размышления и результаты инструментов хранятся частями без обрезания; сжатие контекста не удаляет оригиналы. Сохраняй регулярные экспорты и резервные копии.
 
 [Протокол инструментов](docs/TOOLS.md) · [Настройка Termux](docs/TERMUX_SETUP.md) · [Функции чата](docs/conversation-features.md) · [Управление содержимым](docs/chat-content-controls.md).
+
+## В версии 0.2.23
+
+- **Исправление 404 при сжатии провайдером, база чата для модели и окна 2M/16M:** сжатие OpenRouter автоматически повторяется с `PROVIDER_DEFAULT` без навязанного `reasoning` при HTTP 404 (например, на пресетах); инструмент `context_compact` получил `mode="database"` для сворачивания в lossless-базу чата без вызова LLM прямо в ходе диалога; лимиты чанков сжатия масштабируются до `500K` символов на окнах `1M+`, добавлен пресет `2M` и единый потолок `16M`.
+- **Чистая смена модели без утечки исключённого контекста:** исключение сообщения или объединённого ответа ассистента исключает все его шаги и парные ответы инструментов, инвалидирует старые пакеты `model_handoff` и фильтрует ссылки по текущему допустимому контексту, чтобы удалённое не передавалось пакетом при смене модели.
+- **Устранение зависаний UI, контроль ОЗУ и создание чата в папке:** пакетное чтение `large_text_fields`, `conflate/mapLatest/flowOn(IO)` на Room-потоках, лимит ОЗУ-кэша `LazyChatHistory` (`4M` символов с LRU-вытеснением), разгрузка потоков `MainViewModel` и коалесинг нажатий «Новый чат» в папке с мгновенным переключением на кадре 0 без дублей.
 
 ## В версии 0.2.22
 

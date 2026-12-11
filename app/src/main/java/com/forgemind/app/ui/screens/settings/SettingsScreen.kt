@@ -1849,7 +1849,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 },
                 label = { Text(stringResource(R.string.ctx_window_auto), fontSize = ForgeType.Caption) }
             )
-            listOf(8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576).forEach { preset ->
+            listOf(8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576, 2_000_000).forEach { preset ->
                 val curVal = contextWin.toIntOrNull()
                 val selectedPreset = !isCurrentModelAutoCtx && curVal == preset
                 FilterChip(

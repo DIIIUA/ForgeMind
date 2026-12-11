@@ -1067,7 +1067,7 @@ fun ChatScreen(
                                 onBranchText = { text -> vm.prepareFragmentBranch(tail, text) },
                                 onQuoteText = vm::quoteFragment,
                                 onOpenThinking = { reading.follow = false; thinkingMessage = msg },
-                                onExcludeContext = if(!msg.isStreaming && msg.role in setOf("USER", "ASSISTANT")) ({ vm.exclusionRequest.value = tail }) else null,
+                                onExcludeContext = if(!msg.isStreaming && msg.role in setOf("USER", "ASSISTANT")) ({ vm.requestMessageExclusion(tail, turn.messageIds) }) else null,
                                 onEditClick = { editingMessage = tail },
                                 onSpeakClick = { vm.speakMessage(tail.id, msg.content) },
                                 onCopyText = { vm.showToast(it) },
@@ -2954,7 +2954,7 @@ private fun ModelPickerBottomSheet(
                             )
                             Button(
                                 onClick = {
-                                    val parsed = customCtxDigits.toIntOrNull()?.coerceIn(1_024, 4_000_000)
+                                    val parsed = customCtxDigits.toIntOrNull()?.coerceIn(1_024, 16_777_216)
                                     if (parsed != null) {
                                         onSetContextManual(selectedProv, activeModelForProv, parsed)
                                         showCustomCtxInput = false

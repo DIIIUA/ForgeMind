@@ -117,7 +117,7 @@ class AgentToolRegistry(
         sshServerId: String?
     ) -> Boolean = { _, _, _, _ -> false },
     private val onPreviewPortChanged: (Int) -> Unit = {},
-    private val onCompactContext: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
+    private val onCompactContext: suspend (sessionId: String, mode: String, keepMessages: Int?) -> Result<String> = { _, _, _ -> Result.failure(IllegalStateException("Unavailable")) },
     private val onManageSchedule: suspend (String, JsonObject) -> String = { _, _ -> error("Schedules unavailable") },
     private val clipboardBridge: (suspend (action: String, text: String?, label: String) -> Pair<Boolean, String>)? = null,
     private val editionAccess: com.forgemind.app.license.EditionAccessPolicy = com.forgemind.app.license.EditionAccessPolicy(),

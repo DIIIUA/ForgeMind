@@ -63,6 +63,8 @@ abstract class ForgeMindDatabase : RoomDatabase() {
     fun snapshotDao(): FileSnapshotDao = safeSnapshots
     fun memoryDao(): MemoryDao = safeMemory
     fun assistantDao(): AssistantProfileDao = safeAssistants
+    internal suspend fun rawGetMessage(sessionId: String, messageId: String): ChatMessageEntity? =
+        rawMessageDao().getMessage(sessionId, messageId)
     suspend fun archiveCheckpoint(id:String):CompactionCheckpointEntity? = largeTextStorage.read {
         rawArchiveExportDao().checkpoint(id)?.let {largeTextStorage.restore(it)}
     }
