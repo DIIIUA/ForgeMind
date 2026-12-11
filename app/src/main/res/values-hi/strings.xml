@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">एजेंट रोकें</string>
     <string name="unified_notif_stop_edge">एज रोकें</string>
     <string name="unified_notif_stop_floating">चैट रोकें</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">नियम के अनुसार %1$d चैट आर्काइव किए गए</string>
+    <string name="archive_sweep_none">आर्काइव नियमों से कोई चैट मेल नहीं खाया</string>
+    <string name="folder_archive_section_title">फ़ोल्डर आर्काइव और साझा संदर्भ</string>
+    <string name="folder_archive_mode_inherit">फ़ोल्डर डिफ़ॉल्ट</string>
+    <string name="folder_archive_mode_never">कभी नहीं</string>
+    <string name="folder_archive_mode_custom">कस्टम</string>
+    <string name="folder_archive_mode_database">फ़ोल्डर DB</string>
+    <string name="folder_archive_mode_database_hint">हाल के चैट सक्रिय रखता है और पुराने चैट इसी फ़ोल्डर में आर्काइव करता है जबकि मॉडल पूरा साझा संदर्भ पढ़ सकते हैं।</string>
+    <string name="folder_archive_days_label">ऑटो-आर्काइव (दिन, 0 = बंद)</string>
+    <string name="folder_archive_keep_active_label">सक्रिय चैट रखें (0 = असीमित)</string>
+    <string name="folder_shared_context_toggle">मॉडल के लिए साझा फ़ोल्डर संदर्भ</string>
+    <string name="folder_shared_context_sub">मॉडल इस फ़ोल्डर के सक्रिय और आर्काइव चैट को शीर्षक व ID के साथ देखते हैं</string>
+    <string name="folder_show_archive_inline_toggle">फ़ोल्डर के अंदर आर्काइव स्पॉइलर दिखाएँ</string>
+    <string name="folder_include_subfolders_toggle">उप-फ़ोल्डर को साझा संदर्भ में शामिल करें</string>
+    <string name="drawer_folder_archive_spoiler_fmt">फ़ोल्डर आर्काइव · %1$d</string>
+    <string name="drawer_show_more_fmt">और दिखाएँ (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">ऑटो-आर्काइव: सामान्य चैट (बिना फ़ोल्डर)</string>
+    <string name="archive_settings_unfiled_sub">केवल फ़ोल्डर से बाहर के चैट पर लागू। पिन किए गए, खुले, चल रहे और शेड्यूल किए गए चैट कभी ऑटो-आर्काइव नहीं होते।</string>
+    <string name="archive_settings_folders_title">फ़ोल्डर: अर्ध-आर्काइव और साझा संदर्भ (डिफ़ॉल्ट)</string>
+    <string name="archive_settings_folders_sub">कस्टम नियम न होने पर सभी फ़ोल्डरों पर लागू। आर्काइव किए गए चैट साझा डेटाबेस के रूप में फ़ोल्डर में रहते हैं।</string>
+    <string name="archive_preset_off">बंद</string>
+    <string name="archive_preset_unlimited">असीमित</string>
+    <string name="archive_preset_days_fmt">%1$dदि</string>
+    <string name="archive_apply_now_btn">आर्काइव नियम अभी लागू करें</string>
 </resources>

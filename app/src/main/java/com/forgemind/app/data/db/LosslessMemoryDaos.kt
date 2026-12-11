@@ -1,6 +1,11 @@
 package com.forgemind.app.data.db
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 
 internal class LosslessMemoryDao(private val raw: MemoryDao,private val text: LargeTextStorage) : MemoryDao by raw {
     override suspend fun byIds(ids: List<String>) = text.read { raw.byIds(ids).map { text.restore(it) } }
@@ -61,6 +66,19 @@ internal class LosslessMcpServerDao(private val raw: McpServerDao,private val te
     override suspend fun getAll() = text.read { raw.getAll().map { text.restore(it) } }
     override suspend fun getEnabled() = text.read { raw.getEnabled().map { text.restore(it) } }
     override suspend fun getById(id: String) = text.read { raw.getById(id)?.let { text.restore(it) } }
-    override fun observeAll() = raw.observeAll().map { getAll() }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeAll() = raw.observeAll()
+        .conflate()
+        .mapLatest { rows ->
+            if (rows.isEmpty()) return@mapLatest emptyList()
+            val externalKeys = text.externalFieldKeysReadOnly("mcp_servers")
+            val needsRestore = externalKeys.isNotEmpty() && rows.any { row ->
+                (row.id to "cachedToolsJson") in externalKeys ||
+                    (row.id to "instructions") in externalKeys ||
+                    (row.id to "headersJson") in externalKeys
+            }
+            if (!needsRestore) rows else getAll()
+        }
+        .flowOn(Dispatchers.IO)
     override suspend fun upsert(server: McpServerEntity) = text.write("mcp_servers",server.id,server.texts()) { raw.upsert(server.withTexts(it)) }
 }

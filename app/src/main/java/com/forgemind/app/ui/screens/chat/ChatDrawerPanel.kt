@@ -31,9 +31,12 @@ import com.forgemind.app.data.db.FolderHierarchy
 import com.forgemind.app.data.history.ChatLineageGraph
 import com.forgemind.app.data.history.ChatRelationKind
 import com.forgemind.app.data.history.ChatSessionLineage
+import com.forgemind.app.data.model.ChatArchiveSettings
 import com.forgemind.app.data.model.ChatSearchHit
 import com.forgemind.app.data.model.DefaultChatTitles
+import com.forgemind.app.data.model.FolderArchiveOverride
 import com.forgemind.app.ui.MainViewModel
+import kotlinx.coroutines.flow.Flow
 import com.forgemind.app.ui.components.ForgeActionPill
 import com.forgemind.app.ui.components.ForgeIconButton
 import com.forgemind.app.ui.theme.FmIcons
@@ -47,7 +50,12 @@ private enum class DrawerTab { ALL, FOLDERS, BRANCHES, ARCHIVE }
 @Composable
 internal fun ChatDrawerPanel(
     activeSessions: List<ChatSessionEntity>,
-    archivedSessions: List<ChatSessionEntity>,
+    archivedSessionsFlow: Flow<List<ChatSessionEntity>>,
+    archivedTotalCount: Int,
+    archivedCountsByFolder: Map<String, Int>,
+    chatArchiveSettings: ChatArchiveSettings,
+    observeArchivedInFolder: (folderId: String, limit: Int) -> Flow<List<ChatSessionEntity>>,
+    onSaveFolderArchiveOverride: (String, FolderArchiveOverride?) -> Unit,
     folders: List<ChatFolderEntity>,
     lineageGraph: ChatLineageGraph,
     runningAgentSessionId: String?,
@@ -89,6 +97,9 @@ internal fun ChatDrawerPanel(
     var treeMode by remember { mutableStateOf(true) }
     var collapsedParents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var collapsedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedFolderArchives by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var folderArchiveLimits by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var folderActiveLimits by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderInitialParentId by remember { mutableStateOf<String?>(null) }
     var renameFolderTarget by remember { mutableStateOf<ChatFolderEntity?>(null) }
@@ -107,6 +118,29 @@ internal fun ChatDrawerPanel(
     var showBatchFolderDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var deleteSessionTarget by remember { mutableStateOf<ChatSessionEntity?>(null) }
+
+    // Lazy Archive tab collection: stays completely unsubscribed until the user opens the Archive tab.
+    val archivedSessions by if (activeTab == DrawerTab.ARCHIVE) {
+        archivedSessionsFlow.collectAsState(initial = emptyList())
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+
+    // Lazy per-folder inline archive collections: only queried for folders whose archive spoiler is expanded.
+    val folderArchivedRows = remember { mutableStateMapOf<String, List<ChatSessionEntity>>() }
+    val activeExpandedArchiveFolders = remember(activeTab, expandedFolderArchives, collapsedFolders) {
+        if (activeTab != DrawerTab.FOLDERS) emptyList()
+        else expandedFolderArchives.filter { it !in collapsedFolders }.sorted()
+    }
+    activeExpandedArchiveFolders.forEach { fid ->
+        val lim = folderArchiveLimits[fid] ?: 15
+        key(fid, lim) {
+            val rows by remember(fid, lim) { observeArchivedInFolder(fid, lim) }.collectAsState(initial = emptyList())
+            LaunchedEffect(fid, rows) {
+                folderArchivedRows[fid] = rows
+            }
+        }
+    }
 
     val allSessions = remember(activeSessions, archivedSessions) { activeSessions + archivedSessions }
     val sessionsById = remember(allSessions) { allSessions.associateBy { it.id } }
@@ -299,7 +333,7 @@ internal fun ChatDrawerPanel(
                     activeTab = DrawerTab.ARCHIVE
                 },
                 leadingIcon = { Icon(FmIcons.Archive, null, modifier = Modifier.size(14.dp)) },
-                label = { Text(stringResource(R.string.drawer_tab_archive, archivedSessions.size), fontSize = ForgeType.Caption) }
+                label = { Text(stringResource(R.string.drawer_tab_archive, archivedTotalCount), fontSize = ForgeType.Caption) }
             )
         }
 
@@ -518,6 +552,8 @@ internal fun ChatDrawerPanel(
                                 val descIds = FolderHierarchy.descendants(folder.id, orderedFolders)
                                 val totalInSubtree = activeSessions.count { it.folderId in descIds }
                                 val directChats = activeSessions.filter { it.folderId == folder.id }
+                                val folderArchivedCount = archivedCountsByFolder[folder.id] ?: 0
+                                val folderPolicy = chatArchiveSettings.effectiveFolderPolicy(folder.id)
                                 val isCollapsed = folder.id in collapsedFolders
                                 val tint = chatFolderTint(folder.colorHex)
 
@@ -527,6 +563,7 @@ internal fun ChatDrawerPanel(
                                         depth = depth,
                                         tint = tint,
                                         chatCount = totalInSubtree,
+                                        archivedCount = folderArchivedCount,
                                         expanded = !isCollapsed,
                                         onToggle = {
                                             collapsedFolders = if (isCollapsed) collapsedFolders - folder.id else collapsedFolders + folder.id
@@ -541,8 +578,77 @@ internal fun ChatDrawerPanel(
                                         onDelete = { deleteFolderTarget = folder }
                                     )
                                 }
-                                if (!isCollapsed && directChats.isNotEmpty()) {
-                                    emitTreeGroup(directChats, showFolderChip = false, keyPrefix = "fld-${folder.id}")
+                                if (!isCollapsed) {
+                                    if (directChats.isNotEmpty()) {
+                                        val activeLim = folderActiveLimits[folder.id] ?: 20
+                                        val visibleDirect = if (directChats.size > activeLim) directChats.take(activeLim) else directChats
+                                        emitTreeGroup(visibleDirect, showFolderChip = false, keyPrefix = "fld-${folder.id}")
+                                        val hiddenActive = directChats.size - visibleDirect.size
+                                        if (hiddenActive > 0) {
+                                            item(key = "fld-more-act:${folder.id}") {
+                                                TextButton(
+                                                    onClick = { folderActiveLimits = folderActiveLimits + (folder.id to (activeLim + 20)) },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(start = ((depth + 1) * 14).dp)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.drawer_show_more_fmt, hiddenActive),
+                                                        fontSize = ForgeType.Caption,
+                                                        color = ForgeColors.AccentBlue
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (folderPolicy.showArchiveInline && folderArchivedCount > 0) {
+                                        val archExpanded = folder.id in expandedFolderArchives
+                                        item(key = "fld-arch-hdr:${folder.id}") {
+                                            FolderInlineArchiveSpoilerRow(
+                                                depth = depth + 1,
+                                                archivedCount = folderArchivedCount,
+                                                expanded = archExpanded,
+                                                onToggle = {
+                                                    expandedFolderArchives = if (archExpanded) {
+                                                        expandedFolderArchives - folder.id
+                                                    } else {
+                                                        expandedFolderArchives + folder.id
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        if (archExpanded) {
+                                            val loadedArchived = folderArchivedRows[folder.id].orEmpty()
+                                            loadedArchived.forEach { archChat ->
+                                                val lin = lineageGraph.lineageOf(archChat.id)
+                                                val pTitle = lin?.parentSessionId?.let { pid -> sessionsById[pid]?.title }
+                                                    ?: lin?.parentTitleFallback?.takeIf { it.isNotBlank() }
+                                                emitSessionRow(
+                                                    s = archChat,
+                                                    indentDepth = (depth + 1).coerceAtMost(3),
+                                                    showFolderChip = false,
+                                                    keyPrefix = "fld-arch-${folder.id}",
+                                                    parentDisplayName = pTitle
+                                                )
+                                            }
+                                            val archLim = folderArchiveLimits[folder.id] ?: 15
+                                            val moreArchived = (folderArchivedCount - loadedArchived.size).coerceAtLeast(0)
+                                            if (moreArchived > 0 && loadedArchived.size >= archLim) {
+                                                item(key = "fld-arch-more:${folder.id}") {
+                                                    TextButton(
+                                                        onClick = { folderArchiveLimits = folderArchiveLimits + (folder.id to (archLim + 15)) },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                        modifier = Modifier.padding(start = ((depth + 1) * 14).dp)
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.drawer_show_more_fmt, moreArchived),
+                                                            fontSize = ForgeType.Caption,
+                                                            color = ForgeColors.AccentAmber
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -708,6 +814,8 @@ internal fun ChatDrawerPanel(
             title = stringResource(R.string.folder_edit_title),
             folders = orderedFolders,
             editing = target,
+            archiveSettings = chatArchiveSettings,
+            onSaveArchiveOverride = { ov -> onSaveFolderArchiveOverride(target.id, ov) },
             onDismiss = { renameFolderTarget = null },
             onSave = { name, parent, color ->
                 onUpdateFolder(target.id, name, parent, color)
@@ -900,6 +1008,7 @@ private fun FolderTreeHeaderRow(
     depth: Int,
     tint: Color,
     chatCount: Int,
+    archivedCount: Int = 0,
     expanded: Boolean,
     onToggle: () -> Unit,
     onContinueProject: () -> Unit,
@@ -956,7 +1065,7 @@ private fun FolderTreeHeaderRow(
                 shape = ForgeRadius.ShapeM
             ) {
                 Text(
-                    text = chatCount.toString(),
+                    text = if (archivedCount > 0) "$chatCount+$archivedCount" else chatCount.toString(),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = tint,
@@ -1283,6 +1392,56 @@ private fun DrawerSessionCard(
                 TextButton(onClick = { folderDialog = false }) { Text(stringResource(R.string.action_close)) }
             }
         )
+    }
+}
+
+@Composable
+private fun FolderInlineArchiveSpoilerRow(
+    depth: Int,
+    archivedCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val indent = (depth * 14).dp
+    Surface(
+        color = ForgeColors.AccentAmber.copy(alpha = 0.08f),
+        shape = ForgeRadius.ShapeS,
+        border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent, top = 2.dp, bottom = 3.dp)
+            .clip(ForgeRadius.ShapeS)
+            .clickable(onClick = onToggle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (expanded) FmIcons.ChevronDown else FmIcons.ChevronRight,
+                contentDescription = null,
+                tint = ForgeColors.AccentAmber,
+                modifier = Modifier.size(14.dp)
+            )
+            Icon(
+                imageVector = FmIcons.Archive,
+                contentDescription = null,
+                tint = ForgeColors.AccentAmber,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = stringResource(R.string.drawer_folder_archive_spoiler_fmt, archivedCount),
+                fontSize = ForgeType.Caption,
+                fontWeight = FontWeight.Medium,
+                color = ForgeColors.AccentAmber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 

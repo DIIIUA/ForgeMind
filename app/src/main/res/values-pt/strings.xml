@@ -2627,4 +2627,30 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="unified_notif_stop_agent">Parar agente</string>
     <string name="unified_notif_stop_edge">Parar bordas</string>
     <string name="unified_notif_stop_floating">Parar chat</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">%1$d chat(s) arquivado(s) pelas regras</string>
+    <string name="archive_sweep_none">Nenhum chat corresponde às regras de arquivamento</string>
+    <string name="folder_archive_section_title">Arquivo e contexto compartilhado da pasta</string>
+    <string name="folder_archive_mode_inherit">Padrão das pastas</string>
+    <string name="folder_archive_mode_never">Nunca</string>
+    <string name="folder_archive_mode_custom">Personalizado</string>
+    <string name="folder_archive_mode_database">Base da pasta</string>
+    <string name="folder_archive_mode_database_hint">Mantém os chats recentes ativos e arquiva os antigos dentro desta pasta mantendo acesso compartilhado para os modelos.</string>
+    <string name="folder_archive_days_label">Autoarquivar após (dias, 0 = desligado)</string>
+    <string name="folder_archive_keep_active_label">Manter chats ativos (0 = ilimitado)</string>
+    <string name="folder_shared_context_toggle">Contexto compartilhado da pasta para modelos</string>
+    <string name="folder_shared_context_sub">Modelos veem chats ativos e arquivados desta pasta categorizados por título e ID</string>
+    <string name="folder_show_archive_inline_toggle">Mostrar seção de arquivo dentro da pasta</string>
+    <string name="folder_include_subfolders_toggle">Incluir subpastas no contexto compartilhado</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Arquivo da pasta · %1$d</string>
+    <string name="drawer_show_more_fmt">Mostrar mais (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Autoarquivamento: chats gerais (sem pasta)</string>
+    <string name="archive_settings_unfiled_sub">Aplica-se apenas a chats fora de pastas. Chats fixados, abertos, em execução ou agendados nunca são arquivados.</string>
+    <string name="archive_settings_folders_title">Pastas: semiarquivo e contexto compartilhado (padrão)</string>
+    <string name="archive_settings_folders_sub">Aplica-se às pastas sem regra própria. Chats arquivados permanecem na pasta como base compartilhada.</string>
+    <string name="archive_preset_off">Desl.</string>
+    <string name="archive_preset_unlimited">Ilimitado</string>
+    <string name="archive_preset_days_fmt">%1$dd</string>
+    <string name="archive_apply_now_btn">Aplicar regras de arquivamento agora</string>
 </resources>

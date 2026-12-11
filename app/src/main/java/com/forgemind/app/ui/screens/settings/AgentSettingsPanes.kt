@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,8 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
@@ -388,6 +392,164 @@ internal fun AgentContextSettingsPane(vm: MainViewModel) {
     }
     ForgeCard {
         ContextPolicySettings(policy, providers) { policy = it }
+    }
+    ChatArchiveAndFolderContextSection(vm)
+}
+
+@Composable
+internal fun ChatArchiveAndFolderContextSection(vm: MainViewModel) {
+    val cfg by vm.chatArchiveSettings.collectAsState()
+    val save = stringResource(R.string.action_save)
+
+    // Card 1: Strictly separate archiving policy for UNFILED chats (outside folders)
+    ForgeCard {
+        Text(
+            text = stringResource(R.string.archive_settings_unfiled_title),
+            fontSize = ForgeType.Title,
+            fontWeight = FontWeight.SemiBold,
+            color = ForgeColors.TextPrimary
+        )
+        Text(
+            text = stringResource(R.string.archive_settings_unfiled_sub),
+            fontSize = ForgeType.Caption,
+            color = ForgeColors.TextSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (days in listOf(0, 14, 30, 60, 90)) {
+                FilterChip(
+                    selected = cfg.unfiledAutoArchiveDays == days,
+                    onClick = { vm.saveChatArchiveSettings(cfg.copy(unfiledAutoArchiveDays = days)) },
+                    label = {
+                        Text(
+                            if (days == 0) stringResource(R.string.archive_preset_off)
+                            else stringResource(R.string.archive_preset_days_fmt, days),
+                            fontSize = ForgeType.Caption
+                        )
+                    }
+                )
+            }
+        }
+        ForgeTextSetting(
+            label = stringResource(R.string.folder_archive_days_label),
+            saved = cfg.unfiledAutoArchiveDays.toString(),
+            onCommit = { vm.saveChatArchiveSettings(cfg.copy(unfiledAutoArchiveDays = (it.toIntOrNull() ?: 0).coerceIn(0, 3650))) },
+            saveDescription = save,
+            numeric = true
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (keep in listOf(0, 15, 30, 50)) {
+                FilterChip(
+                    selected = cfg.unfiledKeepActiveCount == keep,
+                    onClick = { vm.saveChatArchiveSettings(cfg.copy(unfiledKeepActiveCount = keep)) },
+                    label = {
+                        Text(
+                            if (keep == 0) stringResource(R.string.archive_preset_unlimited) else keep.toString(),
+                            fontSize = ForgeType.Caption
+                        )
+                    }
+                )
+            }
+        }
+        ForgeTextSetting(
+            label = stringResource(R.string.folder_archive_keep_active_label),
+            saved = cfg.unfiledKeepActiveCount.toString(),
+            onCommit = { vm.saveChatArchiveSettings(cfg.copy(unfiledKeepActiveCount = (it.toIntOrNull() ?: 0).coerceIn(0, 500))) },
+            saveDescription = save,
+            numeric = true
+        )
+    }
+
+    // Card 2: Strictly separate default archiving & shared-context policy for FOLDERS
+    ForgeCard {
+        Text(
+            text = stringResource(R.string.archive_settings_folders_title),
+            fontSize = ForgeType.Title,
+            fontWeight = FontWeight.SemiBold,
+            color = ForgeColors.TextPrimary
+        )
+        Text(
+            text = stringResource(R.string.archive_settings_folders_sub),
+            fontSize = ForgeType.Caption,
+            color = ForgeColors.TextSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (days in listOf(0, 14, 30, 60, 90)) {
+                FilterChip(
+                    selected = cfg.folderDefaultAutoArchiveDays == days,
+                    onClick = { vm.saveChatArchiveSettings(cfg.copy(folderDefaultAutoArchiveDays = days)) },
+                    label = {
+                        Text(
+                            if (days == 0) stringResource(R.string.archive_preset_off)
+                            else stringResource(R.string.archive_preset_days_fmt, days),
+                            fontSize = ForgeType.Caption
+                        )
+                    }
+                )
+            }
+        }
+        ForgeTextSetting(
+            label = stringResource(R.string.folder_archive_days_label),
+            saved = cfg.folderDefaultAutoArchiveDays.toString(),
+            onCommit = { vm.saveChatArchiveSettings(cfg.copy(folderDefaultAutoArchiveDays = (it.toIntOrNull() ?: 0).coerceIn(0, 3650))) },
+            saveDescription = save,
+            numeric = true
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (keep in listOf(0, 5, 10, 20)) {
+                FilterChip(
+                    selected = cfg.folderDefaultKeepActiveCount == keep,
+                    onClick = { vm.saveChatArchiveSettings(cfg.copy(folderDefaultKeepActiveCount = keep)) },
+                    label = {
+                        Text(
+                            if (keep == 0) stringResource(R.string.archive_preset_unlimited) else keep.toString(),
+                            fontSize = ForgeType.Caption
+                        )
+                    }
+                )
+            }
+        }
+        ForgeTextSetting(
+            label = stringResource(R.string.folder_archive_keep_active_label),
+            saved = cfg.folderDefaultKeepActiveCount.toString(),
+            onCommit = { vm.saveChatArchiveSettings(cfg.copy(folderDefaultKeepActiveCount = (it.toIntOrNull() ?: 0).coerceIn(0, 500))) },
+            saveDescription = save,
+            numeric = true
+        )
+        HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(
+            title = stringResource(R.string.folder_shared_context_toggle),
+            checked = cfg.folderSharedContextDefault,
+            subtitle = stringResource(R.string.folder_shared_context_sub)
+        ) { vm.saveChatArchiveSettings(cfg.copy(folderSharedContextDefault = it)) }
+        HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(
+            title = stringResource(R.string.folder_show_archive_inline_toggle),
+            checked = cfg.folderShowArchiveInlineDefault
+        ) { vm.saveChatArchiveSettings(cfg.copy(folderShowArchiveInlineDefault = it)) }
+        HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(
+            title = stringResource(R.string.folder_include_subfolders_toggle),
+            checked = cfg.folderIncludeSubfoldersDefault
+        ) { vm.saveChatArchiveSettings(cfg.copy(folderIncludeSubfoldersDefault = it)) }
+        HorizontalDivider(color = ForgeColors.Divider)
+        OutlinedButton(
+            onClick = { vm.runAutoArchiveSweep(manual = true) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.archive_apply_now_btn))
+        }
     }
 }
 

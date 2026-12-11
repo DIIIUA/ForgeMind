@@ -411,6 +411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val voiceSettings = c.settingsRepo.voiceSettings
     val searchSettings = c.settingsRepo.searchSettings
     val agentSettings = c.settingsRepo.agentSettings
+    val chatArchiveSettings: StateFlow<com.forgemind.app.data.model.ChatArchiveSettings> = c.settingsRepo.chatArchiveSettings
     val mcpHostSettings = c.settingsRepo.mcpHostSettings
     val mcpHostRuntime = c.mcpHostServer.runtimeState
     val editorTheme = c.settingsRepo.editorTheme
@@ -494,16 +495,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val browserTabThumbnails: StateFlow<Map<String, android.graphics.Bitmap>> = c.browserController.tabThumbnails
     val browserHumanActionNeeded: StateFlow<com.forgemind.app.web.HumanActionNotice?> = c.browserController.humanActionNeeded
 
-    val activeSessions = c.db.sessionDao().observeByArchive(false)
+    // Stage 1 loads the top 30 active chat headers (lightweight projection: zero context blobs / zero external chunk reads).
+    // Stage 2 lifts the limit in the background right after the active chat is restored.
+    private val activeSessionsLimit = MutableStateFlow(30)
+    val activeSessions: StateFlow<List<ChatSessionEntity>> = activeSessionsLimit
+        .flatMapLatest { limit -> c.db.sessionDao().observeLightByArchive(false, limit) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val archivedSessions = c.db.sessionDao().observeByArchive(true)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val activeSessionsCount: StateFlow<Int> = c.db.sessionDao().observeCountByArchive(false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val archivedSessionsCount: StateFlow<Int> = c.db.sessionDao().observeCountByArchive(true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val archivedCountsByFolder: StateFlow<Map<String, Int>> = c.db.sessionDao().observeArchivedCountsByFolder()
+        .map { rows -> rows.associate { it.folderId to it.count } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // Cold lazy archive: stays completely unqueried until the Archive tab, Merge dialog, or Schedules dialog subscribes.
+    val archivedSessions: StateFlow<List<ChatSessionEntity>> = c.db.sessionDao().observeLightByArchive(true, Int.MAX_VALUE)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun observeArchivedInFolder(folderId: String, limit: Int): kotlinx.coroutines.flow.Flow<List<ChatSessionEntity>> =
+        c.db.sessionDao().observeLightArchivedInFolder(folderId, limit)
+
+    suspend fun loadFullSessionForEdit(sessionId: String): ChatSessionEntity? = withContext(Dispatchers.IO) {
+        c.db.sessionDao().getById(sessionId)
+    }
+
+    fun saveChatArchiveSettings(settings: com.forgemind.app.data.model.ChatArchiveSettings) {
+        viewModelScope.launch {
+            c.settingsRepo.saveChatArchiveSettings(settings)
+        }
+    }
+
+    fun saveFolderArchiveOverride(folderId: String, override: com.forgemind.app.data.model.FolderArchiveOverride?) {
+        viewModelScope.launch {
+            val next = c.settingsRepo.chatArchiveSettings.value.withFolderOverride(folderId, override)
+            c.settingsRepo.saveChatArchiveSettings(next)
+        }
+    }
+
+    fun runAutoArchiveSweep(manual: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val settings = c.settingsRepo.chatArchiveSettings.value
+                val sessions = c.db.sessionDao().getLightAll()
+                val protectedIds = buildSet {
+                    _currentSessionId.value?.let(::add)
+                    c.agentEngine.runningSessionId.value?.let(::add)
+                    c.conversationFeatures.schedules.value
+                        .filter { it.enabled }
+                        .forEach { add(it.sessionId) }
+                }
+                val targets = com.forgemind.app.data.model.ChatAutoArchivePolicy.selectSessionsToArchive(
+                    sessions = sessions,
+                    settings = settings,
+                    nowMs = System.currentTimeMillis(),
+                    protectedSessionIds = protectedIds
+                )
+                if (targets.isNotEmpty()) {
+                    c.db.sessionDao().setArchivedForIds(targets, true)
+                }
+                if (manual) {
+                    _toastMessage.value = if (targets.isEmpty()) {
+                        str(R.string.archive_sweep_none)
+                    } else {
+                        str(R.string.archive_sweep_done_fmt, targets.size)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Auto-archive sweep failed: ${e.message}")
+                if (manual) {
+                    showToast(e.message.orEmpty())
+                }
+            }
+        }
+    }
 
     private val lineageRefreshTick = MutableStateFlow(0L)
     val chatLineageGraph: StateFlow<com.forgemind.app.data.history.ChatLineageGraph> =
-        combine(activeSessions, archivedSessions, lineageRefreshTick) { active, archived, tick ->
-            tick to (active + archived)
+        combine(activeSessions, lineageRefreshTick) { active, tick ->
+            tick to active
         }
             .distinctUntilChangedBy { (tick, all) ->
                 tick to all.map { s -> Triple(s.id, s.title, s.folderId) }
@@ -515,7 +590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .getOrDefault(com.forgemind.app.data.history.ChatLineageGraph())
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, com.forgemind.app.data.history.ChatLineageGraph())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.forgemind.app.data.history.ChatLineageGraph())
 
     fun refreshChatLineage() {
         lineageRefreshTick.value = lineageRefreshTick.value + 1L
@@ -677,14 +752,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentSessionId,
         selectedSessionRow,
         activeSessions,
-        archivedSessions,
         pendingCreatedSession
-    ) { id, row, active, archived, pending ->
+    ) { id, row, active, pending ->
         when {
             id == null -> null
             row?.id == id -> row
             pending?.id == id -> pending
-            else -> active.firstOrNull { it.id == id } ?: archived.firstOrNull { it.id == id }
+            else -> active.firstOrNull { it.id == id }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val currentTaskPlan = combine(currentSession, com.forgemind.app.agent.tasks.TaskProcessIdentity.liveRuns) { session, _ -> session?.let {
@@ -1352,6 +1426,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope,SharingStarted.Eagerly,"" to emptyList())
     val currentChatSearchHits=currentChatSearchSnapshot.map {it.second}.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
 
+    private val unregisterMemoryTrim = (application as ForgeMindApp).registerMemoryTrimListener {
+        lazyChatHistory.trimMemory(_currentSessionId.value)
+    }
+
     init {
         viewModelScope.launch { drafts.error.collect { it?.let(::showToast) } }
         viewModelScope.launch {
@@ -1362,7 +1440,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            runCatching { c.agentEngine.cleanupStaleStateOnStartupOnce() }
             val settingsAvailable=runCatching{c.settingsRepo.loadAll()}.isSuccess
             if(settingsAvailable)runCatching{c.licenseManager.refreshFromStorage()}
             c.settingsRepo.safTreeUri.value?.takeIf { it.isNotBlank() }?.let { uriStr ->
@@ -1370,12 +1447,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _settingsLoaded.value = true
             val savedId = c.settingsRepo.activeSessionIdFlow().first()
-            val existing = savedId?.let { c.db.sessionDao().getById(it) }
-                ?: c.db.sessionDao().observeByArchive(false).first().firstOrNull()
+            val existing = withContext(Dispatchers.IO) {
+                savedId?.let { c.db.sessionDao().getById(it) }
+                    ?: c.db.sessionDao().observeLightByArchive(false, 1).first().firstOrNull()
+            }
             if (existing != null) {
                 selectSession(existing.id)
             } else {
                 createNewSession()
+            }
+            // Stage 2: backfill remaining active chat headers and run deferred DB maintenance
+            // completely off the critical startup path so the open chat & top 30 headers render immediately.
+            launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(150)
+                activeSessionsLimit.value = Int.MAX_VALUE
+                runCatching { c.agentEngine.cleanupStaleStateOnStartupOnce() }
+                runCatching { c.db.runDeferredMaintenance() }
+                runAutoArchiveSweep(manual = false)
             }
             probeProvidersHealth()
             refreshExplorer()
@@ -1573,7 +1661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (archived) {
                 _archiveUndo.value = ArchivedSessionUndo(sessionId, targetTitle.ifBlank { str(R.string.floating_new_chat) }, prevActive)
                 if (prevActive == sessionId) {
-                    val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id != sessionId }
+                    val next = c.db.sessionDao().observeLightByArchive(false, 10).first().firstOrNull { it.id != sessionId }
                     if (next != null) selectSession(next.id) else createNewSession()
                 }
             } else if (_archiveUndo.value?.sessionId == sessionId) {
@@ -1629,7 +1717,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.db.sessionDao().deleteById(sessionId)
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value == sessionId) {
-                val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull()
+                val next = c.db.sessionDao().observeLightByArchive(false, 10).first().firstOrNull()
                 if (next != null) selectSession(next.id) else createNewSession()
             }
         }
@@ -1683,6 +1771,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 c.db.folderDao().deleteById(folderId)
             }
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
+            runCatching {
+                val cur = c.settingsRepo.chatArchiveSettings.value
+                if (folderId in cur.folderOverrides) {
+                    c.settingsRepo.saveChatArchiveSettings(cur.withFolderOverride(folderId, null))
+                }
+            }
             if (memoryFolderOverride.value == folderId) {
                 memoryFolderOverride.value = null
             }
@@ -1754,7 +1848,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.db.sessionDao().deleteByIds(ids.toList())
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value in ids) {
-                val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id !in ids }
+                val next = c.db.sessionDao().observeLightByArchive(false, ids.size + 5).first().firstOrNull { it.id !in ids }
                 if (next != null) selectSession(next.id) else createNewSession()
             }
             _toastMessage.value = str(R.string.toast_batch_deleted_fmt, ids.size)
@@ -1766,7 +1860,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             c.db.sessionDao().setArchivedForIds(ids.toList(), archived)
             if (archived && _currentSessionId.value in ids) {
-                val next = c.db.sessionDao().observeByArchive(false).first().firstOrNull { it.id !in ids }
+                val next = c.db.sessionDao().observeLightByArchive(false, ids.size + 5).first().firstOrNull { it.id !in ids }
                 if (next != null) selectSession(next.id) else createNewSession()
             }
             _toastMessage.value = str(
@@ -2418,23 +2512,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val allFolders = folders.value
         val folder = allFolders.firstOrNull { it.id == folderId } ?: return
         val ids = com.forgemind.app.data.db.FolderHierarchy.descendants(folderId, allFolders)
-        val latest = activeSessions.value.firstOrNull { it.folderId in ids }
-            ?: archivedSessions.value.firstOrNull { it.folderId in ids }
-        if (latest == null) {
-            createNewSession(folderId)
+        val cachedLatest = activeSessions.value.firstOrNull { it.folderId in ids }
+        if (cachedLatest != null) {
+            _branchOperationError.value = null
+            continueProjectDialogState.value = ContinueProjectTarget(cachedLatest.id, folder.id, folder.name)
             return
         }
-        _branchOperationError.value = null
-        continueProjectDialogState.value = ContinueProjectTarget(latest.id, folder.id, folder.name)
+        viewModelScope.launch {
+            val latest = withContext(Dispatchers.IO) {
+                c.db.sessionDao().getLightAll().firstOrNull { it.folderId in ids }
+            }
+            if (latest == null) {
+                createNewSession(folderId)
+            } else {
+                _branchOperationError.value = null
+                continueProjectDialogState.value = ContinueProjectTarget(latest.id, folder.id, folder.name)
+            }
+        }
     }
 
     fun openContinueProjectForSession(sessionId: String) {
-        val sess = activeSessions.value.firstOrNull { it.id == sessionId }
-            ?: archivedSessions.value.firstOrNull { it.id == sessionId }
-            ?: return
-        val folder = sess.folderId?.let { fid -> folders.value.firstOrNull { it.id == fid } }
-        _branchOperationError.value = null
-        continueProjectDialogState.value = ContinueProjectTarget(sess.id, folder?.id, folder?.name)
+        val cached = activeSessions.value.firstOrNull { it.id == sessionId }
+            ?: currentSession.value?.takeIf { it.id == sessionId }
+        if (cached != null) {
+            val folder = cached.folderId?.let { fid -> folders.value.firstOrNull { it.id == fid } }
+            _branchOperationError.value = null
+            continueProjectDialogState.value = ContinueProjectTarget(cached.id, folder?.id, folder?.name)
+            return
+        }
+        viewModelScope.launch {
+            val sess = withContext(Dispatchers.IO) { c.db.sessionDao().getById(sessionId) } ?: return@launch
+            val folder = sess.folderId?.let { fid -> folders.value.firstOrNull { it.id == fid } }
+            _branchOperationError.value = null
+            continueProjectDialogState.value = ContinueProjectTarget(sess.id, folder?.id, folder?.name)
+        }
     }
 
     fun closeContinueProjectDialog() {
@@ -5303,6 +5414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { unregisterMemoryTrim() }
         archivePreview.value?.file?.delete()
         archivePreview.value = null
         dismissConfigurationPreview()

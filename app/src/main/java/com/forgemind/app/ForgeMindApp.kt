@@ -590,17 +590,28 @@ class ForgeMindApp : Application() {
         }
     }
 
+    private val memoryTrimListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun registerMemoryTrimListener(listener: () -> Unit): () -> Unit {
+        memoryTrimListeners.add(listener)
+        return { memoryTrimListeners.remove(listener) }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (!this::container.isInitialized) return
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             runCatching { container.semanticSearch.releaseRuntime() }
             runCatching { container.browserController.trimBackgroundWebViews(keepActive = true) }
+            memoryTrimListeners.forEach { listener -> runCatching { listener() } }
         }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
             runCatching { container.localAiManager.releaseRuntime() }
+            if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                memoryTrimListeners.forEach { listener -> runCatching { listener() } }
+            }
         }
     }
 

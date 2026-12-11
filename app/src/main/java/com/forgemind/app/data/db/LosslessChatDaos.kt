@@ -136,14 +136,32 @@ internal class LosslessChatSessionDao(
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeByArchive(archived: Boolean) = raw.observeByArchive(archived)
         .conflate()
-        .mapLatest {
-            text.read {
-                val filtered = raw.getAll().filter { it.isArchived == archived }
-                text.restoreAllSessions(filtered)
-                    .sortedWith(compareByDescending<ChatSessionEntity> { it.isPinned }.thenByDescending { it.updatedAt })
+        .mapLatest { rows ->
+            if (rows.isEmpty()) return@mapLatest emptyList()
+            val externalKeys = text.externalFieldKeysReadOnly("chat_sessions")
+            val needsRestore = externalKeys.isNotEmpty() && rows.any { row ->
+                (row.id to "compactedSummary") in externalKeys ||
+                    (row.id to "customSystemPrompt") in externalKeys ||
+                    (row.id to "branchSelectionsJson") in externalKeys ||
+                    (row.id to "agentTaskJson") in externalKeys
             }
+            if (!needsRestore) rows
+            else text.read { text.restoreAllSessions(rows) }
         }
         .flowOn(Dispatchers.IO)
+    override fun observeLightByArchive(archived: Boolean, limit: Int) = raw.observeLightByArchive(archived, limit)
+        .conflate()
+        .flowOn(Dispatchers.IO)
+    override fun observeLightArchivedInFolder(folderId: String, limit: Int) = raw.observeLightArchivedInFolder(folderId, limit)
+        .conflate()
+        .flowOn(Dispatchers.IO)
+    override fun observeCountByArchive(archived: Boolean) = raw.observeCountByArchive(archived)
+        .conflate()
+        .flowOn(Dispatchers.IO)
+    override fun observeArchivedCountsByFolder() = raw.observeArchivedCountsByFolder()
+        .conflate()
+        .flowOn(Dispatchers.IO)
+    override suspend fun getLightAll() = raw.getLightAll()
     override suspend fun search(query: String) = text.read {
         val matched=db.messageDao().searchMessages(query,Int.MAX_VALUE).mapTo(mutableSetOf()) { it.sessionId }
         getAll().filter { it.title.contains(query,ignoreCase=true) || it.id in matched }

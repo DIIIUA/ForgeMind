@@ -207,6 +207,17 @@ class LargeTextStorage(private val room: RoomDatabase) {
             }
         }
 
+    /** Read-only WAL scan of externalized keys without acquiring Room's exclusive transaction executor. */
+    fun externalFieldKeysReadOnly(table: String): Set<Pair<String, String>> =
+        room.openHelper.readableDatabase.query(
+            "SELECT ownerId, fieldName FROM large_text_fields WHERE ownerTable = ?",
+            arrayOf(table)
+        ).use { c ->
+            buildSet {
+                while (c.moveToNext()) add(c.getString(0) to c.getString(1))
+            }
+        }
+
     fun textIfExternal(
         table: String,
         id: String,

@@ -35,6 +35,11 @@ Model adherence, tool support, network latency, Android background limits and lo
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
 
+## In 0.2.24
+
+- **Fast cold-start & tiered lazy chat loading:** deferred heavy DB maintenance off `onOpen(db)` and startup, added lightweight header projections that keep unopened chat context blobs and archived chats completely out of RAM until opened, staged active chat list loading (top 30 immediate + background backfill), and hooked Android `onTrimMemory` into `LazyChatHistory`.
+- **Hybrid semi-archive / shared-database folders & separate archiving policies:** independent auto-archiving rules for unfiled chats vs folders default plus per-folder overrides (`Folder DB` / `Custom` / `Never`), inline lazy **`Folder archive · N`** spoiler inside folders, and folder-scoped shared context across all active and archived sibling chats strictly categorized by title & `session_id` (plus `chat_search_history(scope="folder")` and updated `capabilities_catalog` metadata across all 13 locales).
+
 ## In 0.2.23
 
 - **Compaction 404 recovery, Chat Database tool mode & 2M/16M context support:** OpenRouter compaction automatically falls back to `PROVIDER_DEFAULT` on HTTP 404 parameter-routing rejections; `context_compact` exposes `mode="database"` for zero-LLM mid-turn lossless archiving even if summary compaction failed; `ContextCompactor` scales chunk limits up to `500K` chars on `1M+` windows with `2M` presets and `16M` cap parity.

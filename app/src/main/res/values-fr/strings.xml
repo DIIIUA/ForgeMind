@@ -2627,4 +2627,30 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="unified_notif_stop_agent">Arrêter agent</string>
     <string name="unified_notif_stop_edge">Arrêter bords</string>
     <string name="unified_notif_stop_floating">Arrêter chat</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">%1$d discussion(s) archivée(s) selon les règles</string>
+    <string name="archive_sweep_none">Aucune discussion ne correspond aux règles d’archivage</string>
+    <string name="folder_archive_section_title">Archive et contexte partagé du dossier</string>
+    <string name="folder_archive_mode_inherit">Par défaut</string>
+    <string name="folder_archive_mode_never">Jamais</string>
+    <string name="folder_archive_mode_custom">Personnalisé</string>
+    <string name="folder_archive_mode_database">Base dossier</string>
+    <string name="folder_archive_mode_database_hint">Garde les discussions récentes actives et archive les anciennes dans ce dossier tout en préservant l’accès partagé des modèles.</string>
+    <string name="folder_archive_days_label">Archivage auto après (jours, 0 = non)</string>
+    <string name="folder_archive_keep_active_label">Discussions actives à garder (0 = illimité)</string>
+    <string name="folder_shared_context_toggle">Contexte partagé du dossier pour les modèles</string>
+    <string name="folder_shared_context_sub">Les modèles voient les discussions actives et archivées du dossier par titre et ID</string>
+    <string name="folder_show_archive_inline_toggle">Afficher le bloc Archive dans le dossier</string>
+    <string name="folder_include_subfolders_toggle">Inclure les sous-dossiers dans le contexte partagé</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Archive du dossier · %1$d</string>
+    <string name="drawer_show_more_fmt">Afficher plus (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Archivage auto : discussions générales</string>
+    <string name="archive_settings_unfiled_sub">S’applique uniquement hors dossiers. Les discussions épinglées, ouvertes, actives ou planifiées ne sont jamais archivées automatiquement.</string>
+    <string name="archive_settings_folders_title">Dossiers : semi-archive et contexte partagé (par défaut)</string>
+    <string name="archive_settings_folders_sub">S’applique aux dossiers sans règle propre. Les discussions archivées restent dans leur dossier comme base partagée.</string>
+    <string name="archive_preset_off">Désactivé</string>
+    <string name="archive_preset_unlimited">Illimité</string>
+    <string name="archive_preset_days_fmt">%1$dj</string>
+    <string name="archive_apply_now_btn">Appliquer les règles d’archivage maintenant</string>
 </resources>

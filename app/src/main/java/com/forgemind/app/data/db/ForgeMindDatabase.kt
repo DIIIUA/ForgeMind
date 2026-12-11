@@ -72,6 +72,15 @@ abstract class ForgeMindDatabase : RoomDatabase() {
     fun repairOversizedRows(): Int =
         LargeTextSqlite.spillOversizedRows(openHelper.writableDatabase)
 
+    /** Non-blocking background DB hygiene invoked after initial UI/chat load. */
+    fun runDeferredMaintenance(): Pair<Int, Int> {
+        val db = openHelper.writableDatabase
+        if (db.isReadOnly) return 0 to 0
+        val spilled = LargeTextSqlite.spillOversizedRows(db)
+        val repaired = MessageReadMetadataSql.repairMissing(db)
+        return spilled to repaired
+    }
+
     companion object {
         const val SCHEMA_VERSION = 17
         val MIGRATION_16_17 = object : androidx.room.migration.Migration(16,17) {
@@ -124,10 +133,38 @@ abstract class ForgeMindDatabase : RoomDatabase() {
                 MessageReadMetadataSql.installTriggers(db)
             }
             override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                if (!db.isReadOnly) {
+                    // Safe WAL runtime pragmas for responsive streaming & drawer loads.
+                    runCatching { db.query("PRAGMA synchronous = NORMAL").use {} }
+                    runCatching { db.query("PRAGMA temp_store = MEMORY").use {} }
+                    runCatching { db.query("PRAGMA cache_size = -8000").use {} }
+                    ensureTriggersInstalled(db)
+                }
+            }
+        }
+
+        internal fun ensureTriggersInstalled(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            val existing = HashMap<String, String>()
+            db.query("SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger'").use { c ->
+                while (c.moveToNext()) existing[c.getString(0)] = c.getString(1)
+            }
+            val missingCleanup = LargeTextSqlite.managedFields.keys.any { table ->
+                "large_text_delete_$table" !in existing
+            }
+            if (missingCleanup) {
                 LargeTextSqlite.installCleanupTriggers(db)
-                LargeTextSqlite.spillOversizedRows(db)
+            }
+            val updateSql = existing["message_metadata_update"].orEmpty()
+            val needsMetadataTriggers = updateSql.isEmpty() ||
+                !updateSql.contains("excludedFromContext") ||
+                !updateSql.contains("parentMessageId") ||
+                listOf("large_text_fields", "large_text_chunks").any { tbl ->
+                    listOf("insert", "update", "delete").any { act ->
+                        "message_metadata_${tbl}_$act" !in existing
+                    }
+                }
+            if (needsMetadataTriggers) {
                 MessageReadMetadataSql.installTriggers(db)
-                MessageReadMetadataSql.repairMissing(db)
             }
         }
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {

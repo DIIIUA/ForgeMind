@@ -2627,4 +2627,30 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="unified_notif_stop_agent">Ajanı durdur</string>
     <string name="unified_notif_stop_edge">Kenarı durdur</string>
     <string name="unified_notif_stop_floating">Sohbeti durdur</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">Kurallara göre %1$d sohbet arşivlendi</string>
+    <string name="archive_sweep_none">Arşivleme kurallarına uyan sohbet yok</string>
+    <string name="folder_archive_section_title">Klasör arşivi ve ortak bağlam</string>
+    <string name="folder_archive_mode_inherit">Klasör varsayılanı</string>
+    <string name="folder_archive_mode_never">Asla</string>
+    <string name="folder_archive_mode_custom">Özel</string>
+    <string name="folder_archive_mode_database">Klasör DB</string>
+    <string name="folder_archive_mode_database_hint">Yeni sohbetleri aktif tutar, eskileri bu klasörün içinde arşivler; modeller tüm ortak bağlama erişmeye devam eder.</string>
+    <string name="folder_archive_days_label">Otomatik arşiv (gün, 0 = kapalı)</string>
+    <string name="folder_archive_keep_active_label">Aktif sohbet sayısı (0 = sınırsız)</string>
+    <string name="folder_shared_context_toggle">Modeller için ortak klasör bağlamı</string>
+    <string name="folder_shared_context_sub">Modeller bu klasördeki aktif ve arşivlenmiş sohbetleri başlık ve kimliğe göre görür</string>
+    <string name="folder_show_archive_inline_toggle">Klasör içinde arşiv açılır bölümünü göster</string>
+    <string name="folder_include_subfolders_toggle">Alt klasörleri ortak bağlama dahil et</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Klasör arşivi · %1$d</string>
+    <string name="drawer_show_more_fmt">Daha fazla göster (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Otomatik arşivleme: genel sohbetler</string>
+    <string name="archive_settings_unfiled_sub">Yalnızca klasör dışındaki sohbetler için geçerlidir. Sabitlenmiş, açık, çalışan ve zamanlanmış sohbetler arşivlenmez.</string>
+    <string name="archive_settings_folders_title">Klasörler: yarı arşiv ve ortak bağlam (varsayılan)</string>
+    <string name="archive_settings_folders_sub">Özel kuralı olmayan klasörler için geçerlidir. Arşivlenen klasör sohbetleri ortak veritabanı olarak klasörde kalır.</string>
+    <string name="archive_preset_off">Kapalı</string>
+    <string name="archive_preset_unlimited">Sınırsız</string>
+    <string name="archive_preset_days_fmt">%1$dg</string>
+    <string name="archive_apply_now_btn">Arşivleme kurallarını şimdi uygula</string>
 </resources>

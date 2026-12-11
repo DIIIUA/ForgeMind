@@ -348,65 +348,70 @@ object ChatLineageResolver {
         )
     }
 
-    /** Fast read-only DB loader using covering index index_chat_messages_graph_read where possible. */
+    /** Fast read-only DB loader scoped to [sessions] using covering index index_chat_messages_graph_read. */
     fun loadFromDb(db: ForgeMindDatabase, sessions: List<ChatSessionEntity>): ChatLineageGraph {
         if (sessions.isEmpty()) return ChatLineageGraph()
         val readable = db.openHelper.readableDatabase
         val originRows = mutableListOf<ChatMessageEntity>()
         val groupRows = mutableListOf<ChatMessageEntity>()
         val teamRows = mutableListOf<ChatMessageEntity>()
+        val forkCounts = mutableMapOf<String, Int>()
+        val legacyFirstUser = mutableMapOf<String, String>()
+        val sessionIdBatches = sessions.map { it.id }.distinct().chunked(400)
 
-        readable.query(
-            "SELECT id, sessionId, orderIndex, role, content, toolCallId, toolName, parentMessageId, createdAt " +
-                "FROM chat_messages WHERE role = 'SYSTEM' AND toolName IN (?, ?, ?)",
-            arrayOf(ChatLineagePolicy.ORIGIN_TOOL, GroupConversationPolicy.TOOL, AgentTeamPolicy.RECORD_TOOL)
-        ).use { c ->
-            while (c.moveToNext()) {
-                val row = ChatMessageEntity(
-                    id = c.getString(0),
-                    sessionId = c.getString(1),
-                    orderIndex = c.getInt(2),
-                    role = c.getString(3),
-                    content = c.getString(4) ?: "",
-                    toolCallId = if (c.isNull(5)) null else c.getString(5),
-                    toolName = if (c.isNull(6)) null else c.getString(6),
-                    parentMessageId = if (c.isNull(7)) null else c.getString(7),
-                    createdAt = c.getLong(8)
-                )
-                when (row.toolName) {
-                    ChatLineagePolicy.ORIGIN_TOOL -> originRows += row
-                    GroupConversationPolicy.TOOL -> groupRows += row
-                    AgentTeamPolicy.RECORD_TOOL -> teamRows += row
+        for (batch in sessionIdBatches) {
+            val placeholders = batch.joinToString(",") { "?" }
+            val originArgs = (batch + listOf(ChatLineagePolicy.ORIGIN_TOOL, GroupConversationPolicy.TOOL, AgentTeamPolicy.RECORD_TOOL)).toTypedArray()
+            readable.query(
+                "SELECT id, sessionId, orderIndex, role, content, toolCallId, toolName, parentMessageId, createdAt " +
+                    "FROM chat_messages WHERE sessionId IN ($placeholders) AND role = 'SYSTEM' AND toolName IN (?, ?, ?)",
+                originArgs
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val row = ChatMessageEntity(
+                        id = c.getString(0),
+                        sessionId = c.getString(1),
+                        orderIndex = c.getInt(2),
+                        role = c.getString(3),
+                        content = c.getString(4) ?: "",
+                        toolCallId = if (c.isNull(5)) null else c.getString(5),
+                        toolName = if (c.isNull(6)) null else c.getString(6),
+                        parentMessageId = if (c.isNull(7)) null else c.getString(7),
+                        createdAt = c.getLong(8)
+                    )
+                    when (row.toolName) {
+                        ChatLineagePolicy.ORIGIN_TOOL -> originRows += row
+                        GroupConversationPolicy.TOOL -> groupRows += row
+                        AgentTeamPolicy.RECORD_TOOL -> teamRows += row
+                    }
                 }
             }
-        }
 
-        val forkCounts = mutableMapOf<String, Int>()
-        readable.query(
-            "SELECT sessionId, COUNT(*) FROM (" +
-                "SELECT sessionId, COALESCE(parentMessageId, '__root__') AS pKey " +
-                "FROM chat_messages WHERE role IN ('USER', 'ASSISTANT') " +
-                "GROUP BY sessionId, COALESCE(parentMessageId, '__root__') HAVING COUNT(*) > 1" +
-                ") GROUP BY sessionId",
-            emptyArray()
-        ).use { c ->
-            while (c.moveToNext()) {
-                forkCounts[c.getString(0)] = c.getInt(1)
+            readable.query(
+                "SELECT sessionId, COUNT(*) FROM (" +
+                    "SELECT sessionId, COALESCE(parentMessageId, '__root__') AS pKey " +
+                    "FROM chat_messages WHERE sessionId IN ($placeholders) AND role IN ('USER', 'ASSISTANT') " +
+                    "GROUP BY sessionId, COALESCE(parentMessageId, '__root__') HAVING COUNT(*) > 1" +
+                    ") GROUP BY sessionId",
+                batch.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    forkCounts[c.getString(0)] = c.getInt(1)
+                }
             }
-        }
 
-        // Lightweight check only for sessions without explicit branch_origin whose first message is a legacy fragment branch
-        val knownOrigins = originRows.map { it.sessionId }.toSet() + teamRows.map { it.sessionId }.toSet()
-        val legacyFirstUser = mutableMapOf<String, String>()
-        readable.query(
-            "SELECT sessionId, SUBSTR(content, 1, 320) FROM chat_messages " +
-                "WHERE role = 'USER' AND orderIndex = 0 AND (content LIKE 'Продолжим обсуждение фрагмента из чата%' OR content LIKE 'Let''s continue discussing a fragment from chat%')",
-            emptyArray()
-        ).use { c ->
-            while (c.moveToNext()) {
-                val sid = c.getString(0)
-                if (sid !in knownOrigins) {
-                    legacyFirstUser[sid] = c.getString(1) ?: ""
+            val knownOrigins = originRows.map { it.sessionId }.toSet() + teamRows.map { it.sessionId }.toSet()
+            readable.query(
+                "SELECT sessionId, SUBSTR(content, 1, 320) FROM chat_messages " +
+                    "WHERE sessionId IN ($placeholders) AND role = 'USER' AND orderIndex = 0 AND " +
+                    "(content LIKE 'Продолжим обсуждение фрагмента из чата%' OR content LIKE 'Let''s continue discussing a fragment from chat%')",
+                batch.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val sid = c.getString(0)
+                    if (sid !in knownOrigins) {
+                        legacyFirstUser[sid] = c.getString(1) ?: ""
+                    }
                 }
             }
         }

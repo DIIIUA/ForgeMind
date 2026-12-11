@@ -262,13 +262,18 @@ fun ChatScreen(
     var jumpToLatestHistory by remember(currentSession?.id) { mutableStateOf(false) }
     var jumpToFirstHistory by remember(currentSession?.id) { mutableStateOf(false) }
     val activeSessions by vm.activeSessions.collectAsState()
-    val archivedSessions by vm.archivedSessions.collectAsState()
+    val archivedTotalCount by vm.archivedSessionsCount.collectAsState()
+    val archivedCountsByFolder by vm.archivedCountsByFolder.collectAsState()
+    val chatArchiveSettings by vm.chatArchiveSettings.collectAsState()
     val folders by vm.folders.collectAsState()
     val lineageGraph by vm.chatLineageGraph.collectAsState()
     val archiveUndo by vm.archiveUndo.collectAsState()
     val currentWorkMode by vm.currentWorkMode.collectAsState()
     val a11yConnected by com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.collectAsState()
-    val allSessions = remember(activeSessions, archivedSessions) { activeSessions + archivedSessions }
+    val allSessions = remember(activeSessions, currentSession) {
+        val cur = currentSession
+        if (cur != null && activeSessions.none { it.id == cur.id }) activeSessions + cur else activeSessions
+    }
     val searchResults by vm.searchResults.collectAsState()
     val searchHits by vm.sessionSearchHits.collectAsState()
     val searchBusy by vm.sessionSearchBusy.collectAsState()
@@ -453,7 +458,12 @@ fun ChatScreen(
                 }
                 ChatDrawerPanel(
                     activeSessions = activeSessions,
-                    archivedSessions = archivedSessions,
+                    archivedSessionsFlow = vm.archivedSessions,
+                    archivedTotalCount = archivedTotalCount,
+                    archivedCountsByFolder = archivedCountsByFolder,
+                    chatArchiveSettings = chatArchiveSettings,
+                    observeArchivedInFolder = { fid, lim -> vm.observeArchivedInFolder(fid, lim) },
+                    onSaveFolderArchiveOverride = { fid, ov -> vm.saveFolderArchiveOverride(fid, ov) },
                     folders = folders,
                     lineageGraph = lineageGraph,
                     runningAgentSessionId = if (isAgentRunning) runningAgentSessionId else null,
@@ -499,7 +509,11 @@ fun ChatScreen(
                     onTogglePin = { sid, pinned -> vm.togglePinSession(sid, pinned) },
                     onToggleArchive = { sid, arch -> vm.toggleArchiveSession(sid, arch) },
                     onDeleteSession = { vm.deleteSession(it) },
-                    onEditInstruction = { targetSession -> promptDialogSession = targetSession },
+                    onEditInstruction = { targetSession ->
+                        scope.launch {
+                            promptDialogSession = vm.loadFullSessionForEdit(targetSession.id) ?: targetSession
+                        }
+                    },
                     onBatchDelete = { ids -> vm.deleteSessions(ids) },
                     onBatchArchive = { ids, arch -> vm.archiveSessions(ids, arch) },
                     onBatchAssignFolder = { ids, fid -> vm.assignSessionsFolder(ids, fid) },

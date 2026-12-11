@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">إيقاف الوكيل</string>
     <string name="unified_notif_stop_edge">إيقاف الحواف</string>
     <string name="unified_notif_stop_floating">إيقاف الدردشة</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">تمت أرشفة %1$d محادثة وفق القواعد</string>
+    <string name="archive_sweep_none">لا توجد محادثات مطابقة لقواعد الأرشفة</string>
+    <string name="folder_archive_section_title">أرشيف المجلد والسياق المشترك</string>
+    <string name="folder_archive_mode_inherit">افتراضي المجلدات</string>
+    <string name="folder_archive_mode_never">أبداً</string>
+    <string name="folder_archive_mode_custom">مخصص</string>
+    <string name="folder_archive_mode_database">قاعدة مجلد</string>
+    <string name="folder_archive_mode_database_hint">يبقي المحادثات الحديثة نشطة ويؤرشف الأقدم داخل هذا المجلد مع استمرار وصول النماذج للسياق المشترك.</string>
+    <string name="folder_archive_days_label">أرشفة تلقائية بعد (أيام، 0 = إيقاف)</string>
+    <string name="folder_archive_keep_active_label">الإبقاء على المحادثات النشطة (0 = بلا حد)</string>
+    <string name="folder_shared_context_toggle">سياق مجلد مشترك للنماذج</string>
+    <string name="folder_shared_context_sub">ترى النماذج المحادثات النشطة والمؤرشفة في هذا المجلد مصنفة بالعنوان والمعرف</string>
+    <string name="folder_show_archive_inline_toggle">إظهار قسم أرشيف المجلد بالداخل</string>
+    <string name="folder_include_subfolders_toggle">تضمين المجلدات الفرعية في السياق المشترك</string>
+    <string name="drawer_folder_archive_spoiler_fmt">أرشيف المجلد · %1$d</string>
+    <string name="drawer_show_more_fmt">عرض المزيد (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">الأرشفة التلقائية: المحادثات العامة</string>
+    <string name="archive_settings_unfiled_sub">تطبق فقط على المحادثات خارج المجلدات. لا تتم أرشفة المحادثات المثبتة أو المفتوحة أو قيد التشغيل أو المجدولة.</string>
+    <string name="archive_settings_folders_title">المجلدات: نصف أرشيف وسياق مشترك (افتراضي)</string>
+    <string name="archive_settings_folders_sub">تطبق على المجلدات ما لم يخصص لها قاعدة. تبقى المحادثات المؤرشفة داخل مجلدها كقاعدة بيانات مشتركة.</string>
+    <string name="archive_preset_off">إيقاف</string>
+    <string name="archive_preset_unlimited">بلا حد</string>
+    <string name="archive_preset_days_fmt">%1$dي</string>
+    <string name="archive_apply_now_btn">تطبيق قواعد الأرشفة الآن</string>
 </resources>

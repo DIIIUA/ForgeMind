@@ -2627,4 +2627,30 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="unified_notif_stop_agent">Agent stoppen</string>
     <string name="unified_notif_stop_edge">Kanten stoppen</string>
     <string name="unified_notif_stop_floating">Chat stoppen</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">%1$d Chat(s) per Regel archiviert</string>
+    <string name="archive_sweep_none">Keine Chats entsprechen den Archivierungsregeln</string>
+    <string name="folder_archive_section_title">Ordnerarchiv &amp; gemeinsamer Kontext</string>
+    <string name="folder_archive_mode_inherit">Ordner-Standard</string>
+    <string name="folder_archive_mode_never">Nie</string>
+    <string name="folder_archive_mode_custom">Benutzerdefiniert</string>
+    <string name="folder_archive_mode_database">Ordner-DB</string>
+    <string name="folder_archive_mode_database_hint">Hält aktuelle Chats aktiv und archiviert ältere direkt in diesem Ordner, während Modelle vollen geteilten Zugriff behalten.</string>
+    <string name="folder_archive_days_label">Auto-Archiv nach (Tage, 0 = aus)</string>
+    <string name="folder_archive_keep_active_label">Aktive Chats behalten (0 = unbegrenzt)</string>
+    <string name="folder_shared_context_toggle">Gemeinsamer Ordnerkontext für Modelle</string>
+    <string name="folder_shared_context_sub">Modelle sehen aktive und archivierte Chats dieses Ordners nach Titel &amp; ID gegliedert</string>
+    <string name="folder_show_archive_inline_toggle">Archiv-Spoiler im Ordner anzeigen</string>
+    <string name="folder_include_subfolders_toggle">Unterordner in gemeinsamen Kontext einbeziehen</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Ordnerarchiv · %1$d</string>
+    <string name="drawer_show_more_fmt">Mehr anzeigen (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Auto-Archivierung: allgemeine Chats</string>
+    <string name="archive_settings_unfiled_sub">Gilt nur für Chats außerhalb von Ordnern. Angeheftete, offene, laufende und geplante Chats werden nie automatisch archiviert.</string>
+    <string name="archive_settings_folders_title">Ordner: Halbarchiv &amp; gemeinsamer Kontext (Standard)</string>
+    <string name="archive_settings_folders_sub">Gilt für Ordner ohne eigene Regel. Archivierte Ordner-Chats bleiben im Ordner als gemeinsame Wissensbasis.</string>
+    <string name="archive_preset_off">Aus</string>
+    <string name="archive_preset_unlimited">Unbegrenzt</string>
+    <string name="archive_preset_days_fmt">%1$dT</string>
+    <string name="archive_apply_now_btn">Archivierungsregeln jetzt anwenden</string>
 </resources>

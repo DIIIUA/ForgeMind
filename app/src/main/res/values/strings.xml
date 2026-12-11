@@ -2658,4 +2658,30 @@
     <string name="unified_notif_stop_agent">Stop agent</string>
     <string name="unified_notif_stop_edge">Stop edge</string>
     <string name="unified_notif_stop_floating">Stop chat</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">Archived %1$d chat(s) by rule</string>
+    <string name="archive_sweep_none">No chats matched archiving rules</string>
+    <string name="folder_archive_section_title">Folder archive &amp; shared context</string>
+    <string name="folder_archive_mode_inherit">Folders default</string>
+    <string name="folder_archive_mode_never">Never</string>
+    <string name="folder_archive_mode_custom">Custom</string>
+    <string name="folder_archive_mode_database">Folder DB</string>
+    <string name="folder_archive_mode_database_hint">Keeps recent active chats and archives older ones right inside this folder while models keep full shared access.</string>
+    <string name="folder_archive_days_label">Auto-archive after (days, 0 = off)</string>
+    <string name="folder_archive_keep_active_label">Keep active chats (0 = unlimited)</string>
+    <string name="folder_shared_context_toggle">Shared folder context for models</string>
+    <string name="folder_shared_context_sub">Models see active and archived chats in this folder categorized by title &amp; ID</string>
+    <string name="folder_show_archive_inline_toggle">Show archive spoiler inside folder</string>
+    <string name="folder_include_subfolders_toggle">Include subfolders in shared context</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Folder archive · %1$d</string>
+    <string name="drawer_show_more_fmt">Show more (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Auto-archiving: unfiled chats</string>
+    <string name="archive_settings_unfiled_sub">Applies only to chats outside folders. Pinned, open, running, and scheduled chats are never auto-archived.</string>
+    <string name="archive_settings_folders_title">Folders: semi-archive &amp; shared context (default)</string>
+    <string name="archive_settings_folders_sub">Applies to folders unless overridden in folder settings. Archived folder chats stay in their folder as a shared database.</string>
+    <string name="archive_preset_off">Off</string>
+    <string name="archive_preset_unlimited">Unlimited</string>
+    <string name="archive_preset_days_fmt">%1$dd</string>
+    <string name="archive_apply_now_btn">Apply archiving rules now</string>
 </resources>

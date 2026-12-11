@@ -110,6 +110,45 @@ interface ChatSessionDao {
     )
     fun observeByArchive(archived: Boolean): Flow<List<ChatSessionEntity>>
 
+    /**
+     * Lightweight metadata-only projection for sidebar/drawer & tiered startup loading.
+     * Deliberately skips compactedSummary, branchSelectionsJson, agentTaskJson, and external
+     * large_text_chunks so old/unopened chats never pull context blobs into RAM.
+     */
+    @Query(
+        "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
+            "CASE WHEN customSystemPrompt != '' OR EXISTS(SELECT 1 FROM large_text_fields WHERE ownerTable='chat_sessions' AND ownerId=chat_sessions.id AND fieldName='customSystemPrompt') THEN '1' ELSE '' END AS customSystemPrompt, " +
+            "historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "FROM chat_sessions WHERE isArchived = :archived " +
+            "ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit"
+    )
+    fun observeLightByArchive(archived: Boolean, limit: Int): Flow<List<ChatSessionEntity>>
+
+    @Query(
+        "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
+            "CASE WHEN customSystemPrompt != '' OR EXISTS(SELECT 1 FROM large_text_fields WHERE ownerTable='chat_sessions' AND ownerId=chat_sessions.id AND fieldName='customSystemPrompt') THEN '1' ELSE '' END AS customSystemPrompt, " +
+            "historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "FROM chat_sessions WHERE isArchived = 1 AND folderId = :folderId " +
+            "ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit"
+    )
+    fun observeLightArchivedInFolder(folderId: String, limit: Int): Flow<List<ChatSessionEntity>>
+
+    @Query("SELECT COUNT(*) FROM chat_sessions WHERE isArchived = :archived")
+    fun observeCountByArchive(archived: Boolean): Flow<Int>
+
+    @Query("SELECT folderId, COUNT(*) AS count FROM chat_sessions WHERE isArchived = 1 AND folderId IS NOT NULL GROUP BY folderId")
+    fun observeArchivedCountsByFolder(): Flow<List<FolderArchiveCount>>
+
+    @Query(
+        "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
+            "'' AS customSystemPrompt, historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "FROM chat_sessions ORDER BY isPinned DESC, updatedAt DESC"
+    )
+    suspend fun getLightAll(): List<ChatSessionEntity>
+
     @Query("SELECT * FROM chat_sessions ORDER BY updatedAt DESC")
     suspend fun getAll(): List<ChatSessionEntity>
 
@@ -257,6 +296,8 @@ interface ChatMessageDao {
 }
 
 data class MessageSearchRecord(val id: String, val sessionId: String, val content: String, val thinking: String)
+
+data class FolderArchiveCount(val folderId: String, val count: Int)
 
 @Dao
 interface McpServerDao {

@@ -463,7 +463,7 @@ internal class AppLeverTools(
         ),
         spec(
             "chat_list_sessions",
-            "Return a JSON object with current_session_id, sessions[] and folders[]. Pages use offset/limit; each session has id/session_id. Reading the current chat requires no list call: chat_read_session({}).",
+            "Return a JSON object with current_session_id, sessions[] and folders[]. Each folder includes active_count, archived_count, archive_mode, and shared_context_enabled so you can inspect folder archive databases. Pages use offset/limit; each session has id/session_id and is_archived. Reading the current chat requires no list call: chat_read_session({}).",
             objSchema(
                 mapOf(
                     "include_archived" to boolProp("Include archived sessions (default false)"),
@@ -475,14 +475,16 @@ internal class AppLeverTools(
         ),
         spec(
             "chat_search_history",
-            "Return JSON hits[] and matching_titles[] using a literal case-insensitive phrase. Defaults to the calling chat, even after UI switches. session_id targets another chat; scope=all explicitly searches the archive. Hits contain exact message_id and preview offsets; no match is not proof the chat is empty.",
+            "Return JSON hits[] and matching_titles[] using a literal case-insensitive phrase. Defaults to the calling chat (scope=current), even after UI switches. scope=folder searches ALL active AND archived chats inside the calling chat's folder (or explicit folder_id), returning session_id, session_title, folder_id, and is_archived on every hit while respecting excluded-from-context messages. session_id targets one other chat; scope=all explicitly searches the full archive. Hits contain exact message_id and preview offsets; no match is not proof the chat is empty.",
             objSchema(
                 mapOf(
                     "query" to strProp("Search phrase"),
                     "limit" to intProp("Maximum hits 1..40, default 15"),
                     "offset" to intProp("Hit offset, default 0"),
                     "session_id" to strProp("Optional target chat; omitted/current means the calling chat"),
-                    "scope" to strProp("current (default) | all; do not combine all with session_id")
+                    "scope" to strProp("current (default) | folder (all active + archived chats in folder) | all; do not combine folder/all with session_id"),
+                    "folder_id" to strProp("Optional folder ID for scope=folder (defaults to calling chat's folder; required with scope=folder over external MCP Host)"),
+                    "include_subfolders" to boolProp("For scope=folder: include child subfolders (defaults to the folder's configured policy)")
                 ),
                 listOf("query")
             )
@@ -1856,7 +1858,11 @@ internal class AppLeverTools(
                 val includeArchived = bool("include_archived", false)
                 val folderFilter = str("folder_id")?.trim()?.takeIf { it.isNotEmpty() }
                 val folders = database.folderDao().getAll()
-                val sessions = database.sessionDao().getAll()
+                val allLight = database.sessionDao().getLightAll()
+                val activeByFolder = allLight.filter { !it.isArchived && !it.folderId.isNullOrBlank() }.groupingBy { it.folderId!! }.eachCount()
+                val archivedByFolder = allLight.filter { it.isArchived && !it.folderId.isNullOrBlank() }.groupingBy { it.folderId!! }.eachCount()
+                val archiveCfg = settingsRepo?.chatArchiveSettings?.value ?: com.forgemind.app.data.model.ChatArchiveSettings()
+                val sessions = allLight
                     .filter { includeArchived || !it.isArchived }
                     .filter { folderFilter == null || it.folderId == folderFilter }
                     .sortedWith(compareByDescending<ChatSessionEntity> { it.id == sessionId }
@@ -1874,11 +1880,20 @@ internal class AppLeverTools(
                         put("folder_id",chat.folderId?.let(::JsonPrimitive) ?: JsonNull)
                         put("updated_at_epoch_ms",chat.updatedAt)
                     }) } })
-                    put("folders",buildJsonArray { folders.forEach { folder -> add(buildJsonObject {
-                        put("id",folder.id);put("name",folder.name)
-                        put("parent_id",folder.parentId?.let(::JsonPrimitive) ?: JsonNull)
-                    }) } })
-                    put("usage","chat_read_session({}) reads the calling chat directly. Supply session_id only for another chat. This result is an object with sessions[] and folders[].")
+                    put("folders",buildJsonArray { folders.forEach { folder ->
+                        val pol = archiveCfg.effectiveFolderPolicy(folder.id)
+                        add(buildJsonObject {
+                            put("id",folder.id);put("name",folder.name)
+                            put("parent_id",folder.parentId?.let(::JsonPrimitive) ?: JsonNull)
+                            put("active_count", activeByFolder[folder.id] ?: 0)
+                            put("archived_count", archivedByFolder[folder.id] ?: 0)
+                            put("archive_mode", pol.mode.name)
+                            put("shared_context_enabled", pol.sharedContextEnabled)
+                            put("show_archive_inline", pol.showArchiveInline)
+                            put("include_subfolders", pol.includeSubfolders)
+                        })
+                    } })
+                    put("usage","chat_read_session({}) reads the calling chat directly. Supply session_id only for another chat. Use chat_search_history(query=..., scope='folder') to search active+archived chats in a folder database.")
                 }.toString())
             }
 
@@ -1886,41 +1901,128 @@ internal class AppLeverTools(
                 val query = str("query")?.trim()?.takeIf { it.isNotEmpty() }
                     ?: return ToolRunOutput("Missing required parameter: query", isError = true)
                 val scope = str("scope")?.trim()?.lowercase() ?: "current"
-                require(scope in setOf("current","all")) { "scope: current | all" }
-                require(scope != "all" || str("session_id").isNullOrBlank()) { "Choose scope=all OR a session_id" }
-                val sid = if (scope == "all") null else ChatHistoryReadPolicy.target(str("session_id"),sessionId)
-                if (sid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                require(scope in setOf("current","folder","all")) { "scope: current | folder | all" }
+                require(scope == "current" || str("session_id").isNullOrBlank()) { "Choose scope=folder|all OR a session_id" }
+                val explicitFolder = str("folder_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val targetSidForCurrent = if (scope == "current") ChatHistoryReadPolicy.target(str("session_id"), sessionId) else null
+                if (scope == "current" && targetSidForCurrent == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_search_history", allowAllScope = true)
+                }
+                if (scope == "folder" && explicitFolder == null &&
+                    (sessionId == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID || sessionId.isBlank())
+                ) {
                     return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_search_history", allowAllScope = true)
                 }
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
-                if (sid != null && database.sessionDao().getById(sid) == null)
-                    return ToolRunOutput("Chat session '$sid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 val limit = int("limit",15).coerceIn(1,40)
                 val offset = int("offset",0)
                 require(offset in 0..100000) { "offset: 0..100000" }
-                val sessions = database.sessionDao().getAll().associateBy { it.id }
-                val candidates = if (sid == null) database.messageDao().searchMessages(query,offset+limit+1)
-                    else database.messageDao().getForSession(sid).filter { it.role != LlmRole.SYSTEM.name && it.content.contains(query,true) }
-                        .sortedWith(compareByDescending<ChatMessageEntity> { it.createdAt }.thenByDescending { it.id })
-                val matchingTitles = sessions.values.filter { (sid == null || it.id == sid) && it.title.contains(query,true) }
-                    .sortedWith(compareByDescending<ChatSessionEntity> { it.updatedAt }.thenBy { it.id })
+                val sessions = database.sessionDao().getLightAll().associateBy { it.id }
+
+                var resolvedSid: String? = null
+                var resolvedFolderId: String? = null
+                var resolvedFolderName: String? = null
+                var folderActiveCount: Int? = null
+                var folderArchivedCount: Int? = null
+
+                val candidates: List<ChatMessageEntity>
+                val matchingTitles: List<ChatSessionEntity>
+
+                when (scope) {
+                    "folder" -> {
+                        val targetFolderId = explicitFolder ?: sessions[sessionId]?.folderId?.trim()?.takeIf { it.isNotEmpty() }
+                        if (targetFolderId == null) {
+                            return ToolRunOutput(
+                                "Calling chat is not in a folder; pass folder_id or use scope=all",
+                                isError = true,
+                                errorCode = "NO_FOLDER_CONTEXT"
+                            )
+                        }
+                        val folders = database.folderDao().getAll()
+                        val folder = folders.firstOrNull { it.id == targetFolderId }
+                            ?: return ToolRunOutput("Folder '$targetFolderId' not found", isError = true, errorCode = "FOLDER_NOT_FOUND")
+                        val archiveCfg = settingsRepo?.chatArchiveSettings?.value ?: com.forgemind.app.data.model.ChatArchiveSettings()
+                        val policy = archiveCfg.effectiveFolderPolicy(folder.id)
+                        val includeSub = (args["include_subfolders"] as? JsonPrimitive)?.booleanOrNull ?: policy.includeSubfolders
+                        val targetFolderIds = if (includeSub) {
+                            com.forgemind.app.data.db.FolderHierarchy.descendants(folder.id, folders)
+                        } else {
+                            setOf(folder.id)
+                        }
+                        val folderSessions = sessions.values.filter { it.folderId in targetFolderIds }
+                        resolvedFolderId = folder.id
+                        resolvedFolderName = folder.name
+                        folderActiveCount = folderSessions.count { !it.isArchived }
+                        folderArchivedCount = folderSessions.count { it.isArchived }
+                        val found = mutableListOf<ChatMessageEntity>()
+                        for (fs in folderSessions) {
+                            val msgs = database.messageDao().getForSession(fs.id)
+                            val eligible = ContextExclusionPolicy.eligible(msgs)
+                            for (m in eligible) {
+                                if (m.role != LlmRole.SYSTEM.name && !m.excludedFromContext && m.content.contains(query, true)) {
+                                    found += m
+                                }
+                            }
+                        }
+                        candidates = found.sortedWith(compareByDescending<ChatMessageEntity> { it.createdAt }.thenByDescending { it.id })
+                        matchingTitles = folderSessions.filter { it.title.contains(query, true) }
+                            .sortedWith(compareByDescending<ChatSessionEntity> { it.updatedAt }.thenBy { it.id })
+                    }
+                    "all" -> {
+                        candidates = database.messageDao().searchMessages(query, offset + limit + 1)
+                            .filterNot { it.excludedFromContext }
+                        matchingTitles = sessions.values.filter { it.title.contains(query, true) }
+                            .sortedWith(compareByDescending<ChatSessionEntity> { it.updatedAt }.thenBy { it.id })
+                    }
+                    else -> {
+                        val sid = targetSidForCurrent
+                        if (sid != null && database.sessionDao().getById(sid) == null) {
+                            return ToolRunOutput("Chat session '$sid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
+                        }
+                        resolvedSid = sid
+                        candidates = if (sid == null) {
+                            database.messageDao().searchMessages(query, offset + limit + 1)
+                        } else {
+                            database.messageDao().getForSession(sid)
+                                .filter { it.role != LlmRole.SYSTEM.name && it.content.contains(query, true) }
+                                .sortedWith(compareByDescending<ChatMessageEntity> { it.createdAt }.thenByDescending { it.id })
+                        }
+                        matchingTitles = sessions.values.filter { (sid == null || it.id == sid) && it.title.contains(query, true) }
+                            .sortedWith(compareByDescending<ChatSessionEntity> { it.updatedAt }.thenBy { it.id })
+                    }
+                }
+
                 val page = candidates.drop(offset).take(limit)
                 ToolRunOutput(buildJsonObject {
-                    put("scope",scope);put("session_id",sid?.let(::JsonPrimitive) ?: JsonNull)
+                    put("scope",scope)
+                    put("session_id",resolvedSid?.let(::JsonPrimitive) ?: JsonNull)
+                    resolvedFolderId?.let { put("folder_id", it) }
+                    resolvedFolderName?.let { put("folder_name", it) }
+                    folderActiveCount?.let { put("folder_active_sessions", it) }
+                    folderArchivedCount?.let { put("folder_archived_sessions", it) }
                     put("query",query);put("offset",offset);put("returned_hits",page.size)
                     put("next_offset",(offset+page.size).takeIf { it < candidates.size }?.let(::JsonPrimitive) ?: JsonNull)
                     put("hits",buildJsonArray { page.forEach { message -> add(buildJsonObject {
                         val at=message.content.indexOf(query,ignoreCase=true).coerceAtLeast(0)
                         val part=ChatHistoryReadPolicy.slice(message.content,(at-100).coerceAtLeast(0),600)
-                        put("session_id",message.sessionId);put("session_title",sessions[message.sessionId]?.title ?: message.sessionId)
+                        val owner = sessions[message.sessionId]
+                        put("session_id",message.sessionId)
+                        put("session_title",owner?.title ?: message.sessionId)
+                        put("folder_id",owner?.folderId?.let(::JsonPrimitive) ?: JsonNull)
+                        put("is_archived",owner?.isArchived == true)
                         put("message_id",message.id);put("role",message.role);put("content_chars",message.content.length)
                         put("match_offset_char",at);put("preview_offset_char",part.offset);put("preview",part.text)
                     }) } })
                     put("matching_titles_total",matchingTitles.size)
                     put("matching_titles_omitted",(matchingTitles.size-40).coerceAtLeast(0))
                     put("matching_titles",buildJsonArray { matchingTitles.take(40).forEach {
-                        add(buildJsonObject { put("session_id",it.id);put("title",it.title) }) } })
-                    put("usage","Default scope is the calling chat. Use scope=all explicitly for the archive, or session_id for one other chat. Read originals with chat_read_session(message_id=...).")
+                        add(buildJsonObject {
+                            put("session_id",it.id);put("title",it.title)
+                            put("folder_id",it.folderId?.let(::JsonPrimitive) ?: JsonNull)
+                            put("is_archived",it.isArchived)
+                        })
+                    } })
+                    put("usage","Default scope is the calling chat. Use scope=folder for all active+archived chats in the folder (or folder_id=...), scope=all for the entire archive, or session_id for one chat. Read originals with chat_read_session(session_id=..., message_id=...).")
                 }.toString())
             }
 

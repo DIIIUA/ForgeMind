@@ -180,6 +180,102 @@ class HistoryRecallIndex(context:Context,private val source:ChatHistorySource,sc
             semanticAvailable=semanticResult?.available==true,semanticScannedFragments=semanticResult?.scannedFragments ?: 0,
             retrievalMode=if(semanticResult?.available==true) "indexed_hybrid_local" else if(semanticRequested) "indexed_text_recall_semantic_unavailable" else "indexed_text_recall")
     }
+    data class IndexedSessionHit(
+        val sessionId: String,
+        val messageId: String,
+        val role: String,
+        val orderIndex: Int,
+        val offsetChar: Int,
+        val sourceChars: Int,
+        val text: String,
+        val score: Double
+    )
+
+    data class FolderIndexSearchResult(
+        val hits: List<IndexedSessionHit>,
+        val indexedSessionIds: Set<String>
+    )
+
+    private data class MultiRef(
+        val id: Long,
+        val sessionId: String,
+        val messageId: String,
+        val role: String,
+        val order: Int,
+        val offset: Int,
+        val chars: Int,
+        val score: Double
+    )
+
+    /** Fast read-only multi-session FTS search used for Folder Shared Context across active + archived sibling chats. */
+    suspend fun searchSessions(
+        sessionIds: Set<String>,
+        query: String,
+        limit: Int = 12
+    ): FolderIndexSearchResult = withContext(Dispatchers.IO) {
+        if (sessionIds.isEmpty() || query.isBlank()) {
+            return@withContext FolderIndexSearchResult(emptyList(), emptySet())
+        }
+        val terms = HistoryRecallPolicy.terms(query)
+        val matchExpr = if (terms.isEmpty()) "" else matchQuery(terms)
+        val db = helper.readableDatabase
+        val indexedSessions = linkedSetOf<String>()
+        for (batch in sessionIds.toList().chunked(300)) {
+            currentCoroutineContext().ensureActive()
+            val sql = "SELECT DISTINCT sessionId FROM indexed_messages WHERE sessionId IN (${batch.joinToString(",") { "?" }})"
+            db.rawQuery(sql, batch.toTypedArray()).use { c ->
+                while (c.moveToNext()) indexedSessions += c.getString(0)
+            }
+        }
+        if (matchExpr.isBlank() || indexedSessions.isEmpty()) {
+            return@withContext FolderIndexSearchResult(emptyList(), indexedSessions)
+        }
+        val capped = limit.coerceIn(1, 32)
+        val best = PriorityQueue(compareBy<MultiRef> { it.score }.thenBy { it.order }.thenByDescending { it.offset })
+        for (batch in indexedSessions.toList().chunked(300)) {
+            currentCoroutineContext().ensureActive()
+            val sql = "SELECT f.id,f.sessionId,f.messageId,f.role,f.orderIndex,f.offsetChar,f.sourceChars,matchinfo(history_fts,'pcx') " +
+                "FROM history_fts JOIN history_fragments f ON f.id=history_fts.rowid " +
+                "WHERE history_fts MATCH ? AND f.sessionId IN (${batch.joinToString(",") { "?" }})"
+            val args = (listOf(matchExpr) + batch).toTypedArray()
+            db.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    currentCoroutineContext().ensureActive()
+                    val score = matchScore(c.getBlob(7)) * (if (c.getString(3) == "USER") 1.2 else 1.0)
+                    if (score > 0.0) {
+                        best += MultiRef(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getInt(5), c.getInt(6), score)
+                        if (best.size > capped * 2) best.poll()
+                    }
+                }
+            }
+        }
+        val sorted = best.toList()
+            .sortedWith(compareByDescending<MultiRef> { it.score }.thenByDescending { it.order }.thenBy { it.offset })
+            .take(capped)
+        val hits = sorted.mapNotNull { ref ->
+            db.rawQuery(
+                "SELECT history_fts.text FROM history_fts JOIN history_fragments f ON f.id=history_fts.rowid " +
+                    "WHERE f.id=? AND f.sessionId=? AND f.messageId=? AND f.offsetChar=?",
+                arrayOf(ref.id.toString(), ref.sessionId, ref.messageId, ref.offset.toString())
+            ).use { c ->
+                if (!c.moveToFirst()) null
+                else IndexedSessionHit(ref.sessionId, ref.messageId, ref.role, ref.order, ref.offset, ref.chars, c.getString(0), ref.score)
+            }
+        }
+        FolderIndexSearchResult(hits, indexedSessions)
+    }
+
+    /** Quietly schedules background indexing for a cold sibling chat without blocking the calling request. */
+    fun enqueueColdSession(snapshot: ChatHistorySnapshot) {
+        if (pending.containsKey(snapshot.session.id)) return
+        val eligible = snapshot.headers.filter {
+            it.graph.role in setOf("USER", "ASSISTANT", "TOOL") && !it.graph.isError && !it.graph.isStreaming
+        }
+        if (eligible.isNotEmpty()) {
+            enqueue(snapshot, eligible)
+        }
+    }
+
     private fun removeRows(db:SQLiteDatabase,sid:String,id:String) {
         db.execSQL("DELETE FROM semantic_messages WHERE sessionId=? AND messageId=?",arrayOf(sid,id))
         db.execSQL("DELETE FROM history_vectors WHERE fragmentId IN (SELECT id FROM history_fragments WHERE sessionId=? AND messageId=?)",arrayOf(sid,id))

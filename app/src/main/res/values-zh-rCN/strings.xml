@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">停止智能体</string>
     <string name="unified_notif_stop_edge">停止边缘</string>
     <string name="unified_notif_stop_floating">停止聊天</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">已按规则归档 %1$d 个对话</string>
+    <string name="archive_sweep_none">没有符合归档规则的对话</string>
+    <string name="folder_archive_section_title">文件夹归档与共享上下文</string>
+    <string name="folder_archive_mode_inherit">文件夹默认</string>
+    <string name="folder_archive_mode_never">从不</string>
+    <string name="folder_archive_mode_custom">自定义</string>
+    <string name="folder_archive_mode_database">文件夹库</string>
+    <string name="folder_archive_mode_database_hint">仅保留近期活跃对话，将旧对话归档在文件夹内部，模型仍可访问全部共享上下文。</string>
+    <string name="folder_archive_days_label">自动归档天数（0 = 关闭）</string>
+    <string name="folder_archive_keep_active_label">保留活跃对话数（0 = 不限）</string>
+    <string name="folder_shared_context_toggle">为模型启用文件夹共享上下文</string>
+    <string name="folder_shared_context_sub">模型可按标题与 ID 分类读取此文件夹内所有活跃和归档对话</string>
+    <string name="folder_show_archive_inline_toggle">在文件夹内显示归档折叠栏</string>
+    <string name="folder_include_subfolders_toggle">共享上下文包含子文件夹</string>
+    <string name="drawer_folder_archive_spoiler_fmt">文件夹归档 · %1$d</string>
+    <string name="drawer_show_more_fmt">展开更多 (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">自动归档：普通对话（文件夹外）</string>
+    <string name="archive_settings_unfiled_sub">仅作用于未放入文件夹的对话。置顶、当前打开、运行中及定时任务对话不会被自动归档。</string>
+    <string name="archive_settings_folders_title">文件夹：半归档与共享上下文（默认）</string>
+    <string name="archive_settings_folders_sub">适用于未单独设定的文件夹。归档后的对话仍留在文件夹内作为共享知识库。</string>
+    <string name="archive_preset_off">关闭</string>
+    <string name="archive_preset_unlimited">不限</string>
+    <string name="archive_preset_days_fmt">%1$d天</string>
+    <string name="archive_apply_now_btn">立即应用归档规则</string>
 </resources>

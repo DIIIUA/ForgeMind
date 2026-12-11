@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">エージェント停止</string>
     <string name="unified_notif_stop_edge">エッジ停止</string>
     <string name="unified_notif_stop_floating">チャット停止</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">ルールにより %1$d 件のチャットをアーカイブしました</string>
+    <string name="archive_sweep_none">アーカイブ条件に一致するチャットはありません</string>
+    <string name="folder_archive_section_title">フォルダアーカイブと共有コンテキスト</string>
+    <string name="folder_archive_mode_inherit">フォルダ既定</string>
+    <string name="folder_archive_mode_never">しない</string>
+    <string name="folder_archive_mode_custom">カスタム</string>
+    <string name="folder_archive_mode_database">フォルダDB</string>
+    <string name="folder_archive_mode_database_hint">最近のチャットをアクティブに保ち、古いチャットをフォルダ内でアーカイブしつつモデルが共有参照できます。</string>
+    <string name="folder_archive_days_label">自動アーカイブ日数 (0 = オフ)</string>
+    <string name="folder_archive_keep_active_label">アクティブ保持数 (0 = 無制限)</string>
+    <string name="folder_shared_context_toggle">モデル向けフォルダ共有コンテキスト</string>
+    <string name="folder_shared_context_sub">モデルはフォルダ内のアクティブ・アーカイブ済みチャットをタイトルとID別に参照します</string>
+    <string name="folder_show_archive_inline_toggle">フォルダ内にアーカイブ折り畳みを表示</string>
+    <string name="folder_include_subfolders_toggle">サブフォルダを共有コンテキストに含める</string>
+    <string name="drawer_folder_archive_spoiler_fmt">フォルダアーカイブ · %1$d</string>
+    <string name="drawer_show_more_fmt">さらに表示 (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">自動アーカイブ: 一般チャット（フォルダ外）</string>
+    <string name="archive_settings_unfiled_sub">フォルダ外のチャットのみ対象。ピン留め・表示中・実行中・スケジュール付きチャットは対象外です。</string>
+    <string name="archive_settings_folders_title">フォルダ: 半アーカイブと共有コンテキスト（既定）</string>
+    <string name="archive_settings_folders_sub">個別設定がないフォルダに適用されます。アーカイブ済みチャットもフォルダ内の共有データベースとして残ります。</string>
+    <string name="archive_preset_off">オフ</string>
+    <string name="archive_preset_unlimited">無制限</string>
+    <string name="archive_preset_days_fmt">%1$d日</string>
+    <string name="archive_apply_now_btn">アーカイブルールを今すぐ適用</string>
 </resources>

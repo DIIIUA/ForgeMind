@@ -2627,4 +2627,30 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="unified_notif_stop_agent">Parar agente</string>
     <string name="unified_notif_stop_edge">Parar bordes</string>
     <string name="unified_notif_stop_floating">Parar chat</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">%1$d chat(s) archivado(s) según las reglas</string>
+    <string name="archive_sweep_none">Ningún chat coincide con las reglas de archivo</string>
+    <string name="folder_archive_section_title">Archivo y contexto compartido de carpeta</string>
+    <string name="folder_archive_mode_inherit">Predeterminado</string>
+    <string name="folder_archive_mode_never">Nunca</string>
+    <string name="folder_archive_mode_custom">Personalizado</string>
+    <string name="folder_archive_mode_database">Base carpeta</string>
+    <string name="folder_archive_mode_database_hint">Mantiene activos los chats recientes y archiva los antiguos dentro de esta carpeta mientras los modelos conservan acceso compartido.</string>
+    <string name="folder_archive_days_label">Autoarchivar tras (días, 0 = no)</string>
+    <string name="folder_archive_keep_active_label">Chats activos a conservar (0 = sin límite)</string>
+    <string name="folder_shared_context_toggle">Contexto compartido de carpeta para modelos</string>
+    <string name="folder_shared_context_sub">Los modelos ven chats activos y archivados de esta carpeta agrupados por título e ID</string>
+    <string name="folder_show_archive_inline_toggle">Mostrar desplegable de archivo dentro de la carpeta</string>
+    <string name="folder_include_subfolders_toggle">Incluir subcarpetas en el contexto compartido</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Archivo de carpeta · %1$d</string>
+    <string name="drawer_show_more_fmt">Mostrar más (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Autoarchivo: chats generales (sin carpeta)</string>
+    <string name="archive_settings_unfiled_sub">Solo aplica a chats fuera de carpetas. Nunca se archivan chats fijados, abiertos, en ejecución ni programados.</string>
+    <string name="archive_settings_folders_title">Carpetas: semiarchivo y contexto compartido (predeterminado)</string>
+    <string name="archive_settings_folders_sub">Aplica a carpetas sin regla propia. Los chats archivados siguen en su carpeta como base de datos compartida.</string>
+    <string name="archive_preset_off">No</string>
+    <string name="archive_preset_unlimited">Sin límite</string>
+    <string name="archive_preset_days_fmt">%1$dd</string>
+    <string name="archive_apply_now_btn">Aplicar reglas de archivo ahora</string>
 </resources>

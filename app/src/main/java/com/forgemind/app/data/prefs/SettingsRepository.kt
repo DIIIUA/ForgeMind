@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.AgentSettings
+import com.forgemind.app.data.model.ChatArchiveSettings
 import com.forgemind.app.data.model.EdgeWorkspaceConfig
 import com.forgemind.app.data.model.McpHostSettings
 import com.forgemind.app.data.model.ProviderConfig
@@ -65,6 +66,7 @@ class SettingsRepository(private val context: Context,
         val AGENT_SETTINGS = stringPreferencesKey("agent_settings_json")
         val MCP_HOST_SETTINGS = stringPreferencesKey("mcp_host_settings_json")
         val LOCAL_AI_SETTINGS = stringPreferencesKey("local_ai_settings_json")
+        val CHAT_ARCHIVE_SETTINGS = stringPreferencesKey("chat_archive_settings_json")
         val UI_THEME_SETTINGS = stringPreferencesKey("ui_theme_settings_json")
         val EDGE_WORKSPACE_CONFIG = stringPreferencesKey("edge_workspace_config_json")
         val CONNECTION_STRIP_EXPANDED = booleanPreferencesKey("connection_strip_expanded")
@@ -130,6 +132,9 @@ class SettingsRepository(private val context: Context,
 
     private val _localAiSettings = MutableStateFlow(LocalAiSettings())
     val localAiSettings: StateFlow<LocalAiSettings> = _localAiSettings.asStateFlow()
+
+    private val _chatArchiveSettings = MutableStateFlow(ChatArchiveSettings())
+    val chatArchiveSettings: StateFlow<ChatArchiveSettings> = _chatArchiveSettings.asStateFlow()
 
     private val _uiThemeSettings = MutableStateFlow(UiThemeSettings())
     val uiThemeSettings: StateFlow<UiThemeSettings> = _uiThemeSettings.asStateFlow()
@@ -294,6 +299,9 @@ class SettingsRepository(private val context: Context,
         _localAiSettings.value = prefs[Keys.LOCAL_AI_SETTINGS]?.let { raw ->
             runCatching { json.decodeFromString<LocalAiSettings>(raw) }.getOrNull()
         } ?: LocalAiSettings()
+        _chatArchiveSettings.value = prefs[Keys.CHAT_ARCHIVE_SETTINGS]?.let { raw ->
+            runCatching { json.decodeFromString<ChatArchiveSettings>(raw).normalized() }.getOrNull()
+        } ?: ChatArchiveSettings()
         _initialization.value=true
     } }
 
@@ -396,6 +404,7 @@ class SettingsRepository(private val context: Context,
         value.strings[Keys.AGENT_SETTINGS.name]?.let { decodeAgentSettings(it, json) }
         value.strings[Keys.MCP_HOST_SETTINGS.name]?.let { json.decodeFromString<McpHostSettings>(it) }
         value.strings[Keys.LOCAL_AI_SETTINGS.name]?.let { json.decodeFromString<LocalAiSettings>(it) }
+        value.strings[Keys.CHAT_ARCHIVE_SETTINGS.name]?.let { json.decodeFromString<ChatArchiveSettings>(it) }
         value.strings[Keys.UI_THEME_SETTINGS.name]?.let { json.decodeFromString<UiThemeSettings>(it) }
         value.strings[Keys.FAVORITE_MODELS_JSON.name]?.let { json.decodeFromString<List<String>>(it) }
         value.strings[Keys.HIDDEN_BUILTIN_PROVIDERS.name]?.let { json.decodeFromString<List<String>>(it) }
@@ -700,6 +709,14 @@ class SettingsRepository(private val context: Context,
         _localAiSettings.value = settings
         dataStore.edit {
             it[Keys.LOCAL_AI_SETTINGS] = json.encodeToString(settings)
+        }
+    }
+
+    suspend fun saveChatArchiveSettings(settings: ChatArchiveSettings) = configurationGate.write {
+        val normalized = settings.normalized()
+        _chatArchiveSettings.value = normalized
+        dataStore.edit {
+            it[Keys.CHAT_ARCHIVE_SETTINGS] = json.encodeToString(normalized)
         }
     }
 

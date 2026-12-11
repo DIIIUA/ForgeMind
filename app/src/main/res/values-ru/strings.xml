@@ -2657,4 +2657,30 @@
     <string name="unified_notif_stop_agent">Стоп агент</string>
     <string name="unified_notif_stop_edge">Стоп грани</string>
     <string name="unified_notif_stop_floating">Стоп чат</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">Архивировано чатов по правилам: %1$d</string>
+    <string name="archive_sweep_none">Нет чатов, подходящих под правила архивации</string>
+    <string name="folder_archive_section_title">Архивация и общий контекст папки</string>
+    <string name="folder_archive_mode_inherit">По умолчанию</string>
+    <string name="folder_archive_mode_never">Никогда</string>
+    <string name="folder_archive_mode_custom">Свои правила</string>
+    <string name="folder_archive_mode_database">Папка-база</string>
+    <string name="folder_archive_mode_database_hint">Оставляет свежие чаты активными, а старые переносит в архив внутри этой папки; модели сохраняют доступ ко всему контексту.</string>
+    <string name="folder_archive_days_label">Автоархивация через (дней, 0 = выкл)</string>
+    <string name="folder_archive_keep_active_label">Держать активных чатов (0 = без лимита)</string>
+    <string name="folder_shared_context_toggle">Общий контекст папки для моделей</string>
+    <string name="folder_shared_context_sub">Модели видят активные и архивные чаты папки с разбивкой по названию и ID</string>
+    <string name="folder_show_archive_inline_toggle">Спойлер «Архив папки» внутри папки</string>
+    <string name="folder_include_subfolders_toggle">Включать подпапки в общий контекст</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Архив папки · %1$d</string>
+    <string name="drawer_show_more_fmt">Показать ещё (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Автоархивация: общие чаты (вне папок)</string>
+    <string name="archive_settings_unfiled_sub">Действует только для чатов без папки. Закреплённые, открытый, работающий и чаты с расписанием не архивируются.</string>
+    <string name="archive_settings_folders_title">Папки: полуархив и общий контекст (по умолчанию)</string>
+    <string name="archive_settings_folders_sub">Действует для папок, если у папки не задано своё правило. Архивные чаты остаются в папке и доступны моделям как общая база.</string>
+    <string name="archive_preset_off">Выкл</string>
+    <string name="archive_preset_unlimited">Без лимита</string>
+    <string name="archive_preset_days_fmt">%1$dд</string>
+    <string name="archive_apply_now_btn">Применить правила архивации сейчас</string>
 </resources>

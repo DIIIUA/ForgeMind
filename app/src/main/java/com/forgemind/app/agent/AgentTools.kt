@@ -823,6 +823,171 @@ class AgentToolRegistry(
         }
     }
 
+    /**
+     * Builds the folder-scoped shared context block (compact directory + verified excerpts grouped
+     * by source chat title, session_id, and ACTIVE/ARCHIVED status) across BOTH active and archived
+     * sibling chats inside the current chat's folder. Strictly excludes `excludedFromContext` turns
+     * and never reads chats outside the folder (or outside its subtree when `includeSubfolders=true`).
+     */
+    suspend fun folderRequestContext(
+        session: com.forgemind.app.data.db.ChatSessionEntity,
+        provider: ProviderConfig,
+        parentId: String
+    ): String {
+        val folderId = session.folderId?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val database = db ?: return ""
+        val archiveSettings = settingsRepo?.chatArchiveSettings?.value
+            ?: com.forgemind.app.data.model.ChatArchiveSettings()
+        val policy = archiveSettings.effectiveFolderPolicy(folderId)
+        if (!policy.sharedContextEnabled) return ""
+
+        return try {
+            val folders = database.folderDao().getAll()
+            val folder = folders.firstOrNull { it.id == folderId } ?: return ""
+            val targetFolderIds = if (policy.includeSubfolders) {
+                com.forgemind.app.data.db.FolderHierarchy.descendants(folder.id, folders)
+            } else {
+                setOf(folder.id)
+            }
+            val siblings = database.sessionDao().getLightAll()
+                .filter { it.folderId in targetFolderIds && it.id != session.id }
+            if (siblings.isEmpty()) return ""
+            val siblingById = siblings.associateBy { it.id }
+
+            val source = historySource
+            val query: String = if (source != null) {
+                runCatching {
+                    val snap = source.snapshot(session.id)
+                    val q = snap?.branch(parentId)?.lastOrNull { it.graph.role == "USER" }
+                    if (q != null) source.content(q).take(4000) else ""
+                }.getOrDefault("")
+            } else {
+                database.messageDao().getForSession(session.id)
+                    .lastOrNull { it.role == "USER" && !it.excludedFromContext && !it.isError }
+                    ?.content?.take(4000).orEmpty()
+            }
+
+            val terms = HistoryRecallPolicy.terms(query)
+            val verifiedHits = mutableListOf<FolderRecallHit>()
+            val seenMsgKeys = HashSet<String>()
+            var indexedSessionIds: Set<String> = emptySet()
+
+            val idx = historyIndex
+            // 1. Fast read-only FTS recall over already-indexed sibling chats (active + archived)
+            if (terms.isNotEmpty() && idx != null) {
+                val searchRes = runCatching {
+                    idx.searchSessions(siblingById.keys, query, limit = 16)
+                }.getOrNull()
+                if (searchRes != null) {
+                    indexedSessionIds = searchRes.indexedSessionIds
+                    val branchCache = HashMap<String, Map<String, com.forgemind.app.data.db.ChatMessageEntity>>()
+                    for (rawHit in searchRes.hits) {
+                        val sib = siblingById[rawHit.sessionId] ?: continue
+                        val key = "${rawHit.sessionId}:${rawHit.messageId}"
+                        if (key in seenMsgKeys) continue
+                        val activeById = branchCache.getOrPut(sib.id) {
+                            val fullSib = database.sessionDao().getById(sib.id) ?: sib
+                            val msgs = database.messageDao().getForSession(sib.id)
+                            val branch = com.forgemind.app.data.model.ConversationBranching
+                                .resolve(msgs, fullSib.branchSelectionsJson).activeMessages
+                            val eligible = ContextExclusionPolicy.eligible(branch)
+                            eligible.associateBy { it.id }
+                        }
+                        val liveMsg = activeById[rawHit.messageId] ?: continue
+                        if (liveMsg.isError || liveMsg.isStreaming || liveMsg.excludedFromContext) continue
+                        seenMsgKeys += key
+                        verifiedHits += FolderRecallHit(
+                            sessionId = sib.id,
+                            sessionTitle = sib.title,
+                            isArchived = sib.isArchived,
+                            messageId = liveMsg.id,
+                            role = liveMsg.role,
+                            offsetChar = rawHit.offsetChar.coerceAtLeast(0),
+                            preview = rawHit.text.take(FolderSharedContextPolicy.MAX_HIT_PREVIEW_CHARS),
+                            score = rawHit.score
+                        )
+                        if (verifiedHits.size >= FolderSharedContextPolicy.MAX_RECALL_HITS) break
+                    }
+                }
+            }
+
+            // 2. Quietly schedule background FTS indexing for cold unindexed sibling chats + bounded lexical fallback
+            val unindexedSiblings = siblings
+                .filter { it.id !in indexedSessionIds }
+                .sortedByDescending { it.updatedAt }
+            if (idx != null && source != null) {
+                for (cold in unindexedSiblings.take(4)) {
+                    runCatching { source.snapshot(cold.id)?.let { snap -> idx.enqueueColdSession(snap) } }
+                }
+            }
+            if (terms.isNotEmpty() && verifiedHits.size < FolderSharedContextPolicy.MAX_RECALL_HITS) {
+                val loweredTerms = terms.map { it.lowercase() }.filter { it.length >= 2 }.distinct().take(10)
+                if (loweredTerms.isNotEmpty()) {
+                    val fallbackCandidates = mutableListOf<FolderRecallHit>()
+                    for (cold in unindexedSiblings.take(10)) {
+                        val fullSib = database.sessionDao().getById(cold.id) ?: cold
+                        val msgs = database.messageDao().getForSession(cold.id)
+                        val branch = com.forgemind.app.data.model.ConversationBranching
+                            .resolve(msgs, fullSib.branchSelectionsJson).activeMessages
+                        val eligible = ContextExclusionPolicy.eligible(branch)
+                        for (m in eligible.asReversed()) {
+                            if (m.role !in setOf("USER", "ASSISTANT", "TOOL") || m.isError || m.isStreaming || m.excludedFromContext) continue
+                            val key = "${cold.id}:${m.id}"
+                            if (key in seenMsgKeys) continue
+                            val lowerText = m.content.lowercase()
+                            var matchedTerms = 0
+                            var firstPos = Int.MAX_VALUE
+                            for (t in loweredTerms) {
+                                val pos = lowerText.indexOf(t)
+                                if (pos >= 0) {
+                                    matchedTerms++
+                                    if (pos < firstPos) firstPos = pos
+                                }
+                            }
+                            if (matchedTerms > 0) {
+                                val sliceStart = (firstPos - 80).coerceAtLeast(0)
+                                val sliced = ChatHistoryReadPolicy.slice(m.content, sliceStart, FolderSharedContextPolicy.MAX_HIT_PREVIEW_CHARS)
+                                val roleBoost = if (m.role == "USER") 1.15 else 1.0
+                                fallbackCandidates += FolderRecallHit(
+                                    sessionId = cold.id,
+                                    sessionTitle = cold.title,
+                                    isArchived = cold.isArchived,
+                                    messageId = m.id,
+                                    role = m.role,
+                                    offsetChar = sliced.offset,
+                                    preview = sliced.text,
+                                    score = matchedTerms.toDouble() * roleBoost
+                                )
+                            }
+                        }
+                    }
+                    fallbackCandidates
+                        .sortedByDescending { it.score }
+                        .take(FolderSharedContextPolicy.MAX_RECALL_HITS - verifiedHits.size)
+                        .forEach { hit ->
+                            if (seenMsgKeys.add("${hit.sessionId}:${hit.messageId}")) {
+                                verifiedHits += hit
+                            }
+                        }
+                }
+            }
+
+            FolderSharedContextPolicy.buildBlock(
+                folderName = folder.name,
+                folderId = folder.id,
+                includeSubfolders = policy.includeSubfolders,
+                siblingSessions = siblings,
+                hits = verifiedHits.sortedByDescending { it.score },
+                contextWindow = provider.contextWindow
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            android.util.Log.w("AgentTools", "Folder shared context lookup failed: ${e.message}")
+            ""
+        }
+    }
+
     fun builtInToolCount(): Int = (builtInSpecs() + appLeverTools.specs()).map { it.name }.distinct().size
 
     suspend fun buildToolSpecs(agentSettings: AgentSettings): List<LlmToolSpec> {
@@ -4144,7 +4309,7 @@ class AgentToolRegistry(
             "terminal" to "команды в internal и Termux, фоновые задачи, вкладки терминала",
             "browser" to "агентный браузер, поиск и скачивание из интернета",
             "screen" to "управление экраном Android через метки окон",
-            "chat" to "чаты, история, сжатие контекста",
+            "chat" to "чаты, папки-базы (общий контекст и архив), планы задач семьи чатов, история, сжатие контекста",
             "memory" to "профиль пользователя, заметки только текущего чата и явно выбранная база знаний",
             "editor" to "редактор кода и локальный preview",
             "mcp" to "внешние MCP-серверы: подключение и вызов их инструментов",

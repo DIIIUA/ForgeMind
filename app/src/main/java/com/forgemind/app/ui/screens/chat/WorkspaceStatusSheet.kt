@@ -270,7 +270,7 @@ fun WorkspaceLiveStatusSection(
     onDismissSheet: () -> Unit
 ) {
     val activeSessions by vm.activeSessions.collectAsState()
-    val archivedSessions by vm.archivedSessions.collectAsState()
+    val archivedSessionsCount by vm.archivedSessionsCount.collectAsState()
     val folders by vm.folders.collectAsState()
     val agentBrowserTabs by vm.agentBrowserTabs.collectAsState()
     val agentBrowserTurbo by vm.agentBrowserTurbo.collectAsState()
@@ -305,7 +305,7 @@ fun WorkspaceLiveStatusSection(
             icon = FmIcons.Chat,
             tint = ForgeColors.AccentBlue,
             label = stringResource(R.string.drawer_title),
-            value = stringResource(R.string.workspace_dock_chats_fmt, activeSessions.size, folders.size, archivedSessions.size),
+            value = stringResource(R.string.workspace_dock_chats_fmt, activeSessions.size, folders.size, archivedSessionsCount),
             onClick = null
         )
         WorkspaceMetricRow(

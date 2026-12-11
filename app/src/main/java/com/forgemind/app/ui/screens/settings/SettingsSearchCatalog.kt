@@ -394,6 +394,16 @@ object SettingsSearchCatalog {
             target = "STORAGE"
         ),
         SettingsSearchEntry(
+            id = "chat_folder_archive_context",
+            titleEn = "Chat & folder auto-archiving and shared folder context",
+            titleRu = "Автоархивация чатов и папок, общий контекст папки-базы",
+            pathEn = "Agent → Context & History",
+            pathRu = "Агент → Контекст и история",
+            keywords = "archive folder database shared context auto archive unfiled папки архив база общий контекст автоархивация",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "AGENT_CONTEXT"
+        ),
+        SettingsSearchEntry(
             id = "backups_sync",
             titleEn = "Backups (ZIP10 / .fms), WebDAV & History Sync",
             titleRu = "Бэкапы (ZIP10 / .fms), WebDAV и синхронизация",

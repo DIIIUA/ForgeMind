@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">Стоп агент</string>
     <string name="unified_notif_stop_edge">Стоп грані</string>
     <string name="unified_notif_stop_floating">Стоп чат</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">Архівовано чатів за правилами: %1$d</string>
+    <string name="archive_sweep_none">Немає чатів, що підпадають під правила архівації</string>
+    <string name="folder_archive_section_title">Архівація та спільний контекст теки</string>
+    <string name="folder_archive_mode_inherit">За замовчуванням</string>
+    <string name="folder_archive_mode_never">Ніколи</string>
+    <string name="folder_archive_mode_custom">Власні правила</string>
+    <string name="folder_archive_mode_database">Тека-база</string>
+    <string name="folder_archive_mode_database_hint">Залишає свіжі чати активними, а старі архівує всередині цієї теки; моделі зберігають доступ до всього контексту.</string>
+    <string name="folder_archive_days_label">Автоархівація через (днів, 0 = вимк)</string>
+    <string name="folder_archive_keep_active_label">Тримати активних чатів (0 = без ліміту)</string>
+    <string name="folder_shared_context_toggle">Спільний контекст теки для моделей</string>
+    <string name="folder_shared_context_sub">Моделі бачать активні та архівні чати теки з розбивкою за назвою та ID</string>
+    <string name="folder_show_archive_inline_toggle">Спойлер «Архів теки» всередині теки</string>
+    <string name="folder_include_subfolders_toggle">Включати підтеки у спільний контекст</string>
+    <string name="drawer_folder_archive_spoiler_fmt">Архів теки · %1$d</string>
+    <string name="drawer_show_more_fmt">Показати ще (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">Автоархівація: загальні чати (поза теками)</string>
+    <string name="archive_settings_unfiled_sub">Діє лише для чатів без теки. Закріплені, відкритий, активний і чати з розкладом не архівуються.</string>
+    <string name="archive_settings_folders_title">Теки: напівархів і спільний контекст (за замовчуванням)</string>
+    <string name="archive_settings_folders_sub">Діє для тек, якщо для теки не задано власне правило. Архівні чати залишаються в теці як спільна база.</string>
+    <string name="archive_preset_off">Вимк</string>
+    <string name="archive_preset_unlimited">Без ліміту</string>
+    <string name="archive_preset_days_fmt">%1$dд</string>
+    <string name="archive_apply_now_btn">Застосувати правила архівації зараз</string>
 </resources>

@@ -1,6 +1,6 @@
 # ForgeMind tool protocol
 
-The 0.2.23 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The 0.2.24 source registers **81 built-in tools in 12 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
 
 ## Calling tools
 
@@ -19,7 +19,7 @@ Code Mode exposes `codemode_search` and `codemode_execute`; each inner call obey
 
 Original messages, thoughts and tool results are kept in chunked storage. Model request windows and display previews are bounded views; they do not trim the stored originals. `chat_read_session` supports exact message IDs, fields and character continuation.
 
-Global user facts require the owner's memory workflow. Chat memory, summaries and recalled history remain scoped to their chat. The document knowledge base has explicit owner-selected scopes and does not replace instructions.
+Global user facts require the owner's memory workflow. Chat memory, summaries and recalled history remain scoped to their chat. Folders with shared context enabled expose a folder-scoped directory and verified excerpts across active and archived sibling chats categorized by chat title and `session_id`, and `chat_search_history(scope="folder", folder_id?)` searches active and archived chats inside a folder while honoring excluded messages. `chat_list_sessions` reports per-folder `active_count`, `archived_count`, `archive_mode`, and `shared_context_enabled`. The document knowledge base has explicit owner-selected scopes and does not replace instructions.
 
 The context dialog and `context_compact(mode="database", keep_messages?)` can create a chat-database checkpoint without a model summary; validated originals remain available to read/search. A failed automatic summary compaction pauses further automatic summary retries for that chat/configuration until a manual retry or relevant configuration change, while `context_compact(mode="database")` remains available without calling an LLM. Originals are retained.
 

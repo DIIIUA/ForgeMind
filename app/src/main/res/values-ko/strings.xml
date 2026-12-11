@@ -2627,4 +2627,30 @@
     <string name="unified_notif_stop_agent">에이전트 중지</string>
     <string name="unified_notif_stop_edge">엣지 중지</string>
     <string name="unified_notif_stop_floating">채팅 중지</string>
+
+    <!-- Folder semi-archive, shared context & auto-archiving (0.2.24) -->
+    <string name="archive_sweep_done_fmt">규칙에 따라 %1$d개의 채팅을 보관했습니다</string>
+    <string name="archive_sweep_none">보관 규칙에 해당하는 채팅이 없습니다</string>
+    <string name="folder_archive_section_title">폴더 보관 및 공유 컨텍스트</string>
+    <string name="folder_archive_mode_inherit">폴더 기본값</string>
+    <string name="folder_archive_mode_never">안 함</string>
+    <string name="folder_archive_mode_custom">사용자 지정</string>
+    <string name="folder_archive_mode_database">폴더 DB</string>
+    <string name="folder_archive_mode_database_hint">최근 채팅만 활성 상태로 두고 오래된 채팅은 폴더 내부에 보관하며 모델은 전체 공유 컨텍스트에 접근합니다.</string>
+    <string name="folder_archive_days_label">자동 보관 기간 (일, 0 = 끔)</string>
+    <string name="folder_archive_keep_active_label">활성 채팅 유지 수 (0 = 무제한)</string>
+    <string name="folder_shared_context_toggle">모델용 폴더 공유 컨텍스트</string>
+    <string name="folder_shared_context_sub">모델이 이 폴더의 활성 및 보관 채팅을 제목과 ID별로 구분해 참조합니다</string>
+    <string name="folder_show_archive_inline_toggle">폴더 내부에 보관 접기 섹션 표시</string>
+    <string name="folder_include_subfolders_toggle">하위 폴더를 공유 컨텍스트에 포함</string>
+    <string name="drawer_folder_archive_spoiler_fmt">폴더 보관함 · %1$d</string>
+    <string name="drawer_show_more_fmt">더 보기 (+%1$d)</string>
+    <string name="archive_settings_unfiled_title">자동 보관: 일반 채팅 (폴더 외부)</string>
+    <string name="archive_settings_unfiled_sub">폴더 밖 채팅에만 적용됩니다. 고정·열림·실행 중·예약된 채팅은 자동 보관되지 않습니다.</string>
+    <string name="archive_settings_folders_title">폴더: 반보관 및 공유 컨텍스트 (기본값)</string>
+    <string name="archive_settings_folders_sub">개별 규칙이 없는 폴더에 적용됩니다. 보관된 채팅도 공유 데이터베이스로 폴더 안에 유지됩니다.</string>
+    <string name="archive_preset_off">끔</string>
+    <string name="archive_preset_unlimited">무제한</string>
+    <string name="archive_preset_days_fmt">%1$d일</string>
+    <string name="archive_apply_now_btn">보관 규칙 지금 적용</string>
 </resources>
