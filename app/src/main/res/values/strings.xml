@@ -580,7 +580,7 @@
     <string name="prov_btn_scan_lan">Find LAN AIs</string>
     <string name="prov_btn_add_lan">Local LAN</string>
     <string name="prov_btn_add_custom">Custom External</string>
-    <string name="prov_active_badge">Active in Chat</string>
+    <string name="prov_active_badge">Selected in Chat</string>
     <string name="prov_set_active_btn">Set Active</string>
     <string name="prov_save_and_activate">Save &amp; Set Active</string>
     <string name="prov_test_connection_btn">⚡ Test Connection</string>
@@ -1345,7 +1345,7 @@
     <string name="settings_code_mode_tools">Use Code Mode</string>
     <string name="settings_code_mode_tools_sub">Discover and call built-in tools and MCP through codemode_search and codemode_execute. Commands inside a script use the same permission rules as direct calls.</string>
     <string name="mcp_host_code_mode">Code Mode (Cloudflare MCP style)</string>
-    <string name="mcp_host_code_mode_sub">Expose codemode_search + codemode_execute in tools/list instead of all 74 schemas (direct tools/call still works)</string>
+    <string name="mcp_host_code_mode_sub">Expose codemode_search + codemode_execute in tools/list instead of all tool schemas (direct tools/call still works)</string>
     <string name="generation_retry_countdown_fmt">Generation error (attempt %1$d/%2$d) — retrying in %3$ds…</string>
 
     <!-- Demo edition: capacity and in-place activation -->

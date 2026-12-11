@@ -726,9 +726,9 @@ enum class McpTransport {
 data class McpHostSettings(
     val enabled: Boolean = false,
     val port: Int = if (com.forgemind.app.BuildConfig.DEMO_BUILD) 8766 else 8765,
-    val requireAuth: Boolean = false,
+    val requireAuth: Boolean = true,
     val authToken: String = "",
-    val exposeShellAndWriteTools: Boolean = true,
+    val exposeShellAndWriteTools: Boolean = false,
     val visualTouchFeedback: Boolean = true,
     val codeModeOnly: Boolean = true
 )

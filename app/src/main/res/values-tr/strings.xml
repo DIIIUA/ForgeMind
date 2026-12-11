@@ -571,7 +571,7 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="prov_btn_scan_lan">LAN Yapay Zekâlarını Bul</string>
     <string name="prov_btn_add_lan">Yerel LAN</string>
     <string name="prov_btn_add_custom">Özel Harici</string>
-    <string name="prov_active_badge">Sohbette Etkin</string>
+    <string name="prov_active_badge">Sohbette Seçili</string>
     <string name="prov_set_active_btn">Etkinleştir</string>
     <string name="prov_save_and_activate">Kaydet ve Etkinleştir</string>
     <string name="prov_test_connection_btn">⚡ Bağlantıyı Test Et</string>
@@ -1331,7 +1331,7 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="local_ai_ram_guard_sub">SystemUI çökmelerini ve siyah ekranı önlemek için güvenli RAM sınırını aşan modelleri engeller</string>
     <string name="local_ai_too_large_badge">RAM için çok büyük</string>
     <string name="settings_code_mode_tools">Code Mode (Cloudflare MCP stili)</string>
-    <string name="settings_code_mode_tools_sub">Tüm 74 yerleşik aracı ve MCP sunucularını codemode_search + codemode_execute JS sanal alanıyla sunar</string>
+    <string name="settings_code_mode_tools_sub">Tüm yerleşik araçları ve MCP sunucularını codemode_search + codemode_execute JS sanal alanıyla sunar</string>
     <string name="mcp_host_code_mode">Code Mode (Cloudflare MCP stili)</string>
     <string name="mcp_host_code_mode_sub">tools/list içinde yalnızca codemode_search + codemode_execute göster (doğrudan tools/call çalışmaya devam eder)</string>
     <string name="generation_retry_countdown_fmt">Üretim hatası (deneme %1$d/%2$d) — %3$d sn sonra yeniden deneniyor…</string>

@@ -351,7 +351,7 @@ class EdgeWorkspaceService : Service() {
             return START_NOT_STICKY
         }
         rememberActive(this, true)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     /** Dynamically promotes/demotes FGS microphone type on API 34+ so background voice capture works cleanly. */
@@ -381,6 +381,14 @@ class EdgeWorkspaceService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Defensive handler for Android 15+ FGS timeouts so the process is never force-crashed.
         stopSelf(startId)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (com.forgemind.app.AppShutdownCoordinator.shouldShutdownOnTaskRemoved(rootIntent)) {
+            com.forgemind.app.AppShutdownCoordinator.shutdownAll(applicationContext)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

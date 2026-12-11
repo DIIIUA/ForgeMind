@@ -189,11 +189,19 @@ class FloatingChatService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         stopSelf(startId)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (com.forgemind.app.AppShutdownCoordinator.shouldShutdownOnTaskRemoved(rootIntent)) {
+            com.forgemind.app.AppShutdownCoordinator.shutdownAll(applicationContext)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private var isServiceDestroyed = false

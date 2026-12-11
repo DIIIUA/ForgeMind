@@ -1074,7 +1074,7 @@ class ForgeMcpHostServer(
                             argsJson = innerArgsJson,
                             defaultEnv = defaultEnvProvider(),
                             internalProject = defaultProjectProvider(),
-                            sessionId = "mcp_host_session",
+                            sessionId = MCP_HOST_SESSION_ID,
                             messageId = "mcp_call_${requestCounter.get()}",
                             agentSettings = execSettings,
                             searchSettings = searchSettingsProvider()
@@ -1087,7 +1087,7 @@ class ForgeMcpHostServer(
                     argsJson = argsJson,
                     defaultEnv = defaultEnvProvider(),
                     internalProject = defaultProjectProvider(),
-                    sessionId = "mcp_host_session",
+                    sessionId = MCP_HOST_SESSION_ID,
                     messageId = "mcp_call_${requestCounter.get()}",
                     agentSettings = execSettings,
                     searchSettings = searchSettingsProvider(),
@@ -1145,6 +1145,7 @@ class ForgeMcpHostServer(
         appendLine("- Fast real-time UI control: call `screen_read_windows` to inspect [W1..Wn] windows (foreground APP windows prioritized first; floating chat automatically yields focus) and [#1..#k] tags in <15ms, then call `screen_act_batch` or `screen_act_tag` to execute clicks, Unicode/Cyrillic `set_text`, swipes, `back` (with native + system nav + edge-gesture fallback), `wait_text`, and `open_app`.")
         appendLine("- Multi-Tab Parallel Background Browser, Cookies & Shared ⚡ Turbo Mode: call `browser_agent_tabs(action='open_parallel', urls=[...])` to open up to 20 sites simultaneously in background WebViews, `inspect_all` / `markdown_all` to read them all, `browser_agent_cookies(action='export'|'import'|'clear', format='json'|'netscape')` to manage tab cookies, and pass `tab_id` to any `browser_agent_*` tool (or per-step `tab_id` in `browser_agent_batch`) to interact across multiple sites freely. Toggle shared `⚡ Turbo` via `browser_agent_mode(action='turbo_on'|'turbo_off')` (blocks ad/tracker/font/heavy-media payloads, 0s CSS animations, and early DOM-ready return on ad-heavy pages; lights up a visible `⚡ Turbo` badge for the user; does not bypass raw server latency or JS Markdown traversal).")
         appendLine("- Site-to-Markdown Crawler: call `web_scrape_site` to crawl an entire site into GFM Markdown (`INDEX.md` + `FULL_SITE.md`), and `browser_agent_markdown` to dump rendered SPA pages into Markdown.")
+        appendLine("- Chat-scoped tools (`chat_read_session`, `chat_search_history`, `chat_export_markdown`, `chat_manage`, `session_audit_log`, `knowledge_search`, `knowledge_manage`, `memory_search`, `memory_propose`) run outside an active UI chat when invoked via MCP Host: call `chat_list_sessions` first and pass an explicit `session_id` (or `scope='all'` for `chat_search_history`).")
         append("- On-demand hardware screen frame: call `screen_capture(format='webp', max_edge=1280)` only when visual pixels are needed. Shell & file write tools exposed: ${cfg.exposeShellAndWriteTools}.")
     }
 
@@ -1324,6 +1325,31 @@ class ForgeMcpHostServer(
         const val SERVER_NAME = "ForgeMind-Android-MCP"
         const val SERVER_VERSION = "1.0.0"
         const val DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+        const val MCP_HOST_SESSION_ID = "mcp_host_session"
+        const val ERROR_MCP_SESSION_CONTEXT_REQUIRED = "MCP_SESSION_CONTEXT_REQUIRED"
+
+        fun missingSessionContextOutput(
+            toolName: String,
+            allowAllScope: Boolean = false
+        ): ToolRunOutput {
+            val allHint = if (allowAllScope) " (or scope=\"all\")" else ""
+            val message = "[$ERROR_MCP_SESSION_CONTEXT_REQUIRED] Tool '$toolName' requires a real ForgeMind chat session when invoked via MCP Host. Call chat_list_sessions first and pass an explicit session_id$allHint."
+            val payload = buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put("error_code", JsonPrimitive(ERROR_MCP_SESSION_CONTEXT_REQUIRED))
+                put("tool", JsonPrimitive(toolName))
+                put("requires_session_id", JsonPrimitive(true))
+                put("allow_all_scope", JsonPrimitive(allowAllScope))
+                put("hint", JsonPrimitive("Call chat_list_sessions to obtain a real session_id and retry with session_id$allHint."))
+            }
+            return ToolRunOutput(
+                text = message,
+                isError = true,
+                structuredData = payload,
+                errorCode = ERROR_MCP_SESSION_CONTEXT_REQUIRED,
+                retryable = false
+            )
+        }
         private const val MAX_BODY_BYTES = 16 * 1024 * 1024
         private const val MAX_LOCAL_AI_IMAGE_BYTES = 24 * 1024 * 1024
         private const val MAX_LOCAL_AI_TEXT_BYTES = 4 * 1024 * 1024

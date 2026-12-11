@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">البحث عن نماذج LAN</string>
     <string name="prov_btn_add_lan">شبكة محلية LAN</string>
     <string name="prov_btn_add_custom">خارجي مخصص</string>
-    <string name="prov_active_badge">نشط في الدردشة</string>
+    <string name="prov_active_badge">محدد في الدردشة</string>
     <string name="prov_set_active_btn">تعيين كنشط</string>
     <string name="prov_save_and_activate">حفظ وتفعيل</string>
     <string name="prov_test_connection_btn">⚡ اختبار الاتصال</string>
@@ -1331,7 +1331,7 @@
     <string name="local_ai_ram_guard_sub">يمنع تحميل النماذج الأكبر من السعة الآمنة لتجنب تعطل SystemUI والشاشة السوداء</string>
     <string name="local_ai_too_large_badge">أكبر من الذاكرة</string>
     <string name="settings_code_mode_tools">Code Mode (أسلوب Cloudflare MCP)</string>
-    <string name="settings_code_mode_tools_sub">توحيد جميع الأدوات الـ 74 وخوادم MCP عبر codemode_search وبيئة JS المعزولة codemode_execute</string>
+    <string name="settings_code_mode_tools_sub">توحيد جميع الأدوات المدمجة وخوادم MCP عبر codemode_search وبيئة JS المعزولة codemode_execute</string>
     <string name="mcp_host_code_mode">Code Mode (أسلوب Cloudflare MCP)</string>
     <string name="mcp_host_code_mode_sub">عرض codemode_search وcodemode_execute فقط في tools/list مع إبقاء الاستدعاء المباشر متاحاً</string>
     <string name="generation_retry_countdown_fmt">خطأ في التوليد (المحاولة %1$d/%2$d) — إعادة المحاولة خلال %3$d ث…</string>

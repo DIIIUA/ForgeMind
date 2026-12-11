@@ -264,7 +264,7 @@ internal class AppLeverTools(
                 mapOf(
                     "action" to strProp("open_parallel | list | new | switch | inspect_all | markdown_all | search_all | close | close_others | close_all | cookies_export | cookies_import | cookies_clear"),
                     "urls" to strArrayProp("Array of URLs to open simultaneously in the background when action='open_parallel' (up to 20 sites at once)"),
-                    "tab_ids" to strArrayProp("For open_parallel: exactly one distinct ID per URL; existing IDs are reused. For search_all/inspect_all/markdown_all: optional subset, omitted means all AI tabs."),
+                    "tab_ids" to strArrayProp("For open_parallel: exactly one distinct ID per URL; existing IDs are reused. For close: array of window IDs to close in one call. For search_all/inspect_all/markdown_all: optional subset, omitted means all AI tabs."),
                     "query" to strProp("For search_all: literal text to find across loaded pages (not a web search)"),
                     "queries" to strArrayProp("For search_all: 1..10 literal queries, up to 500 chars each; alternative to query"),
                     "case_sensitive" to boolProp("For search_all: default false"),
@@ -1061,6 +1061,16 @@ internal class AppLeverTools(
                     "new", "open" -> {
                         val reqId = str("tab_id")
                         val initUrl = str("url")?.trim().orEmpty()
+                        if (initUrl.isNotEmpty()) {
+                            AgentBrowserController.unsupportedSchemeReason(initUrl)?.let { reason ->
+                                return ToolRunOutput(
+                                    text = reason,
+                                    isError = true,
+                                    errorCode = AgentBrowserController.ERROR_UNSUPPORTED_URL_SCHEME,
+                                    retryable = false
+                                )
+                            }
+                        }
                         val createdId = ctrl.createOrSelectTab(requestedTabId = reqId, initialUrl = "", makeActive = true)
                         if (initUrl.isNotEmpty()) {
                             val waitSec = int("wait_seconds", 15).coerceIn(1, 30)
@@ -1118,11 +1128,35 @@ internal class AppLeverTools(
                     }
 
                     "close" -> {
-                        val tid = str("tab_id") ?: ctrl.activeAgentTabId.value
-                        ctrl.closeAgentTab(tid).fold(
-                            onSuccess = { ToolRunOutput("$it\n${ctrl.listTabsSummary()}") },
-                            onFailure = { ToolRunOutput("Failed to close window: ${it.message}", isError = true) }
-                        )
+                        val rawBatchIds = args["tab_ids"]
+                        if (rawBatchIds != null) {
+                            val batchIds = parseBrowserStringArray(rawBatchIds, "tab_ids")
+                            val extraSingle = str("tab_id")?.trim()?.takeIf { it.isNotEmpty() }
+                            val targets = (batchIds + listOfNotNull(extraSingle)).distinct()
+                            if (targets.isEmpty()) {
+                                return ToolRunOutput("Pass at least one window ID in 'tab_ids' for action='close'", isError = true)
+                            }
+                            val closed = mutableListOf<String>()
+                            val failed = mutableListOf<String>()
+                            for (tid in targets) {
+                                ctrl.closeAgentTab(tid).fold(
+                                    onSuccess = { closed += "$tid ($it)" },
+                                    onFailure = { failed += "$tid: ${it.message}" }
+                                )
+                            }
+                            val msg = buildString {
+                                if (closed.isNotEmpty()) appendLine("Closed ${closed.size} window(s): ${closed.joinToString("; ")}")
+                                if (failed.isNotEmpty()) appendLine("Failed to close ${failed.size} window(s): ${failed.joinToString("; ")}")
+                                append(ctrl.listTabsSummary())
+                            }
+                            ToolRunOutput(msg, isError = closed.isEmpty() && failed.isNotEmpty())
+                        } else {
+                            val tid = str("tab_id") ?: ctrl.activeAgentTabId.value
+                            ctrl.closeAgentTab(tid).fold(
+                                onSuccess = { ToolRunOutput("$it\n${ctrl.listTabsSummary()}") },
+                                onFailure = { ToolRunOutput("Failed to close window: ${it.message}", isError = true) }
+                            )
+                        }
                     }
 
                     "close_others" -> {
@@ -1302,6 +1336,14 @@ internal class AppLeverTools(
             "browser_agent_navigate" -> {
                 val ctrl = browserController ?: return ToolRunOutput("Browser controller is unavailable", isError = true)
                 val rawUrl = str("url") ?: return ToolRunOutput("Missing required parameter: url", isError = true)
+                AgentBrowserController.unsupportedSchemeReason(rawUrl)?.let { reason ->
+                    return ToolRunOutput(
+                        text = reason,
+                        isError = true,
+                        errorCode = AgentBrowserController.ERROR_UNSUPPORTED_URL_SCHEME,
+                        retryable = false
+                    )
+                }
                 val waitSec = int("wait_seconds", 15).coerceIn(1, 30)
                 val turboOpt = (args["turbo"] as? JsonPrimitive)?.booleanOrNull
                 val retInspect = bool("return_inspect", false)
@@ -1835,15 +1877,18 @@ internal class AppLeverTools(
             }
 
             "chat_search_history" -> {
-                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val query = str("query")?.trim()?.takeIf { it.isNotEmpty() }
                     ?: return ToolRunOutput("Missing required parameter: query", isError = true)
                 val scope = str("scope")?.trim()?.lowercase() ?: "current"
                 require(scope in setOf("current","all")) { "scope: current | all" }
                 require(scope != "all" || str("session_id").isNullOrBlank()) { "Choose scope=all OR a session_id" }
                 val sid = if (scope == "all") null else ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (sid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_search_history", allowAllScope = true)
+                }
+                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 if (sid != null && database.sessionDao().getById(sid) == null)
-                    return ToolRunOutput("Chat session '$sid' not found", isError = true)
+                    return ToolRunOutput("Chat session '$sid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 val limit = int("limit",15).coerceIn(1,40)
                 val offset = int("offset",0)
                 require(offset in 0..100000) { "offset: 0..100000" }
@@ -1874,10 +1919,13 @@ internal class AppLeverTools(
             }
 
             "chat_read_session" -> {
-                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val sid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (sid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_read_session")
+                }
+                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val chat = database.sessionDao().getById(sid)
-                    ?: return ToolRunOutput("Chat session '$sid' not found", isError = true)
+                    ?: return ToolRunOutput("Chat session '$sid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 ToolRunOutput(ChatHistoryReadPolicy.read(chat,database.messageDao().getForSession(sid),sessionId,
                     messageId=str("message_id"),field=str("field") ?: "content",
                     offsetMessages=int("offset_messages",0),offsetChar=int("offset_char",0),
@@ -1888,11 +1936,14 @@ internal class AppLeverTools(
             "chat_manage" -> handleChatManage(args, sessionId, userConfirmed, ::str, ::int, ::bool)
 
             "chat_export_markdown" -> {
+                val sid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (sid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_export_markdown")
+                }
                 val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
                 val am = archiveManager ?: return ToolRunOutput("ArchiveManager is unavailable", isError = true)
-                val sid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
                 val s = database.sessionDao().getById(sid)
-                    ?: return ToolRunOutput("Session '$sid' not found", isError = true)
+                    ?: return ToolRunOutput("Session '$sid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 val msgs = database.messageDao().getForSession(sid)
                 val md = am.exportSessionToMarkdown(s, msgs)
                 val safeName = (str("filename")?.trim()?.ifBlank { null }
@@ -1973,8 +2024,11 @@ internal class AppLeverTools(
             "agent_workspace_status" -> handleAgentWorkspaceStatus(args, defaultEnv, internalProject, sessionId, ::str, ::int, ::bool)
 
             "session_audit_log" -> {
-                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true, errorCode = "DB_UNAVAILABLE")
                 val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+                if (targetSid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID) {
+                    return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("session_audit_log")
+                }
+                val database = db ?: return ToolRunOutput("Database is unavailable", isError = true, errorCode = "DB_UNAVAILABLE")
                 if (!database.openHelper.readableDatabase.query("SELECT 1 FROM chat_sessions WHERE id=?",arrayOf(targetSid)).use {it.moveToFirst()})
                     return ToolRunOutput("Chat session '$targetSid' not found", isError = true, errorCode = "SESSION_NOT_FOUND")
                 val limit = int("limit", 40).coerceIn(1, 100)
@@ -2128,9 +2182,14 @@ internal class AppLeverTools(
         int: (String, Int) -> Int,
         bool: (String, Boolean) -> Boolean
     ): ToolRunOutput {
-        val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
         val act = str("action")?.lowercase() ?: return ToolRunOutput("Missing required parameter: action", isError = true)
         val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
+        if (targetSid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID &&
+            act !in setOf("create_folder", "update_folder", "create_session")
+        ) {
+            return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_manage")
+        }
+        val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
         return when (act) {
             "handoff_get" -> {
                 val chat = database.sessionDao().getById(targetSid)
@@ -2257,6 +2316,7 @@ internal class AppLeverTools(
                 val resolvedParentId = when {
                     !linkToParent -> null
                     explicitParentId != null && database.sessionDao().getById(explicitParentId) != null -> explicitParentId
+                    sessionId == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID -> null
                     relationArg == "sibling" -> graph?.lineageOf(sessionId)?.parentSessionId ?: sessionId
                     else -> sessionId
                 }
@@ -2275,7 +2335,7 @@ internal class AppLeverTools(
                 )
                 database.withTransaction {
                     database.sessionDao().upsert(newSess)
-                    if (resolvedParentId != null) {
+                    if (resolvedParentId != null && parentSess != null) {
                         val meta = com.forgemind.app.data.history.ChatOriginMeta(
                             kind = com.forgemind.app.data.history.ChatRelationKind.FRAGMENT_BRANCH.name,
                             parentSessionId = resolvedParentId,

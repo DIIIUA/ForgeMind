@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">LAN 内 AI を検索</string>
     <string name="prov_btn_add_lan">ローカル LAN</string>
     <string name="prov_btn_add_custom">カスタム外部</string>
-    <string name="prov_active_badge">チャットで使用中</string>
+    <string name="prov_active_badge">チャットで選択中</string>
     <string name="prov_set_active_btn">アクティブにする</string>
     <string name="prov_save_and_activate">保存してアクティブ化</string>
     <string name="prov_test_connection_btn">⚡ 接続テスト</string>
@@ -1331,7 +1331,7 @@
     <string name="local_ai_ram_guard_sub">安全なRAM予算を超えるモデルをブロックし、SystemUIのクラッシュやブラックアウトを防ぎます</string>
     <string name="local_ai_too_large_badge">RAM容量不足</string>
     <string name="settings_code_mode_tools">Code Mode（Cloudflare MCP方式）</string>
-    <string name="settings_code_mode_tools_sub">全74種の内蔵ツールとMCPサーバーをcodemode_search + codemode_execute JSサンドボックスで統合実行</string>
+    <string name="settings_code_mode_tools_sub">すべての内蔵ツールとMCPサーバーをcodemode_search + codemode_execute JSサンドボックスで統合実行</string>
     <string name="mcp_host_code_mode">Code Mode（Cloudflare MCP方式）</string>
     <string name="mcp_host_code_mode_sub">tools/listにcodemode_searchとcodemode_executeのみを公開（直接のtools/callも利用可能）</string>
     <string name="generation_retry_countdown_fmt">生成エラー（試行 %1$d/%2$d）— %3$d秒後に再試行します…</string>

@@ -581,6 +581,13 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         @Volatile
         private var activeInstance: EdgeWorkspaceActivity? = null
 
+        fun finishActiveAndRemoveTask() {
+            val inst = activeInstance ?: return
+            inst.runOnUiThread {
+                runCatching { inst.finishAndRemoveTask() }
+            }
+        }
+
         /**
          * Temporarily marks the transparent windowed-mode stage Activity as non-touchable
          * while an AI Accessibility gesture targets an external app outside ForgeMind's windows,

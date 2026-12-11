@@ -571,7 +571,7 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="prov_btn_scan_lan">Buscar IA en LAN</string>
     <string name="prov_btn_add_lan">LAN local</string>
     <string name="prov_btn_add_custom">Externa propia</string>
-    <string name="prov_active_badge">Activo en el chat</string>
+    <string name="prov_active_badge">Seleccionado en el chat</string>
     <string name="prov_set_active_btn">Activar</string>
     <string name="prov_save_and_activate">Guardar y activar</string>
     <string name="prov_test_connection_btn">⚡ Probar conexión</string>
@@ -1331,7 +1331,7 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="local_ai_ram_guard_sub">Bloquea modelos que superan el presupuesto seguro de RAM para evitar bloqueos de SystemUI y pantalla negra</string>
     <string name="local_ai_too_large_badge">Excede la RAM</string>
     <string name="settings_code_mode_tools">Code Mode (estilo Cloudflare MCP)</string>
-    <string name="settings_code_mode_tools_sub">Expone las 74 herramientas integradas y servidores MCP mediante codemode_search + sandbox JS codemode_execute</string>
+    <string name="settings_code_mode_tools_sub">Expone todas las herramientas integradas y servidores MCP mediante codemode_search + sandbox JS codemode_execute</string>
     <string name="mcp_host_code_mode">Code Mode (estilo Cloudflare MCP)</string>
     <string name="mcp_host_code_mode_sub">Mostrar solo codemode_search + codemode_execute en tools/list (tools/call directo sigue activo)</string>
     <string name="generation_retry_countdown_fmt">Error de generación (intento %1$d/%2$d) — reintentando en %3$d s…</string>

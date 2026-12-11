@@ -571,7 +571,7 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="prov_btn_scan_lan">Buscar IAs na LAN</string>
     <string name="prov_btn_add_lan">LAN local</string>
     <string name="prov_btn_add_custom">Externa personal.</string>
-    <string name="prov_active_badge">Ativo no Chat</string>
+    <string name="prov_active_badge">Selecionado no chat</string>
     <string name="prov_set_active_btn">Definir ativo</string>
     <string name="prov_save_and_activate">Salvar e ativar</string>
     <string name="prov_test_connection_btn">⚡ Testar conexão</string>
@@ -1331,7 +1331,7 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="local_ai_ram_guard_sub">Bloqueia modelos acima do limite seguro de RAM para evitar travamentos do SystemUI e tela preta</string>
     <string name="local_ai_too_large_badge">Grande demais para RAM</string>
     <string name="settings_code_mode_tools">Code Mode (estilo Cloudflare MCP)</string>
-    <string name="settings_code_mode_tools_sub">Expõe todas as 74 ferramentas integradas e servidores MCP via codemode_search + sandbox JS codemode_execute</string>
+    <string name="settings_code_mode_tools_sub">Expõe todas as ferramentas integradas e servidores MCP via codemode_search + sandbox JS codemode_execute</string>
     <string name="mcp_host_code_mode">Code Mode (estilo Cloudflare MCP)</string>
     <string name="mcp_host_code_mode_sub">Expor codemode_search + codemode_execute em tools/list (tools/call direto continua funcionando)</string>
     <string name="generation_retry_countdown_fmt">Erro de geração (tentativa %1$d/%2$d) — tentando novamente em %3$d s…</string>

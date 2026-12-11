@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">LAN AI खोजें</string>
     <string name="prov_btn_add_lan">लोकल LAN</string>
     <string name="prov_btn_add_custom">कस्टम बाहरी</string>
-    <string name="prov_active_badge">चैट में सक्रिय</string>
+    <string name="prov_active_badge">चैट में चयनित</string>
     <string name="prov_set_active_btn">सक्रिय करें</string>
     <string name="prov_save_and_activate">सहेजें और सक्रिय करें</string>
     <string name="prov_test_connection_btn">⚡ कनेक्शन जांचें</string>
@@ -1331,9 +1331,9 @@
     <string name="local_ai_ram_guard_sub">SystemUI क्रैश और ब्लैक स्क्रीन रोकने के लिए सुरक्षित RAM सीमा से बड़े मॉडल ब्लॉक करता है</string>
     <string name="local_ai_too_large_badge">RAM के लिए बहुत बड़ा</string>
     <string name="settings_code_mode_tools">Code Mode (Cloudflare MCP शैली)</string>
-    <string name="settings_code_mode_tools_sub">सभी 74 इनबिल्ट टूल्स और MCP सर्वर को codemode_search + codemode_execute JS सैंडबॉक्स से चलाएँ</string>
+    <string name="settings_code_mode_tools_sub">सभी इनबिल्ट टूल्स और MCP सर्वर को codemode_search + codemode_execute JS सैंडबॉक्स से चलाएँ</string>
     <string name="mcp_host_code_mode">Code Mode (Cloudflare MCP शैली)</string>
-    <string name="mcp_host_code_mode_sub">tools/list में 74 स्कीमा के बजाय codemode_search + codemode_execute दिखाएँ (सीधा tools/call चालू रहेगा)</string>
+    <string name="mcp_host_code_mode_sub">tools/list में सभी टूल स्कीमा के बजाय codemode_search + codemode_execute दिखाएँ (सीधा tools/call चालू रहेगा)</string>
     <string name="generation_retry_countdown_fmt">जनरेशन त्रुटि (प्रयास %1$d/%2$d) — %3$d सेकंड में पुनः प्रयास…</string>
 
     <!-- Demo edition: capacity and in-place activation -->

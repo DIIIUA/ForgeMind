@@ -1060,6 +1060,11 @@ class AgentBrowserController(
         maxCharsPerTab: Int = 3500
     ): Result<String> = BrowserParallelWork.attempt {
         val cleanUrls = urls.map { it.trim() }
+        cleanUrls.forEachIndexed { idx, u ->
+            unsupportedSchemeReason(u)?.let { reason ->
+                throw IllegalArgumentException("urls[${idx + 1}]: $reason")
+            }
+        }
         val cappedPerTab = maxCharsPerTab.coerceIn(120, 25_000)
         // Reserve the entire packet under one lock. Capacity errors have no tab/network side effects.
         val allocatedTargets = synchronized(tabsLock) {
@@ -1854,6 +1859,7 @@ class AgentBrowserController(
         newTab: Boolean = false,
         switchActiveOnNavigate: Boolean = true
     ): Result<String> = BrowserParallelWork.attempt {
+        unsupportedSchemeReason(rawUrl)?.let { throw IllegalArgumentException(it) }
         if (turbo != null) {
             setTurboMode(turbo)
         }
@@ -1885,6 +1891,7 @@ class AgentBrowserController(
         includeMarkdown: Boolean = false,
         maxChars: Int = 5500
     ): Result<String> = BrowserParallelWork.attempt {
+        unsupportedSchemeReason(rawUrl)?.let { throw IllegalArgumentException(it) }
         val normalized = normalizeUrl(rawUrl)
         if (normalized.isBlank()) error("Empty URL")
         if (enableAgentMode) {
@@ -4094,6 +4101,37 @@ class AgentBrowserController(
             """^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?(?:/.*)?$""",
             RegexOption.IGNORE_CASE
         )
+
+        private val EXPLICIT_SCHEME_REGEX = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$""")
+        private val PORT_SUFFIX_REGEX = Regex("""^\d{1,5}(?:[/?#].*)?$""")
+        private val ALLOWED_BROWSER_SCHEMES = setOf("http", "https", "about")
+        private val UNSUPPORTED_EXPLICIT_SCHEMES = setOf(
+            "data", "javascript", "vbscript", "file", "content", "blob", "filesystem",
+            "chrome", "chrome-extension", "edge", "intent", "android-app", "market",
+            "ftp", "ftps", "sftp", "ws", "wss", "mailto", "tel", "sms", "geo", "view-source"
+        )
+
+        const val ERROR_UNSUPPORTED_URL_SCHEME = "UNSUPPORTED_URL_SCHEME"
+
+        fun unsupportedSchemeReason(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val match = EXPLICIT_SCHEME_REGEX.matchEntire(trimmed) ?: return null
+            val scheme = match.groupValues[1].lowercase()
+            val rest = match.groupValues[2]
+            if (scheme in ALLOWED_BROWSER_SCHEMES) return null
+            // Keep host:port shorthands such as localhost:8080 or example.com:8443/path working.
+            if (PORT_SUFFIX_REGEX.matches(rest)) return null
+            val isKnownUnsupported = scheme in UNSUPPORTED_EXPLICIT_SCHEMES
+            val isOtherExplicitUri = !trimmed.any { it.isWhitespace() } && (rest.startsWith("//") || !scheme.contains('.'))
+            if (!isKnownUnsupported && !isOtherExplicitUri) return null
+            val previewHint = if (scheme == "data" || scheme == "file" || scheme == "content") {
+                " For local HTML testing, write a file and serve it via preview_server_control (http://127.0.0.1:<port>/)."
+            } else {
+                ""
+            }
+            return "$ERROR_UNSUPPORTED_URL_SCHEME: '$scheme:' URLs are not supported in Agent Browser (only http://, https://, and about:blank are supported).$previewHint"
+        }
 
         fun normalizeUrl(raw: String): String {
             val trimmed = raw.trim()

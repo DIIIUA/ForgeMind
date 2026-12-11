@@ -124,8 +124,29 @@ import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.FmIcons
 
 class MainActivity : ComponentActivity() {
+    private var mainUiInitialized = false
+    private var justMovedToBackInEdgeOnly = false
+
     override fun onResume() {
         super.onResume()
+        if (!mainUiInitialized) {
+            if (justMovedToBackInEdgeOnly) {
+                justMovedToBackInEdgeOnly = false
+                return
+            }
+            val app = application as? ForgeMindApp
+            val edgeCfg = app?.container?.settingsRepo?.edgeWorkspaceConfig?.value
+            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+            if (edgeCfg?.interfaceMode == AppInterfaceMode.EDGE_WIDGETS && canOverlay && !forceClassicState.value) {
+                // User tapped ForgeMind in Recents while in Edge-only mode: open Edge chat and keep
+                // the single Recents card parked in background so swiping it away shuts everything down.
+                EdgeWorkspaceService.start(this, null, openChatImmediately = true)
+                justMovedToBackInEdgeOnly = true
+                moveToBackKeepingRecents()
+                return
+            }
+            ensureMainUiInitialized(intent)
+        }
         com.forgemind.app.edge.EdgeWorkspaceBridge.setClassicForeground(true)
     }
 
@@ -423,8 +444,8 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
-    private fun finishWithoutAnimation() {
-        finish()
+    private fun moveToBackKeepingRecents() {
+        moveTaskToBack(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
         } else {
@@ -453,7 +474,10 @@ class MainActivity : ComponentActivity() {
             // Launch tutorial while MainActivity is still TOP foreground so Android 15/16 BAL always allows it
             com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
         }
-        finishWithoutAnimation()
+        // Keep MainActivity alive in the background task (not finished) so ForgeMind remains visible
+        // in Android Recents even in Edge-only mode and swiping it away cleanly terminates everything.
+        justMovedToBackInEdgeOnly = true
+        moveToBackKeepingRecents()
         return true
     }
 
@@ -469,12 +493,12 @@ class MainActivity : ComponentActivity() {
                 if (canOverlay) {
                     EdgeWorkspaceService.start(this, vm.currentSession.value?.id)
                     if (tutorialRequested) {
-                        // Start EdgeWorkspaceActivity BEFORE finishing MainActivity so HyperOS/Android 15+ BAL never blocks it
+                        // Start EdgeWorkspaceActivity BEFORE backgrounding MainActivity so HyperOS/Android 15+ BAL never blocks it
                         com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
                     }
-                    // Finish MainActivity cleanly so the transparent tutorial sits over the real desktop
-                    // and the next launcher tap runs through the zero-flash translucent path.
-                    finishWithoutAnimation()
+                    // Park MainActivity in background so the transparent tutorial sits over the desktop
+                    // while ForgeMind stays visible in Recents for clean swipe-to-close.
+                    moveToBackKeepingRecents()
                 } else {
                     com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
                     com.forgemind.app.edge.EdgeWorkspaceBridge.clearReopenClassicAfterTutorial()
@@ -488,7 +512,7 @@ class MainActivity : ComponentActivity() {
                         // Collapse Classic UI onto the desktop for the live buttons tutorial, then reopen Classic on finish/skip
                         com.forgemind.app.edge.EdgeWorkspaceBridge.armReopenClassicAfterTutorial()
                         com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this)
-                        finishWithoutAnimation()
+                        moveToBackKeepingRecents()
                     }
                 } else {
                     com.forgemind.app.edge.EdgeWorkspaceBridge.dismissButtonsTutorial()
@@ -507,10 +531,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (com.forgemind.app.ui.recovery.StorageEntryGate.protect(this)) return
         // Zero-flash translucent fast path: when Buttons-only mode is configured, never flash the
-        // Classic UI at all — start/keep edge buttons (and tutorial if uncompleted) and exit instantly.
+        // Classic UI at all — start/keep edge buttons and park this task in Recents.
         if (tryZeroFlashEdgeLaunch(intent)) {
             return
         }
+        ensureMainUiInitialized(intent)
+    }
+
+    private fun ensureMainUiInitialized(launchIntent: Intent?) {
+        if (mainUiInitialized) return
+        mainUiInitialized = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { setTranslucent(false) }
         }
@@ -521,8 +551,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        handleIncomingShareIntent(intent)
-        handleEdgeNavigationIntent(intent, isNewLaunch = true)
+        handleIncomingShareIntent(launchIntent)
+        handleEdgeNavigationIntent(launchIntent, isNewLaunch = true)
 
         setContent {
             ForgeMindTheme {
@@ -561,7 +591,7 @@ class MainActivity : ComponentActivity() {
                                         if (!vm.setupWizard.edgeTutorialCompleted.value) {
                                             com.forgemind.app.edge.EdgeWorkspaceBridge.openButtonsTutorial(this@MainActivity)
                                         }
-                                        finishWithoutAnimation()
+                                        moveToBackKeepingRecents()
                                     }
                                 }
                             }
@@ -735,11 +765,7 @@ class MainActivity : ComponentActivity() {
                                     onPickSafFolder = { pickSafDirectory.launch(null) },
                                     onLanguageChanged = { recreate() },
                                     onHideToDesktop = {
-                                        if (vm.edgeWorkspaceConfig.value.interfaceMode == AppInterfaceMode.EDGE_WIDGETS) {
-                                            finishWithoutAnimation()
-                                        } else {
-                                            moveTaskToBack(true)
-                                        }
+                                        moveToBackKeepingRecents()
                                     }
                                 )
                             }
@@ -773,8 +799,12 @@ class MainActivity : ComponentActivity() {
         if (tryZeroFlashEdgeLaunch(intent)) {
             return
         }
-        handleIncomingShareIntent(intent)
-        handleEdgeNavigationIntent(intent, isNewLaunch = false)
+        if (!mainUiInitialized) {
+            ensureMainUiInitialized(intent)
+        } else {
+            handleIncomingShareIntent(intent)
+            handleEdgeNavigationIntent(intent, isNewLaunch = false)
+        }
     }
 
     private fun handleEdgeNavigationIntent(intent: Intent?, isNewLaunch: Boolean) {

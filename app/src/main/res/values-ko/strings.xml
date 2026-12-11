@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">LAN AI 찾기</string>
     <string name="prov_btn_add_lan">로컬 LAN</string>
     <string name="prov_btn_add_custom">사용자 지정 외부</string>
-    <string name="prov_active_badge">채팅에서 활성</string>
+    <string name="prov_active_badge">채팅에서 선택됨</string>
     <string name="prov_set_active_btn">활성으로 설정</string>
     <string name="prov_save_and_activate">저장 및 활성화</string>
     <string name="prov_test_connection_btn">⚡ 연결 테스트</string>
@@ -1331,9 +1331,9 @@
     <string name="local_ai_ram_guard_sub">안전한 RAM 한도를 넘는 모델을 차단해 SystemUI 충돌 및 검은 화면을 방지합니다</string>
     <string name="local_ai_too_large_badge">RAM 용량 초과</string>
     <string name="settings_code_mode_tools">Code Mode (Cloudflare MCP 방식)</string>
-    <string name="settings_code_mode_tools_sub">모든 74개 내장 도구와 MCP 서버를 codemode_search + codemode_execute JS 샌드박스로 통합 호출</string>
+    <string name="settings_code_mode_tools_sub">모든 내장 도구와 MCP 서버를 codemode_search + codemode_execute JS 샌드박스로 통합 호출</string>
     <string name="mcp_host_code_mode">Code Mode (Cloudflare MCP 방식)</string>
-    <string name="mcp_host_code_mode_sub">tools/list에 74개 대신 codemode_search + codemode_execute만 노출 (직접 tools/call 유지)</string>
+    <string name="mcp_host_code_mode_sub">tools/list에 모든 도구 스키마 대신 codemode_search + codemode_execute만 노출 (직접 tools/call 유지)</string>
     <string name="generation_retry_countdown_fmt">생성 오류 (시도 %1$d/%2$d) — %3$d초 후 다시 시도합니다…</string>
 
     <!-- Demo edition: capacity and in-place activation -->

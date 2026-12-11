@@ -2,13 +2,13 @@
 
 **Рабочая среда ИИ на Android: чат, ассистенты, память, инструменты, терминал, файлы и браузер.**
 
-[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.21-alpha-demo/ForgeMind-0.2.21-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.21-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
+[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
 
 ForgeMind — нативное приложение на Kotlin / Jetpack Compose для Android 10+. Подключай свои облачные API, серверы или совместимые модели внутри телефона. Аккаунт модели, личные пресеты и оплаченные API-запросы в сборку не входят.
 
 ## Установка и активация
 
-- **Прямое демо: 0.2.21-alpha-demo, код 25.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.21-alpha-demo/ForgeMind-0.2.21-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.21-alpha-demo).
+- **Прямое демо: 0.2.22-alpha-demo, код 26.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo).
 - **Закрытая альфа Google Play.** [Участие в тесте](https://play.google.com/apps/testing/com.forgemind.app) / [магазин](https://play.google.com/store/apps/details?id=com.forgemind.app). Это отдельный канал.
 - Прямой **SF1-ключ снимает ограничения демо в той же установке**, сохраняя чаты и настройки. Покупка и промокод Google Play этот APK не активируют. [Прямая лицензия](https://silentfish.dev/ru/buy).
 
@@ -31,6 +31,12 @@ ForgeMind — нативное приложение на Kotlin / Jetpack Compos
 Следование инструкциям, вызовы инструментов, сеть, фоновая работа Android и локальная генерация зависят от провайдера, модели и телефона. Microsoft иногда задерживает первый аудиопакет. GGUF для внешнего сервера не означает совместимость с LiteRT-LM. Длинные сообщения, размышления и результаты инструментов хранятся частями без обрезания; сжатие контекста не удаляет оригиналы. Сохраняй регулярные экспорты и резервные копии.
 
 [Протокол инструментов](docs/TOOLS.md) · [Настройка Termux](docs/TERMUX_SETUP.md) · [Функции чата](docs/conversation-features.md) · [Управление содержимым](docs/chat-content-controls.md).
+
+## В версии 0.2.22
+
+- **Карточка в Недавних и полное завершение по смахиванию:** ForgeMind отображается единой карточкой в списке недавних Android во всех режимах (Классический, только Edge-окна и Оба); смахивание карточки чисто завершает Edge-окна, плавающий чат, активного агента, голос/TTS, Preview-сервер, MCP-хост и общее уведомление (`AppShutdownCoordinator`).
+- **Безопасный MCP Host по умолчанию и контекст сессии:** по умолчанию включена Bearer-авторизация (`requireAuth = true`) и отключены shell/запись (`exposeShellAndWriteTools = false`); чат-зависимые инструменты по MCP возвращают структурированный код `MCP_SESSION_CONTEXT_REQUIRED` и поддерживают явный `session_id` (включая Базу знаний и Память).
+- **Браузер, встроенный shell, База знаний и 13 локалей:** явное отклонение схем `data:`/`javascript:`/`file:`/`content:` (`UNSUPPORTED_URL_SCHEME`), закрытие массива вкладок `tab_ids` в `browser_agent_tabs`, точный код выхода `EmbeddedAiShell` после прямого `exit N`, индикатор устаревания локального файла в `knowledge_search`, поля `operation_ok`/`command_succeeded` в `kill_command`/`check_command_status` и уточнение бейджа «Выбран в чате» и описаний Code Mode во всех 13 локалях.
 
 ## В версии 0.2.21
 

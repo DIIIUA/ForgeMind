@@ -487,9 +487,19 @@ class EmbeddedAiShell(
             } catch (_: Throwable) {
                 // Stream closed
             } finally {
-                waiters.values.forEach { w ->
-                    if (!w.deferred.isCompleted) {
-                        w.deferred.complete(-1 to (activeWorkDir?.absolutePath ?: ""))
+                val pending = waiters.values.filter { !it.deferred.isCompleted }
+                if (pending.isNotEmpty()) {
+                    val processExit = resolveExitedProcessCode(proc)
+                    val note = "[embedded shell exited with code $processExit; a fresh shell will start on the next command]"
+                    appendLogLine(note)
+                    pending.forEach { w ->
+                        if (w.output.length < 256_000) {
+                            if (w.output.isNotEmpty() && !w.output.endsWith('\n')) {
+                                w.output.append('\n')
+                            }
+                            w.output.appendLine(note)
+                        }
+                        w.deferred.complete(processExit to (activeWorkDir?.absolutePath ?: ""))
                     }
                 }
                 _state.value = _state.value.copy(isAlive = false, isRunningCommand = false, currentCommand = null)
@@ -545,6 +555,16 @@ class EmbeddedAiShell(
 
     companion object {
         fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+
+        internal fun resolveExitedProcessCode(proc: Process, waitMs: Long = 2_000L): Int {
+            return runCatching {
+                if (proc.waitFor(waitMs.coerceIn(50L, 10_000L), TimeUnit.MILLISECONDS)) {
+                    proc.exitValue()
+                } else {
+                    -1
+                }
+            }.getOrDefault(-1)
+        }
 
         fun ensureHelperBinInstalled(rootDir: File): File {
             val binDir = File(rootDir, ".forgemind/bin").apply { mkdirs() }

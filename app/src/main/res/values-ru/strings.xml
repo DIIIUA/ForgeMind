@@ -578,7 +578,7 @@
     <string name="prov_btn_scan_lan">Найти локалки в сети</string>
     <string name="prov_btn_add_lan">Локалка (LAN)</string>
     <string name="prov_btn_add_custom">Кастомная внешняя</string>
-    <string name="prov_active_badge">Активен в чате</string>
+    <string name="prov_active_badge">Выбран в чате</string>
     <string name="prov_set_active_btn">Сделать активным</string>
     <string name="prov_save_and_activate">Сохранить и активировать</string>
     <string name="prov_test_connection_btn">⚡ Проверить связь</string>
@@ -1343,7 +1343,7 @@
     <string name="settings_code_mode_tools">Использовать Code Mode</string>
     <string name="settings_code_mode_tools_sub">Поиск и вызов встроенных инструментов и MCP через codemode_search и codemode_execute. Для команд внутри скрипта действуют те же разрешения, что и при прямом вызове.</string>
     <string name="mcp_host_code_mode">Code Mode (как у Cloudflare MCP)</string>
-    <string name="mcp_host_code_mode_sub">Отдавать в tools/list только codemode_search + codemode_execute вместо 74 схем (прямой tools/call сохранён)</string>
+    <string name="mcp_host_code_mode_sub">Отдавать в tools/list только codemode_search + codemode_execute вместо всех схем инструментов (прямой tools/call сохранён)</string>
     <string name="generation_retry_countdown_fmt">Ошибка генерации (попытка %1$d/%2$d) — повтор через %3$d с…</string>
 
     <!-- Demo edition: capacity and in-place activation -->

@@ -571,7 +571,7 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="prov_btn_scan_lan">Détecter IA LAN</string>
     <string name="prov_btn_add_lan">LAN local</string>
     <string name="prov_btn_add_custom">Externe perso</string>
-    <string name="prov_active_badge">Actif dans le chat</string>
+    <string name="prov_active_badge">Sélectionné dans le chat</string>
     <string name="prov_set_active_btn">Activer</string>
     <string name="prov_save_and_activate">Enregistrer et activer</string>
     <string name="prov_test_connection_btn">⚡ Tester la connexion</string>
@@ -1331,7 +1331,7 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="local_ai_ram_guard_sub">Bloque les modèles dépassant le budget RAM sûr pour éviter les crashs SystemUI et écrans noirs</string>
     <string name="local_ai_too_large_badge">Trop grand pour la RAM</string>
     <string name="settings_code_mode_tools">Code Mode (style Cloudflare MCP)</string>
-    <string name="settings_code_mode_tools_sub">Expose les 74 outils intégrés et serveurs MCP via codemode_search + sandbox JS codemode_execute</string>
+    <string name="settings_code_mode_tools_sub">Expose tous les outils intégrés et serveurs MCP via codemode_search + sandbox JS codemode_execute</string>
     <string name="mcp_host_code_mode">Code Mode (style Cloudflare MCP)</string>
     <string name="mcp_host_code_mode_sub">Exposer codemode_search + codemode_execute dans tools/list (tools/call direct reste actif)</string>
     <string name="generation_retry_countdown_fmt">Erreur de génération (tentative %1$d/%2$d) — nouvelle tentative dans %3$d s…</string>

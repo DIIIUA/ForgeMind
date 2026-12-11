@@ -571,7 +571,7 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="prov_btn_scan_lan">LAN-KIs finden</string>
     <string name="prov_btn_add_lan">Lokales LAN</string>
     <string name="prov_btn_add_custom">Eigene Externe</string>
-    <string name="prov_active_badge">Im Chat aktiv</string>
+    <string name="prov_active_badge">Im Chat ausgewählt</string>
     <string name="prov_set_active_btn">Aktivieren</string>
     <string name="prov_save_and_activate">Speichern &amp; aktivieren</string>
     <string name="prov_test_connection_btn">⚡ Verbindung testen</string>
@@ -1331,7 +1331,7 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="local_ai_ram_guard_sub">Blockiert Modelle über dem sicheren RAM-Budget, um Android-LMK-Abstürze und schwarze Bildschirme zu verhindern</string>
     <string name="local_ai_too_large_badge">Zu groß für RAM</string>
     <string name="settings_code_mode_tools">Code Mode (Cloudflare-MCP-Stil)</string>
-    <string name="settings_code_mode_tools_sub">Alle 74 integrierten Tools und MCP-Server über codemode_search + codemode_execute JS-Sandbox nutzen</string>
+    <string name="settings_code_mode_tools_sub">Alle integrierten Tools und MCP-Server über codemode_search + codemode_execute JS-Sandbox nutzen</string>
     <string name="mcp_host_code_mode">Code Mode (Cloudflare-MCP-Stil)</string>
     <string name="mcp_host_code_mode_sub">Nur codemode_search + codemode_execute in tools/list anzeigen (direktes tools/call bleibt aktiv)</string>
     <string name="generation_retry_countdown_fmt">Generierungsfehler (Versuch %1$d/%2$d) — erneuter Versuch in %3$d s…</string>

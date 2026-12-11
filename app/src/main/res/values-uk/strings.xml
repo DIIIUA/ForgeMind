@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">Знайти ШІ в LAN</string>
     <string name="prov_btn_add_lan">Локальний LAN</string>
     <string name="prov_btn_add_custom">Власний зовнішній</string>
-    <string name="prov_active_badge">Активний у чаті</string>
+    <string name="prov_active_badge">Вибрано в чаті</string>
     <string name="prov_set_active_btn">Зробити активним</string>
     <string name="prov_save_and_activate">Зберегти й активувати</string>
     <string name="prov_test_connection_btn">⚡ Перевірити зв\'язок</string>
@@ -1331,9 +1331,9 @@
     <string name="local_ai_ram_guard_sub">Блокує моделі більші за безпечний бюджет ОЗП, щоб не вилітали робочий стіл і SystemUI</string>
     <string name="local_ai_too_large_badge">Завелика для ОЗП</string>
     <string name="settings_code_mode_tools">Code Mode (стиль Cloudflare MCP)</string>
-    <string name="settings_code_mode_tools_sub">Виклик усіх 74 інструментів і MCP-серверів через codemode_search та JS-пісочницю codemode_execute</string>
+    <string name="settings_code_mode_tools_sub">Пошук і виклик вбудованих інструментів і MCP через codemode_search та JS-пісочницю codemode_execute</string>
     <string name="mcp_host_code_mode">Code Mode (стиль Cloudflare MCP)</string>
-    <string name="mcp_host_code_mode_sub">Віддавати у tools/list лише codemode_search + codemode_execute замість 74 схем (прямий tools/call працює)</string>
+    <string name="mcp_host_code_mode_sub">Віддавати у tools/list лише codemode_search + codemode_execute замість усіх схем інструментів (прямий tools/call працює)</string>
     <string name="generation_retry_countdown_fmt">Помилка генерації (спроба %1$d/%2$d) — повтор через %3$d с…</string>
 
     <!-- Demo edition: capacity and in-place activation -->

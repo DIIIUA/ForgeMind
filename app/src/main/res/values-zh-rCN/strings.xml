@@ -571,7 +571,7 @@
     <string name="prov_btn_scan_lan">查找局域网 AI</string>
     <string name="prov_btn_add_lan">局域网 LAN</string>
     <string name="prov_btn_add_custom">自定义外部</string>
-    <string name="prov_active_badge">当前聊天使用中</string>
+    <string name="prov_active_badge">当前聊天已选</string>
     <string name="prov_set_active_btn">设为启用</string>
     <string name="prov_save_and_activate">保存并设为启用</string>
     <string name="prov_test_connection_btn">⚡ 测试连接</string>
@@ -1331,7 +1331,7 @@
     <string name="local_ai_ram_guard_sub">阻止加载超出安全内存预算的模型，防止 Android LMK 杀进程导致桌面崩溃与黑屏</string>
     <string name="local_ai_too_large_badge">超出内存</string>
     <string name="settings_code_mode_tools">Code Mode（Cloudflare MCP 模式）</string>
-    <string name="settings_code_mode_tools_sub">通过 codemode_search 与 codemode_execute JS 沙箱统一调用全部 74 个内置工具与 MCP 服务器</string>
+    <string name="settings_code_mode_tools_sub">通过 codemode_search 与 codemode_execute JS 沙箱统一调用所有内置工具与 MCP 服务器</string>
     <string name="mcp_host_code_mode">Code Mode（Cloudflare MCP 模式）</string>
     <string name="mcp_host_code_mode_sub">在 tools/list 中仅暴露 codemode_search + codemode_execute（仍兼容直接 tools/call）</string>
     <string name="generation_retry_countdown_fmt">生成出错（第 %1$d/%2$d 次尝试）— %3$d 秒后重试…</string>

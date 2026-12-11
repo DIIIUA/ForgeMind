@@ -112,6 +112,14 @@ class AgentForegroundService : Service() {
         stopSelf(startId)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (com.forgemind.app.AppShutdownCoordinator.shouldShutdownOnTaskRemoved(rootIntent)) {
+            com.forgemind.app.AppShutdownCoordinator.shutdownAll(applicationContext)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         val stillActive = UnifiedStatusNotification.updateAgent(this, active = false, status = null)
         UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)

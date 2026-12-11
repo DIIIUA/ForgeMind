@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.21-alpha-demo/ForgeMind-0.2.21-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.21-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.21-alpha-demo, code 25.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.21-alpha-demo/ForgeMind-0.2.21-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.21-alpha-demo).
+- **Direct Demo: 0.2.22-alpha-demo, code 26.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.22-alpha-demo/ForgeMind-0.2.22-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.22-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
@@ -34,6 +34,12 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.22
+
+- **Recents visibility & complete swipe-away shutdown:** ForgeMind stays visible as a single Android Recents card across Classic, Edge-only, and Both modes; swiping it away cleanly terminates Edge windows, floating chat, active agent runs, voice/TTS, Preview server, MCP Host, and the unified notification (`AppShutdownCoordinator`).
+- **Safer MCP Host defaults & session context:** `McpHostSettings` defaults to `requireAuth = true` and `exposeShellAndWriteTools = false`; chat-scoped tools over MCP return structured `MCP_SESSION_CONTEXT_REQUIRED` guidance and support explicit `session_id` (including Knowledge and Memory tools).
+- **Browser, shell, KB & UI precision:** explicit `UNSUPPORTED_URL_SCHEME` rejection for `data:`/`javascript:`/`file:`/`content:` URLs, multi-tab `tab_ids` close in `browser_agent_tabs`, accurate OS exit codes in `EmbeddedAiShell` after direct `exit N`, local-file staleness flags in `knowledge_search`, `operation_ok`/`command_succeeded` in `kill_command`/`check_command_status`, and updated provider badge & Code Mode copy across all 13 locales.
 
 ## In 0.2.21
 

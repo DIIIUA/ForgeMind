@@ -501,4 +501,14 @@ object UnifiedStatusNotification {
             nm.cancel(NOTIFICATION_ID)
         }
     }
+
+    /** Clears all active service registrations and cancels the shared notification immediately. */
+    fun resetAndCancel(context: Context) {
+        synchronized(this) {
+            state = UnifiedNotificationState()
+            rebindCallbacks.clear()
+            lastSignature = null
+        }
+        cancel(context)
+    }
 }
