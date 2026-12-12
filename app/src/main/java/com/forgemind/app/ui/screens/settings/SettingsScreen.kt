@@ -202,6 +202,7 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     RECONNECT_CENTER(R.string.settings_tab_reconnect_center),
     PERMISSIONS_RECOVERY(R.string.settings_tab_permissions_recovery),
     PROVIDERS(R.string.settings_tab_providers),
+    USAGE_BUDGET(R.string.settings_tab_usage_budget),
     CREDENTIALS(R.string.credentials_title),
     SKILLS(R.string.skills_title),
     LOCAL_AI(R.string.settings_tab_local_ai),
@@ -231,9 +232,44 @@ private enum class SettingsTab(@StringRes val labelRes: Int) {
     API_JOURNAL(R.string.api_journal_title)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    vm: MainViewModel,
+    onExportZip: () -> Unit,
+    onImportZip: () -> Unit,
+    onPickSafFolder: () -> Unit,
+    onLanguageChanged: () -> Unit = {},
+    onHideToDesktop: () -> Unit = {},
+    initialTabName: String? = null,
+    pinnedMode: Boolean = false
+) {
+    val config by vm.edgeWorkspaceConfig.collectAsState()
+    var catalog by remember { mutableStateOf(false) }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.forgemind.app.quickcontrols.LocalQuickControlPin provides { id, title ->
+            vm.pinQuickControl(com.forgemind.app.data.model.QuickControlBinding(id), title)
+        },
+        com.forgemind.app.quickcontrols.LocalQuickControlPinnedIds provides config.triggers.mapNotNull { it.quickControl?.id }.toSet()
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            TextButton(onClick = { catalog = true }, modifier = Modifier.align(Alignment.End).height(36.dp)) {
+                Icon(FmIcons.Layers, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(com.forgemind.app.quickcontrols.quickText("Добавить быструю кнопку", "Add quick button"), fontSize = ForgeType.Caption)
+            }
+            Box(Modifier.weight(1f)) {
+                SettingsScreenBody(vm, onExportZip, onImportZip, onPickSafFolder, onLanguageChanged,
+                    onHideToDesktop, initialTabName, pinnedMode)
+            }
+        }
+        if (catalog) com.forgemind.app.quickcontrols.QuickControlPicker(vm, onDismiss = { catalog = false },
+            onChoose = { binding, title -> vm.pinQuickControl(binding, title); catalog = false })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsScreenBody(
     vm: MainViewModel,
     onExportZip: () -> Unit,
     onImportZip: () -> Unit,
@@ -285,7 +321,8 @@ fun SettingsScreen(
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
     }
 
-    BackHandler(enabled = activeTab != null && activeTab != pinnedRootTab) {
+    val isTopSettingsWindow = com.forgemind.app.ui.components.LocalEdgeWindowIsTop.current
+    BackHandler(enabled = isTopSettingsWindow && activeTab != null && activeTab != pinnedRootTab) {
         activeTab = pinnedRootTab
     }
 
@@ -366,7 +403,7 @@ fun SettingsScreen(
                 versionName = versionName,
                 onOpen = { activeTab = it },
                 onLanguage = { showLanguageDialog = true },
-                onAssistants = { showAssistantsDialog = true },
+                onAssistants = { activeTab = SettingsTab.ASSISTANTS },
                 onMemory = { activeTab = SettingsTab.MEMORY }
             )
         } else {
@@ -423,6 +460,10 @@ fun SettingsScreen(
                     )
                     SettingsTab.PERMISSIONS_RECOVERY -> PermissionsRecoveryPane(vm)
                     SettingsTab.PROVIDERS -> ProvidersSettingsPane(vm)
+                    SettingsTab.USAGE_BUDGET -> UsageBudgetSettingsPane(
+                        vm = vm,
+                        onOpenApiJournal = { activeTab = SettingsTab.API_JOURNAL }
+                    )
                     SettingsTab.CREDENTIALS -> CredentialsSettingsPane(vm)
                     SettingsTab.SKILLS -> SkillsSettingsPane(vm)
                     SettingsTab.LOCAL_AI -> LocalAiSettingsPane(vm)
@@ -484,10 +525,10 @@ fun SettingsScreen(
                         }
                     }
                     SettingsTab.ASSISTANTS -> {
-                        LaunchedEffect(Unit) { showAssistantsDialog = true }
-                        Button(onClick = { showAssistantsDialog = true }) {
-                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
-                        }
+                        com.forgemind.app.ui.screens.chat.AssistantProfilesContent(
+                            vm = vm,
+                            embedded = true
+                        )
                     }
                     SettingsTab.MEMORY -> {
                         com.forgemind.app.ui.screens.chat.MemoryManagerContent(
@@ -497,16 +538,16 @@ fun SettingsScreen(
                         )
                     }
                     SettingsTab.SCHEDULES -> {
-                        LaunchedEffect(Unit) { vm.showSchedules.value = true }
-                        Button(onClick = { vm.showSchedules.value = true }) {
-                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
-                        }
+                        com.forgemind.app.ui.screens.chat.SchedulesContent(
+                            vm = vm,
+                            embedded = true
+                        )
                     }
                     SettingsTab.API_JOURNAL -> {
-                        LaunchedEffect(Unit) { vm.openApiJournal() }
-                        Button(onClick = { vm.openApiJournal() }) {
-                            Text(stringResource(R.string.edge_portal_open_dialog_btn))
-                        }
+                        com.forgemind.app.ui.components.ApiJournalContent(
+                            vm = vm,
+                            embedded = true
+                        )
                     }
                 }
             }
@@ -588,6 +629,12 @@ private fun SettingsHub(
 
     val memoryProposals by vm.memoryProposals.collectAsState()
     val memoryNotes by vm.memoryNotes.collectAsState()
+    val rolling30dUsage by vm.usageRolling30dRecords.collectAsState()
+    val todaySpendUsd = remember(rolling30dUsage) {
+        val zone = java.time.ZoneId.systemDefault()
+        val todayStart = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
+        com.forgemind.app.data.usage.TokenAccounting.knownUsdTotal(rolling30dUsage.filter { it.startedAt >= todayStart })
+    }
     val mediaGenSettings by vm.mediaGenerationSettings.collectAsState()
     val providerConfigsForHub by vm.providerConfigs.collectAsState()
     val agentSettingsForHub by vm.agentSettings.collectAsState()
@@ -661,6 +708,25 @@ private fun SettingsHub(
 
         val models = R.string.settings_group_models_only
         add(HubRow(models, FmIcons.Key, stringResource(R.string.settings_tab_providers), stringResource(R.string.settings_row_providers_sub)) { onOpen(SettingsTab.PROVIDERS) })
+        add(HubRow(models, FmIcons.EmblemPulse, stringResource(R.string.settings_tab_usage_budget), stringResource(R.string.settings_row_usage_budget_sub), trailing = {
+            val dailyLimit = agentSettingsForHub.dailySpendLimitUsd
+            val hasSpend = todaySpendUsd.signum() > 0
+            if (hasSpend || dailyLimit > 0.0) {
+                val spendTxt = if (todaySpendUsd >= java.math.BigDecimal("0.01")) {
+                    "\$" + todaySpendUsd.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                } else if (hasSpend) {
+                    "\$" + todaySpendUsd.setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                } else "\$0"
+                val label = if (dailyLimit > 0.0) {
+                    val limTxt = java.math.BigDecimal.valueOf(dailyLimit).stripTrailingZeros().toPlainString()
+                    "$spendTxt / \$$limTxt"
+                } else spendTxt
+                val badgeColor = if (dailyLimit > 0.0 && todaySpendUsd >= java.math.BigDecimal.valueOf(dailyLimit)) {
+                    ForgeColors.DangerRed
+                } else ForgeColors.AccentEmerald
+                ForgeBadge(label, badgeColor)
+            }
+        }) { onOpen(SettingsTab.USAGE_BUDGET) })
         add(HubRow(models, FmIcons.AiSpark, stringResource(R.string.settings_tab_local_ai), stringResource(R.string.settings_row_local_ai_sub), trailing = {
             val badge = when {
                 localAiState.visionReady && localAiState.textReady -> "Vision · Text"
@@ -698,7 +764,7 @@ private fun SettingsHub(
                 )
             }
         }, onClick = onMemory))
-        add(HubRow(agent, FmIcons.Clock, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { vm.showSchedules.value = true })
+        add(HubRow(agent, FmIcons.Clock, stringResource(R.string.chat_menu_schedules), stringResource(R.string.settings_row_schedules_sub)) { onOpen(SettingsTab.SCHEDULES) })
 
         val ui = R.string.settings_group_interface
         add(HubRow(ui, FmIcons.Layers, stringResource(R.string.settings_tab_edge_workspace), stringResource(R.string.settings_row_edge_workspace_sub), trailing = {
@@ -732,7 +798,7 @@ private fun SettingsHub(
             onClick = onLanguage))
 
         val data = R.string.settings_group_data
-        add(HubRow(data, FmIcons.Info, stringResource(R.string.api_journal_title), stringResource(R.string.api_journal_hub_sub)) { vm.openApiJournal() })
+        add(HubRow(data, FmIcons.Info, stringResource(R.string.api_journal_title), stringResource(R.string.api_journal_hub_sub)) { onOpen(SettingsTab.API_JOURNAL) })
         add(HubRow(data, FmIcons.Delete, stringResource(R.string.settings_tab_storage), stringResource(R.string.settings_row_storage_sub)) { onOpen(SettingsTab.STORAGE) })
         add(HubRow(data, FmIcons.FileZip, stringResource(R.string.settings_tab_backups), stringResource(R.string.settings_row_backups_sub)) { onOpen(SettingsTab.BACKUPS) })
         if (!com.forgemind.app.BuildConfig.PLAY_STORE_BUILD) {
@@ -867,8 +933,8 @@ private fun SettingsHub(
                                         SettingsSearchActionType.OPEN_ASSISTANTS_DIALOG -> onAssistants()
                                         SettingsSearchActionType.OPEN_MEMORY_DIALOG -> onMemory()
                                         SettingsSearchActionType.OPEN_KNOWLEDGE_DIALOG -> vm.openKnowledge()
-                                        SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> vm.showSchedules.value = true
-                                        SettingsSearchActionType.OPEN_API_JOURNAL -> vm.openApiJournal()
+                                        SettingsSearchActionType.OPEN_SCHEDULES_DIALOG -> onOpen(SettingsTab.SCHEDULES)
+                                        SettingsSearchActionType.OPEN_API_JOURNAL -> onOpen(SettingsTab.API_JOURNAL)
                                         SettingsSearchActionType.RUN_SHORTCUT -> {
                                             vm.runConnectionShortcut(item.target)
                                             onOpen(SettingsTab.RECONNECT_CENTER)
@@ -1095,6 +1161,45 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
     }
 
+    val savedHeadersFormatted = remember(selectedProvId, saved) {
+        com.forgemind.app.llm.CustomHeadersParser.formatForEditor(saved.customHeadersJson)
+    }
+    val isProviderDirty = keysRaw != saved.apiKeysRaw ||
+        baseUrl != saved.baseUrl ||
+        modelId != saved.modelId ||
+        customName != saved.customDisplayName ||
+        customSubtitle != saved.customSubtitle ||
+        contextWin != saved.contextWindow.toString() ||
+        autoContextWin != saved.autoContextWindow ||
+        maxTokensText != saved.maxTokens.toString() ||
+        timeoutSecText != saved.readTimeoutSec.toString() ||
+        kotlin.math.abs(temperature - saved.temperature) > 0.001f ||
+        enableThinking != saved.enableThinking ||
+        autoRotate != saved.autoRotateKeys ||
+        allowInsecureSsl != saved.allowInsecureSsl ||
+        proxyDraft != saved.proxy ||
+        proxyPortText != saved.proxy.port.toString() ||
+        authMode != saved.authMode ||
+        wireProto != saved.effectiveWireProtocol() ||
+        extraBodyJson != saved.extraBodyJson ||
+        headersJson != savedHeadersFormatted ||
+        historyLimit != saved.historyMessageLimit.toString() ||
+        toolMode != saved.toolCallingMode ||
+        savedModelsList != saved.savedModels
+    var pendingProviderSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun guardProviderSwitch(action: () -> Unit) {
+        if (isProviderDirty) pendingProviderSwitch = action else action()
+    }
+    com.forgemind.app.ui.components.UnsavedChangesConfirmDialog(
+        visible = pendingProviderSwitch != null,
+        onDiscard = {
+            val next = pendingProviderSwitch
+            pendingProviderSwitch = null
+            next?.invoke()
+        },
+        onDismiss = { pendingProviderSwitch = null }
+    )
+
     // 1. Top Quick Action Bar: LAN Scanner + Add LAN + Add Custom External + Import JSON + Reset Defaults
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -1161,10 +1266,15 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 horizontalPadding = 10.dp,
                 verticalPadding = 4.dp,
                 onClick = {
-                    categoryFilter = cat
                     val nextList = if (cat == null) orderedProviders else orderedProviders.filter { it.effectiveCategory() == cat }
-                    if (nextList.isNotEmpty() && nextList.none { it.providerId == selectedProvId }) {
-                        selectedProvId = nextList.first().providerId
+                    val willSwitchProvider = nextList.isNotEmpty() && nextList.none { it.providerId == selectedProvId }
+                    if (willSwitchProvider) {
+                        guardProviderSwitch {
+                            categoryFilter = cat
+                            selectedProvId = nextList.first().providerId
+                        }
+                    } else {
+                        categoryFilter = cat
                     }
                 }
             )
@@ -1189,7 +1299,11 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             }
             FilterChip(
                 selected = isSelected,
-                onClick = { selectedProvId = cfg.providerId },
+                onClick = {
+                    if (selectedProvId != cfg.providerId) {
+                        guardProviderSwitch { selectedProvId = cfg.providerId }
+                    }
+                },
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
                     selected = isSelected,
@@ -1226,6 +1340,8 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             )
         }
     }
+
+    com.forgemind.app.ui.components.UnsavedChangesBanner(visible = isProviderDirty)
 
     // 4. Selected Provider Summary Card + Active / Duplicate / Delete Controls
     val selectedHealth: Boolean? = when {
@@ -1629,10 +1745,11 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
 
         if (!hideKeyBox) {
-            OutlinedTextField(
+            com.forgemind.app.ui.components.SecretOutlinedTextField(
                 value = keysRaw,
                 onValueChange = { keysRaw = it },
                 label = { Text(stringResource(R.string.settings_api_keys_label)) },
+                singleLine = false,
                 minLines = if (effCategory == ProviderCategory.LOCAL_LAN) 1 else 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
@@ -1895,6 +2012,8 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val parsedCtx = contextWin.toIntOrNull()
+            val ctxInvalid = contextWin.isNotEmpty() && (parsedCtx == null || parsedCtx < 1024)
             OutlinedTextField(
                 value = contextWin,
                 onValueChange = { raw ->
@@ -1903,8 +2022,14 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                     val parsed = digits.toIntOrNull()
                     if (parsed != null && parsed >= 1024) {
                         modelCtxOverrides = modelCtxOverrides + (activeCleanModel to parsed)
+                    } else if (digits.isEmpty()) {
+                        modelCtxOverrides = modelCtxOverrides - activeCleanModel
                     }
                 },
+                isError = ctxInvalid,
+                supportingText = if (ctxInvalid) {
+                    { Text("≥ 1024", fontSize = ForgeType.Caption) }
+                } else null,
                 label = { Text(stringResource(R.string.settings_context_window)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
@@ -2229,7 +2354,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
                 Button(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ForgeColors.DangerRed,
-                        contentColor = Color.White
+                        contentColor = ForgeColors.contentOn(ForgeColors.DangerRed)
                     ),
                     onClick = {
                         val idToDelete = selectedProvId
@@ -2926,7 +3051,7 @@ private fun AddCustomOrLanProviderDialog(
                 }
 
                 if (authMode != ProviderAuthMode.NONE) {
-                    OutlinedTextField(
+                    com.forgemind.app.ui.components.SecretOutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text(stringResource(R.string.settings_api_keys_label)) },
@@ -3133,7 +3258,7 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
                 onValueChange = { sttLanguage = it },
                 label = { Text(stringResource(R.string.settings_language_label)) },
                 singleLine = true,
-                modifier = Modifier.width(86.dp)
+                modifier = Modifier.weight(0.55f)
             )
         }
     } else {
@@ -3492,10 +3617,15 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             if (isExternal) xttsExternalBearer = v else xttsBearer = v
         }
 
+        var lastLoadedXttsKey by remember { mutableStateOf<String?>(null) }
+        val activeXttsKey = "$isExternal|${activeUrl.trim()}"
+        val voicesMatchServer = lastLoadedXttsKey == activeXttsKey && voices.isNotEmpty()
+
         LaunchedEffect(ttsProvider, saved.xttsBaseUrl, saved.xttsExternalUrl) {
             val url = (if (isExternal) saved.xttsExternalUrl else saved.xttsBaseUrl).trim()
-            if (url.startsWith("http") && voices.isEmpty()) {
+            if (url.startsWith("http") && !voicesMatchServer) {
                 vm.testXttsAndLoadVoices(currentDraft()) { status ->
+                    lastLoadedXttsKey = "$isExternal|$url"
                     xttsTestStatus = status.message
                     xttsTestOk = status.ok
                     val def = status.defaultVoice ?: status.voices.firstOrNull()
@@ -3536,8 +3666,9 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             trailingIcon = {
                 IconButton(
                     onClick = {
-                        if (voices.isEmpty()) {
+                        if (!voicesMatchServer) {
                             vm.testXttsAndLoadVoices(currentDraft()) { status ->
+                                lastLoadedXttsKey = activeXttsKey
                                 xttsTestStatus = status.message
                                 xttsTestOk = status.ok
                                 val def = status.defaultVoice ?: status.voices.firstOrNull()
@@ -3563,11 +3694,12 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ForgeActionPill(
-                text = stringResource(R.string.settings_check_xtts_fmt, voices.size),
+                text = stringResource(R.string.settings_check_xtts_fmt, if (voicesMatchServer) voices.size else 0),
                 icon = FmIcons.Refresh,
                 onClick = {
                     val draft = currentDraft()
                     vm.testXttsAndLoadVoices(draft) { status ->
+                        lastLoadedXttsKey = activeXttsKey
                         xttsTestStatus = status.message
                         xttsTestOk = status.ok
                         val def = status.defaultVoice ?: status.voices.firstOrNull()
@@ -3580,8 +3712,9 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
             ForgeActionPill(
                 text = stringResource(R.string.settings_list_short),
                 onClick = {
-                    if (voices.isEmpty()) {
+                    if (!voicesMatchServer) {
                         vm.testXttsAndLoadVoices(currentDraft()) { status ->
+                            lastLoadedXttsKey = activeXttsKey
                             xttsTestStatus = status.message
                             xttsTestOk = status.ok
                             if (status.voices.isNotEmpty()) showVoicePicker = true
@@ -3845,6 +3978,8 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         vm.saveVoiceSettings(currentDraft().copy(skipCodeInTts = it))
     }
 
+    val isVoiceDirty = currentDraft() != saved
+    com.forgemind.app.ui.components.UnsavedChangesBanner(visible = isVoiceDirty)
     Button(
         onClick = { vm.saveVoiceSettings(currentDraft()) },
         modifier = Modifier.fillMaxWidth()
@@ -4273,6 +4408,7 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                             color = statusColor
                         )
                     }
+                    com.forgemind.app.quickcontrols.QuickControlPinButton("mcp:${srv.id}", srv.name)
                     Switch(
                         checked = srv.enabled,
                         onCheckedChange = { vm.toggleMcpServer(srv, it) },
@@ -4801,9 +4937,60 @@ internal fun EnvironmentsSettingsPane(
     var showSshPassword by remember(selectedProfile) { mutableStateOf(false) }
     var showSshPassphrase by remember(selectedProfile) { mutableStateOf(false) }
     var showCfSecret by remember(selectedProfile) { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<String?>(null) }
-    var testResultOk by remember { mutableStateOf<Boolean?>(null) }
-    var sshTestBusy by remember { mutableStateOf(false) }
+    var testResult by remember(selectedProfile.id, isCreatingNew) { mutableStateOf<String?>(null) }
+    var testResultOk by remember(selectedProfile.id, isCreatingNew) { mutableStateOf<Boolean?>(null) }
+    var testingProfileId by remember { mutableStateOf<String?>(null) }
+    var deletingSshProfile by remember { mutableStateOf<SshProfileEntity?>(null) }
+    val isSshDirty = if (isCreatingNew) {
+        name.isNotBlank() || host != "127.0.0.1" || port != "2222" || username.isNotBlank() ||
+            password.isNotBlank() || privateKeyPem.isNotBlank() || passphrase.isNotBlank() || workDir.isNotBlank()
+    } else {
+        name != selectedProfile.name ||
+            host != selectedProfile.host ||
+            port != selectedProfile.port.toString() ||
+            username != selectedProfile.username ||
+            password != selectedProfile.password ||
+            privateKeyPem != selectedProfile.privateKeyPem ||
+            passphrase != selectedProfile.keyPassphrase ||
+            workDir != selectedProfile.defaultWorkDir ||
+            enabled != selectedProfile.enabled ||
+            useCloudflareAccess != selectedProfile.useCloudflareAccess ||
+            cfAccessClientId != selectedProfile.cfAccessClientId ||
+            cfAccessClientSecret != selectedProfile.cfAccessClientSecret
+    }
+    var pendingSshSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun guardSshSwitch(action: () -> Unit) {
+        if (isSshDirty) pendingSshSwitch = action else action()
+    }
+    com.forgemind.app.ui.components.UnsavedChangesConfirmDialog(
+        visible = pendingSshSwitch != null,
+        onDiscard = {
+            val next = pendingSshSwitch
+            pendingSshSwitch = null
+            next?.invoke()
+        },
+        onDismiss = { pendingSshSwitch = null }
+    )
+    val activeProfileKey = if (isCreatingNew) editingId else selectedProfile.id
+    val sshTestBusy = testingProfileId == activeProfileKey
+
+    deletingSshProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingSshProfile = null },
+            containerColor = ForgeColors.SurfaceCard,
+            title = { Text(stringResource(R.string.action_delete)) },
+            text = { Text("${target.name} (${target.host}:${target.port})") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteSshProfile(target.id)
+                    deletingSshProfile = null
+                }) { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSshProfile = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
 
     val mcpCfCreds = remember(mcpServers, host) {
         com.forgemind.app.bridge.CloudflareAccessSshSupport.extractFromMcpServers(mcpServers, host)
@@ -4916,9 +5103,11 @@ internal fun EnvironmentsSettingsPane(
         Text(stringResource(R.string.ssh_section_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.TextPrimary)
         Button(
             onClick = {
-                editingId = UUID.randomUUID().toString()
-                isCreatingNew = true
-                testResult = null
+                guardSshSwitch {
+                    editingId = UUID.randomUUID().toString()
+                    isCreatingNew = true
+                    testResult = null
+                }
             },
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
         ) {
@@ -4939,9 +5128,13 @@ internal fun EnvironmentsSettingsPane(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
-                    isCreatingNew = false
-                    editingId = p.id
-                    testResult = null
+                    if (isCreatingNew || editingId != p.id) {
+                        guardSshSwitch {
+                            isCreatingNew = false
+                            editingId = p.id
+                            testResult = null
+                        }
+                    }
                 }
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4989,9 +5182,13 @@ internal fun EnvironmentsSettingsPane(
                         text = if (isEditing) stringResource(R.string.ssh_editing_btn) else stringResource(R.string.action_configure),
                         active = isEditing,
                         onClick = {
-                            isCreatingNew = false
-                            editingId = p.id
-                            testResult = null
+                            if (isCreatingNew || editingId != p.id) {
+                                guardSshSwitch {
+                                    isCreatingNew = false
+                                    editingId = p.id
+                                    testResult = null
+                                }
+                            }
                         }
                     )
                     if (profiles.size > 1) {
@@ -5002,7 +5199,7 @@ internal fun EnvironmentsSettingsPane(
                             borderColor = ForgeColors.DangerRed.copy(alpha = 0.55f),
                             size = 32.dp,
                             iconSize = 16.dp,
-                            onClick = { vm.deleteSshProfile(p.id) }
+                            onClick = { deletingSshProfile = p }
                         )
                     }
                 }
@@ -5212,10 +5409,12 @@ internal fun EnvironmentsSettingsPane(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
+            com.forgemind.app.ui.components.UnsavedChangesBanner(visible = isSshDirty)
+            com.forgemind.app.ui.components.SecretOutlinedTextField(
                 value = privateKeyPem,
                 onValueChange = { privateKeyPem = it },
                 label = { Text(stringResource(R.string.ssh_pem_key_label)) },
+                singleLine = false,
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
@@ -5258,15 +5457,18 @@ internal fun EnvironmentsSettingsPane(
                     minHeight = 38.dp,
                     onClick = {
                         if (sshTestBusy) return@ForgeActionPill
-                        sshTestBusy = true
+                        val targetKey = activeProfileKey
+                        testingProfileId = targetKey
                         testResultOk = null
                         testResult = context.getString(R.string.ssh_connecting)
                         vm.testSshConnection(
                             profile = draft(),
                             onStatus = { msg, ok ->
-                                sshTestBusy = false
-                                testResultOk = ok
-                                testResult = msg
+                                if (testingProfileId == targetKey) testingProfileId = null
+                                if (activeProfileKey == targetKey) {
+                                    testResultOk = ok
+                                    testResult = msg
+                                }
                             }
                         )
                     }
@@ -5476,7 +5678,7 @@ private val MAJOR_THEME_SWATCHES = listOf(
     ThemeSwatchSpec("Frost", "#E2E8F0")
 )
 
-private data class UiThemePresetSpec(
+internal data class UiThemePresetSpec(
     val id: String,
     val title: String,
     val bgDeepHex: String,
@@ -5490,8 +5692,93 @@ private data class UiThemePresetSpec(
     val terminal: TerminalPresetSpec? = null
 )
 
-private val UI_THEME_PRESETS = listOf(
-    // Comfort presets first (2026-11 redesign): dimmed contrast, muted accents, readable text.
+internal val LEGACY_UI_THEME_PRESETS = listOf(
+    // Curated modern studio themes (2026-12 redesign): deep tonal layering, crisp readability, refined accents.
+    UiThemePresetSpec(
+        id = ThemePalettes.OBSIDIAN_INDIGO_ID,
+        title = "Obsidian Indigo",
+        bgDeepHex = "#0A0D14",
+        surfaceDarkHex = "#111622",
+        surfaceCardHex = "#171E2E",
+        userBubbleHex = "#1E2E52",
+        aiBubbleHex = "#151C2B",
+        accentHex = "#5B8CFF",
+        borderHex = "#27334B",
+        terminal = TerminalPresetSpec("obsidian_indigo", "Obsidian Indigo", "#080B11", "#E6ECF7", "#60A5FA")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.MIDNIGHT_EMERALD_ID,
+        title = "Midnight Emerald",
+        bgDeepHex = "#08100E",
+        surfaceDarkHex = "#0F1B18",
+        surfaceCardHex = "#152521",
+        userBubbleHex = "#143D32",
+        aiBubbleHex = "#12211D",
+        accentHex = "#10B981",
+        borderHex = "#223C35",
+        terminal = TerminalPresetSpec("midnight_emerald", "Midnight Emerald", "#060D0B", "#E2F7EE", "#2DD4BF")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.ROYAL_AMETHYST_ID,
+        title = "Royal Amethyst",
+        bgDeepHex = "#0D0A16",
+        surfaceDarkHex = "#151024",
+        surfaceCardHex = "#1E1733",
+        userBubbleHex = "#34225E",
+        aiBubbleHex = "#19132B",
+        accentHex = "#8B5CF6",
+        borderHex = "#342854",
+        terminal = TerminalPresetSpec("royal_amethyst", "Royal Amethyst", "#0A0712", "#EFEAF9", "#C084FC")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.COPPER_ESPRESSO_ID,
+        title = "Copper Espresso",
+        bgDeepHex = "#110D0A",
+        surfaceDarkHex = "#1A1410",
+        surfaceCardHex = "#241C16",
+        userBubbleHex = "#47301C",
+        aiBubbleHex = "#1F1813",
+        accentHex = "#E59A4B",
+        borderHex = "#3D3026",
+        terminal = TerminalPresetSpec("copper_espresso", "Copper Espresso", "#0D0A08", "#F2E9DE", "#F6C177")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.NORDIC_FROST_ID,
+        title = "Nordic Frost",
+        bgDeepHex = "#0F141C",
+        surfaceDarkHex = "#161D28",
+        surfaceCardHex = "#1E2736",
+        userBubbleHex = "#223754",
+        aiBubbleHex = "#1B2331",
+        accentHex = "#60A5FA",
+        borderHex = "#2E3C52",
+        terminal = TerminalPresetSpec("nordic_frost", "Nordic Frost", "#0C1118", "#E5EDF7", "#7DD3FC")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.ROSE_QUARTZ_ID,
+        title = "Rose Quartz",
+        bgDeepHex = "#130D12",
+        surfaceDarkHex = "#1C131A",
+        surfaceCardHex = "#261A23",
+        userBubbleHex = "#4B2240",
+        aiBubbleHex = "#21161F",
+        accentHex = "#EC4899",
+        borderHex = "#422B3C",
+        terminal = TerminalPresetSpec("rose_quartz", "Rose Quartz", "#0F0A0E", "#F7EAF2", "#F472B6")
+    ),
+    UiThemePresetSpec(
+        id = ThemePalettes.OLED_BLACK_ID,
+        title = "AMOLED Pitch",
+        bgDeepHex = "#000000",
+        surfaceDarkHex = "#090B10",
+        surfaceCardHex = "#11141C",
+        userBubbleHex = "#18335E",
+        aiBubbleHex = "#0E1118",
+        accentHex = "#38BDF8",
+        borderHex = "#232B3A",
+        terminal = TerminalPresetSpec("oled_black", "OLED Black", "#000000", "#E8EFF7", "#38BDF8")
+    ),
+    // Comfort low-glare presets (preserved for backwards compatibility & low-eye-strain users).
     UiThemePresetSpec(
         id = ThemePalettes.SOFT_GRAPHITE_ID,
         title = "Soft Graphite",
@@ -5540,61 +5827,6 @@ private val UI_THEME_PRESETS = listOf(
         borderHex = "#2A2F39"
     ),
     UiThemePresetSpec(
-        id = "forge_default",
-        title = "Classic Forge",
-        bgDeepHex = "#0B0F17",
-        surfaceDarkHex = "#121826",
-        surfaceCardHex = "#1E273B",
-        userBubbleHex = "#204382",
-        aiBubbleHex = "#162033",
-        accentHex = "#4F8CFF",
-        borderHex = "#35445E"
-    ),
-    UiThemePresetSpec(
-        id = "oled_black",
-        title = "OLED Pure Black",
-        bgDeepHex = "#000000",
-        surfaceDarkHex = "#070A0F",
-        surfaceCardHex = "#101622",
-        userBubbleHex = "#1B3A70",
-        aiBubbleHex = "#0C111B",
-        accentHex = "#38BDF8",
-        borderHex = "#243044"
-    ),
-    UiThemePresetSpec(
-        id = "emerald_matrix",
-        title = "Emerald Matrix",
-        bgDeepHex = "#040D08",
-        surfaceDarkHex = "#081710",
-        surfaceCardHex = "#0F241A",
-        userBubbleHex = "#0E442D",
-        aiBubbleHex = "#0A1B13",
-        accentHex = "#10B981",
-        borderHex = "#1E4D36"
-    ),
-    UiThemePresetSpec(
-        id = "cyberpunk_violet",
-        title = "Cyberpunk Violet",
-        bgDeepHex = "#0C0614",
-        surfaceDarkHex = "#150B24",
-        surfaceCardHex = "#211238",
-        userBubbleHex = "#4C1D95",
-        aiBubbleHex = "#190E2B",
-        accentHex = "#A855F7",
-        borderHex = "#4A257A"
-    ),
-    UiThemePresetSpec(
-        id = "warm_amber",
-        title = "Warm Amber",
-        bgDeepHex = "#120C06",
-        surfaceDarkHex = "#1C130A",
-        surfaceCardHex = "#291C10",
-        userBubbleHex = "#613B12",
-        aiBubbleHex = "#21160C",
-        accentHex = "#F59E0B",
-        borderHex = "#52391E"
-    ),
-    UiThemePresetSpec(
         id = "deep_ocean",
         title = "Deep Ocean",
         bgDeepHex = "#05101A",
@@ -5603,11 +5835,17 @@ private val UI_THEME_PRESETS = listOf(
         userBubbleHex = "#134B75",
         aiBubbleHex = "#0D2033",
         accentHex = "#06B6D4",
-        borderHex = "#1F496B"
+        borderHex = "#1F496B",
+        terminal = TerminalPresetSpec("classic", "Classic Dark", "#07131F", "#DCE7F3", "#38BDF8")
     )
 )
 
-private data class TerminalPresetSpec(
+// Compatibility inventory is retained for saved themes and old exports; the gallery uses the curated set.
+internal val UI_THEME_PRESETS = POPULAR_UI_THEME_PRESETS + LEGACY_UI_THEME_PRESETS.filter { legacy ->
+    POPULAR_UI_THEME_PRESETS.none { it.id == legacy.id }
+}
+
+internal data class TerminalPresetSpec(
     val id: String,
     val title: String,
     val bgHex: String,
@@ -5615,7 +5853,13 @@ private data class TerminalPresetSpec(
     val promptHex: String
 )
 
-private val TERMINAL_THEME_PRESETS = listOf(
+private val LEGACY_TERMINAL_THEME_PRESETS = listOf(
+    TerminalPresetSpec("obsidian_indigo", "Obsidian Indigo", "#080B11", "#E6ECF7", "#60A5FA"),
+    TerminalPresetSpec("midnight_emerald", "Midnight Emerald", "#060D0B", "#E2F7EE", "#2DD4BF"),
+    TerminalPresetSpec("royal_amethyst", "Royal Amethyst", "#0A0712", "#EFEAF9", "#C084FC"),
+    TerminalPresetSpec("copper_espresso", "Copper Espresso", "#0D0A08", "#F2E9DE", "#F6C177"),
+    TerminalPresetSpec("nordic_frost", "Nordic Frost", "#0C1118", "#E5EDF7", "#7DD3FC"),
+    TerminalPresetSpec("rose_quartz", "Rose Quartz", "#0F0A0E", "#F7EAF2", "#F472B6"),
     TerminalPresetSpec("soft_graphite", "Soft Graphite", "#0B0C0E", "#C9CDD3", "#8F9FB6"),
     TerminalPresetSpec("sage", "Sage", "#0B0D0C", "#C8CEC4", "#96A99C"),
     TerminalPresetSpec("warm_dusk", "Warm Dusk", "#0D0C0A", "#D2CABB", "#C4A97E"),
@@ -5627,6 +5871,8 @@ private val TERMINAL_THEME_PRESETS = listOf(
     TerminalPresetSpec("cyberpunk", "Cyberpunk", "#0D0618", "#F472B6", "#06B6D4"),
     TerminalPresetSpec("dracula", "Dracula", "#1E1F29", "#F8F8F2", "#A855F7")
 )
+
+private val TERMINAL_THEME_PRESETS = POPULAR_UI_THEME_PRESETS.mapNotNull { it.terminal }
 
 private enum class UiColorComponent(@StringRes val labelRes: Int, val supportsAlpha: Boolean) {
     BG(R.string.theme_comp_bg, false),
@@ -5726,94 +5972,153 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         vm.saveUiThemeSettings(updated)
     }
 
-    // 1. Quick Interface Themes (1-tap presets)
+    // 1. Visual Theme Gallery (2-column mini-UI cards)
     Text(
         text = stringResource(R.string.theme_section_presets),
         fontSize = ForgeType.Meta,
         fontWeight = FontWeight.Bold,
         color = ForgeColors.TextPrimary
     )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        UI_THEME_PRESETS.forEach { preset ->
-            val isSelected = theme.presetId == preset.id
-            val presetAccent = ForgeColors.parseHexColor(preset.accentHex, ForgeColors.AccentBlue)
-            val presetBg = ForgeColors.parseHexColor(preset.bgDeepHex, ForgeColors.BgDeep)
-            FilterChip(
-                selected = isSelected,
-                onClick = {
-                    vm.saveUiThemeSettings(
-                        theme.copy(
-                            presetId = preset.id,
-                            bgDeepHex = preset.bgDeepHex,
-                            surfaceDarkHex = preset.surfaceDarkHex,
-                            surfaceAlpha = 1.0f,
-                            surfaceCardHex = preset.surfaceCardHex,
-                            cardAlpha = 1.0f,
-                            userBubbleHex = preset.userBubbleHex,
-                            userBubbleAlpha = 0.95f,
-                            aiBubbleHex = preset.aiBubbleHex,
-                            aiBubbleAlpha = 1.0f,
-                            accentHex = preset.accentHex,
-                            accentAlpha = 1.0f,
-                            borderHex = preset.borderHex,
-                            borderAlpha = 1.0f,
-                            // Text and status colours follow the chosen preset's own palette.
-                            textPrimaryHex = null,
-                            textSecondaryHex = null,
-                            textTertiaryHex = null,
-                            successHex = null,
-                            warningHex = null,
-                            dangerHex = null
-                        ).let { next ->
-                            preset.terminal?.let { term ->
-                                next.copy(
-                                    terminalPreset = term.id,
-                                    terminalBgHex = term.bgHex,
-                                    terminalBgAlpha = 1.0f,
-                                    terminalTextHex = term.textHex,
-                                    terminalPromptHex = term.promptHex
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        POPULAR_UI_THEME_PRESETS.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { preset ->
+                    val isSelected = theme.presetId == preset.id
+                    val pBg = ForgeColors.parseHexColor(preset.bgDeepHex, ForgeColors.BgDeep)
+                    val pSurf = ForgeColors.parseHexColor(preset.surfaceDarkHex, ForgeColors.SurfaceDark)
+                    val pCard = ForgeColors.parseHexColor(preset.surfaceCardHex, ForgeColors.SurfaceCard)
+                    val pBubble = ForgeColors.parseHexColor(preset.userBubbleHex, ForgeColors.UserBubbleBg)
+                    val pAccent = ForgeColors.parseHexColor(preset.accentHex, ForgeColors.AccentFill)
+                    val pBorder = ForgeColors.parseHexColor(preset.borderHex, ForgeColors.BorderSubtle)
+                    val pText = ForgeColors.parseHexColor(ThemePalettes.forPreset(preset.id).textPrimary, Color.White)
+                    val pSecondary = ThemePalettes.forPreset(preset.id).secondaryAccent?.let {
+                        ForgeColors.parseHexColor(it, pAccent)
+                    } ?: pAccent
+
+                    Surface(
+                        color = pBg,
+                        shape = ForgeRadius.ShapeM,
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) pAccent else pBorder.copy(alpha = 0.85f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(ForgeRadius.ShapeM)
+                            .clickable {
+                                vm.saveUiThemeSettings(
+                                    theme.copy(
+                                        presetId = preset.id,
+                                        bgDeepHex = preset.bgDeepHex,
+                                        surfaceDarkHex = preset.surfaceDarkHex,
+                                        surfaceAlpha = 1.0f,
+                                        surfaceCardHex = preset.surfaceCardHex,
+                                        cardAlpha = 1.0f,
+                                        userBubbleHex = preset.userBubbleHex,
+                                        userBubbleAlpha = 0.96f,
+                                        aiBubbleHex = preset.aiBubbleHex,
+                                        aiBubbleAlpha = 1.0f,
+                                        accentHex = preset.accentHex,
+                                        accentAlpha = 1.0f,
+                                        borderHex = preset.borderHex,
+                                        borderAlpha = 1.0f,
+                                        textPrimaryHex = null,
+                                        textSecondaryHex = null,
+                                        textTertiaryHex = null,
+                                        successHex = null,
+                                        warningHex = null,
+                                        dangerHex = null
+                                    ).let { next ->
+                                        preset.terminal?.let { term ->
+                                            next.copy(
+                                                terminalPreset = term.id,
+                                                terminalBgHex = term.bgHex,
+                                                terminalBgAlpha = 1.0f,
+                                                terminalTextHex = term.textHex,
+                                                terminalPromptHex = term.promptHex
+                                            )
+                                        } ?: next
+                                    }
                                 )
-                            } ?: next
-                        }
-                    )
-                },
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = ForgeColors.BorderHighlight.copy(alpha = 0.65f),
-                    selectedBorderColor = presetAccent
-                ),
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = ForgeColors.SurfaceCard,
-                    labelColor = ForgeColors.TextPrimary,
-                    selectedContainerColor = presetAccent.copy(alpha = 0.2f),
-                    selectedLabelColor = ForgeColors.TextPrimary
-                ),
-                label = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            }
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .background(presetBg, CircleShape)
-                                .border(1.5.dp, presetAccent, CircleShape)
-                        )
-                        Text(
-                            text = preset.title,
-                            fontSize = ForgeType.Caption,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Mini app header
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(pSurf)
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(7.dp).background(pAccent, CircleShape))
+                                    Box(Modifier.size(7.dp).background(pSecondary, CircleShape))
+                                    Box(Modifier.size(7.dp).background(pCard, CircleShape).border(0.8.dp, pBorder, CircleShape))
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = FmIcons.CheckCircle,
+                                        contentDescription = null,
+                                        tint = pAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                            // Mini chat preview
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.68f)
+                                        .height(10.dp)
+                                        .align(Alignment.End)
+                                        .background(pBubble, ForgeRadius.ShapeXS)
+                                        .border(0.75.dp, pAccent.copy(alpha = 0.45f), ForgeRadius.ShapeXS)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.85f)
+                                        .height(12.dp)
+                                        .background(pCard, ForgeRadius.ShapeXS)
+                                        .border(0.75.dp, pBorder.copy(alpha = 0.6f), ForgeRadius.ShapeXS)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = preset.title,
+                                        fontSize = ForgeType.Caption,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = pText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 18.dp, height = 8.dp)
+                                            .background(pAccent, ForgeRadius.ShapeFull)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            )
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 

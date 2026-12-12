@@ -7,3 +7,7 @@
 - Message overflow → “Исключить из контекста” can omit that message or the whole user turn with its assistant/tool steps. History and branch links remain intact. The message shows its status and can be restored. Both changes reset the old compaction summary/checkpoints so excluded text cannot return from that summary. Tool-call batches and replies are omitted together. This changes future prompts; already performed tool actions and separate memory notes are not undone.
 
 Room schema10 adds excludedFromContext default0; migration9→10 preserves rows. ZIP format5 preserves the flag and reads formats1–5. Export data before attempting a database downgrade. Version0.2.8/code10 is local development, not a published release.
+
+## Incremental summaries and reading (0.2.31)
+
+Manual scrolling takes priority over answer-following in the shared chat view. Summary compaction processes the new tail after the verified Chat Database boundary; it does not send already archived history back through the model. Existing summaries are extended with a delta, with repacking only when the summary budget actually requires it. Original messages, reasoning and tool outputs remain stored.

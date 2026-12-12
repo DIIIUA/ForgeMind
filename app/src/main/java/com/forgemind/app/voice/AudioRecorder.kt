@@ -19,6 +19,56 @@ import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
+/**
+ * Lightweight amplitude-based end-of-speech detector for Hands-Free voice mode.
+ * Waits until speech exceeds [speechThreshold] for at least [minSpeechMs], then triggers
+ * auto-stop once amplitude stays below [silenceThreshold] continuously for [silenceStopMs].
+ */
+class VoiceSilenceDetector(
+    private val speechThreshold: Float = 0.045f,
+    private val silenceThreshold: Float = 0.025f,
+    private val minSpeechMs: Long = 180L,
+    private val silenceStopMs: Long = 1400L
+) {
+    private var speechAccumMs: Long = 0L
+    private var hasSpoken: Boolean = false
+    private var silenceAccumMs: Long = 0L
+
+    val detectedSpeech: Boolean get() = hasSpoken
+
+    fun reset() {
+        speechAccumMs = 0L
+        hasSpoken = false
+        silenceAccumMs = 0L
+    }
+
+    /**
+     * Feed a buffer's normalized peak amplitude [0f..1f] and buffer duration in milliseconds.
+     * Returns true when sustained silence after detected speech triggers auto-stop.
+     */
+    fun onFrame(amplitude: Float, frameDurationMs: Long): Boolean {
+        if (frameDurationMs <= 0L) return false
+        if (!hasSpoken) {
+            if (amplitude >= speechThreshold) {
+                speechAccumMs += frameDurationMs
+                if (speechAccumMs >= minSpeechMs) {
+                    hasSpoken = true
+                    silenceAccumMs = 0L
+                }
+            } else if (amplitude < silenceThreshold) {
+                speechAccumMs = (speechAccumMs - frameDurationMs / 2L).coerceAtLeast(0L)
+            }
+            return false
+        }
+        if (amplitude >= silenceThreshold) {
+            silenceAccumMs = 0L
+            return false
+        }
+        silenceAccumMs += frameDurationMs
+        return silenceAccumMs >= silenceStopMs
+    }
+}
+
 class AudioRecorder(private val context: Context? = null) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val focusController = VoiceAudioFocusController(context)
@@ -44,8 +94,15 @@ class AudioRecorder(private val context: Context? = null) {
         }
     }
 
+    @Volatile
+    var onUnexpectedStop: (() -> Unit)? = null
+
     @SuppressLint("MissingPermission")
-    fun startRecording(outputFile: File): Result<Unit> {
+    fun startRecording(
+        outputFile: File,
+        autoStopOnSilenceMs: Long = 0L,
+        onSilenceAutoStop: (() -> Unit)? = null
+    ): Result<Unit> {
         synchronized(stateLock) {
             if (_isRecording.value) {
                 return Result.failure(IllegalStateException("Recording is already in progress"))
@@ -79,6 +136,10 @@ class AudioRecorder(private val context: Context? = null) {
                     var raf: RandomAccessFile? = null
                     var totalPcmBytes = 0L
                     var sawNonZeroSample = false
+                    var stoppedBySilence = false
+                    val vad = if (autoStopOnSilenceMs > 0L) {
+                        VoiceSilenceDetector(silenceStopMs = autoStopOnSilenceMs)
+                    } else null
                     try {
                         raf = RandomAccessFile(outputFile, "rw").apply {
                             setLength(0L)
@@ -106,7 +167,15 @@ class AudioRecorder(private val context: Context? = null) {
                                     i += 2
                                 }
                                 if (peak > 0) sawNonZeroSample = true
-                                _amplitude.value = (peak / 32767f).coerceIn(0f, 1f)
+                                val normAmp = (peak / 32767f).coerceIn(0f, 1f)
+                                _amplitude.value = normAmp
+                                if (vad != null && alignedWrite > 0) {
+                                    val frameMs = (alignedWrite.toLong() * 1000L) / (sampleRate.toLong() * 2L)
+                                    if (vad.onFrame(normAmp, frameMs)) {
+                                        stoppedBySilence = true
+                                        break
+                                    }
+                                }
                             }
                         }
                     } catch (t: Throwable) {
@@ -132,12 +201,22 @@ class AudioRecorder(private val context: Context? = null) {
                             }
                         }
                         _lastCaptureWasSilent.value = totalPcmBytes > 0L && !sawNonZeroSample
-                        synchronized(stateLock) {
+                        val stoppedUnexpectedly = synchronized(stateLock) {
+                            val wasStillActive = _isRecording.value && !cancelled.get()
                             if (recorder === ar) recorder = null
                             _isRecording.value = false
+                            if (stoppedBySilence && recordJob === this@launch.coroutineContext[Job]) {
+                                recordJob = null
+                            }
+                            wasStillActive && !stoppedBySilence
                         }
                         _amplitude.value = 0f
                         focusController.abandonCaptureFocus()
+                        if (stoppedBySilence) {
+                            scope.launch { runCatching { onSilenceAutoStop?.invoke() } }
+                        } else if (stoppedUnexpectedly) {
+                            runCatching { onUnexpectedStop?.invoke() }
+                        }
                     }
                 }
             }

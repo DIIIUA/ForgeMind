@@ -91,19 +91,45 @@ class ContextArchiveModeTests {
         val cp=imported.compactionCheckpoints.single()
         assertTrue(state(imported.sessions.single(),ArchiveCheckpointProof(cp.id,cp.sessionId,cp.appliedSummary,cp.appliedUpToOrder,cp.restored),imported.messages).databaseMode)
     }
-    @Test fun switchingBackToAModelSummaryReadsTheWholeArchivedPrefixAndKeepsTheUnsummarizedTail()=runBlocking {
-        val originals=(0 until 100).map {ChatMessageEntity("m$it","s",it,if(it%2==0) "USER" else "ASSISTANT",content="original $it",createdAt=it.toLong())}
+    @Test fun switchingToAModelSummaryAfterDatabaseArchiveNeverRecompactsArchivedPrefix()=runBlocking {
+        val originals=(0 until 110).map {ChatMessageEntity("m$it","s",it,if(it%2==0) "USER" else "ASSISTANT",content="original $it " + "x".repeat(80),createdAt=it.toLong())}
         val old=ChatContextArchivePolicy.encode(ChatContextArchiveReference("old","m99",100))
-        val source=ChatContextArchivePolicy.summarySource(session.copy(compactedSummary=old,compactedUpToOrder=100),originals)
-        assertEquals("",source.previousSummary);assertEquals(100,source.messages.size)
+        val archivedSession=session.copy(compactedSummary=old,compactedUpToOrder=100)
+        val verifiedArchive=ChatContextArchivePolicy.context(
+            archivedSession,
+            ArchiveCheckpointProof("old","s",old,100,false),
+            originals
+        )
+        assertTrue(verifiedArchive.databaseMode)
+        val source=ChatContextArchivePolicy.summarySource(archivedSession,originals,verifiedArchive)
+        // Messages 0..99 already folded into the chat database MUST NOT be sent back for re-compaction.
+        assertEquals("",source.previousSummary)
+        assertEquals(100,source.preservedDatabaseUpToOrder)
+        assertEquals(10,source.messages.size)
+        assertTrue(source.messages.all {it.orderIndex>=100})
+
         val calls=mutableListOf<String>()
-        val compactor=ContextCompactor(LlmRouter()) {_,_,input->calls+=input;Result.success("Real summary")}
+        val compactor=ContextCompactor(LlmRouter()) {_,_,input->calls+=input;Result.success("Summary of 100..103")}
         val outcome=compactor.compactMessages(ProviderConfig(ProviderType.OPENAI.id,contextWindow=64000,maxTokens=2048),
-            source.previousSummary,source.messages.take(94))
-        assertTrue(calls.any {it.contains("original 0") && it.contains("original 93")})
+            source.previousSummary,source.messages.take(4))
+        assertTrue(calls.any {it.contains("original 100") && it.contains("original 103")})
+        assertFalse(calls.any {it.contains("original 0") || it.contains("original 99")})
         assertFalse(calls.any {it.contains("FORGEMIND_CHAT_DATABASE")})
-        assertEquals(94,outcome.compactedUpToOrder)
+        assertEquals(104,outcome.compactedUpToOrder)
         assertEquals(6,originals.filter {it.orderIndex>=outcome.compactedUpToOrder}.size)
+
+        val wrapped=ChatContextArchivePolicy.withPreservedDatabaseNote(outcome.newSummary,source.preservedDatabaseUpToOrder)
+        assertTrue(ChatContextArchivePolicy.hasPreservedDatabaseNote(wrapped))
+        assertTrue(wrapped.contains("order < 100"))
+        assertTrue(wrapped.contains("Summary of 100..103"))
+
+        // Corrupted database reference still falls back to full branch so no originals can ever be silently hidden.
+        val corruptedSource=ChatContextArchivePolicy.summarySource(
+            session.copy(compactedSummary="[FORGEMIND_CHAT_DATABASE_V1]broken",compactedUpToOrder=100),
+            originals
+        )
+        assertEquals(0,corruptedSource.preservedDatabaseUpToOrder)
+        assertEquals(110,corruptedSource.messages.size)
     }
     @Test fun ordinaryModelCompactionStillUsesItsSummaryAndOnlyTheUnsummarizedMessages() {
         val normal=session.copy(compactedSummary="Summary",compactedUpToOrder=1)

@@ -148,7 +148,7 @@ private fun parseComposeColor(hex: String, fallback: Color = Color(0xFF7AA7FF)):
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 
 private fun iconTintFor(fill: Color): Color =
-    if (fill.luminance() > 0.62f) Color(0xFF0D0F13) else Color.White
+    ForgeColors.contentOn(fill)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -500,7 +500,7 @@ fun EdgeWorkspaceSettingsPane(
                                 EdgeWorkspaceService.start(context, vm.currentSession.value?.id)
                             }
                             val windowIds = config.triggers
-                                .filter { it.enabled && it.showEdgeButton && it.quickAction == null }
+                                .filter { it.enabled && it.showEdgeButton && com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) }
                                 .map { it.id }
                             EdgeWorkspaceBridge.openEditStage(context, windowIds)
                         }
@@ -680,49 +680,81 @@ fun EdgeWorkspaceSettingsPane(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                var pendingPresetApply by remember { mutableStateOf<Pair<String, (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig>?>(null) }
+                pendingPresetApply?.let { (presetTitle, applyFn) ->
+                    AlertDialog(
+                        onDismissRequest = { pendingPresetApply = null },
+                        containerColor = ForgeColors.SurfaceCard,
+                        title = { Text(presetTitle) },
+                        text = { Text(stringResource(R.string.edge_ui_presets_title)) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                vm.updateEdgeWorkspaceConfig(applyFn)
+                                pendingPresetApply = null
+                            }) { Text(stringResource(R.string.action_apply), color = ForgeColors.DangerRed) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingPresetApply = null }) { Text(stringResource(R.string.action_cancel)) }
+                        }
+                    )
+                }
+                fun requestPreset(title: String, applyFn: (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig) {
+                    val hasCustomOrPinned = config.triggers.any { it.portalSection != null } ||
+                        config.triggers.size != EdgeWorkspaceConfig.defaultTriggers().size
+                    if (hasCustomOrPinned) {
+                        pendingPresetApply = title to applyFn
+                    } else {
+                        vm.updateEdgeWorkspaceConfig(applyFn)
+                    }
+                }
+                val pDefTitle = stringResource(R.string.edge_ui_preset_default_title)
+                val pChatTitle = stringResource(R.string.edge_ui_preset_chat_models_title)
+                val pMinTitle = stringResource(R.string.edge_ui_preset_minimal_title)
+                val pCmdTitle = stringResource(R.string.edge_ui_preset_command_title)
+                val pBlankTitle = stringResource(R.string.edge_ui_preset_blank_title)
                 Text(stringResource(R.string.edge_ui_presets_title), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PresetTileButton(
                         icon = FmIcons.Layers,
-                        title = stringResource(R.string.edge_ui_preset_default_title),
+                        title = pDefTitle,
                         subtitle = stringResource(R.string.edge_ui_preset_default_sub),
                         accent = ForgeColors.AccentText,
-                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> cur.copy(triggers = EdgeWorkspaceConfig.defaultTriggers()) } },
+                        onClick = { requestPreset(pDefTitle) { cur -> cur.copy(triggers = EdgeWorkspaceConfig.defaultTriggers()) } },
                         modifier = Modifier.weight(1f)
                     )
                     PresetTileButton(
                         icon = FmIcons.Tabs,
-                        title = stringResource(R.string.edge_ui_preset_chat_models_title),
+                        title = pChatTitle,
                         subtitle = stringResource(R.string.edge_ui_preset_chat_models_sub),
                         accent = ForgeColors.AccentCyan,
-                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.splitChatModelsPreset(cur.interfaceMode) } },
+                        onClick = { requestPreset(pChatTitle) { cur -> EdgeWorkspaceConfig.splitChatModelsPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PresetTileButton(
                         icon = Icons.Rounded.RadioButtonChecked,
-                        title = stringResource(R.string.edge_ui_preset_minimal_title),
+                        title = pMinTitle,
                         subtitle = stringResource(R.string.edge_ui_preset_minimal_sub),
                         accent = ForgeColors.AccentEmerald,
-                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.minimalPreset(cur.interfaceMode) } },
+                        onClick = { requestPreset(pMinTitle) { cur -> EdgeWorkspaceConfig.minimalPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                     PresetTileButton(
                         icon = FmIcons.Turbo,
-                        title = stringResource(R.string.edge_ui_preset_command_title),
+                        title = pCmdTitle,
                         subtitle = stringResource(R.string.edge_ui_preset_command_sub),
                         accent = ForgeColors.AccentAmber,
-                        onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.commandCenterPreset(cur.interfaceMode) } },
+                        onClick = { requestPreset(pCmdTitle) { cur -> EdgeWorkspaceConfig.commandCenterPreset(cur.interfaceMode) } },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 PresetTileButton(
                     icon = FmIcons.AiSpark,
-                    title = stringResource(R.string.edge_ui_preset_blank_title),
+                    title = pBlankTitle,
                     subtitle = stringResource(R.string.edge_ui_preset_blank_sub),
                     accent = Color(0xFFA78BFA),
-                    onClick = { vm.updateEdgeWorkspaceConfig { cur -> EdgeWorkspaceConfig.blankPreset(cur.interfaceMode) } },
+                    onClick = { requestPreset(pBlankTitle) { cur -> EdgeWorkspaceConfig.blankPreset(cur.interfaceMode) } },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -774,7 +806,7 @@ fun EdgeWorkspaceSettingsPane(
                         )
                     },
                     shape = ForgeRadius.ShapeM,
-                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(FmIcons.Add, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -835,6 +867,7 @@ fun EdgeWorkspaceSettingsPane(
     editingTrigger?.let { target ->
         EdgeTriggerEditorDialog(
             initial = target,
+            vm = vm,
             isNew = isCreatingNew,
             onDismiss = { editingTrigger = null },
             onSave = { saved ->
@@ -900,7 +933,7 @@ private fun InterfaceModeCard(
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = if (selected) Color.White else ForgeColors.TextSecondary,
+                        tint = if (selected) ForgeColors.OnAccentFill else ForgeColors.TextSecondary,
                         modifier = Modifier.size(17.dp)
                     )
                 }
@@ -1225,7 +1258,9 @@ private fun EdgeTriggerSummaryCard(
     onDelete: () -> Unit
 ) {
     val accent = parseComposeColor(trigger.colorHex)
-    val contentSummary = if (trigger.quickAction != null) {
+    val contentSummary = if (trigger.quickControl != null) {
+        com.forgemind.app.quickcontrols.QuickControlTitle(trigger.quickControl, vm = null)
+    } else if (trigger.quickAction != null) {
         stringResource(R.string.edge_ui_action_summary_fmt, quickActionTitleRu(trigger.quickAction))
     } else {
         trigger.modules.map { moduleTitleRu(it) }.joinToString(" · ")
@@ -1330,10 +1365,35 @@ internal fun EdgeTriggerEditorDialog(
     initial: EdgeTriggerConfig,
     isNew: Boolean,
     onDismiss: () -> Unit,
-    onSave: (EdgeTriggerConfig) -> Unit
+    onSave: (EdgeTriggerConfig) -> Unit,
+    vm: MainViewModel? = null
 ) {
     var draft by remember(initial.id) { mutableStateOf(initial) }
-    var isActionMode by remember(initial.id) { mutableStateOf(initial.quickAction != null) }
+    var isActionMode by remember(initial.id) { mutableStateOf(initial.quickAction != null || initial.quickControl != null) }
+    var editorPage by remember(initial.id) { mutableStateOf(0) }
+    var catalogForPanel by remember(initial.id) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(draft.quickAction, draft.quickControl) {
+        if (editorPage == 2 && !com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(draft)) editorPage = 0
+    }
+
+    if (catalogForPanel != null) {
+        com.forgemind.app.quickcontrols.QuickControlPicker(
+            vm = vm, onDismiss = { catalogForPanel = null },
+            initialBinding = if (catalogForPanel == false) draft.quickControl else null,
+            initialSettings = draft.quickControl?.id?.let { it.startsWith("setting:") || it.startsWith("mcp:") } == true,
+            onChoose = { binding, label ->
+                draft = if (catalogForPanel == true) draft.copy(customControls = (draft.customControls + binding).distinct())
+                    else draft.copy(title = label, quickAction = null, quickControl = binding,
+                        modules = listOf(EdgeModuleType.APP_SCREEN_PORTAL), portalSection = "QUICK_CONTROL")
+                catalogForPanel = null
+            },
+            onLegacyAction = { action, label ->
+                draft = if (catalogForPanel == true) draft.copy(customButtons = (draft.customButtons + action).distinct())
+                    else draft.copy(title = label, quickAction = action, quickControl = null)
+                catalogForPanel = null
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1386,12 +1446,19 @@ internal fun EdgeTriggerEditorDialog(
                         ) {
                             TriggerBadgeGlyph(trigger = draft, scaleFactor = 1.0f)
                         }
-                        if (!isActionMode) {
+                        if (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(draft)) {
                             Spacer(Modifier.width(12.dp))
                             WindowMiniPreview(draft)
                         }
                     }
                 }
+            com.forgemind.app.ui.components.ForgeSegmented(
+                options = listOf(0 to com.forgemind.app.quickcontrols.quickText("Действие", "Action"),
+                    1 to com.forgemind.app.quickcontrols.quickText("Вид и место", "Look and position")) +
+                    if (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(draft))
+                        listOf(2 to com.forgemind.app.quickcontrols.quickText("Окно", "Window")) else emptyList(),
+                selected = editorPage, onSelect = { editorPage = it }
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1400,6 +1467,7 @@ internal fun EdgeTriggerEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
+                if (editorPage == 1) {
                 OutlinedTextField(
                     value = draft.title,
                     onValueChange = { draft = draft.copy(title = it) },
@@ -1516,6 +1584,8 @@ internal fun EdgeTriggerEditorDialog(
 
                 HorizontalDivider(color = ForgeColors.Divider)
 
+                }
+                if (editorPage == 0) {
                 // Trigger Click Behavior: Open Window vs Instant Action (locked for mandatory master dock)
                 if (draft.isMasterDock()) {
                     Surface(
@@ -1538,7 +1608,7 @@ internal fun EdgeTriggerEditorDialog(
                         selected = !isActionMode,
                         onClick = {
                             isActionMode = false
-                            draft = draft.copy(quickAction = null)
+                            draft = draft.copy(quickAction = null, quickControl = null)
                         },
                         leadingIcon = { Icon(FmIcons.Sidebar, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.edge_ui_open_window)) }
@@ -1547,7 +1617,7 @@ internal fun EdgeTriggerEditorDialog(
                         selected = isActionMode,
                         onClick = {
                             isActionMode = true
-                            draft = draft.copy(quickAction = draft.quickAction ?: EdgeQuickAction.VOICE_INPUT)
+                            draft = draft.copy(quickAction = draft.quickAction ?: EdgeQuickAction.VOICE_INPUT, quickControl = null)
                         },
                         leadingIcon = { Icon(FmIcons.Touch, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.edge_ui_quick_button)) }
@@ -1556,21 +1626,14 @@ internal fun EdgeTriggerEditorDialog(
 
                 if (isActionMode) {
                     Text(stringResource(R.string.edge_ui_instant_action), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        EdgeQuickAction.entries.filterNot { it == EdgeQuickAction.TOGGLE_DOCK_BUTTONS }.forEach { act ->
-                            FilterChip(
-                                selected = draft.quickAction == act,
-                                onClick = { draft = draft.copy(quickAction = act) },
-                                leadingIcon = {
-                                    Icon(
-                                        EdgeIconCatalog.composeIconForAction(act),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                label = { Text(quickActionTitleRu(act), fontSize = ForgeType.Caption) }
-                            )
+                    val selectedLabel = draft.quickControl?.let { com.forgemind.app.quickcontrols.QuickControlTitle(it, vm) }
+                        ?: draft.quickAction?.let { quickActionTitleRu(it) }.orEmpty()
+                    OutlinedButton(onClick = { catalogForPanel = false }, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text(selectedLabel, fontSize = ForgeType.Body)
+                            Text(com.forgemind.app.quickcontrols.quickText("Кнопки · настройки · мои MCP", "Actions · settings · my MCP servers"), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         }
+                        Icon(FmIcons.ChevronDown, null, Modifier.size(16.dp))
                     }
                 } else {
                     Text(stringResource(R.string.edge_ui_window_modules), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
@@ -1615,6 +1678,7 @@ internal fun EdgeTriggerEditorDialog(
                             add("MCP_HOST" to stringResource(R.string.settings_tab_mcp_host))
                             add("SCREEN_CONTROL" to stringResource(R.string.settings_tab_screen_control))
                             add("PROVIDERS" to stringResource(R.string.settings_tab_providers))
+                            add("USAGE_BUDGET" to stringResource(R.string.settings_tab_usage_budget))
                             add("LOCAL_AI" to stringResource(R.string.settings_tab_local_ai))
                             add("MEDIA_GEN" to stringResource(R.string.settings_tab_media_gen))
                             add("ASSISTANTS" to stringResource(R.string.chat_menu_assistants))
@@ -1656,25 +1720,16 @@ internal fun EdgeTriggerEditorDialog(
                     if (EdgeModuleType.CUSTOM_BUTTONS in draft.modules) {
                         Text(stringResource(R.string.edge_ui_custom_tiles_fmt, draft.customButtons.size), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            EdgeQuickAction.entries.forEach { act ->
-                                val selected = act in draft.customButtons
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        val next = if (selected) draft.customButtons - act else draft.customButtons + act
-                                        draft = draft.copy(customButtons = next)
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            EdgeIconCatalog.composeIconForAction(act),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    label = { Text(quickActionTitleRu(act), fontSize = ForgeType.Caption) }
-                                )
+                            draft.customButtons.forEach { act ->
+                                FilterChip(selected = true, onClick = { draft = draft.copy(customButtons = draft.customButtons - act) },
+                                    label = { Text(quickActionTitleRu(act), fontSize = ForgeType.Caption) })
+                            }
+                            draft.customControls.forEach { binding ->
+                                FilterChip(selected = true, onClick = { draft = draft.copy(customControls = draft.customControls - binding) },
+                                    label = { Text(com.forgemind.app.quickcontrols.QuickControlTitle(binding, vm), fontSize = ForgeType.Caption) })
                             }
                         }
+                        OutlinedButton(onClick = { catalogForPanel = true }, modifier = Modifier.fillMaxWidth()) { Text(com.forgemind.app.quickcontrols.quickText("Добавить кнопку или настройку", "Add an action or setting")) }
                         Text(stringResource(R.string.edge_ui_grid_columns_fmt, draft.customButtonColumns), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
                         Slider(
                             value = draft.customButtonColumns.toFloat(),
@@ -1688,6 +1743,8 @@ internal fun EdgeTriggerEditorDialog(
 
                 HorizontalDivider(color = ForgeColors.Divider)
 
+                }
+                if (editorPage == 1) {
                 // Trigger Placement & Shape
                 Text(stringResource(R.string.edge_ui_anchor_shape_section), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1734,7 +1791,7 @@ internal fun EdgeTriggerEditorDialog(
                 }
 
                 Text(stringResource(R.string.edge_ui_accent_color), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EDGE_COLOR_SWATCHES.forEach { hex ->
                         val c = parseComposeColor(hex)
                         val active = draft.colorHex.equals(hex, ignoreCase = true)
@@ -1807,7 +1864,9 @@ internal fun EdgeTriggerEditorDialog(
                     )
                 }
 
-                if (!isActionMode) {
+                }
+                if (editorPage == 2) {
+                if (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(draft)) {
                     HorizontalDivider(color = ForgeColors.Divider)
                     Text(stringResource(R.string.edge_ui_window_style_section), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
 
@@ -1885,6 +1944,7 @@ internal fun EdgeTriggerEditorDialog(
                         valueRange = 0f..36f
                     )
                 }
+                }
             }
           }
         },
@@ -1892,7 +1952,7 @@ internal fun EdgeTriggerEditorDialog(
             Button(
                 onClick = { onSave(draft) },
                 shape = ForgeRadius.ShapeS,
-                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White)
+                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = ForgeColors.contentOn(ForgeColors.AccentFill))
             ) { Text(stringResource(R.string.action_save)) }
         },
         dismissButton = {

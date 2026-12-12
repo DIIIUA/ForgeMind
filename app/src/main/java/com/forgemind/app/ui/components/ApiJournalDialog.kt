@@ -31,6 +31,14 @@ import java.util.Date
 fun ApiJournalDialog(vm: MainViewModel) {
     val visible by vm.apiJournalVisible.collectAsState()
     if (!visible) return
+    CompactFeatureDialog(stringResource(R.string.api_journal_title), vm::closeApiJournal, scrollable = false) {
+        ApiJournalContent(vm = vm, embedded = false)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ApiJournalContent(vm: MainViewModel, embedded: Boolean = false) {
     val context = LocalContext.current
     val rows by vm.apiRequestRecords.collectAsState()
     val active by vm.activeApiRequests.collectAsState()
@@ -38,7 +46,7 @@ fun ApiJournalDialog(vm: MainViewModel) {
     val failed by vm.apiJournalStorageError.collectAsState()
     val session by vm.apiJournalSession.collectAsState()
     var query by remember { mutableStateOf("") }
-    var onlyChat by remember(session) { mutableStateOf(session != null) }
+    var onlyChat by remember(session) { mutableStateOf(!embedded && session != null) }
     var outcome by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val activeRecords = active.associate { it.record.id to it.record }
@@ -72,7 +80,10 @@ fun ApiJournalDialog(vm: MainViewModel) {
         vm.showToast(context.getString(R.string.copied_to_clipboard))
     }
     var privacyExpanded by remember { mutableStateOf(false) }
-    CompactFeatureDialog(stringResource(R.string.api_journal_title), vm::closeApiJournal,scrollable=false) {
+    Column(
+        modifier = if (embedded) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
                 Text(
                     stringResource(R.string.api_journal_privacy),
                     style = MaterialTheme.typography.labelSmall,
@@ -109,19 +120,38 @@ fun ApiJournalDialog(vm: MainViewModel) {
                     if (session != null) FilterChip(onlyChat, { onlyChat = !onlyChat }, { Text(stringResource(R.string.api_journal_this_chat), maxLines = 1) })
                 }
                 Text(stringResource(R.string.api_journal_count, filtered.size), style = MaterialTheme.typography.labelSmall)
-                LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (filtered.isEmpty()) item { Text(stringResource(R.string.api_journal_empty)) }
-                    items(filtered, key = { it.id }) { row ->
-                        ApiJournalRow(
-                            row = row,
-                            nowMs = nowMs,
-                            onCopy = {
-                                copyTextToClipboard(
-                                    label = "API Journal Entry",
-                                    text = formatApiJournalRecordForCopy(context, row, nowMs)
-                                )
-                            }
-                        )
+                if (embedded) {
+                    if (filtered.isEmpty()) {
+                        Text(stringResource(R.string.api_journal_empty))
+                    } else {
+                        filtered.take(80).forEach { row ->
+                            ApiJournalRow(
+                                row = row,
+                                nowMs = nowMs,
+                                onCopy = {
+                                    copyTextToClipboard(
+                                        label = "API Journal Entry",
+                                        text = formatApiJournalRecordForCopy(context, row, nowMs)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (filtered.isEmpty()) item { Text(stringResource(R.string.api_journal_empty)) }
+                        items(filtered, key = { it.id }) { row ->
+                            ApiJournalRow(
+                                row = row,
+                                nowMs = nowMs,
+                                onCopy = {
+                                    copyTextToClipboard(
+                                        label = "API Journal Entry",
+                                        text = formatApiJournalRecordForCopy(context, row, nowMs)
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
                 Row(
@@ -129,7 +159,10 @@ fun ApiJournalDialog(vm: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { confirmClear = true }) { Text(stringResource(R.string.api_journal_clear)) }
+                    TextButton(
+                        enabled = rows.isNotEmpty() || active.isNotEmpty(),
+                        onClick = { confirmClear = true }
+                    ) { Text(stringResource(R.string.api_journal_clear)) }
                     TextButton(
                         enabled = filtered.isNotEmpty(),
                         onClick = {

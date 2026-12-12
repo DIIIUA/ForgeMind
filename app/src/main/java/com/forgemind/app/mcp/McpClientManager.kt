@@ -263,9 +263,15 @@ class McpClientManager(
                 it.endpoint.equals(endpoint.trim(), ignoreCase = true) ||
                     it.name.equals(name.trim(), ignoreCase = true)
             }
-            val entity = McpServerEntity(
-                id = existing?.id ?: UUID.randomUUID().toString(),
+            val entity = (existing ?: McpServerEntity(
+                id = UUID.randomUUID().toString(),
                 name = name.trim().ifBlank { "mcp_${System.currentTimeMillis() % 10000}" },
+                transport = transport.name,
+                endpoint = endpoint.trim(),
+                headersJson = parsedHeaders.toString(),
+                enabled = true
+            )).copy(
+                name = name.trim().ifBlank { existing?.name ?: "mcp_${System.currentTimeMillis() % 10000}" },
                 transport = transport.name,
                 endpoint = endpoint.trim(),
                 headersJson = parsedHeaders.toString(),
@@ -279,7 +285,20 @@ class McpClientManager(
                 if (existing == null) {
                     runCatching { deleteServer(entity.id) }
                 } else {
-                    runCatching { mcpServerDao.upsert(stripForRoom(entity.copy(lastError = err.message ?: "Connection failed"))) }
+                    runCatching {
+                        mcpServerDao.upsert(
+                            stripForRoom(
+                                existing.copy(
+                                    name = entity.name,
+                                    transport = entity.transport,
+                                    endpoint = entity.endpoint,
+                                    headersJson = entity.headersJson,
+                                    enabled = true,
+                                    lastError = err.message ?: "Connection failed"
+                                )
+                            )
+                        )
+                    }
                 }
                 throw err
             }

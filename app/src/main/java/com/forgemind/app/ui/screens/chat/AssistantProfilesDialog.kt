@@ -27,6 +27,23 @@ import kotlinx.serialization.json.Json
 
 @Composable
 fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
+    val busy by vm.memoryBusy.collectAsState()
+    com.forgemind.app.ui.components.RestoreDialogDensity {
+        Dialog(onDismissRequest = { if(!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                Modifier.imePadding().widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(0.94f),
+                shape = MaterialTheme.shapes.large,
+                color = ForgeColors.SurfaceCard,
+                contentColor = ForgeColors.TextPrimary
+            ) {
+                AssistantProfilesContent(vm = vm, embedded = false, onDismiss = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+fun AssistantProfilesContent(vm: MainViewModel, embedded: Boolean = false, onDismiss: () -> Unit = {}) {
     val profiles by vm.assistantProfiles.collectAsState()
     val session by vm.currentSession.collectAsState()
     val providers by vm.providerConfigs.collectAsState()
@@ -37,17 +54,12 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<AssistantProfileEntity?>(null) }
     var deleting by remember { mutableStateOf<AssistantProfileEntity?>(null) }
-    Dialog(onDismissRequest = { if(!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(0.94f),
-            shape = MaterialTheme.shapes.large,
-            color = ForgeColors.SurfaceCard,
-            contentColor = ForgeColors.TextPrimary
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.chat_menu_assistants), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.action_close)) }
+    Column(Modifier.padding(if (embedded) 0.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!embedded) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.chat_menu_assistants), style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.action_close)) }
+                    }
                 }
                 error?.let { Text(it, color = ForgeColors.DangerRed) }
                 OutlinedTextField(
@@ -67,8 +79,26 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                     TextButton(onClick={vm.memoryError.value=null;creating=true},enabled=!busy) { Text(stringResource(R.string.assistant_create_btn)) }
                     TextButton(onClick={vm.memoryAction({vm.applyAssistant(null,false,false)},onDismiss)},enabled=!busy && session!=null) { Text(stringResource(R.string.assistant_none_btn)) }
                 }
+                val filteredProfiles = profiles.filter { it.name.contains(query, true) || it.category.contains(query, true) }
+                if (embedded) {
+                    filteredProfiles.forEach { profile ->
+                        OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+                            Text(profile.name + if(session?.assistantId==profile.id) " ✓" else "",style=MaterialTheme.typography.titleMedium)
+                            if(profile.category.isNotBlank()) Text(profile.category)
+                            if(profile.defaultModelId.isNotBlank()) Text(profile.defaultProviderId+" / "+profile.defaultModelId)
+                            Row {
+                                TextButton(onClick={vm.memoryAction({vm.applyAssistant(profile.id,useModel,false)},onDismiss)},enabled=!busy && session!=null) { Text(stringResource(R.string.assistant_select_btn)) }
+                                TextButton(onClick={vm.memoryAction({vm.applyAssistant(profile.id,useModel,true)},onDismiss)},enabled=!busy) { Text(stringResource(R.string.assistant_new_chat_btn)) }
+                            }
+                            Row {
+                                TextButton(onClick={vm.memoryError.value=null;editing=profile},enabled=!busy) { Text(stringResource(R.string.action_edit)) }
+                                TextButton(onClick={vm.memoryError.value=null;deleting=profile},enabled=!busy) { Text(stringResource(R.string.action_delete)) }
+                            }
+                        } }
+                    }
+                } else {
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    items(profiles.filter { it.name.contains(query,true)||it.category.contains(query,true) },key={it.id}) { profile ->
+                    items(filteredProfiles,key={it.id}) { profile ->
                         OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                             Text(profile.name + if(session?.assistantId==profile.id) " ✓" else "",style=MaterialTheme.typography.titleMedium)
                             if(profile.category.isNotBlank()) Text(profile.category)
@@ -84,8 +114,7 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                         } }
                     }
                 }
-            }
-        }
+                }
     }
     if(creating||editing!=null) {
         val original=editing
@@ -106,7 +135,7 @@ fun AssistantProfilesDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             titleContentColor = ForgeColors.TextPrimary,
             textContentColor = ForgeColors.TextPrimary,
             title={Text(stringResource(if(original==null) R.string.assistant_new_title else R.string.assistant_edit_title))},
-            text={Column(Modifier.verticalScroll(rememberScrollState())) {
+            text={Column(Modifier.heightIn(max = minOf(460.dp, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.65f)).verticalScroll(rememberScrollState())) {
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
                 OutlinedTextField(draft.name,{draft=draft.copy(name=it)},singleLine=true,label={Text(stringResource(R.string.assistant_name_label))},modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(draft.category,{draft=draft.copy(category=it)},singleLine=true,label={Text(stringResource(R.string.assistant_category_label))},modifier=Modifier.fillMaxWidth())

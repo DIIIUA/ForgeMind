@@ -40,6 +40,18 @@ object EdgeWorkspaceBridge {
     private val _pendingEditTriggerId = MutableStateFlow<String?>(null)
     val pendingEditTriggerId: StateFlow<String?> = _pendingEditTriggerId.asStateFlow()
 
+    private val _pendingControl = MutableStateFlow<com.forgemind.app.data.model.QuickControlBinding?>(null)
+    val pendingControl = _pendingControl.asStateFlow()
+    fun requestControl(context: Context, binding: com.forgemind.app.data.model.QuickControlBinding) {
+        _pendingControl.value = binding
+        launchStage(context)
+    }
+    fun consumePendingControl(): com.forgemind.app.data.model.QuickControlBinding? {
+        val value = _pendingControl.value
+        _pendingControl.value = null
+        return value
+    }
+
     private val _pendingQuickAction = MutableStateFlow<EdgeQuickAction?>(null)
     val pendingQuickAction: StateFlow<EdgeQuickAction?> = _pendingQuickAction.asStateFlow()
 

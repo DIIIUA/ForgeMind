@@ -247,7 +247,7 @@ internal fun QuickReconnectHeroCardContent(
                 shape = ForgeRadius.ShapeS,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ForgeColors.AccentFill,
-                    contentColor = Color.White
+                    contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -489,7 +489,7 @@ internal fun ConnectionCenterPaneContent(
             shape = ForgeRadius.ShapeS,
             colors = ButtonDefaults.buttonColors(
                 containerColor = ForgeColors.AccentFill,
-                contentColor = Color.White
+                contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)
             ),
             modifier = Modifier.fillMaxWidth()
         ) {

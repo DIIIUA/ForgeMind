@@ -2,6 +2,9 @@ package com.forgemind.app
 
 import android.content.ContextWrapper
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.compositeOver
+import com.forgemind.app.data.model.ThemeContrast
 import com.forgemind.app.agent.AgentToolRegistry
 import com.forgemind.app.bridge.TermuxBridge
 import com.forgemind.app.bridge.WorkspaceManager
@@ -117,14 +120,18 @@ class SprintNineFeaturesTest {
         assertEquals(0.20f, ForgeColors.SurfaceCard.alpha, 0.005f)
         assertEquals(0.20f, ForgeColors.SurfaceElevated.alpha, 0.005f)
 
-        assertEquals("#EF4444", ForgeColors.toHexRgb(ForgeColors.UserBubbleBg))
-        assertTrue(abs(ForgeColors.UserBubbleBg.alpha - 0.65f) < 0.005f)
-
-        assertEquals("#1E273B", ForgeColors.toHexRgb(ForgeColors.AiBubbleBg))
-        assertEquals(0.20f, ForgeColors.AiBubbleBg.alpha, 0.005f)
-
-        assertEquals("#F59E0B", ForgeColors.toHexRgb(ForgeColors.AccentBlue))
-        assertEquals(0.35f, ForgeColors.AccentBlue.alpha, 0.005f)
+        // Display roles now include alpha compositing and contrast repair. RGB parsing is
+        // checked above; these roles must remain readable rather than equal the raw preference.
+        listOf(ForgeColors.UserBubbleBg, ForgeColors.AiBubbleBg).forEach { background ->
+            assertEquals(1f, background.alpha, 0.005f)
+            assertTrue(ThemeContrast.ratio(ForgeColors.TextPrimary.toArgb(), background.toArgb()) >= 4.5)
+        }
+        assertEquals("#EF4444", customTheme.userBubbleHex)
+        assertEquals(0.65f, customTheme.userBubbleAlpha, 0.005f)
+        assertEquals(ForgeColors.AccentText, ForgeColors.AccentBlue)
+        val visibleCard = ForgeColors.SurfaceCard.compositeOver(ForgeColors.SurfaceDark.compositeOver(ForgeColors.BgDeep))
+        assertTrue(ThemeContrast.ratio(ForgeColors.AccentText.toArgb(), visibleCard.toArgb()) >= 4.5)
+        assertTrue(ThemeContrast.ratio(ForgeColors.OnAccentFill.toArgb(), ForgeColors.AccentFill.toArgb()) >= 4.5)
 
         assertEquals("#38BDF8", ForgeColors.toHexRgb(ForgeColors.BorderSubtle))
         assertEquals(0.15f, ForgeColors.BorderSubtle.alpha, 0.005f)

@@ -83,10 +83,27 @@ private fun CredentialEditor(record: CredentialMetadata?,busy: Boolean,onClose: 
             OutlinedTextField(label={Text(stringResource(R.string.credentials_label))},value=label,onValueChange={label=it},enabled=!busy)
             Text(stringResource(R.string.credentials_keep_hint),style=MaterialTheme.typography.bodySmall)
             names.forEach { name ->
+                val isNonSecret = name.lowercase() in setOf("username", "user", "login", "email", "account", "host", "url", "domain")
                 Row {
-                    OutlinedTextField(value=values[name].orEmpty(),onValueChange={values[name]=it},label={Text(name)},
-                        visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
-                        enabled=!busy && removed[name]!=true,modifier=Modifier.weight(1f))
+                    if (isNonSecret) {
+                        OutlinedTextField(
+                            value = values[name].orEmpty(),
+                            onValueChange = { values[name] = it },
+                            label = { Text(name) },
+                            singleLine = true,
+                            enabled = !busy && removed[name] != true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        com.forgemind.app.ui.components.SecretOutlinedTextField(
+                            value = values[name].orEmpty(),
+                            onValueChange = { values[name] = it },
+                            label = { Text(name) },
+                            singleLine = true,
+                            enabled = !busy && removed[name] != true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     if(name in record?.fields.orEmpty()) Checkbox(checked=removed[name]==true,onCheckedChange={removed[name]=it},enabled=!busy)
                 }
             }

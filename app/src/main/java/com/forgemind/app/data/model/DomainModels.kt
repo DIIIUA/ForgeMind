@@ -671,7 +671,12 @@ data class AgentSettings(
     val autoApproveAll: Boolean = false,
     val askBeforeModelFallback: Boolean = true,
     val localOnlyMode: Boolean = false,
+    /** Hard USD budget limits (0.0 = unlimited). Enforced before every LLM turn in AgentEngine. */
+    val dailySpendLimitUsd: Double = 0.0,
+    val perRunSpendLimitUsd: Double = 0.0,
     val maxTurns: Int = 100,
+    /** Maximum number of distinct chats that can execute concurrently (1 = sequential, 2..8 = parallel). */
+    val maxParallelChats: Int = 3,
     val thinkEveryToolCalls: Int = 25,
     val parallelToolCalls: Boolean = true,
     val autoCompactContext: Boolean = true,
@@ -680,6 +685,8 @@ data class AgentSettings(
     val compactModelId: String = "",
     val compactCustomPrompt: String = "",
     val compactKeepMessages: Int = 6,
+    /** Token chunk size for model compaction (0 = auto based on model context window). */
+    val compactionChunkTokens: Int = 0,
     val memoryEnabled: Boolean = true,
     val memoryBudgetTokens: Int = 2048,
     val historyRecallEnabled: Boolean = true,

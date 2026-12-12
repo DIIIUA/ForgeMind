@@ -170,7 +170,13 @@ fun LocalAdbSetupCard(
                     val p = runCatching { LocalAdbPolicy.port(pairPort) }.getOrNull()
                     val c = runCatching { LocalAdbPolicy.pairingCode(code) }.getOrNull()
                     error = p == null || c == null
-                    if (!error) { code = ""; scope.launch { client.pair(p!!, c!!) } }
+                    if (!error) {
+                        scope.launch {
+                            if (client.pair(p!!, c!!)) {
+                                code = ""
+                            }
+                        }
+                    }
                 }) { Text(stringResource(R.string.adb_pair)) }
                 OutlinedTextField(
                     connectPort,

@@ -390,6 +390,7 @@ object UnifiedStatusNotification {
                 REQ_OPEN_MAIN,
                 Intent(app, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(MainActivity.EXTRA_FORCE_CLASSIC, true)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -504,7 +505,7 @@ object UnifiedStatusNotification {
 
     /** Clears all active service registrations and cancels the shared notification immediately. */
     fun resetAndCancel(context: Context) {
-        synchronized(this) {
+        synchronized(lock) {
             state = UnifiedNotificationState()
             rebindCallbacks.clear()
             lastSignature = null

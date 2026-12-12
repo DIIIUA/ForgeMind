@@ -21,6 +21,18 @@ class UsageLedgerRepository(private val dao:UsageLedgerDao,scope:CoroutineScope)
     override suspend fun save(row:UsageAttemptRecord) { ready.await();safely { dao.upsert(UsageAttemptEntity.from(row)) } }
     fun chat(id:String)=dao.observeChat(id).map { rows -> rows.map { it.record() } }
     fun range(start:Long,end:Long)=dao.observeRange(start,end).map { rows -> rows.map { it.record() } }
+    suspend fun knownUsdSpendBetween(start: Long, end: Long): java.math.BigDecimal {
+        ready.await()
+        return runCatching {
+            TokenAccounting.knownUsdTotal(dao.getRange(start, end).map { it.record() })
+        }.getOrDefault(java.math.BigDecimal.ZERO)
+    }
+    suspend fun knownUsdSpendForChatSince(sessionId: String, since: Long): java.math.BigDecimal {
+        ready.await()
+        return runCatching {
+            TokenAccounting.knownUsdTotal(dao.getChatSince(sessionId, since).map { it.record() })
+        }.getOrDefault(java.math.BigDecimal.ZERO)
+    }
     private suspend fun safely(block:suspend ()->Unit) {
         try { block() } catch(cancelled:CancellationException) { throw cancelled }
         catch(_:Exception) { _storageError.value=true }

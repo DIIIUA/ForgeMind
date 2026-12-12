@@ -176,6 +176,13 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
             if (state.visionReady) ForgeBadge("Vision", ForgeColors.AccentBlue)
             if (state.textReady) ForgeBadge("Text", ForgeColors.AccentEmerald)
         }
+        mcpHostRuntime.lastError?.takeIf { it.isNotBlank() && !serverRunning }?.let { err ->
+            Text(
+                text = err,
+                fontSize = ForgeType.Caption,
+                color = ForgeColors.DangerRed
+            )
+        }
 
         val endpointsBlock = buildString {
             appendLine("GET  $baseUrl/api/local-ai/status")

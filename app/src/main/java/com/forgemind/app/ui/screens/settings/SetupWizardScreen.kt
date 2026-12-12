@@ -1226,6 +1226,7 @@ private fun SetupReview(
     val context = LocalContext.current
     val resume = resumeRevision()
     val edgeCfg by vm.edgeWorkspaceConfig.collectAsState()
+    val profile by vm.setupWizard.profile.collectAsState()
     val providers by vm.providerConfigs.collectAsState()
     val activeProvider by vm.activeProviderId.collectAsState()
     val localAiState by vm.localAiState.collectAsState()
@@ -1267,7 +1268,8 @@ private fun SetupReview(
         AppInterfaceMode.BOTH -> stringResource(R.string.edge_mode_both_title)
     }
 
-    val rows = listOf(
+    val activeSteps = remember(profile) { profile.wizardSteps().toSet() }
+    val allRows = listOf(
         ReviewCheckRow(
             R.string.settings_tab_edge_workspace,
             modeLabel,
@@ -1288,8 +1290,11 @@ private fun SetupReview(
         ),
         ReviewCheckRow(
             R.string.setup_overlay,
-            stringResource(if (canOverlay) R.string.setup_enabled else R.string.setup_not_enabled),
-            canOverlay,
+            stringResource(
+                if (canOverlay || edgeCfg.interfaceMode == AppInterfaceMode.CLASSIC) R.string.setup_enabled
+                else R.string.setup_not_enabled
+            ),
+            canOverlay || edgeCfg.interfaceMode == AppInterfaceMode.CLASSIC,
             SetupStep.PERMISSIONS
         ),
         ReviewCheckRow(
@@ -1330,6 +1335,11 @@ private fun SetupReview(
             SetupStep.AGENT
         )
     )
+    val rows = allRows.filter { row ->
+        row.targetStep in activeSteps &&
+            !(row.labelRes == R.string.setup_overlay && edgeCfg.interfaceMode == AppInterfaceMode.CLASSIC) &&
+            !(row.labelRes == R.string.setup_screen_control && profile == SetupProfile.CHAT_ONLY)
+    }
 
     rows.forEach { row ->
         Card(

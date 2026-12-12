@@ -42,6 +42,21 @@ class ChatDraftStore(context: Context, private val scope: CoroutineScope) {
     fun remove(sessionId: String) = set(sessionId, ChatDraft())
     fun flushSoon() { scope.launch { runCatching { flush() }.onFailure { error.value = "Не удалось сохранить черновик: ${it.message}" } } }
 
+    /** Synchronous best-effort flush for app shutdown paths so drafts are never lost before task removal. */
+    fun flushNowSync() {
+        val batch = synchronized(lock) { pending.toMap().also { pending.clear() } }
+        if (batch.isEmpty()) return
+        runCatching {
+            val edit = prefs.edit()
+            batch.forEach { (id, draft) ->
+                if (draft == ChatDraft()) edit.remove(id) else edit.putString(id, json.encodeToString(draft))
+            }
+            edit.commit()
+        }.onFailure {
+            synchronized(lock) { batch.forEach { (id, draft) -> pending.putIfAbsent(id, draft) } }
+        }
+    }
+
     /** Returns every local attachment path referenced by any cached or persisted draft across all chats. */
     fun allReferencedAttachmentPaths(): Set<String> {
         val paths = HashSet<String>()

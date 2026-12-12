@@ -2743,4 +2743,50 @@
     <string name="media_gen_field_models_url">رابط كتالوج النماذج (اختياري)</string>
     <string name="sched_status_queued">في قائمة الانتظار</string>
     <string name="sched_status_queued_pos_fmt">في الانتظار بعد التشغيل النشط (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">الإنفاق والميزانية</string>
+    <string name="settings_row_usage_budget_sub">إجمالي الإنفاق اليوم/7 أيام/30 يوماً، تفاصيل النماذج والحدود الصارمة</string>
+    <string name="budget_period_today">اليوم</string>
+    <string name="budget_period_7d">7 أيام</string>
+    <string name="budget_period_30d">30 يوماً</string>
+    <string name="budget_daily_progress_title">استخدام الميزانية اليومية</string>
+    <string name="budget_limits_card_title">حدود الإنفاق الصارمة (USD)</string>
+    <string name="budget_limits_desc">يوقف تشغيل الوكيل تلقائياً قبل الخطوة التالية عند وصول الإنفاق المعروف بالدولار إلى الحد اليومي أو حد الجلسة. اتركه فارغاً أو 0 للتعطيل.</string>
+    <string name="budget_daily_limit_label">الحد اليومي (USD)</string>
+    <string name="budget_per_run_limit_label">حد التشغيل (USD)</string>
+    <string name="budget_preset_off">إيقاف</string>
+    <string name="budget_saved_toast">تم حفظ حدود الميزانية</string>
+    <string name="budget_monthly_breakdown_title">التفصيل الشهري حسب النموذج</string>
+    <string name="agent_budget_daily_exceeded_fmt">تم الوصول إلى حد الإنفاق اليومي ($%1$s / $%2$s). يمكنك تعديله في الإعدادات ← الإنفاق والميزانية.</string>
+    <string name="agent_budget_run_exceeded_fmt">تم الوصول إلى حد الإنفاق للتشغيل ($%1$s / $%2$s). يمكنك تعديله في الإعدادات ← الإنفاق والميزانية.</string>
+    <string name="unsaved_banner_hint">لديك تغييرات غير محفوظة — اضغط حفظ قبل المغادرة</string>
+    <string name="unsaved_changes_title">تغييرات غير محفوظة</string>
+    <string name="unsaved_changes_body">لم يتم حفظ تعديلاتك الحالية. هل تريد تجاهلها والتبديل؟</string>
+    <string name="unsaved_discard_btn">تجاهل</string>
+    <string name="voice_handsfree_title">الوضع الصوتي الحر</string>
+    <string name="voice_handsfree_btn">الوضع الصوتي الحر</string>
+    <string name="voice_handsfree_listening">جارٍ الاستماع…</string>
+    <string name="voice_handsfree_transcribing">جارٍ التحويل لنص…</string>
+    <string name="voice_handsfree_thinking">جارٍ التفكير…</string>
+    <string name="voice_handsfree_speaking">جارٍ التحدث…</string>
+    <string name="voice_handsfree_paused">متوقف مؤقتاً</string>
+    <string name="voice_handsfree_tap_send">تحدث بشكل طبيعي أو المس الدائرة للإرسال فوراً</string>
+    <string name="voice_handsfree_tap_interrupt">المس الدائرة للمقاطعة والتحدث</string>
+    <string name="voice_handsfree_pause">إيقاف مؤقت</string>
+    <string name="voice_handsfree_resume">استئناف</string>
+    <string name="voice_handsfree_end">إنهاء</string>
+    <string name="media_gen_field_max_images">الحد الأقصى للصور في الطلب (1–100)</string>
+    <string name="media_gen_max_images_hint">تسمح الواجهات الكلاسيكية (OpenAI وImagen) عادةً بـ 4 صور كحد أقصى لكل طلب. يمكنك رفعه للجسور التي تدعم عدداً أكبر.</string>
+    <string name="media_gen_max_images_warn">قد ترفض الواجهات السحابية القياسية القيم الأعلى من 4 (HTTP 400). استخدمها فقط إذا كان هذا الخادم أو الجسر يدعمها.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">المحادثات المتوازية (عدة نماذج)</string>
+    <string name="settings_parallel_chats_sub">عدد المحادثات المختلفة التي يمكنها تشغيل النماذج والأدوات في وقت واحد (1 = بالتتابع)</string>
+    <string name="settings_parallel_chats_off">1 (إيقاف)</string>
+    <string name="parallel_chats_dialog_title_fmt">المحادثات النشطة (%1$d)</string>
+    <string name="parallel_chats_stop_all">إيقاف الكل</string>
+    <string name="context_dlg_chunk_title">حجم جزء الضغط</string>
+    <string name="context_dlg_chunk_auto">تلقائي</string>
+    <string name="context_dlg_chunk_hint_fmt">عدد الرموز في كل تمريرة ضغط. يستخدم الوضع التلقائي حتى ≈%1$d رمزاً بأمان دون إعادة إدخال الملخص في كل جزء.</string>
 </resources>

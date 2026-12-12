@@ -2743,4 +2743,50 @@
     <string name="media_gen_field_models_url">URL каталогу моделей (необов’язково)</string>
     <string name="sched_status_queued">У черзі</string>
     <string name="sched_status_queued_pos_fmt">У черзі після активного запуску (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">Витрати та бюджет</string>
+    <string name="settings_row_usage_budget_sub">Витрати за день/7д/30д, розбивка за моделями, жорсткі ліміти</string>
+    <string name="budget_period_today">Сьогодні</string>
+    <string name="budget_period_7d">7 днів</string>
+    <string name="budget_period_30d">30 днів</string>
+    <string name="budget_daily_progress_title">Використання денного ліміту</string>
+    <string name="budget_limits_card_title">Жорсткі ліміти витрат (USD)</string>
+    <string name="budget_limits_desc">Автоматично зупиняє агента перед наступним кроком, коли відомі витрати в USD досягнуть денного ліміту або ліміту на запуск. Порожньо або 0 — вимкнути.</string>
+    <string name="budget_daily_limit_label">Ліміт на день (USD)</string>
+    <string name="budget_per_run_limit_label">Ліміт на запуск (USD)</string>
+    <string name="budget_preset_off">Вимк</string>
+    <string name="budget_saved_toast">Ліміти бюджету збережено</string>
+    <string name="budget_monthly_breakdown_title">Розбивка за моделями за місяць</string>
+    <string name="agent_budget_daily_exceeded_fmt">Досягнуто денний ліміт витрат ($%1$s / $%2$s). Змініть його в Налаштування → Витрати та бюджет.</string>
+    <string name="agent_budget_run_exceeded_fmt">Досягнуто ліміт витрат на запуск ($%1$s / $%2$s). Змініть його в Налаштування → Витрати та бюджет.</string>
+    <string name="unsaved_banner_hint">Є незбережені зміни — натисніть «Зберегти» перед виходом</string>
+    <string name="unsaved_changes_title">Незбережені зміни</string>
+    <string name="unsaved_changes_body">Поточні редагування ще не збережено. Відхилити їх і перемкнутися?</string>
+    <string name="unsaved_discard_btn">Відхилити</string>
+    <string name="voice_handsfree_title">Голосовий режим (Hands-Free)</string>
+    <string name="voice_handsfree_btn">Голосовий режим (Hands-Free)</string>
+    <string name="voice_handsfree_listening">Слухаю…</string>
+    <string name="voice_handsfree_transcribing">Розпізнаю…</string>
+    <string name="voice_handsfree_thinking">Думаю…</string>
+    <string name="voice_handsfree_speaking">Говорю…</string>
+    <string name="voice_handsfree_paused">Пауза</string>
+    <string name="voice_handsfree_tap_send">Говоріть вільно або натисніть на сферу для надсилання</string>
+    <string name="voice_handsfree_tap_interrupt">Натисніть на сферу, щоб перебити й говорити</string>
+    <string name="voice_handsfree_pause">Пауза</string>
+    <string name="voice_handsfree_resume">Продовжити</string>
+    <string name="voice_handsfree_end">Завершити</string>
+    <string name="media_gen_field_max_images">Макс. зображень за запит (1–100)</string>
+    <string name="media_gen_max_images_hint">Класичні API (OpenAI, Imagen) зазвичай підтримують до 4 зображень за запит. Можна підвищити для мостів і шлюзів, які підтримують більше.</string>
+    <string name="media_gen_max_images_warn">Значення вище 4 можуть бути відхилені (HTTP 400) стандартними хмарними API. Використовуйте, лише якщо цей ендпоінт або міст це підтримує.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">Паралельні чати (кілька моделей)</string>
+    <string name="settings_parallel_chats_sub">Скільки різних чатів можуть одночасно працювати з моделями та інструментами (1 = по черзі)</string>
+    <string name="settings_parallel_chats_off">1 (Вимк)</string>
+    <string name="parallel_chats_dialog_title_fmt">Активні чати (%1$d)</string>
+    <string name="parallel_chats_stop_all">Зупинити всі</string>
+    <string name="context_dlg_chunk_title">Розмір чанка стиснення</string>
+    <string name="context_dlg_chunk_auto">Авто</string>
+    <string name="context_dlg_chunk_hint_fmt">Скільки токенів стискати за один прохід. «Авто» бере до ≈%1$d токенів під вікно цієї моделі без підмішування резюме в кожен фрагмент.</string>
 </resources>

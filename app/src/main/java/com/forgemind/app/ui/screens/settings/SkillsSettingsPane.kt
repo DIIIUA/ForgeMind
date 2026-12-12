@@ -103,18 +103,34 @@ fun SkillsSettingsPane(vm: MainViewModel) {
             confirmButton={TextButton(onClick={vm.approveSkill(record,record.bundle.capabilities.filter {selected[it.key()]==true});preview=null},enabled=!busy && !unavailable) {Text(stringResource(R.string.skills_enable))}},
             dismissButton={TextButton(onClick={preview=null}) {Text(stringResource(R.string.action_cancel))}})
     }
-    if(showUrl) AlertDialog(onDismissRequest={showUrl=false;updating=null},title={Text(stringResource(R.string.skills_import_url))},
-        text={OutlinedTextField(value=url,onValueChange={url=it},label={Text("HTTPS URL")})},
-        confirmButton={TextButton(onClick={vm.importSkillUrl(url,updating);showUrl=false;updating=null},enabled=!busy && url.startsWith("https://")) {Text(stringResource(R.string.skills_import_url))}},
+    if(showUrl) AlertDialog(onDismissRequest={showUrl=false;updating=null},
+        containerColor=com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
+        title={Text(stringResource(R.string.skills_import_url))},
+        text={
+            val trimmedUrl = url.trim()
+            OutlinedTextField(
+                value=url,
+                onValueChange={url=it},
+                singleLine=true,
+                isError=trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://", ignoreCase = true),
+                label={Text("HTTPS URL")},
+                modifier=Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton={TextButton(onClick={vm.importSkillUrl(url.trim(),updating);showUrl=false;updating=null},enabled=!busy && url.trim().startsWith("https://", ignoreCase = true)) {Text(stringResource(R.string.skills_import_url))}},
         dismissButton={TextButton(onClick={showUrl=false;updating=null}) {Text(stringResource(R.string.action_cancel))}})
-    if(editor) AlertDialog(onDismissRequest={editor=false},title={Text(stringResource(R.string.skills_create))},
+    if(editor) AlertDialog(onDismissRequest={editor=false},
+        containerColor=com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
+        title={Text(stringResource(if (draftTarget == null) R.string.skills_create else R.string.action_edit))},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
-            OutlinedTextField(value=draftName,onValueChange={draftName=it},label={Text(stringResource(R.string.credentials_label))})
-            OutlinedTextField(value=draftBody,onValueChange={draftBody=it},label={Text(stringResource(R.string.skills_instructions))},minLines=4)
+            OutlinedTextField(value=draftName,onValueChange={draftName=it},label={Text(stringResource(R.string.credentials_label))},modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(value=draftBody,onValueChange={draftBody=it},label={Text(stringResource(R.string.skills_instructions))},minLines=4,modifier=Modifier.fillMaxWidth())
         }},
-        confirmButton={TextButton(onClick={vm.saveSkillDraft(draftName,draftBody,draftTarget);editor=false},enabled=!busy && draftName.isNotBlank() && draftBody.isNotBlank()) {Text(stringResource(R.string.action_save))}},
+        confirmButton={TextButton(onClick={vm.saveSkillDraft(draftName.trim(),draftBody.trim(),draftTarget);editor=false},enabled=!busy && draftName.isNotBlank() && draftBody.isNotBlank()) {Text(stringResource(R.string.action_save))}},
         dismissButton={TextButton(onClick={editor=false}) {Text(stringResource(R.string.action_cancel))}})
-    deleting?.let { record -> AlertDialog(onDismissRequest={deleting=null},title={Text(stringResource(R.string.credentials_delete_title,record.bundle.name))},
+    deleting?.let { record -> AlertDialog(onDismissRequest={deleting=null},
+        containerColor=com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
+        title={Text(stringResource(R.string.credentials_delete_title,record.bundle.name))},
         text={Text(stringResource(R.string.skills_delete_hint))},
         confirmButton={TextButton(onClick={vm.deleteSkill(record);deleting=null}) {Text(stringResource(R.string.action_delete))}},
         dismissButton={TextButton(onClick={deleting=null}) {Text(stringResource(R.string.action_cancel))}}) }

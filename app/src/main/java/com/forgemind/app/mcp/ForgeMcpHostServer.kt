@@ -1538,7 +1538,7 @@ class ForgeMcpHostServer(
                 }
                 break
             }
-            if (out.size().toLong() + chunkSize > MAX_BODY_BYTES.toLong()) {
+            if (chunkSize > (MAX_BODY_BYTES - out.size()).toLong()) {
                 throw PayloadTooLargeException("Chunked request exceeds $MAX_BODY_BYTES bytes")
             }
             val chunkBytes = readExactBytes(input, chunkSize.toInt())

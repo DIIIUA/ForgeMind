@@ -2743,4 +2743,50 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="media_gen_field_models_url">URL do catálogo de modelos (opcional)</string>
     <string name="sched_status_queued">Na fila</string>
     <string name="sched_status_queued_pos_fmt">Na fila após a execução ativa (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">Gastos e orçamento</string>
+    <string name="settings_row_usage_budget_sub">Totais em USD hoje/7d/30d, detalhes por modelo, limites rígidos</string>
+    <string name="budget_period_today">Hoje</string>
+    <string name="budget_period_7d">7 dias</string>
+    <string name="budget_period_30d">30 dias</string>
+    <string name="budget_daily_progress_title">Uso do orçamento diário</string>
+    <string name="budget_limits_card_title">Limites rígidos de gasto (USD)</string>
+    <string name="budget_limits_desc">Para automaticamente o agente antes do próximo passo quando o gasto conhecido em USD atingir o limite diário ou por execução. Vazio ou 0 desativa.</string>
+    <string name="budget_daily_limit_label">Limite diário (USD)</string>
+    <string name="budget_per_run_limit_label">Limite/execução (USD)</string>
+    <string name="budget_preset_off">Desl.</string>
+    <string name="budget_saved_toast">Limites de orçamento salvos</string>
+    <string name="budget_monthly_breakdown_title">Detalhamento mensal por modelo</string>
+    <string name="agent_budget_daily_exceeded_fmt">Limite diário de gasto atingido ($%1$s / $%2$s). Ajuste em Configurações → Gastos e orçamento.</string>
+    <string name="agent_budget_run_exceeded_fmt">Limite por execução atingido ($%1$s / $%2$s). Ajuste em Configurações → Gastos e orçamento.</string>
+    <string name="unsaved_banner_hint">Há alterações não salvas — toque em Salvar antes de sair</string>
+    <string name="unsaved_changes_title">Alterações não salvas</string>
+    <string name="unsaved_changes_body">Suas edições atuais não foram salvas. Descartar e trocar?</string>
+    <string name="unsaved_discard_btn">Descartar</string>
+    <string name="voice_handsfree_title">Voz mãos livres</string>
+    <string name="voice_handsfree_btn">Voz mãos livres</string>
+    <string name="voice_handsfree_listening">Ouvindo…</string>
+    <string name="voice_handsfree_transcribing">Transcrevendo…</string>
+    <string name="voice_handsfree_thinking">Pensando…</string>
+    <string name="voice_handsfree_speaking">Falando…</string>
+    <string name="voice_handsfree_paused">Pausado</string>
+    <string name="voice_handsfree_tap_send">Fale naturalmente ou toque na esfera para enviar</string>
+    <string name="voice_handsfree_tap_interrupt">Toque na esfera para interromper e falar</string>
+    <string name="voice_handsfree_pause">Pausar</string>
+    <string name="voice_handsfree_resume">Continuar</string>
+    <string name="voice_handsfree_end">Encerrar</string>
+    <string name="media_gen_field_max_images">Máx. de imagens por solicitação (1–100)</string>
+    <string name="media_gen_max_images_hint">APIs clássicas (OpenAI, Imagen) normalmente permitem até 4 imagens por solicitação. Aumente para pontes ou gateways compatíveis.</string>
+    <string name="media_gen_max_images_warn">Valores acima de 4 podem ser rejeitados (HTTP 400) por APIs padrão. Use apenas se este endpoint ou ponte suportar.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">Chats paralelos (vários modelos)</string>
+    <string name="settings_parallel_chats_sub">Quantos chats diferentes podem executar modelos e ferramentas ao mesmo tempo (1 = sequencial)</string>
+    <string name="settings_parallel_chats_off">1 (Desl.)</string>
+    <string name="parallel_chats_dialog_title_fmt">Chats em execução (%1$d)</string>
+    <string name="parallel_chats_stop_all">Parar todos</string>
+    <string name="context_dlg_chunk_title">Tamanho do bloco de compactação</string>
+    <string name="context_dlg_chunk_auto">Auto</string>
+    <string name="context_dlg_chunk_hint_fmt">Quantos tokens compactar por etapa. Auto usa até ≈%1$d tokens com segurança sem reinjetar o resumo em cada bloco.</string>
 </resources>

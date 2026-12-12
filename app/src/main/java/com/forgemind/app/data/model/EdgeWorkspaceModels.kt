@@ -167,6 +167,7 @@ data class EdgeTriggerConfig(
 
     /** If non-null, tapping this trigger executes the action directly instead of opening a window. */
     val quickAction: EdgeQuickAction? = null,
+    val quickControl: QuickControlBinding? = null,
 
     // Pop-out / floating window geometry & look
     val presentation: WindowPresentation = WindowPresentation.EDGE_DRAWER,
@@ -191,6 +192,7 @@ data class EdgeTriggerConfig(
     // Window contents — user can compose any combination of modules & buttons without limits
     val modules: List<EdgeModuleType> = listOf(EdgeModuleType.CHAT),
     val customButtons: List<EdgeQuickAction> = listOf(
+        EdgeQuickAction.RECONNECT_ALL_STACK,
         EdgeQuickAction.VOICE_INPUT,
         EdgeQuickAction.STOP_AGENT,
         EdgeQuickAction.NEW_CHAT,
@@ -199,15 +201,20 @@ data class EdgeTriggerConfig(
         EdgeQuickAction.TOGGLE_LAYOUT_EDIT
     ),
     val customButtonColumns: Int = 2,
+    val customControls: List<QuickControlBinding> = emptyList(),
     val portalSection: String = "SETTINGS"
 ) {
     fun normalized(): EdgeTriggerConfig = copy(
+        quickControl = quickControl?.normalized()?.takeIf { it.id.isNotBlank() },
+        quickAction = if (quickControl != null) null else quickAction,
+        customControls = customControls.map { it.normalized() }.filter { it.id.isNotBlank() }.distinct(),
         title = title.trim().ifBlank { "Panel" }.take(36),
         symbol = symbol.trim().take(6).ifBlank { "●" },
         iconId = iconId.trim().lowercase().ifBlank { "auto" }.take(24),
         edgeOffsetFraction = edgeOffsetFraction.coerceIn(0.0f, 1.0f),
         freeXFraction = freeXFraction.coerceIn(0.0f, 1.0f),
         freeYFraction = freeYFraction.coerceIn(0.0f, 1.0f),
+        snapToEdge = anchor != EdgeAnchor.FREE,
         widthDp = widthDp.coerceIn(5, 180),
         heightDp = heightDp.coerceIn(5, 220),
         cornerRadiusDp = cornerRadiusDp.coerceIn(0, 80),
@@ -299,6 +306,7 @@ data class EdgeTriggerConfig(
             customButtonColumns = 3,
             modules = listOf(EdgeModuleType.CUSTOM_BUTTONS),
             customButtons = listOf(
+                EdgeQuickAction.RECONNECT_ALL_STACK,
                 EdgeQuickAction.NEW_CHAT,
                 EdgeQuickAction.VOICE_INPUT,
                 EdgeQuickAction.TOGGLE_TICKER,
@@ -397,6 +405,7 @@ data class EdgeWorkspaceConfig(
                 id = MASTER_DOCK_ID,
                 enabled = true,
                 showEdgeButton = true,
+                quickControl = null,
                 quickAction = EdgeQuickAction.TOGGLE_DOCK_BUTTONS
             ).normalized()
             val others = list.filterNot { it.isMasterDock() }

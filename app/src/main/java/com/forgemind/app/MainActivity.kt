@@ -28,6 +28,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -138,9 +139,15 @@ class MainActivity : ComponentActivity() {
             val edgeCfg = app?.container?.settingsRepo?.edgeWorkspaceConfig?.value
             val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
             if (edgeCfg?.interfaceMode == AppInterfaceMode.EDGE_WIDGETS && canOverlay && !forceClassicState.value) {
-                // User tapped ForgeMind in Recents while in Edge-only mode: open Edge chat and keep
-                // the single Recents card parked in background so swiping it away shuts everything down.
-                EdgeWorkspaceService.start(this, null, openChatImmediately = true)
+                // User tapped ForgeMind in Recents while in Edge-only mode: launch Edge chat BEFORE
+                // backgrounding MainActivity so Android 15+/HyperOS BAL never suppresses the window.
+                EdgeWorkspaceService.start(this, null, openChatImmediately = false)
+                val chatTrig = edgeCfg.triggers.firstOrNull {
+                    it.enabled && it.modules.contains(com.forgemind.app.data.model.EdgeModuleType.CHAT)
+                }
+                if (chatTrig != null) {
+                    com.forgemind.app.edge.EdgeWorkspaceBridge.openTriggerWindow(this, chatTrig.id)
+                }
                 justMovedToBackInEdgeOnly = true
                 moveToBackKeepingRecents()
                 return
@@ -641,6 +648,13 @@ class MainActivity : ComponentActivity() {
                             .imePadding()
                     ) {
                         val isEdgeWorkspaceRunning by EdgeWorkspaceService.isRunning.collectAsState()
+                    val isFloatingChatRunning by FloatingChatService.isRunning.collectAsState()
+                    val edgeConfigMain by vm.edgeWorkspaceConfig.collectAsState()
+                    LaunchedEffect(edgeConfigMain.interfaceMode) {
+                        if (edgeConfigMain.interfaceMode != AppInterfaceMode.CLASSIC && FloatingChatService.isRunning.value) {
+                            FloatingChatService.stop(this@MainActivity)
+                        }
+                    }
 
                         if (showSetup) {
                             if (settingsLoaded) com.forgemind.app.ui.screens.settings.SetupWizardScreen(
@@ -713,38 +727,26 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onPickSafFolder = { pickSafDirectory.launch(null) },
                                     onToggleFloatingChat = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
+                                        val cfg = vm.edgeWorkspaceConfig.value
+                                        if (cfg.interfaceMode != AppInterfaceMode.CLASSIC) {
+                                            if (FloatingChatService.isRunning.value) {
+                                                FloatingChatService.stop(this@MainActivity)
+                                            }
+                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
                                             val intent = Intent(
                                                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                                 Uri.parse("package:$packageName")
                                             )
                                             startActivity(intent)
-                                        } else if (isEdgeWorkspaceRunning) {
-                                            EdgeWorkspaceService.stop(this@MainActivity)
+                                        } else if (isFloatingChatRunning) {
+                                            FloatingChatService.stop(this@MainActivity)
                                         } else {
-                                            val cfg = vm.edgeWorkspaceConfig.value
-                                            val chatTrig = cfg.triggers.firstOrNull {
-                                                it.enabled && it.quickAction == null && com.forgemind.app.data.model.EdgeModuleType.CHAT in it.modules
-                                            } ?: cfg.triggers.firstOrNull { it.quickAction == null }
-                                            EdgeWorkspaceService.start(
-                                                this@MainActivity,
-                                                vm.currentSession.value?.id,
-                                                openChatImmediately = chatTrig == null
-                                            )
-                                            if (chatTrig != null) {
-                                                // Launch EdgeWorkspaceActivity while MainActivity is still foreground
-                                                // so Android 15/16 / HyperOS BAL restrictions never suppress the stage.
-                                                com.forgemind.app.edge.EdgeWorkspaceBridge.openTriggerWindow(
-                                                    this@MainActivity,
-                                                    chatTrig.id,
-                                                    cfg.allowMultiWindow
-                                                )
-                                            } else {
-                                                moveTaskToBack(true)
-                                            }
+                                            FloatingChatService.start(this@MainActivity, vm.currentSession.value?.id)
+                                            moveTaskToBack(true)
                                         }
                                     },
-                                    isFloatingChatActive = isEdgeWorkspaceRunning
+                                    isFloatingChatActive = isFloatingChatRunning,
+                                    showFloatingChatButton = edgeConfigMain.interfaceMode == AppInterfaceMode.CLASSIC
                                 )
 
                                 AppSection.FILES -> FilesScreen(
@@ -910,18 +912,25 @@ private fun ForgeBottomNav(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(width = 56.dp, height = 28.dp)
+                            .size(width = 56.dp, height = 30.dp)
                             .background(
-                                if (isSelected) ForgeColors.AccentTint else Color.Transparent,
+                                if (isSelected) ForgeColors.AccentText.copy(alpha = 0.16f) else Color.Transparent,
                                 ForgeRadius.ShapeM
+                            )
+                            .then(
+                                if (isSelected) Modifier.border(
+                                    1.dp,
+                                    ForgeColors.AccentText.copy(alpha = 0.30f),
+                                    ForgeRadius.ShapeM
+                                ) else Modifier
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (isSelected) ForgeColors.AccentText else ForgeColors.TextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isSelected) ForgeColors.AccentText else ForgeColors.TextPrimary.copy(alpha = 0.70f),
+                            modifier = Modifier.size(21.dp)
                         )
                         if (tab == AppSection.TERMINAL && terminalBusy) {
                             Box(

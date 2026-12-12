@@ -135,7 +135,7 @@ class FloatingChatService : Service() {
         serviceScope.launch {
             val app = application as ForgeMindApp
             if (!app.container.databaseRecovery.awaitReady()) { stopSelf(); return@launch }
-            createViews()
+            if (!createViews()) return@launch
             storageReady = true
             observeAgentState()
             pendingStorageSession?.let { activeSessionId = it; startObservingMessages(it) }
@@ -229,6 +229,7 @@ class FloatingChatService : Service() {
             runCatching { app.container.ttsManager.onUserMicFinished() }
         }
         _isRunning.value = false
+        runCatching { releaseCardInputFocus() }
         bubbleView?.animate()?.cancel()
         cardView?.animate()?.cancel()
         tickerView?.animate()?.cancel()
@@ -244,11 +245,78 @@ class FloatingChatService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createViews() {
+    private fun liveScreenBounds(): Pair<Int, Int> {
+        val wm = windowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val b = runCatching { wm.currentWindowMetrics.bounds }.getOrNull()
+            if (b != null && b.width() > 0 && b.height() > 0) return b.width() to b.height()
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun liveSafeTopInset(): Int {
+        val wm = windowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val (sw, sh) = liveScreenBounds()
+            return runCatching {
+                val wi = wm.currentWindowMetrics.windowInsets
+                val cutout = wi.getInsets(android.view.WindowInsets.Type.displayCutout())
+                val visibleBars = wi.getInsets(
+                    android.view.WindowInsets.Type.statusBars() or
+                        android.view.WindowInsets.Type.navigationBars()
+                )
+                com.forgemind.app.edge.EdgeTriggerLayoutMath.resolveOverlaySafeInsets(
+                    isLandscape = sw > sh,
+                    cutout = com.forgemind.app.edge.EdgeTriggerLayoutMath.SafeInsets(cutout.left, cutout.top, cutout.right, cutout.bottom),
+                    visibleSystemBars = com.forgemind.app.edge.EdgeTriggerLayoutMath.SafeInsets(visibleBars.left, visibleBars.top, visibleBars.right, visibleBars.bottom)
+                ).top
+            }.getOrDefault(0)
+        }
+        val (sw, sh) = liveScreenBounds()
+        return if (sw > sh) 0 else dpToPx(24)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
         val wm = windowManager ?: return
+        val (sw, sh) = liveScreenBounds()
+        val safeTop = liveSafeTopInset()
+        bubbleParams?.let { bp ->
+            val bw = bubbleView?.width?.takeIf { it > 0 } ?: bp.width.coerceAtLeast(dpToPx(56))
+            val bh = bubbleView?.height?.takeIf { it > 0 } ?: bp.height.coerceAtLeast(dpToPx(56))
+            bp.x = if (bp.x + bw / 2 < sw / 2) dpToPx(14) else (sw - bw - dpToPx(14)).coerceAtLeast(0)
+            bp.y = bp.y.coerceIn(safeTop, (sh - bh).coerceAtLeast(safeTop))
+            if (overlayMode == OverlayMode.BUBBLE) {
+                bubbleView?.let { runCatching { wm.updateViewLayout(it, bp) } }
+            }
+        }
+        cardParams?.let { cp ->
+            cp.width = cp.width.coerceIn(dpToPx(280).coerceAtMost(sw), (sw * 0.98f).toInt().coerceAtLeast(dpToPx(240)))
+            cp.height = cp.height.coerceIn(dpToPx(260).coerceAtMost(sh), (sh * 0.92f).toInt().coerceAtLeast(dpToPx(220)))
+            val maxOx = ((sw - cp.width) / 2).coerceAtLeast(0)
+            val maxOy = ((sh - cp.height) / 2).coerceAtLeast(0)
+            cp.x = cp.x.coerceIn(-maxOx, maxOx)
+            cp.y = cp.y.coerceIn(-maxOy, maxOy)
+            if (overlayMode == OverlayMode.CARD) {
+                cardView?.let { runCatching { wm.updateViewLayout(it, cp) } }
+            }
+        }
+        tickerParams?.let { tp ->
+            tp.width = (sw * 0.94f).toInt().coerceAtMost(dpToPx(480))
+            val th = tickerView?.height?.takeIf { it > 0 } ?: dpToPx(44)
+            tp.y = tp.y.coerceIn(safeTop, (sh - th).coerceAtLeast(safeTop))
+            if (overlayMode == OverlayMode.TICKER) {
+                tickerView?.let { runCatching { wm.updateViewLayout(it, tp) } }
+            }
+        }
+    }
+
+    private fun createViews(): Boolean {
+        val wm = windowManager ?: return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(this)) {
             stopSelf()
-            return
+            return false
         }
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -258,27 +326,34 @@ class FloatingChatService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val (sw, sh) = liveScreenBounds()
+        val safeTop = liveSafeTopInset()
+
         // 1. Bubble Layout Params
         val bSize = dpToPx(56)
         bubbleParams = WindowManager.LayoutParams(
             bSize,
             bSize,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
-            y = dpToPx(160)
+            y = dpToPx(160).coerceIn(safeTop, (sh - bSize).coerceAtLeast(safeTop))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = false
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
 
         // 2. Card Layout Params (with persisted user size preference)
-        val dm = resources.displayMetrics
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val defaultW = (dm.widthPixels * 0.92f).toInt().coerceAtMost(dpToPx(440))
-        val defaultH = (dm.heightPixels * 0.65f).toInt().coerceAtMost(dpToPx(650))
-        val cardWidth = prefs.getInt(KEY_CARD_WIDTH, defaultW).coerceIn(dpToPx(280), (dm.widthPixels * 0.98f).toInt())
-        val cardHeight = prefs.getInt(KEY_CARD_HEIGHT, defaultH).coerceIn(dpToPx(320), (dm.heightPixels * 0.92f).toInt())
+        val defaultW = (sw * 0.92f).toInt().coerceAtMost(dpToPx(440))
+        val defaultH = (sh * 0.65f).toInt().coerceAtMost(dpToPx(650))
+        val cardWidth = prefs.getInt(KEY_CARD_WIDTH, defaultW).coerceIn(dpToPx(280).coerceAtMost(sw), (sw * 0.98f).toInt())
+        val cardHeight = prefs.getInt(KEY_CARD_HEIGHT, defaultH).coerceIn(dpToPx(260).coerceAtMost(sh), (sh * 0.92f).toInt())
 
         cardParams = WindowManager.LayoutParams(
             cardWidth,
@@ -293,19 +368,26 @@ class FloatingChatService : Service() {
         }
 
         // 3. Ticker Bar Layout Params (non-focusable HUD strip so underlying apps keep keyboard focus)
-        val tickerWidth = (dm.widthPixels * 0.94f).toInt().coerceAtMost(dpToPx(480))
-        val tickerSavedY = prefs.getInt(KEY_TICKER_Y, dpToPx(54))
-            .coerceIn(dpToPx(24), (dm.heightPixels - dpToPx(90)).coerceAtLeast(dpToPx(48)))
+        val tickerWidth = (sw * 0.94f).toInt().coerceAtMost(dpToPx(480))
+        val tickerSavedY = prefs.getInt(KEY_TICKER_Y, safeTop)
+            .coerceIn(safeTop, (sh - dpToPx(48)).coerceAtLeast(safeTop))
         tickerParams = WindowManager.LayoutParams(
             tickerWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
             y = tickerSavedY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = false
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
 
         buildBubbleView()
@@ -317,6 +399,7 @@ class FloatingChatService : Service() {
                 wm.addView(it, bubbleParams)
             } catch (_: Throwable) {}
         }
+        return true
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -385,10 +468,12 @@ class FloatingChatService : Service() {
                     if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
                         isDragging = true
                     }
-                    bp.x = initialX + dx
+                    val (sw, sh) = liveScreenBounds()
+                    val safeTop = liveSafeTopInset()
+                    bp.x = (initialX + dx).coerceIn(0, (sw - frame.width).coerceAtLeast(0))
                     bp.y = (initialY + dy).coerceIn(
-                        dpToPx(28),
-                        (resources.displayMetrics.heightPixels - frame.height - dpToPx(36)).coerceAtLeast(dpToPx(40))
+                        safeTop,
+                        (sh - frame.height).coerceAtLeast(safeTop)
                     )
                     try {
                         wm.updateViewLayout(frame, bp)
@@ -569,9 +654,9 @@ class FloatingChatService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - hTouchX).toInt()
                     val dy = (event.rawY - hTouchY).toInt()
-                    val dm = resources.displayMetrics
-                    val maxOffsetX = (dm.widthPixels / 2).coerceAtLeast(100)
-                    val maxOffsetY = (dm.heightPixels / 2).coerceAtLeast(100)
+                    val (sw, sh) = liveScreenBounds()
+                    val maxOffsetX = ((sw - cp.width) / 2).coerceAtLeast(0)
+                    val maxOffsetY = ((sh - cp.height) / 2).coerceAtLeast(0)
                     cp.x = (hInitialX + dx).coerceIn(-maxOffsetX, maxOffsetX)
                     cp.y = (hInitialY + dy).coerceIn(-maxOffsetY, maxOffsetY)
                     try {
@@ -900,9 +985,12 @@ class FloatingChatService : Service() {
                     val dy = event.rawY - touchDownY
                     if (kotlin.math.abs(dy) > dpToPx(10) && kotlin.math.abs(dy) > dx) {
                         draggedVertically = true
+                        val (_, sh) = liveScreenBounds()
+                        val safeTop = liveSafeTopInset()
+                        val barH = bar.height.takeIf { it > 0 } ?: dpToPx(44)
                         tp.y = (startY + dy.toInt()).coerceIn(
-                            dpToPx(24),
-                            (resources.displayMetrics.heightPixels - dpToPx(84)).coerceAtLeast(dpToPx(48))
+                            safeTop,
+                            (sh - barH).coerceAtLeast(safeTop)
                         )
                         runCatching { wm.updateViewLayout(bar, tp) }
                         true
@@ -1561,7 +1649,10 @@ class FloatingChatService : Service() {
             container.agentEngine.sendUserTurn(
                 sessionId = sessionId,
                 userText = text,
-                attachments = emptyList()
+                attachments = emptyList(),
+                onReplyComplete = { reply ->
+                    container.ttsManager.speakAutoReply(null, reply, container.settingsRepo.voiceSettings.value)
+                }
             )
         }
     }
@@ -2063,7 +2154,11 @@ class FloatingChatService : Service() {
                 statusTextView.text = clean.ifBlank { getString(R.string.floating_ready) }
                 // Never show statusBanner ("Выполняет команды...") inside tickerBadgeView so it never
                 // crowds out or covers the running ticker strip; active execution is shown on tickerStatusDot.
-                if (this@FloatingChatService::tickerBadgeView.isInitialized && !isRecording) {
+                if (this@FloatingChatService::tickerBadgeView.isInitialized &&
+                    !isRecording &&
+                    !isTranscribingVoice &&
+                    !app.container.ttsManager.isSpeaking.value
+                ) {
                     tickerBadgeView.visibility = View.GONE
                 }
             }
@@ -2107,12 +2202,34 @@ class FloatingChatService : Service() {
             }
         }
 
+        // Keep Floating Chat mic state synced when voice capture is stopped from Classic or Edge
+        serviceScope.launch {
+            kotlinx.coroutines.flow.combine(
+                app.container.audioRecorder.isRecording,
+                app.container.sttManager.isAndroidListening,
+                app.container.voiceCaptureCoordinator.isTranscribing
+            ) { rec, listening, trans -> Triple(rec, listening, trans) }.collectLatest { (rec, listening, trans) ->
+                val active = rec || listening
+                if (isRecording && !active) {
+                    isRecording = false
+                    setVoiceUiRecording(false)
+                }
+                if (isTranscribingVoice && !trans) {
+                    isTranscribingVoice = false
+                }
+            }
+        }
+
         serviceScope.launch(Dispatchers.IO) {
-            val mostRecent = app.container.db.sessionDao().getAll().firstOrNull()
-            activeSessionId = mostRecent?.id
-            currentModelName = mostRecent?.modelId ?: "ForgeMind AI"
+            if (activeSessionId != null) return@launch
+            val savedId = app.container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
+            val session = savedId?.let { app.container.db.sessionDao().getById(it) }
+                ?: app.container.db.sessionDao().getAll().firstOrNull()
+            if (activeSessionId != null) return@launch
+            activeSessionId = session?.id
+            currentModelName = session?.modelId ?: "ForgeMind AI"
             withContext(Dispatchers.Main) {
-                titleTextView.text = mostRecent?.title ?: "ForgeMind"
+                titleTextView.text = session?.title ?: "ForgeMind"
                 activeSessionId?.let { startObservingMessages(it) }
             }
         }

@@ -647,8 +647,9 @@ fun ChatMessageBubble(
         Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             if (message.content.isNotBlank()) {
                 com.forgemind.app.ui.screens.chat.BranchableSelection(onBranchText, onQuoteText) {
+                    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
                     if(searchFocus != null) com.forgemind.app.ui.screens.chat.SearchFocusedText(message.content, searchFocus.offset,
-                        Modifier.widthIn(max = 300.dp).clip(ForgeRadius.ShapeL).background(ForgeColors.UserBubbleBg).padding(horizontal = 14.dp, vertical = 10.dp))
+                        Modifier.widthIn(max = 300.dp).clip(bubbleShape).background(ForgeColors.UserBubbleBg).border(1.dp, ForgeColors.AccentText.copy(alpha = 0.24f), bubbleShape).padding(horizontal = 14.dp, vertical = 10.dp))
                     else Text(
                         text = com.forgemind.app.ui.screens.chat.highlightChatText(AnnotatedString(message.content)),
                         fontSize = ForgeType.Body,
@@ -656,8 +657,9 @@ fun ChatMessageBubble(
                         color = ForgeColors.TextPrimary,
                         modifier = Modifier
                             .widthIn(max = 300.dp)
-                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                            .clip(bubbleShape)
                             .background(ForgeColors.UserBubbleBg)
+                            .border(1.dp, ForgeColors.AccentText.copy(alpha = 0.24f), bubbleShape)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }

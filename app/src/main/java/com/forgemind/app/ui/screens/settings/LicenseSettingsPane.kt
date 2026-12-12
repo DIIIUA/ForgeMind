@@ -380,7 +380,10 @@ fun LicenseSettingsPane(vm: MainViewModel) {
             OutlinedButton(
                 onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    val clip = clipboard?.primaryClip
+                    val pasted = if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    } else ""
                     if (pasted.isNotBlank()) {
                         tokenInput = pasted.trim()
                         lastErrorReason = null
@@ -399,7 +402,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
 
             Button(
                 onClick = {
-                    when (val result = vm.activateLicense(tokenInput)) {
+                    when (val result = vm.activateLicense(tokenInput.trim())) {
                         is LicenseVerificationResult.Valid -> {
                             tokenInput = ""
                             lastErrorReason = null
@@ -414,7 +417,7 @@ fun LicenseSettingsPane(vm: MainViewModel) {
                 shape = ForgeRadius.ShapeS,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ForgeColors.AccentFill,
-                    contentColor = Color.White
+                    contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)
                 )
             ) {
                 Text(

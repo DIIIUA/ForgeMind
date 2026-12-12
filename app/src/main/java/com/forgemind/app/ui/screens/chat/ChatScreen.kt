@@ -72,6 +72,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -179,6 +180,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -249,6 +251,8 @@ fun ChatScreen(
     onPickSafFolder: () -> Unit,
     onToggleFloatingChat: () -> Unit = {},
     isFloatingChatActive: Boolean = false,
+    showFloatingChatButton: Boolean = true,
+    quickActionsWindowed: Boolean = false,
     onOpenSettingsTab: (String) -> Unit = vm::openSettingsTab
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -298,9 +302,11 @@ fun ChatScreen(
     val checkpoints by vm.compactionCheckpoints.collectAsState()
     val contextSettings by vm.agentSettings.collectAsState()
     val isAgentRunning by vm.isAgentRunning.collectAsState()
-    val runningAgentSessionId by vm.runningAgentSessionId.collectAsState()
+    val runningAgentSessionIds by vm.runningAgentSessionIds.collectAsState()
+    val statusBannersBySession by vm.statusBannersBySession.collectAsState()
     val queuedAll by vm.queuedInputs.collectAsState()
-    val statusBanner by vm.agentStatusBanner.collectAsState()
+    val statusBanner by vm.currentSessionStatusBanner.collectAsState()
+    var showRunningChatsDialog by remember { mutableStateOf(false) }
     val pendingApprovals by vm.pendingApprovals.collectAsState()
     val pendingModelFallback by vm.pendingModelFallback.collectAsState()
     val compressionEvents by vm.compactionEvents.collectAsState()
@@ -321,7 +327,105 @@ fun ChatScreen(
     val usageByMessage=remember(usageRecords) { usageRecords.groupBy { it.messageId } }
     var showUsage by remember(currentSession?.id) { mutableStateOf(false) }
     var usageMessage by remember(currentSession?.id) { mutableStateOf<String?>(null) }
-    if(showUsage) com.forgemind.app.ui.components.UsageDetailsDialog(vm,usageMessage) { showUsage=false }
+    if (showRunningChatsDialog) {
+        val activeById = remember(activeSessions) { activeSessions.associateBy { it.id } }
+        val runningIdsList = remember(runningAgentSessionIds) { runningAgentSessionIds.toList() }
+        AlertDialog(
+            onDismissRequest = { showRunningChatsDialog = false },
+            containerColor = ForgeColors.SurfaceCard,
+            title = {
+                Text(
+                    text = stringResource(R.string.parallel_chats_dialog_title_fmt, runningIdsList.size),
+                    fontSize = ForgeType.Title,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ForgeColors.TextPrimary
+                )
+            },
+            text = {
+                if (runningIdsList.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.edge_state_nothing_running),
+                        fontSize = ForgeType.Body,
+                        color = ForgeColors.TextSecondary
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        runningIdsList.forEach { sid ->
+                            val sess = activeById[sid]
+                            val banner = statusBannersBySession[sid] ?: stringResource(R.string.chat_agent_working)
+                            Surface(
+                                color = ForgeColors.SurfaceElevated,
+                                shape = ForgeRadius.ShapeS,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (sid == currentSession?.id) ForgeColors.AccentFill.copy(alpha = 0.7f) else ForgeColors.BorderSubtle
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ForgeRadius.ShapeS)
+                                    .clickable {
+                                        vm.selectSession(sid)
+                                        showRunningChatsDialog = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    StatusDot(color = ForgeColors.AccentEmerald)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sess?.title?.ifBlank { sid } ?: sid,
+                                            fontSize = ForgeType.Body,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ForgeColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = banner,
+                                            fontSize = ForgeType.Caption,
+                                            color = ForgeColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    ForgeIconButton(
+                                        icon = FmIcons.Stop,
+                                        contentDescription = stringResource(R.string.action_stop_full),
+                                        onClick = { vm.stopAgent(sid) },
+                                        tint = ForgeColors.DangerRed,
+                                        size = 36.dp,
+                                        iconSize = 16.dp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (runningIdsList.size > 1) {
+                    TextButton(onClick = {
+                        vm.stopAllAgents()
+                        showRunningChatsDialog = false
+                    }) {
+                        Text(stringResource(R.string.parallel_chats_stop_all), color = ForgeColors.DangerRed)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRunningChatsDialog = false }) {
+                    Text(stringResource(R.string.action_close), color = ForgeColors.TextPrimary)
+                }
+            }
+        )
+    }
+
+    if (showUsage) com.forgemind.app.ui.components.UsageDetailsDialog(vm,usageMessage) { showUsage=false }
     var showHistorySyncSettings by remember {mutableStateOf(false)}
     if(showHistorySyncSettings) com.forgemind.app.ui.components.CompactFeatureDialog(
         stringResource(R.string.history_sync_settings),{showHistorySyncSettings=false}) {
@@ -344,6 +448,39 @@ fun ChatScreen(
         ChatPermissionsDialog(vm,owner.id) {showChatPermissions=false}
     }
     val context = LocalContext.current
+    val handsFreeState by vm.handsFreeState.collectAsState()
+    var showHandsFreeHere by remember { mutableStateOf(false) }
+    LaunchedEffect(handsFreeState.active) {
+        if (!handsFreeState.active) showHandsFreeHere = false
+    }
+    val requestHandsFreeMicPerm = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showHandsFreeHere = true
+            vm.startHandsFreeVoice()
+        } else {
+            vm.showToast(context.getString(R.string.perm_mic_required))
+        }
+    }
+    fun launchHandsFreeVoice() {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showHandsFreeHere = true
+            vm.startHandsFreeVoice()
+        } else {
+            requestHandsFreeMicPerm.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    if (showHandsFreeHere && handsFreeState.active) {
+        com.forgemind.app.ui.components.HandsFreeVoiceDialog(
+            vm = vm,
+            onDismiss = { showHandsFreeHere = false }
+        )
+    }
     // Keep the selected reasoning outside LazyColumn: new agent rows must not dispose its dialog.
     var thinkingMessage by remember(currentSession?.id) { mutableStateOf<ChatMessageEntity?>(null) }
     thinkingMessage?.takeIf {it.sessionId==currentSession?.id}?.let {selected ->
@@ -411,10 +548,11 @@ fun ChatScreen(
     val pageReady = historyPage.sessionId == session?.id
     val pageHasOlder = pageReady && historyPage.hasOlder
     val pageHasNewer = pageReady && historyPage.hasNewer
+    val isRunningHere = session != null && session.id in runningAgentSessionIds
     val reading = rememberChatReadingState(
         sessionId = session?.id,
         messages = displayMessages,
-        running = isAgentRunning,
+        running = isRunningHere,
         autoFollow = readingSettings.chatAutoFollow,
         pinStart = readingSettings.chatPinAnswerStart,
         leadingItems = if (pageHasOlder) 1 else 0,
@@ -446,6 +584,54 @@ fun ChatScreen(
         if (showChatSearch && searchTargetIndex >= 0) { reading.follow = false; reading.jumpMessage(searchTargetIndex) }
     }
 
+    val isTopChatWindow = com.forgemind.app.ui.components.LocalEdgeWindowIsTop.current
+    val quickChatRequest by vm.quickChatRequest.collectAsState()
+    LaunchedEffect(quickChatRequest, session?.id, isTopChatWindow) {
+        val request = quickChatRequest ?: return@LaunchedEffect
+        if (!com.forgemind.app.quickcontrols.QuickChatDispatch.matches(request, session?.id, quickActionsWindowed, isTopChatWindow)) return@LaunchedEffect
+        if (!vm.claimQuickChatAction(request)) return@LaunchedEffect
+        when (request.action) {
+            com.forgemind.app.quickcontrols.QuickChatAction.INSTRUCTIONS -> promptDialogSession = session
+            com.forgemind.app.quickcontrols.QuickChatAction.MEMORY -> showMemory = true
+            com.forgemind.app.quickcontrols.QuickChatAction.KNOWLEDGE -> vm.openKnowledge()
+            com.forgemind.app.quickcontrols.QuickChatAction.ASSISTANTS -> showAssistants = true
+            com.forgemind.app.quickcontrols.QuickChatAction.TEAM -> vm.openTeamWorkspace()
+            com.forgemind.app.quickcontrols.QuickChatAction.CONTEXT -> showCompactConfirmDialog = true
+            com.forgemind.app.quickcontrols.QuickChatAction.TASK_PLAN -> vm.openTaskPlan(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.SCHEDULES -> vm.showSchedules.value = true
+            com.forgemind.app.quickcontrols.QuickChatAction.PERMISSIONS -> showChatPermissions = true
+            com.forgemind.app.quickcontrols.QuickChatAction.USAGE -> { usageMessage = null; showUsage = true }
+            com.forgemind.app.quickcontrols.QuickChatAction.HISTORY_SYNC -> {
+                showHistorySyncSettings = true
+                val active = vm.historySyncState.value.phase in setOf(com.forgemind.app.data.sync.HistorySyncPhase.QUEUED,
+                    com.forgemind.app.data.sync.HistorySyncPhase.RUNNING, com.forgemind.app.data.sync.HistorySyncPhase.WAITING)
+                if (active) vm.stopHistorySync() else vm.synchronizeHistory()
+            }
+            com.forgemind.app.quickcontrols.QuickChatAction.HISTORY_SYNC_SETTINGS -> showHistorySyncSettings = true
+            com.forgemind.app.quickcontrols.QuickChatAction.MERGE_BRANCH -> vm.openMergeBranchDialog(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.CONTINUE_CHAT -> vm.openContinueProjectForSession(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.COPY_CHAT -> vm.copyCurrentConversation {
+                com.forgemind.app.ui.components.copyToClipboard(context, "ForgeMind", it)
+            }
+            com.forgemind.app.quickcontrols.QuickChatAction.EXPORT_CHAT -> onExportMarkdown()
+            com.forgemind.app.quickcontrols.QuickChatAction.SEARCH -> vm.showChatSearch.value = true
+            com.forgemind.app.quickcontrols.QuickChatAction.MODELS -> showModelSheet = true
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE -> launchHandsFreeVoice()
+            com.forgemind.app.quickcontrols.QuickChatAction.PAUSE -> vm.requestTaskPause(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.RESUME -> vm.resumeLiveTask(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.API_JOURNAL -> vm.openApiJournal(request.sessionId)
+        }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = isTopChatWindow && drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+    androidx.activity.compose.BackHandler(enabled = isTopChatWindow && !drawerState.isOpen && showChatSearch) {
+        vm.showChatSearch.value = false
+        vm.chatSearchQuery.value = ""
+        vm.chatSearchTarget.value = null
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -466,7 +652,7 @@ fun ChatScreen(
                     onSaveFolderArchiveOverride = { fid, ov -> vm.saveFolderArchiveOverride(fid, ov) },
                     folders = folders,
                     lineageGraph = lineageGraph,
-                    runningAgentSessionId = if (isAgentRunning) runningAgentSessionId else null,
+                    runningAgentSessionIds = runningAgentSessionIds,
                     pendingApprovalSessionIds = pendingApprovalSessionIds,
                     archiveUndo = archiveUndo,
                     searchResults = searchResults,
@@ -609,7 +795,7 @@ fun ChatScreen(
                             color = ForgeColors.AccentAmber,
                             icon = FmIcons.Hourglass
                         )
-                        isAgentRunning -> HeaderStatusText(
+                        isRunningHere -> HeaderStatusText(
                             text = statusBanner ?: stringResource(R.string.chat_agent_working),
                             color = ForgeColors.AccentText,
                             icon = null
@@ -651,14 +837,43 @@ fun ChatScreen(
                         }
                     }
                 }
-                ForgeIconButton(
-                    icon = FmIcons.HideToDesktop,
-                    contentDescription = stringResource(R.string.chat_floating_btn),
-                    onClick = onToggleFloatingChat,
-                    active = isFloatingChatActive,
-                    size = 48.dp,
-                    iconSize = 20.dp
-                )
+                val parallelCount = runningAgentSessionIds.size
+                if (parallelCount > 1 || (parallelCount == 1 && !isRunningHere)) {
+                    Surface(
+                        color = ForgeColors.AccentEmerald.copy(alpha = 0.16f),
+                        shape = ForgeRadius.ShapeFull,
+                        border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clip(ForgeRadius.ShapeFull)
+                            .clickable { showRunningChatsDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            StatusDot(color = ForgeColors.AccentEmerald)
+                            Text(
+                                text = parallelCount.toString(),
+                                fontSize = ForgeType.Caption,
+                                fontWeight = FontWeight.Bold,
+                                color = ForgeColors.AccentEmerald
+                            )
+                        }
+                    }
+                }
+                val edgeCfgForTopBar by vm.edgeWorkspaceConfig.collectAsState()
+                if (showFloatingChatButton && edgeCfgForTopBar.interfaceMode == com.forgemind.app.data.model.AppInterfaceMode.CLASSIC) {
+                    ForgeIconButton(
+                        icon = FmIcons.HideToDesktop,
+                        contentDescription = stringResource(R.string.chat_floating_btn),
+                        onClick = onToggleFloatingChat,
+                        active = isFloatingChatActive,
+                        size = 48.dp,
+                        iconSize = 20.dp
+                    )
+                }
                 val contextHigh = session != null && ContextWindowResolver.isNearContextLimit(
                     usedTokens = displayedContextTokens,
                     maxTokens = activeProvCfg.maxTokens,
@@ -712,187 +927,55 @@ fun ChatScreen(
                             )
                         }
                     }
-                    DropdownMenu(
-                        expanded = showChatMenu,
-                        onDismissRequest = { showChatMenu = false },
-                        containerColor = ForgeColors.SurfaceElevated,
-                        shape = ForgeRadius.ShapeM
-                    ) {
-                        val speakMode = voiceSettings.autoSpeakMode()
-                        val speakModeLabel = when (speakMode) {
-                            com.forgemind.app.data.model.AutoSpeakMode.OFF -> stringResource(R.string.tts_mode_off)
-                            com.forgemind.app.data.model.AutoSpeakMode.AFTER_REPLY -> stringResource(R.string.tts_mode_after)
-                            com.forgemind.app.data.model.AutoSpeakMode.STREAMING -> stringResource(R.string.tts_mode_streaming)
-                        }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_voice_fmt, speakModeLabel)) },
-                            leadingIcon = {
-                                Icon(
-                                    if (speakMode == com.forgemind.app.data.model.AutoSpeakMode.OFF)
-                                        FmIcons.SpeakerOff
-                                    else FmIcons.Speaker,
-                                    contentDescription = null,
-                                    tint = if (speakMode == com.forgemind.app.data.model.AutoSpeakMode.OFF)
-                                        ForgeColors.TextSecondary else ForgeColors.AccentText
-                                )
-                            },
-                            onClick = {
-                                vm.cycleAutoSpeakMode()
-                                showChatMenu = false
-                            }
-                        )
+                    if (showChatMenu) {
                         val tickerOn = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(
-                                        if (tickerOn) R.string.chat_menu_ticker_on else R.string.chat_menu_ticker_off
-                                    )
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    FmIcons.Ticker,
-                                    contentDescription = null,
-                                    tint = if (tickerOn) ForgeColors.AccentCyan else ForgeColors.TextSecondary
-                                )
-                            },
-                            onClick = {
-                                vm.toggleAiTicker()
-                                showChatMenu = false
-                            }
-                        )
-                        HorizontalDivider(color = ForgeColors.Divider)
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_instruction)) },
-                            leadingIcon = { Icon(FmIcons.Instruction, contentDescription = null) },
-                            onClick = {
-                                showChatMenu = false
-                                session?.let { promptDialogSession = it }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(stringResource(R.string.chat_menu_memory))
-                                    if (currentChatProposals.isNotEmpty()) {
-                                        Surface(
-                                            color = ForgeColors.AccentAmber.copy(alpha = 0.2f),
-                                            shape = ForgeRadius.ShapeXS
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.memory_pending_badge_fmt, currentChatProposals.size),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = ForgeColors.AccentAmber,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    FmIcons.Memory,
-                                    contentDescription = null,
-                                    tint = if (currentChatProposals.isNotEmpty()) ForgeColors.AccentAmber else ForgeColors.TextSecondary
-                                )
-                            },
-                            onClick = {
-                                showChatMenu = false
-                                vm.memoryInitialTab.value = if (currentChatProposals.isNotEmpty()) 1 else 0
-                                showMemory = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.knowledge_title)) },
-                            leadingIcon = { Icon(FmIcons.Memory, contentDescription = null) },
-                            onClick = { showChatMenu = false; vm.openKnowledge() }
-                        )
-                        DropdownMenuItem(
-                            text={Text(stringResource(R.string.team_workspace_title))},
-                            leadingIcon={Icon(FmIcons.Assistant,contentDescription=null)},
-                            onClick={showChatMenu=false;vm.openTeamWorkspace()})
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_assistants)) },
-                            leadingIcon = { Icon(FmIcons.Assistant, contentDescription = null) },
-                            onClick = { showChatMenu = false; showAssistants = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_context)) },
-                            leadingIcon = { Icon(FmIcons.Context, contentDescription = null) },
-                            onClick = {
-                                showChatMenu = false
-                                showCompactConfirmDialog = true
-                            }
-                        )
-                        HorizontalDivider(color = ForgeColors.Divider)
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_tool_perms)) },
-                            leadingIcon = { Icon(FmIcons.Shield, contentDescription = null) },
-                            onClick = { showChatPermissions = true; showChatMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.usage_title)) },
-                            onClick = { showChatMenu=false;usageMessage=null;showUsage=true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.task_plan_title)) },
-                            leadingIcon = { Icon(FmIcons.Check, contentDescription = null) },
-                            onClick = { vm.openTaskPlan(); showChatMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_schedules)) },
-                            leadingIcon = { Icon(FmIcons.Clock, contentDescription = null) },
-                            onClick = { vm.showSchedules.value = true; showChatMenu = false }
-                        )
                         val syncState by vm.historySyncState.collectAsState()
                         val syncSettingsBusy by vm.historySyncSettingsBusy.collectAsState()
-                        val syncing=syncState.phase in setOf(
+                        val syncing = syncState.phase in setOf(
                             com.forgemind.app.data.sync.HistorySyncPhase.QUEUED,
                             com.forgemind.app.data.sync.HistorySyncPhase.RUNNING,
-                            com.forgemind.app.data.sync.HistorySyncPhase.WAITING)
-                        DropdownMenuItem(
-                            enabled=syncing || !syncSettingsBusy,
-                            text={Text(stringResource(if(syncing)R.string.history_sync_stop else R.string.history_sync_now))},
-                            onClick={showChatMenu=false;showHistorySyncSettings=true;if(syncing)vm.stopHistorySync()else vm.synchronizeHistory()})
-                        DropdownMenuItem(text={Text(stringResource(R.string.history_sync_settings))},
-                            onClick={showChatMenu=false;showHistorySyncSettings=true})
-                        HorizontalDivider(color = ForgeColors.Divider)
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_copy_chat)) },
-                            leadingIcon = { Icon(FmIcons.Copy, contentDescription = null) },
-                            onClick = {
-                                vm.copyCurrentConversation { text -> com.forgemind.app.ui.components.copyToClipboard(context,"ForgeMind",text) }
-                                showChatMenu = false
-                            }
+                            com.forgemind.app.data.sync.HistorySyncPhase.WAITING
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.drawer_session_merge_branch)) },
-                            leadingIcon = { Icon(FmIcons.Layers, contentDescription = null) },
-                            onClick = {
-                                showChatMenu = false
-                                session?.let { vm.openMergeBranchDialog(it.id) }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.drawer_session_continue_new)) },
-                            leadingIcon = { Icon(FmIcons.Forward, contentDescription = null) },
-                            onClick = {
-                                showChatMenu = false
-                                session?.let { vm.openContinueProjectForSession(it.id) }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_menu_export_md)) },
-                            leadingIcon = { Icon(FmIcons.FileDoc, contentDescription = null) },
-                            onClick = {
-                                showChatMenu = false
-                                onExportMarkdown()
-                            }
+                        val curPlan by vm.currentTaskPlan.collectAsState()
+                        val planActive = session?.id?.let { curPlan?.forSession(it)?.planningEnabled == true } == true
+                        ChatOverflowActionsDialog(
+                            speakMode = voiceSettings.autoSpeakMode(),
+                            tickerOn = tickerOn,
+                            pendingMemoryProposals = currentChatProposals.size,
+                            taskPlanActive = planActive,
+                            syncingHistory = syncing,
+                            syncActionEnabled = syncing || !syncSettingsBusy,
+                            onDismiss = { showChatMenu = false },
+                            onPinAction = { id, label -> vm.pinQuickControl(com.forgemind.app.data.model.QuickControlBinding(id), label) },
+                            onCycleSpeakMode = { vm.cycleAutoSpeakMode() },
+                            onLaunchHandsFreeVoice = { launchHandsFreeVoice() },
+                            onToggleTicker = { vm.toggleAiTicker() },
+                            onOpenInstructions = { session?.let { promptDialogSession = it } },
+                            onOpenMemory = {
+                                vm.memoryInitialTab.value = if (currentChatProposals.isNotEmpty()) 1 else 0
+                                showMemory = true
+                            },
+                            onOpenKnowledge = { vm.openKnowledge() },
+                            onOpenAssistants = { showAssistants = true },
+                            onOpenTeamWorkspace = { vm.openTeamWorkspace() },
+                            onOpenContext = { showCompactConfirmDialog = true },
+                            onOpenTaskPlan = { vm.openTaskPlan() },
+                            onOpenSchedules = { vm.showSchedules.value = true },
+                            onOpenToolPermissions = { showChatPermissions = true },
+                            onOpenUsage = { usageMessage = null; showUsage = true },
+                            onSyncHistoryToggle = {
+                                showHistorySyncSettings = true
+                                if (syncing) vm.stopHistorySync() else vm.synchronizeHistory()
+                            },
+                            onOpenHistorySyncSettings = { showHistorySyncSettings = true },
+                            onOpenMergeBranch = { session?.let { vm.openMergeBranchDialog(it.id) } },
+                            onContinueInNewChat = { session?.let { vm.openContinueProjectForSession(it.id) } },
+                            onCopyChat = {
+                                vm.copyCurrentConversation { text ->
+                                    com.forgemind.app.ui.components.copyToClipboard(context, "ForgeMind", text)
+                                }
+                            },
+                            onExportMarkdown = { onExportMarkdown() }
                         )
                     }
                 }
@@ -935,7 +1018,7 @@ fun ChatScreen(
             com.forgemind.app.ui.components.TaskPlanStrip(vm)
             // Thin progress line while the agent works; a hairline divider otherwise.
             Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
-                if (isAgentRunning) {
+                if (isRunningHere) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxSize(),
                         color = ForgeColors.AccentText,
@@ -970,7 +1053,19 @@ fun ChatScreen(
                 if (visibleMessages.isEmpty()) {
                     val needsKey = activeProvCfg.requiresApiKey() && activeProvCfg.parsedKeys().isEmpty()
                     val needsSetup = !needsKey && !activeProvCfg.isReadyForUse()
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                androidx.compose.ui.graphics.Brush.radialGradient(
+                                    colors = listOf(
+                                        ForgeColors.AccentGlow,
+                                        Color.Transparent
+                                    ),
+                                    radius = 640f
+                                )
+                            )
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -986,8 +1081,9 @@ fun ChatScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
-                                        .background(ForgeColors.AccentTint, ForgeRadius.ShapeM),
+                                        .size(56.dp)
+                                        .background(ForgeColors.AccentTint, ForgeRadius.ShapeM)
+                                        .border(1.dp, ForgeColors.AccentText.copy(alpha = 0.35f), ForgeRadius.ShapeM),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -1118,7 +1214,7 @@ fun ChatScreen(
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().chatReadingTouchTracking(reading),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
@@ -1148,13 +1244,18 @@ fun ChatScreen(
                                 idx == displayTurns.lastIndex ||
                                     displayTurns[idx + 1].displayMessage.role == LlmRole.USER.name
                                 )
-                            val canRetry = !isAgentRunning && (isFinalAssistantInTurn || isAssistantInterrupted || isLastUserWithoutReply)
-                            val canEdit = !isAgentRunning && (isUserMsg || (isFinalAssistantInTurn && !turn.isMergedTurn && tail.toolCallsJson == "[]"))
+                            val canRetry = !isRunningHere && (isFinalAssistantInTurn || isAssistantInterrupted || isLastUserWithoutReply)
+                            val canEdit = !isRunningHere && (isUserMsg || (isFinalAssistantInTurn && !turn.isMergedTurn && tail.toolCallsJson == "[]"))
                             val switchInfo = turn.resolveBranchSwitch(branchView.switchInfoByMessageId)
                             val turnUsage = remember(turn.messageIds, usageByMessage) {
                                 turn.messages.flatMap { usageByMessage[it.id].orEmpty() }
                             }
 
+                            // Reserve space inside the pinned row itself. It does not change when the
+                            // row leaves the viewport, when thoughts grow, or when the request ends.
+                            val pinnedHeight = if (readingSettings.chatPinAnswerStart && reading.pinnedMessageId == msg.id)
+                                reading.pinnedMinHeightPx else 0
+                            Column(Modifier.fillMaxWidth().heightIn(min = with(LocalDensity.current) { pinnedHeight.toDp() })) {
                             CompositionLocalProvider(LocalChatSearchQuery provides (if(showChatSearch) chatQuery else ""),
                                 LocalChatSearchFocus provides (if(showChatSearch && turn.containsMessageId(chatTarget?.messageId)) chatTarget else null)) {
                             if (msg.excludedFromContext) Text(stringResource(R.string.chat_excluded_badge), color = ForgeColors.AccentAmber, fontSize = ForgeType.Caption)
@@ -1195,9 +1296,10 @@ fun ChatScreen(
                                 }
                             )
                             }
+                            }
                         }
                         item(key = "__bottom_anchor__") {
-                            AnswerStartSpacer(reading, readingSettings.chatPinAnswerStart && isAgentRunning && !pageHasNewer)
+                            Spacer(Modifier.height(1.dp))
                         }
                         if(pageHasNewer) item(key="history-load-newer") {
                             TextButton(onClick={reading.follow=false;vm.loadNewerHistory()},modifier=Modifier.fillMaxWidth()) {
@@ -1233,13 +1335,12 @@ fun ChatScreen(
             }
 
             // Tool approval: a card right above the composer — the thumb is already there and the feed doesn't jump.
-            val isRunningHere = isAgentRunning && runningAgentSessionId == session?.id
             val queuedHere = queuedAll.filter { it.sessionId == session?.id }
             if (queuedHere.isNotEmpty()) {
                 QueuedInputsPanel(
                     items = queuedHere,
                     isAgentRunning = isRunningHere,
-                    canSendNow = isRunningHere || !isAgentRunning,
+                    canSendNow = isRunningHere || runningAgentSessionIds.size < contextSettings.maxParallelChats.coerceIn(1, 8),
                     onSendNow = { vm.sendQueuedNow(it) },
                     onEdit = { vm.editQueued(it) },
                     onRemove = { vm.removeQueued(it) }
@@ -1624,7 +1725,7 @@ fun ChatScreen(
                     )
                     val isCommandDraft = commandMode || com.forgemind.app.ui.ChatTerminalCommand.extract(composerText) != null
                     val hasDraft = composerText.isNotBlank() || draftAttachments.isNotEmpty()
-                    val showQueueActions = isAgentRunning && !isCommandDraft && hasDraft
+                    val showQueueActions = isRunningHere && !isCommandDraft && hasDraft
                     if (showQueueActions) {
                         Spacer(modifier = Modifier.weight(1f))
                     } else {
@@ -1747,19 +1848,19 @@ fun ChatScreen(
                         ForgeIconButton(
                             icon = FmIcons.Stop,
                             contentDescription = stringResource(R.string.action_stop_full),
-                            onClick = { vm.stopAgent() },
+                            onClick = { vm.stopAgent(session?.id) },
                             tint = ForgeColors.DangerRed,
                             size = 44.dp,
                             iconSize = 20.dp
                         )
-                    } else if (isAgentRunning && !isCommandDraft) {
+                    } else if (isRunningHere && !isCommandDraft) {
                         val stopDesc = stringResource(R.string.action_stop_full)
                         Row(
                             modifier = Modifier
                                 .height(44.dp)
                                 .clip(ForgeRadius.ShapeL)
                                 .background(ForgeColors.DangerRed.copy(alpha = 0.14f))
-                                .clickable(onClickLabel = stopDesc) { vm.stopAgent() }
+                                .clickable(onClickLabel = stopDesc) { vm.stopAgent(session?.id) }
                                 .padding(start = 14.dp, end = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1787,7 +1888,7 @@ fun ChatScreen(
                             Icon(
                                 FmIcons.ArrowUp,
                                 contentDescription = null,
-                                tint = if (canSend) Color.White else ForgeColors.TextDisabled,
+                                tint = if (canSend) ForgeColors.OnAccentFill else ForgeColors.TextDisabled,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1826,6 +1927,7 @@ fun ChatScreen(
     }
 
     if (showConnectionsSheet) {
+        com.forgemind.app.ui.components.RestoreDialogDensity {
         ModalBottomSheet(
             onDismissRequest = { showConnectionsSheet = false },
             containerColor = ForgeColors.SurfaceDark,
@@ -1842,6 +1944,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp)
             ) {
@@ -1923,7 +2026,7 @@ fun ChatScreen(
                         checked = agentBrowserTurbo,
                         onCheckedChange = { vm.toggleAgentBrowserTurbo() },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
+                            checkedThumbColor = ForgeColors.OnAccentFill,
                             checkedTrackColor = ForgeColors.AccentFill,
                             checkedBorderColor = Color.Transparent,
                             uncheckedThumbColor = ForgeColors.TextSecondary,
@@ -1973,6 +2076,7 @@ fun ChatScreen(
                 )
             }
         }
+        }
     }
 
     val teamParent by vm.teamWorkspaceSession.collectAsState()
@@ -2006,13 +2110,17 @@ fun ChatScreen(
             preserveFullHistoryPrefix = contextSettings.preserveFullHistoryPrefix,
             checkpoints = checkpoints,
             busy = compactionBusy,
-            agentBusy = isAgentRunning,
+            agentBusy = isRunningHere,
             omitted = contextSelection.omittedMessages,
             folded = foldedCount,
             compactionHistory = compressionEvents.filter { it.sessionId == session.id },
             autoCompactionPaused = session.id in compactionFailures,
             databaseMode = chatArchiveContext.databaseMode,
             effectiveSummaryLength = chatArchiveContext.summary.length,
+            compactionChunkTokens = contextSettings.compactionChunkTokens,
+            onCompactionChunkTokens = { chunkTok ->
+                vm.saveAgentSettings(contextSettings.copy(compactionChunkTokens = chunkTok))
+            },
             onLimit = vm::updateChatHistoryLimit,
             onCompact = vm::compactContextNow,
             onArchive = vm::archiveContextNow,
@@ -2108,7 +2216,7 @@ fun ChatScreen(
                             ),
                             fontSize = ForgeType.Caption,
                             maxLines = 1,
-                            color = if (agentBrowserTurbo) ForgeColors.TextPrimary else Color.Black
+                            color = if (agentBrowserTurbo) ForgeColors.TextPrimary else ForgeColors.contentOn(ForgeColors.AccentAmber)
                         )
                     }
                 }
@@ -2234,6 +2342,8 @@ private fun AiHomeAttachDialog(
         loading = false
     }
 
+    com.forgemind.app.ui.components.RestoreDialogDensity {
+    val maxAttachH = minOf(670.dp, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.88f)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2243,8 +2353,9 @@ private fun AiHomeAttachDialog(
             shape = ForgeRadius.ShapeL,
             border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
             modifier = Modifier
+                .imePadding()
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 670.dp)
+                .heightIn(max = maxAttachH)
         ) {
             Column(
                 modifier = Modifier
@@ -2571,6 +2682,7 @@ private fun AiHomeAttachDialog(
             }
         }
     }
+    }
 }
 
 internal fun resolveProviderStatusDotColor(
@@ -2676,6 +2788,7 @@ private fun ModelPickerBottomSheet(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    com.forgemind.app.ui.components.RestoreDialogDensity {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2686,6 +2799,7 @@ private fun ModelPickerBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3343,6 +3457,7 @@ private fun ModelPickerBottomSheet(
                 }
             }
         }
+    }
     }
 }
 

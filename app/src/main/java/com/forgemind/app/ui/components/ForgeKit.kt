@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -139,7 +141,7 @@ fun ForgeGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.(
             .fillMaxWidth()
             .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
-            .border(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.6f), ForgeRadius.ShapeM),
+            .border(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.45f), ForgeRadius.ShapeM),
         content = content
     )
 }
@@ -161,7 +163,7 @@ fun ForgeCard(
             .fillMaxWidth()
             .clip(ForgeRadius.ShapeM)
             .background(ForgeColors.SurfaceCard)
-            .border(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.6f), ForgeRadius.ShapeM)
+            .border(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.45f), ForgeRadius.ShapeM)
             .padding(ForgeSpace.M),
         verticalArrangement = Arrangement.spacedBy(ForgeSpace.S)
     ) {
@@ -198,10 +200,11 @@ fun ForgeNavRow(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .background(ForgeColors.SurfaceElevated, ForgeRadius.ShapeS),
+                .background(ForgeColors.AccentText.copy(alpha = 0.14f), ForgeRadius.ShapeS)
+                .border(1.dp, ForgeColors.AccentText.copy(alpha = 0.28f), ForgeRadius.ShapeS),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = ForgeColors.AccentText, modifier = Modifier.size(20.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -241,6 +244,7 @@ fun ForgeSwitchRow(
     checked: Boolean,
     subtitle: String? = null,
     enabled: Boolean = true,
+    quickControlId: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -266,12 +270,13 @@ fun ForgeSwitchRow(
                 )
             }
         }
+        com.forgemind.app.quickcontrols.QuickControlPinButton(quickControlId, title)
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = ForgeColors.OnAccentFill,
                 checkedTrackColor = ForgeColors.AccentFill,
                 uncheckedThumbColor = ForgeColors.TextTertiary,
                 uncheckedTrackColor = ForgeColors.SurfaceElevated,
@@ -294,9 +299,12 @@ fun ForgeTextSetting(
     modifier: Modifier = Modifier,
     placeholder: String? = null,
     minLines: Int = 1,
-    numeric: Boolean = false
+    numeric: Boolean = false,
+    secret: Boolean = false,
+    quickControlId: String? = null
 ) {
     var draft by androidx.compose.runtime.remember(saved) { androidx.compose.runtime.mutableStateOf(saved) }
+    var revealed by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val dirty = draft != saved
     val single = minLines <= 1
     androidx.compose.material3.OutlinedTextField(
@@ -307,21 +315,48 @@ fun ForgeTextSetting(
         singleLine = single,
         minLines = minLines,
         maxLines = if (single) 1 else 8,
+        visualTransformation = if (secret && !revealed) {
+            androidx.compose.ui.text.input.PasswordVisualTransformation()
+        } else {
+            androidx.compose.ui.text.input.VisualTransformation.None
+        },
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            keyboardType = if (numeric) androidx.compose.ui.text.input.KeyboardType.Number else androidx.compose.ui.text.input.KeyboardType.Text,
+            keyboardType = when {
+                numeric -> androidx.compose.ui.text.input.KeyboardType.Number
+                secret -> androidx.compose.ui.text.input.KeyboardType.Password
+                else -> androidx.compose.ui.text.input.KeyboardType.Text
+            },
+            autoCorrectEnabled = !secret,
             imeAction = if (single) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Default
         ),
         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (dirty) onCommit(draft) }),
         trailingIcon = {
-            AnimatedVisibility(visible = dirty, enter = fadeIn(ForgeMotion.enter()), exit = fadeOut(ForgeMotion.exit())) {
-                ForgeIconButton(
-                    icon = FmIcons.Check,
-                    contentDescription = saveDescription,
-                    onClick = { onCommit(draft) },
-                    active = true,
-                    size = 40.dp,
-                    iconSize = 20.dp
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                com.forgemind.app.quickcontrols.QuickControlPinButton(quickControlId, label)
+                if (secret) {
+                    androidx.compose.material3.IconButton(onClick = { revealed = !revealed }) {
+                        Icon(
+                            imageVector = if (revealed) Icons.Rounded.VisibilityOff
+                            else Icons.Rounded.Visibility,
+                            contentDescription = androidx.compose.ui.res.stringResource(
+                                if (revealed) com.forgemind.app.R.string.action_hide_secret
+                                else com.forgemind.app.R.string.action_show_secret
+                            ),
+                            tint = ForgeColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = dirty, enter = fadeIn(ForgeMotion.enter()), exit = fadeOut(ForgeMotion.exit())) {
+                    ForgeIconButton(
+                        icon = FmIcons.Check,
+                        contentDescription = saveDescription,
+                        onClick = { onCommit(draft) },
+                        active = true,
+                        size = 40.dp,
+                        iconSize = 20.dp
+                    )
+                }
             }
         },
         shape = ForgeRadius.ShapeS,
@@ -375,7 +410,7 @@ fun <T> ForgeSegmented(
                     fontSize = ForgeType.Meta,
                     lineHeight = 16.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSelected) Color.White else ForgeColors.TextSecondary,
+                    color = if (isSelected) ForgeColors.OnAccentFill else ForgeColors.TextSecondary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

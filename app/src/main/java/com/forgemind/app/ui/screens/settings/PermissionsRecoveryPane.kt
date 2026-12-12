@@ -500,7 +500,7 @@ internal fun PermissionsRecoveryHeaderAndList(
                             shape = ForgeRadius.ShapeS,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ForgeColors.AccentFill,
-                                contentColor = Color.White
+                                contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {

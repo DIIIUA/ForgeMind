@@ -18,7 +18,7 @@ import kotlin.math.abs
 class Feature11EdgeAndFloatingTests {
 
     @Test
-    fun `FREE trigger dragged near an edge re-snaps to that edge cleanly`() {
+    fun `layout editor FREE trigger dragged near an edge re-snaps to that edge cleanly`() {
         val freeTrigger = EdgeTriggerConfig(
             id = "t1",
             title = "Free",
@@ -38,7 +38,8 @@ class Feature11EdgeAndFloatingTests {
             screenW = 1080,
             screenH = 2400,
             edgeSnapBandPx = 156,
-            freeResnapBandPx = 72
+            freeResnapBandPx = 72,
+            allowReanchor = true
         )
         assertEquals(EdgeAnchor.LEFT, snappedLeft.anchor)
         assertTrue(snappedLeft.snapToEdge)
@@ -53,7 +54,8 @@ class Feature11EdgeAndFloatingTests {
             screenW = 1080,
             screenH = 2400,
             edgeSnapBandPx = 156,
-            freeResnapBandPx = 72
+            freeResnapBandPx = 72,
+            allowReanchor = true
         )
         assertEquals(EdgeAnchor.FREE, staysFree.anchor)
         assertFalse(staysFree.snapToEdge)
@@ -79,7 +81,8 @@ class Feature11EdgeAndFloatingTests {
             screenW = 1080,
             screenH = 2400,
             edgeSnapBandPx = 156,
-            freeResnapBandPx = 72
+            freeResnapBandPx = 72,
+            allowReanchor = true
         )
         assertEquals(EdgeAnchor.TOP, movedToTop.anchor)
         assertEquals(68, movedToTop.widthDp)
@@ -94,7 +97,8 @@ class Feature11EdgeAndFloatingTests {
             screenW = 1080,
             screenH = 2400,
             edgeSnapBandPx = 156,
-            freeResnapBandPx = 72
+            freeResnapBandPx = 72,
+            allowReanchor = true
         )
         assertEquals(EdgeAnchor.LEFT, movedBackToLeft.anchor)
         assertEquals(24, movedBackToLeft.widthDp)

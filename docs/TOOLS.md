@@ -1,6 +1,6 @@
 # ForgeMind tool protocol
 
-The 0.2.27 source registers **84 built-in tools in 13 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The 0.2.31 source registers **84 built-in tools in 13 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
 
 ## Calling tools
 

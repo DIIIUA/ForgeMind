@@ -2,7 +2,9 @@ package com.forgemind.app.edge
 
 import com.forgemind.app.data.model.EdgeAnchor
 import com.forgemind.app.data.model.EdgeTriggerConfig
+import com.forgemind.app.data.model.TriggerShape
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -27,6 +29,35 @@ object EdgeTriggerLayoutMath {
         val bottom: Int = 0
     )
 
+    /**
+     * Resolves display safe insets for draggable overlays (ticker & Edge buttons).
+     *
+     * In landscape mode the camera cutout sits on the left/right edge (cutout.top == 0) and the
+     * system status bar is frequently hidden (games/video/fullscreen) or thin, so ignoring-visibility
+     * status-bar insets must NOT block users from dragging the ticker or Edge buttons all the way
+     * to the top of the screen. In portrait, only the visible status bar or physical top cutout is
+     * reserved; in fullscreen portrait (visible bars == 0) only the physical cutout remains.
+     */
+    fun resolveOverlaySafeInsets(
+        isLandscape: Boolean,
+        cutout: SafeInsets,
+        visibleSystemBars: SafeInsets
+    ): SafeInsets = if (isLandscape) {
+        SafeInsets(
+            left = maxOf(cutout.left, visibleSystemBars.left),
+            top = cutout.top.coerceAtLeast(0),
+            right = maxOf(cutout.right, visibleSystemBars.right),
+            bottom = maxOf(cutout.bottom, visibleSystemBars.bottom)
+        )
+    } else {
+        SafeInsets(
+            left = maxOf(cutout.left, visibleSystemBars.left),
+            top = maxOf(cutout.top, visibleSystemBars.top),
+            right = maxOf(cutout.right, visibleSystemBars.right),
+            bottom = maxOf(cutout.bottom, visibleSystemBars.bottom)
+        )
+    }
+
     data class TriggerBox(
         val config: EdgeTriggerConfig,
         val viewW: Int,
@@ -44,6 +75,70 @@ object EdgeTriggerLayoutMath {
         val visualRight: Int,
         val visualBottom: Int
     )
+
+    data class VisualSize(val width: Int, val height: Int)
+
+    /** The full envelope of the rotated view, also used by its native alignment container. */
+    fun visualSize(shape: TriggerShape, width: Int, height: Int, cornerRadiusPx: Float = 0f): VisualSize =
+        if (shape == TriggerShape.DIAMOND) {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val radius = cornerRadiusPx.coerceIn(0f, minOf(w, h) / 2f)
+            // Rounded tips stop short of the unrounded rotated rectangle's envelope.
+            val extent = ceil((w + h) / kotlin.math.sqrt(2.0) -
+                2 * radius * (kotlin.math.sqrt(2.0) - 1)).toInt()
+            VisualSize(extent, extent)
+        } else VisualSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
+
+    fun placementAt(box: TriggerBox, x: Int, y: Int): Placement = buildPlacement(box, x, y)
+
+    /** Normal dragging stays on one edge. Only the layout editor may re-anchor a button. */
+    fun constrainDrag(
+        box: TriggerBox, requestedX: Int, requestedY: Int, screenW: Int, screenH: Int,
+        insets: SafeInsets = SafeInsets(), nonFlushSidePadPx: Int = 0,
+        editingLayout: Boolean = false
+    ): Placement {
+        val maxX = (screenW - box.viewW).coerceAtLeast(0)
+        val maxY = (screenH - box.viewH).coerceAtLeast(0)
+        val sidePad = if (box.config.isFlushEdgeShape() || editingLayout) 0 else nonFlushSidePadPx
+        val minY = maxOf(insets.top, sidePad).coerceIn(0, maxY)
+        val upperY = (screenH - maxOf(insets.bottom, sidePad) - box.viewH).coerceIn(minY, maxY)
+        val minX = insets.left.coerceIn(0, maxX)
+        val upperX = (screenW - insets.right - box.viewW).coerceIn(minX, maxX)
+        val y = requestedY.coerceIn(minY, upperY)
+        val x = requestedX.coerceIn(if (editingLayout) 0 else minX, if (editingLayout) maxX else upperX)
+        if (editingLayout || box.config.anchor == EdgeAnchor.FREE) return buildPlacement(box, x, y)
+        val (px, py) = when (box.config.anchor) {
+            EdgeAnchor.LEFT -> 0 to y
+            EdgeAnchor.RIGHT -> maxX to y
+            EdgeAnchor.TOP -> x to insets.top.coerceIn(0, maxY)
+            EdgeAnchor.BOTTOM -> x to (screenH - insets.bottom - box.viewH).coerceIn(0, maxY)
+            EdgeAnchor.FREE -> x to y
+        }
+        return buildPlacement(box, px, py)
+    }
+
+    /** Preserve the dropped visual centre when a new edge changes hitbox size or alignment. */
+    fun rebaseDrop(
+        original: TriggerBox, updated: EdgeTriggerConfig, dropX: Int, dropY: Int,
+        newViewW: Int, newViewH: Int, screenW: Int, screenH: Int,
+        insets: SafeInsets = SafeInsets(), nonFlushSidePadPx: Int = 0
+    ): EdgeTriggerConfig {
+        val visible = buildPlacement(original, dropX, dropY)
+        val x = ((visible.visualLeft + visible.visualRight - newViewW) / 2f).roundToInt()
+        val y = ((visible.visualTop + visible.visualBottom - newViewH) / 2f).roundToInt()
+        if (updated.anchor != EdgeAnchor.FREE) return updated.copy(
+            edgeOffsetFraction = computeFractionForDrop(updated.anchor, updated.isFlushEdgeShape(),
+                x, y, newViewW, newViewH, screenW, screenH, insets, nonFlushSidePadPx),
+            snapToEdge = true
+        ).normalized()
+        val top = maxOf(insets.top, if (updated.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
+        val bottom = maxOf(insets.bottom, if (updated.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
+        val usableW = (screenW - insets.left - insets.right - newViewW).coerceAtLeast(1)
+        val usableH = (screenH - top - bottom - newViewH).coerceAtLeast(1)
+        return updated.copy(freeXFraction = ((x - insets.left).toFloat() / usableW).coerceIn(0f, 1f),
+            freeYFraction = ((y - top).toFloat() / usableH).coerceIn(0f, 1f), snapToEdge = false).normalized()
+    }
 
     fun resolvePlacements(
         boxes: List<TriggerBox>,
@@ -336,10 +431,8 @@ object EdgeTriggerLayoutMath {
 
         for (i in items.indices) {
             val box = items[i].box
-            val trig = box.config
-            val edgeInset = if (trig.isFlushEdgeShape()) 0 else nonFlushEdgeInsetPx
-            val topSafe = maxOf(insets.top, if (trig.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
-            val bottomSafe = maxOf(insets.bottom, if (trig.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
+            // Compatibility parameter is intentionally ignored: every anchored shape meets its edge.
+            val edgeInset = 0
             val maxX = (screenW - box.viewW).coerceAtLeast(0)
             val maxY = (screenH - box.viewH).coerceAtLeast(0)
 
@@ -349,12 +442,12 @@ object EdgeTriggerLayoutMath {
                 EdgeAnchor.RIGHT -> (screenW - box.viewW - edgeInset).coerceIn(0, maxX) to
                     (resolvedCenters[i] - box.viewH * 0.5f).roundToInt().coerceIn(0, maxY)
                 EdgeAnchor.TOP -> (resolvedCenters[i] - box.viewW * 0.5f).roundToInt().coerceIn(0, maxX) to
-                    topSafe.coerceIn(0, maxY)
+                    insets.top.coerceIn(0, maxY)
                 EdgeAnchor.BOTTOM -> (resolvedCenters[i] - box.viewW * 0.5f).roundToInt().coerceIn(0, maxX) to
-                    (screenH - box.viewH - bottomSafe).coerceIn(0, maxY)
+                    (screenH - box.viewH - insets.bottom).coerceIn(0, maxY)
                 EdgeAnchor.FREE -> 0 to 0
             }
-            out[trig.id] = buildPlacement(box, px, py)
+            out[box.config.id] = buildPlacement(box, px, py)
         }
     }
 

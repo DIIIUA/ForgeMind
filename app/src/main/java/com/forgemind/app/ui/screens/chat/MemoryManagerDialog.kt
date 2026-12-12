@@ -164,27 +164,39 @@ fun MemoryProposalNotificationBanner(
                         onClick = { onApprove(first) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ForgeColors.AccentEmerald,
-                            contentColor = Color.White
+                            contentColor = ForgeColors.contentOn(ForgeColors.AccentEmerald)
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 32.dp)
                     ) {
-                        Text(stringResource(R.string.memory_approve), fontSize = ForgeType.Caption, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.memory_approve),
+                            fontSize = ForgeType.Caption,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 OutlinedButton(
                     enabled = !busy,
                     onClick = { onReject(first) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
-                    Text(stringResource(R.string.memory_reject), fontSize = ForgeType.Caption, color = ForgeColors.DangerRed)
+                    Text(
+                        stringResource(R.string.memory_reject),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.DangerRed,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = onOpenProposals,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
                     Text(
                         text = if (proposals.size > 1) {
@@ -193,7 +205,9 @@ fun MemoryProposalNotificationBanner(
                             stringResource(R.string.memory_details_btn)
                         },
                         fontSize = ForgeType.Caption,
-                        color = ForgeColors.AccentBlue
+                        color = ForgeColors.AccentBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -215,12 +229,14 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
             vm.memoryInitialTab.value = null
         }
     }
+    com.forgemind.app.ui.components.RestoreDialogDensity {
     Dialog(
         onDismissRequest = { if (!busy) closeDialog() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
+                .imePadding()
                 .widthIn(max = 600.dp)
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.90f),
@@ -234,6 +250,7 @@ fun MemoryManagerDialog(vm: MainViewModel, onDismiss: () -> Unit) {
                 onDismiss = closeDialog
             )
         }
+    }
     }
 }
 
@@ -676,6 +693,24 @@ fun MemoryManagerContent(
                         }
                     } else {
                         val applicableCount = proposals.count { isProposalApplicable(it, current.chatId) }
+                        var confirmRejectAll by remember { mutableStateOf(false) }
+                        if (confirmRejectAll) {
+                            AlertDialog(
+                                onDismissRequest = { confirmRejectAll = false },
+                                containerColor = ForgeColors.SurfaceCard,
+                                title = { Text(stringResource(R.string.memory_reject_all)) },
+                                text = { Text("${stringResource(R.string.memory_reject_all)} (${proposals.size})?") },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        confirmRejectAll = false
+                                        vm.rejectAllMemoryProposals(proposals)
+                                    }) { Text(stringResource(R.string.memory_reject_all), color = ForgeColors.DangerRed) }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { confirmRejectAll = false }) { Text(stringResource(R.string.action_cancel)) }
+                                }
+                            )
+                        }
                         if (proposals.size > 1) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -685,20 +720,31 @@ fun MemoryManagerContent(
                                     Button(
                                         enabled = !busy,
                                         onClick = { vm.approveAllApplicableMemoryProposals(proposals) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = Color.White),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).height(34.dp)
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = ForgeColors.contentOn(ForgeColors.AccentEmerald)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 34.dp)
                                     ) {
-                                        Text(stringResource(R.string.memory_approve_all_fmt, applicableCount), fontSize = ForgeType.Caption)
+                                        Text(
+                                            stringResource(R.string.memory_approve_all_fmt, applicableCount),
+                                            fontSize = ForgeType.Caption,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                                 OutlinedButton(
                                     enabled = !busy,
-                                    onClick = { vm.rejectAllMemoryProposals(proposals) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.weight(1f).height(34.dp)
+                                    onClick = { confirmRejectAll = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 34.dp)
                                 ) {
-                                    Text(stringResource(R.string.memory_reject_all), fontSize = ForgeType.Caption, color = ForgeColors.DangerRed)
+                                    Text(
+                                        stringResource(R.string.memory_reject_all),
+                                        fontSize = ForgeType.Caption,
+                                        color = ForgeColors.DangerRed,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -766,7 +812,7 @@ fun MemoryManagerContent(
                                             Button(
                                                 enabled = !busy,
                                                 onClick = { vm.approveMemoryProposal(proposal) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = Color.White),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = ForgeColors.contentOn(ForgeColors.AccentEmerald)),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                                 modifier = Modifier.height(32.dp)
                                             ) {
@@ -1036,7 +1082,7 @@ fun MemoryManagerContent(
                 Button(
                     onClick = { vm.approveMemoryProposal(proposal) { reviewing = null } },
                     enabled = !busy && applicable,
-                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentEmerald, contentColor = ForgeColors.contentOn(ForgeColors.AccentEmerald))
                 ) { Text(stringResource(R.string.memory_approve)) }
             },
             dismissButton = {

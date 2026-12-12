@@ -62,7 +62,7 @@ fun ForgeIconButton(
     cornerRadius: Dp = Dp.Unspecified
 ) {
     val accent = if (activeColor != Color.Unspecified) activeColor else ForgeColors.AccentText
-    val iconTint = if (tint != Color.Unspecified) tint else if (active) accent else ForgeColors.TextSecondary
+    val iconTint = if (tint != Color.Unspecified) tint else if (active) accent else ForgeColors.TextPrimary.copy(alpha = 0.84f)
     val container = if (containerColor != Color.Unspecified) containerColor
         else if (active) accent.copy(alpha = 0.16f) else Color.Transparent
     val shape = RoundedCornerShape(if (cornerRadius == Dp.Unspecified) size / 2 else cornerRadius)
@@ -153,7 +153,7 @@ fun ForgeFilledButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     containerColor: Color = ForgeColors.AccentFill,
-    contentColor: Color = Color.White,
+    contentColor: Color = ForgeColors.contentOn(containerColor),
     height: Dp = 44.dp,
     horizontalPadding: Dp = 18.dp
 ) {

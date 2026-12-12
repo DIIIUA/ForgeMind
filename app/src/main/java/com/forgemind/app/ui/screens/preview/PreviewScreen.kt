@@ -169,13 +169,14 @@ fun PreviewScreen(vm: MainViewModel) {
         lastDrawer = activeDrawer
     }
 
-    BackHandler(enabled = showTabsGrid) {
+    val isTopWindow = com.forgemind.app.ui.components.LocalEdgeWindowIsTop.current
+    BackHandler(enabled = isTopWindow && showTabsGrid) {
         showTabsGrid = false
     }
-    BackHandler(enabled = !showTabsGrid && activeDrawer != "none") {
+    BackHandler(enabled = isTopWindow && !showTabsGrid && activeDrawer != "none") {
         activeDrawer = "none"
     }
-    BackHandler(enabled = !showTabsGrid && activeDrawer == "none" && canGoBack) {
+    BackHandler(enabled = isTopWindow && !showTabsGrid && activeDrawer == "none" && canGoBack) {
         scope.launch { vm.browserController.goBack(forAgent = watchAgent) }
     }
 
@@ -190,11 +191,14 @@ fun PreviewScreen(vm: MainViewModel) {
         label = "liveDotAlpha"
     )
 
+    var lastObservedActiveUrl by remember { mutableStateOf(activeUrl) }
     LaunchedEffect(watchAgent, activeTabId) {
+        lastObservedActiveUrl = activeUrl
         urlInput = activeUrl
     }
 
-    LaunchedEffect(activeUrl, isUrlFocused) {
+    LaunchedEffect(activeUrl) {
+        lastObservedActiveUrl = activeUrl
         if (!isUrlFocused && activeUrl != urlInput) {
             urlInput = activeUrl
         }
@@ -203,9 +207,10 @@ fun PreviewScreen(vm: MainViewModel) {
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return
-        focusManager.clearFocus()
+        urlInput = trimmed
         showTabsGrid = false
         vm.openBrowserUrl(trimmed, forAgent = watchAgent)
+        focusManager.clearFocus()
     }
 
     fun openNewTabForCurrentMode() {
@@ -1045,7 +1050,7 @@ fun PreviewScreen(vm: MainViewModel) {
                             if (agentTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on
                         ),
                         fontSize = ForgeType.Caption,
-                        color = if (agentTurbo) ForgeColors.TextPrimary else Color.Black
+                        color = if (agentTurbo) ForgeColors.TextPrimary else ForgeColors.contentOn(ForgeColors.AccentAmber)
                     )
                 }
             },
@@ -1686,7 +1691,7 @@ private fun BrowserCookiesDialog(
                     Text(
                         stringResource(R.string.browser_cookies_import),
                         fontSize = ForgeType.Caption,
-                        color = Color.Black,
+                        color = ForgeColors.contentOn(modeAccent),
                         fontWeight = FontWeight.Bold
                     )
                 }

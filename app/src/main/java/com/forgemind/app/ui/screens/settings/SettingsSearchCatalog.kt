@@ -178,6 +178,26 @@ object SettingsSearchCatalog {
             target = "PROVIDERS"
         ),
         SettingsSearchEntry(
+            id = "parallel_chats",
+            titleEn = "Parallel chats (multiple models simultaneously)",
+            titleRu = "Параллельные чаты (несколько моделей одновременно)",
+            pathEn = "Agent → Permissions & Limits",
+            pathRu = "Агент → Права и лимиты",
+            keywords = "parallel chats concurrent multiple models simultaneous multi chat параллельные чаты одновременно несколько моделей слоты",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "AGENT_PERMISSIONS"
+        ),
+        SettingsSearchEntry(
+            id = "usage_budget",
+            titleEn = "Spend & Budget Dashboard (USD limits)",
+            titleRu = "Расходы и бюджет (лимиты USD)",
+            pathEn = "Models → Spend & Budget",
+            pathRu = "Модели → Расходы и бюджет",
+            keywords = "budget spend cost usd limit daily per run dashboard usage tokens money расходы бюджет лимит траты статистика деньги токены",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "USAGE_BUDGET"
+        ),
+        SettingsSearchEntry(
             id = "provider_pricing",
             titleEn = "Model token pricing & usage rates",
             titleRu = "Тарифы моделей и подсчёт расходов",

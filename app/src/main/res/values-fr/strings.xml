@@ -2743,4 +2743,50 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="media_gen_field_models_url">URL du catalogue de modèles (optionnel)</string>
     <string name="sched_status_queued">En file d’attente</string>
     <string name="sched_status_queued_pos_fmt">En file après la tâche active (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">Dépenses et budget</string>
+    <string name="settings_row_usage_budget_sub">Totaux USD jour/7j/30j, détail par modèle, plafonds stricts</string>
+    <string name="budget_period_today">Aujourd\'hui</string>
+    <string name="budget_period_7d">7 jours</string>
+    <string name="budget_period_30d">30 jours</string>
+    <string name="budget_daily_progress_title">Budget quotidien utilisé</string>
+    <string name="budget_limits_card_title">Plafonds stricts de dépenses (USD)</string>
+    <string name="budget_limits_desc">Arrête automatiquement l\'agent avant le tour suivant lorsque les dépenses USD connues atteignent le plafond quotidien ou par exécution. Vide ou 0 pour désactiver.</string>
+    <string name="budget_daily_limit_label">Plafond/jour (USD)</string>
+    <string name="budget_per_run_limit_label">Plafond/cycle (USD)</string>
+    <string name="budget_preset_off">Désact.</string>
+    <string name="budget_saved_toast">Plafonds budgétaires enregistrés</string>
+    <string name="budget_monthly_breakdown_title">Répartition mensuelle par modèle</string>
+    <string name="agent_budget_daily_exceeded_fmt">Plafond quotidien atteint ($%1$s / $%2$s). Modifiez-le dans Paramètres → Dépenses et budget.</string>
+    <string name="agent_budget_run_exceeded_fmt">Plafond par exécution atteint ($%1$s / $%2$s). Modifiez-le dans Paramètres → Dépenses et budget.</string>
+    <string name="unsaved_banner_hint">Modifications non enregistrées — appuyez sur Enregistrer</string>
+    <string name="unsaved_changes_title">Modifications non enregistrées</string>
+    <string name="unsaved_changes_body">Vos modifications actuelles ne sont pas enregistrées. Les ignorer et changer ?</string>
+    <string name="unsaved_discard_btn">Ignorer</string>
+    <string name="voice_handsfree_title">Mode vocal mains libres</string>
+    <string name="voice_handsfree_btn">Mode vocal mains libres</string>
+    <string name="voice_handsfree_listening">Écoute…</string>
+    <string name="voice_handsfree_transcribing">Transcription…</string>
+    <string name="voice_handsfree_thinking">Réflexion…</string>
+    <string name="voice_handsfree_speaking">Lecture vocale…</string>
+    <string name="voice_handsfree_paused">En pause</string>
+    <string name="voice_handsfree_tap_send">Parlez naturellement ou touchez l\'orbe pour envoyer</string>
+    <string name="voice_handsfree_tap_interrupt">Touchez l\'orbe pour interrompre et parler</string>
+    <string name="voice_handsfree_pause">Pause</string>
+    <string name="voice_handsfree_resume">Reprendre</string>
+    <string name="voice_handsfree_end">Terminer</string>
+    <string name="media_gen_field_max_images">Max d\'images par requête (1–100)</string>
+    <string name="media_gen_max_images_hint">Les API classiques (OpenAI, Imagen) autorisent généralement 4 images max par requête. Augmentez pour les passerelles compatibles.</string>
+    <string name="media_gen_max_images_warn">Les valeurs supérieures à 4 peuvent être rejetées (HTTP 400) par les API standard. À utiliser uniquement si ce point de terminaison le prend en charge.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">Chats parallèles (plusieurs modèles)</string>
+    <string name="settings_parallel_chats_sub">Nombre de chats différents pouvant exécuter des modèles et outils simultanément (1 = séquentiel)</string>
+    <string name="settings_parallel_chats_off">1 (Désact.)</string>
+    <string name="parallel_chats_dialog_title_fmt">Chats actifs (%1$d)</string>
+    <string name="parallel_chats_stop_all">Tout arrêter</string>
+    <string name="context_dlg_chunk_title">Taille de bloc de compaction</string>
+    <string name="context_dlg_chunk_auto">Auto</string>
+    <string name="context_dlg_chunk_hint_fmt">Nombre de jetons compressés par passe. Auto utilise jusqu\'à ≈%1$d jetons en toute sécurité sans réinjecter le résumé dans chaque bloc.</string>
 </resources>

@@ -852,4 +852,85 @@ class Release0226FixesTests {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `media_generate_image respects per-endpoint maxImagesPerRequest and exposes it in media_endpoints`() = runBlocking {
+        val tempDir = Files.createTempDirectory("fm_0229_maximg").toFile()
+        val seenN = AtomicReference<Int?>(null)
+        val b64Png = Base64.getEncoder().encodeToString(samplePngBytes)
+        val server = MiniLoopbackHttpServer { req ->
+            val obj = Json.parseToJsonElement(req.body).jsonObject
+            seenN.set(obj["n"]?.jsonPrimitive?.content?.toIntOrNull())
+            MockHttpResponse(
+                status = 200,
+                body = """{"created":1700000000,"data":[{"b64_json":"$b64Png"}]}""".toByteArray()
+            )
+        }
+        val port = server.port
+        try {
+            val ctx = fakeContext(tempDir)
+            val bridge = TermuxBridge(ctx)
+            val wm = WorkspaceManager(ctx, bridge, noopSnapshotDao())
+            val mediaSettings = MediaGenerationSettings(
+                endpoints = listOf(
+                    MediaEndpointConfig(
+                        id = "ep-classic",
+                        name = "Classic 4-Max",
+                        kind = MediaEndpointKind.IMAGE,
+                        protocol = MediaApiProtocol.OPENAI_IMAGES,
+                        enabled = true,
+                        isDefault = true,
+                        baseUrl = "http://127.0.0.1:$port/v1/images/generations",
+                        modelId = "gpt-image-1",
+                        maxImagesPerRequest = 4
+                    ),
+                    MediaEndpointConfig(
+                        id = "ep-bridge",
+                        name = "Venice Bridge 30-Max",
+                        kind = MediaEndpointKind.IMAGE,
+                        protocol = MediaApiProtocol.OPENAI_IMAGES,
+                        enabled = true,
+                        isDefault = false,
+                        baseUrl = "http://127.0.0.1:$port/v1/images/generations",
+                        modelId = "venice-agent",
+                        maxImagesPerRequest = 30
+                    )
+                )
+            )
+            val engine = MediaGenerationEngine(
+                workspaceManager = wm,
+                mediaSettingsProvider = { mediaSettings },
+                providerConfigsProvider = { emptyMap() },
+                isLocalOnlyMode = { false },
+                baseHttpClient = OkHttpClient()
+            )
+
+            // Verify buildEndpointsStatusJson reports each endpoint's individual max_images_per_request
+            val summary = engine.buildEndpointsStatusJson()
+            val eps = summary["endpoints"]!!.jsonArray
+            val byId = eps.associate {
+                it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject["max_images_per_request"]!!.jsonPrimitive.content.toIntOrNull()
+            }
+            assertEquals(4, byId["ep-classic"])
+            assertEquals(30, byId["ep-bridge"])
+
+            // Classic endpoint (max 4) clamps count=10 -> n=4
+            val resClassic = engine.generateImage(ImageGenerationRequest(prompt = "cat", endpointQuery = "ep-classic", count = 10, attachToChat = false))
+            assertTrue(resClassic.ok)
+            assertEquals(4, seenN.get())
+
+            // Bridge endpoint (max 30) forwards count=10 -> n=10 without clamping
+            val resBridge = engine.generateImage(ImageGenerationRequest(prompt = "cat", endpointQuery = "ep-bridge", count = 10, attachToChat = false))
+            assertTrue(resBridge.ok)
+            assertEquals(10, seenN.get())
+
+            // Bridge endpoint (max 30) clamps count=99 -> n=30
+            val resBridgeCap = engine.generateImage(ImageGenerationRequest(prompt = "cat", endpointQuery = "ep-bridge", count = 99, attachToChat = false))
+            assertTrue(resBridgeCap.ok)
+            assertEquals(30, seenN.get())
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
 }

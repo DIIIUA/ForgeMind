@@ -1186,9 +1186,10 @@ internal class AppLeverTools(
                             format = fmt
                         ).fold(
                             onSuccess = { res ->
+                                val safeData = com.forgemind.app.data.credentials.CredentialPrivacy.observationEverywhere(res.data)
                                 ToolRunOutput(
                                     "Exported ${res.count} cookie(s) [${res.format}] for tab [${res.tabId ?: "?"}] (${res.url}):\n" +
-                                        "Note: ${res.sharedJarNote}\n\n${res.data}"
+                                        "Note: ${res.sharedJarNote}\n\n$safeData"
                                 )
                             },
                             onFailure = { ToolRunOutput("cookies_export error: ${it.message}", isError = true) }

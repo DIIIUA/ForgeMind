@@ -58,7 +58,7 @@ internal fun ChatDrawerPanel(
     onSaveFolderArchiveOverride: (String, FolderArchiveOverride?) -> Unit,
     folders: List<ChatFolderEntity>,
     lineageGraph: ChatLineageGraph,
-    runningAgentSessionId: String?,
+    runningAgentSessionIds: Set<String>,
     pendingApprovalSessionIds: Set<String>,
     archiveUndo: MainViewModel.ArchivedSessionUndo?,
     searchResults: List<ChatSessionEntity>,
@@ -417,7 +417,7 @@ internal fun ChatDrawerPanel(
                             collapsedParents = if (collapsed) collapsedParents - s.id else collapsedParents + s.id
                         },
                         isSelected = s.id == currentSessionId,
-                        isRunning = runningAgentSessionId == s.id,
+                        isRunning = s.id in runningAgentSessionIds,
                         needsApproval = s.id in pendingApprovalSessionIds,
                         multiSelectMode = multiSelectMode,
                         isChecked = checked,

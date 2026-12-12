@@ -112,51 +112,194 @@ fun AgentRunPanel(vm: MainViewModel) {
     val taskPause by vm.taskPauseState.collectAsState()
     val requests by vm.activeApiRequests.collectAsState()
     val runningSessionId by vm.runningAgentSessionId.collectAsState()
-    val running by vm.isAgentRunning.collectAsState()
+    val runningIds by vm.runningAgentSessionIds.collectAsState()
+    val running = runningIds.isNotEmpty()
     val banner by vm.agentStatusBanner.collectAsState()
     val message by vm.runningAgentMessage.collectAsState()
     val approvals by vm.pendingApprovals.collectAsState()
     val fallback by vm.pendingModelFallback.collectAsState()
     var expanded by remember { mutableStateOf(false) }
-    if (running || approvals.isNotEmpty() || fallback != null) Surface(tonalElevation = 3.dp) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onClick = { expanded = !expanded }, modifier = Modifier.weight(1f)) {
-                    Text(when {
-                        taskPause == com.forgemind.app.agent.tasks.TaskPauseState.PAUSED -> stringResource(R.string.task_status_paused)
-                        approvals.isNotEmpty() -> stringResource(R.string.agent_panel_waiting_approval)
-                        fallback != null -> stringResource(R.string.agent_panel_waiting_fallback)
-                        message?.thinking?.isNotBlank() == true && message?.content.isNullOrBlank() -> stringResource(R.string.agent_panel_thinking)
-                        else -> banner ?: stringResource(R.string.agent_panel_working)
-                    }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+    if (running || approvals.isNotEmpty() || fallback != null) {
+        val statusColor = when {
+            approvals.isNotEmpty() || fallback != null -> ForgeColors.AccentAmber
+            taskPause == com.forgemind.app.agent.tasks.TaskPauseState.PAUSED -> ForgeColors.AccentAmber
+            else -> ForgeColors.AccentEmerald
+        }
+        val statusText = when {
+            taskPause == com.forgemind.app.agent.tasks.TaskPauseState.PAUSED -> stringResource(R.string.task_status_paused)
+            approvals.isNotEmpty() -> stringResource(R.string.agent_panel_waiting_approval)
+            fallback != null -> stringResource(R.string.agent_panel_waiting_fallback)
+            message?.thinking?.isNotBlank() == true && message?.content.isNullOrBlank() -> stringResource(R.string.agent_panel_thinking)
+            else -> banner ?: stringResource(R.string.agent_panel_working)
+        }
+        Surface(
+            color = ForgeColors.SurfaceCard,
+            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 340.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        onClick = { expanded = !expanded },
+                        shape = ForgeRadius.ShapeFull,
+                        color = ForgeColors.SurfaceElevated,
+                        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            StatusDot(color = statusColor, size = 7.dp)
+                            if (runningIds.size > 1) {
+                                ForgeBadge(text = "${runningIds.size}", color = ForgeColors.AccentEmerald)
+                            }
+                            Text(
+                                text = statusText,
+                                fontSize = ForgeType.Caption,
+                                fontWeight = FontWeight.Medium,
+                                color = ForgeColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = ForgeColors.TextTertiary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    ForgeActionPill(
+                        text = stringResource(R.string.agent_panel_to_chat),
+                        icon = FmIcons.Chat,
+                        onClick = vm::openRunningAgentChat,
+                        borderColor = ForgeColors.BorderSubtle,
+                        fontSize = ForgeType.Caption,
+                        minHeight = 34.dp,
+                        horizontalPadding = 10.dp
+                    )
+                    ForgeActionPill(
+                        text = stringResource(R.string.action_stop),
+                        icon = FmIcons.Stop,
+                        onClick = { vm.stopAgent(runningSessionId) },
+                        accentColor = ForgeColors.DangerRed,
+                        contentColor = ForgeColors.DangerRed,
+                        containerColor = ForgeColors.DangerRed.copy(alpha = 0.14f),
+                        borderColor = ForgeColors.DangerRed.copy(alpha = 0.35f),
+                        fontSize = ForgeType.Caption,
+                        minHeight = 34.dp,
+                        horizontalPadding = 10.dp
+                    )
                 }
-                OutlinedButton(onClick = vm::openRunningAgentChat) { Text(stringResource(R.string.agent_panel_to_chat)) }
-                OutlinedButton(onClick = vm::stopAgent) { Text(stringResource(R.string.action_stop)) }
-            }
-            TaskPlanStrip(vm, forRunningChat = true)
-            if (running) requests.lastOrNull { it.record.sessionId == runningSessionId }?.let { request ->
-                var now by remember(request.record.id) { mutableLongStateOf(System.nanoTime()) }
-                LaunchedEffect(request.record.id) { while (true) { now = System.nanoTime(); kotlinx.coroutines.delay(250) } }
-                Text(if (request.phase in setOf("connecting", "sending"))
-                    stringResource(R.string.api_request_sending_timer, request.elapsedSeconds(now))
-                else stringResource(R.string.api_request_timer, request.elapsedSeconds(now), request.idleRemainingSeconds(now)),
-                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
-                OutlinedButton(onClick = { vm.openApiJournal(request.record.sessionId.takeIf { it.isNotBlank() }) }) {
-                    Text(stringResource(R.string.api_journal_title))
+
+                TaskPlanStrip(vm, forRunningChat = true)
+
+                if (running) requests.lastOrNull { it.record.sessionId == runningSessionId }?.let { request ->
+                    var now by remember(request.record.id) { mutableLongStateOf(System.nanoTime()) }
+                    LaunchedEffect(request.record.id) { while (true) { now = System.nanoTime(); kotlinx.coroutines.delay(250) } }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (request.phase in setOf("connecting", "sending"))
+                                stringResource(R.string.api_request_sending_timer, request.elapsedSeconds(now))
+                            else stringResource(R.string.api_request_timer, request.elapsedSeconds(now), request.idleRemainingSeconds(now)),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ForgeActionPill(
+                            text = stringResource(R.string.api_journal_title),
+                            onClick = { vm.openApiJournal(request.record.sessionId.takeIf { it.isNotBlank() }) },
+                            borderColor = ForgeColors.BorderSubtle,
+                            fontSize = ForgeType.Caption,
+                            minHeight = 28.dp,
+                            horizontalPadding = 9.dp,
+                            verticalPadding = 3.dp
+                        )
+                    }
+                }
+
+                if (expanded) {
+                    Text(
+                        text = stringResource(
+                            R.string.agent_execution_budgets,
+                            com.forgemind.app.agent.codemode.CodeModeEngine.MAX_CALLS_PER_SCRIPT,
+                            com.forgemind.app.web.AgentBrowserController.BATCH_STEP_LIMIT
+                        ),
+                        fontSize = ForgeType.Caption,
+                        color = ForgeColors.TextTertiary,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    val previewText = message?.thinking?.takeLast(1200)?.takeIf { it.isNotBlank() }
+                        ?: message?.content?.takeLast(1200).orEmpty()
+                    if (previewText.isNotBlank()) {
+                        Surface(
+                            shape = ForgeRadius.ShapeS,
+                            color = ForgeColors.BgDeep.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                        ) {
+                            Text(
+                                text = previewText,
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.TextSecondary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
+                approvals.firstOrNull()?.let {
+                    PendingApprovalBanner(
+                        it,
+                        onAllow = { vm.resolveApproval(it.id, true) },
+                        onDeny = { vm.resolveApproval(it.id, false) },
+                        onEditArguments = { value -> vm.updateApprovalArguments(it.id, value) },
+                        onRemember = { vm.rememberApproval(it.id) },
+                        queueSize = approvals.size,
+                        inOtherChat = true,
+                        onOpenChat = vm::openRunningAgentChat
+                    )
+                }
+                fallback?.let {
+                    ModelFallbackBanner(
+                        it,
+                        onSwitch = { vm.resolveModelFallback(it.id, true) },
+                        onCancel = { vm.resolveModelFallback(it.id, false) },
+                        inOtherChat = true,
+                        onOpenChat = vm::openRunningAgentChat
+                    )
                 }
             }
-            if (expanded) Text(stringResource(R.string.agent_execution_budgets,
-                com.forgemind.app.agent.codemode.CodeModeEngine.MAX_CALLS_PER_SCRIPT,
-                com.forgemind.app.web.AgentBrowserController.BATCH_STEP_LIMIT),
-                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
-            if (expanded) Text(message?.thinking?.takeLast(1200)?.takeIf { it.isNotBlank() }
-                ?: message?.content?.takeLast(1200).orEmpty(), modifier = Modifier.padding(12.dp))
-            approvals.firstOrNull()?.let { PendingApprovalBanner(it,
-                onAllow = { vm.resolveApproval(it.id,true) }, onDeny = { vm.resolveApproval(it.id,false) },
-                onEditArguments = { value -> vm.updateApprovalArguments(it.id, value) }, onRemember = { vm.rememberApproval(it.id) },
-                queueSize = approvals.size, inOtherChat = true, onOpenChat = vm::openRunningAgentChat) }
-            fallback?.let { ModelFallbackBanner(it, onSwitch = { vm.resolveModelFallback(it.id,true) },
-                onCancel = { vm.resolveModelFallback(it.id,false) }, inOtherChat = true, onOpenChat = vm::openRunningAgentChat) }
         }
     }
 }

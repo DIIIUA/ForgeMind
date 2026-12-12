@@ -123,4 +123,39 @@ object TokenAccounting {
     fun perModel(rows:List<UsageAttemptRecord>):Map<Pair<String,String>,List<Total>> = rows.groupBy {
         it.providerId to it.modelId
     }.mapValues { totals(it.value,true) }
+
+    fun knownUsdTotal(rows: List<UsageAttemptRecord>): BigDecimal =
+        totals(rows, global = true)
+            .firstOrNull { it.currency.equals("USD", ignoreCase = true) }
+            ?.known ?: BigDecimal.ZERO
+
+    enum class SpendLimitKind { NONE, DAILY, PER_RUN }
+
+    data class SpendBudgetEvaluation(
+        val exceeded: Boolean,
+        val kind: SpendLimitKind,
+        val currentUsd: BigDecimal,
+        val limitUsd: BigDecimal
+    )
+
+    fun evaluateSpendBudget(
+        todayUsd: BigDecimal,
+        runUsd: BigDecimal,
+        dailyLimitUsd: Double,
+        perRunLimitUsd: Double
+    ): SpendBudgetEvaluation {
+        if (dailyLimitUsd > 0.0) {
+            val limit = BigDecimal.valueOf(dailyLimitUsd)
+            if (todayUsd >= limit) {
+                return SpendBudgetEvaluation(true, SpendLimitKind.DAILY, todayUsd, limit)
+            }
+        }
+        if (perRunLimitUsd > 0.0) {
+            val limit = BigDecimal.valueOf(perRunLimitUsd)
+            if (runUsd >= limit) {
+                return SpendBudgetEvaluation(true, SpendLimitKind.PER_RUN, runUsd, limit)
+            }
+        }
+        return SpendBudgetEvaluation(false, SpendLimitKind.NONE, todayUsd, BigDecimal.ZERO)
+    }
 }

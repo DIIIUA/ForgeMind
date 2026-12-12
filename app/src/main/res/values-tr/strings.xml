@@ -2743,4 +2743,50 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="media_gen_field_models_url">Model katalog URL’si (isteğe bağlı)</string>
     <string name="sched_status_queued">Sırada</string>
     <string name="sched_status_queued_pos_fmt">Aktif görevden sonra sırada (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">Harcama ve Bütçe</string>
+    <string name="settings_row_usage_budget_sub">Bugün/7g/30g USD toplamları, model dökümü, kesin sınırlar</string>
+    <string name="budget_period_today">Bugün</string>
+    <string name="budget_period_7d">7 gün</string>
+    <string name="budget_period_30d">30 gün</string>
+    <string name="budget_daily_progress_title">Günlük bütçe kullanımı</string>
+    <string name="budget_limits_card_title">Kesin harcama sınırları (USD)</string>
+    <string name="budget_limits_desc">Bilinen USD harcaması günlük veya çalıştırma sınırına ulaştığında ajanı sonraki adımdan önce otomatik durdurur. Devre dışı bırakmak için boş veya 0 bırakın.</string>
+    <string name="budget_daily_limit_label">Günlük sınır (USD)</string>
+    <string name="budget_per_run_limit_label">Çalıştırma sınırı (USD)</string>
+    <string name="budget_preset_off">Kapalı</string>
+    <string name="budget_saved_toast">Bütçe sınırları kaydedildi</string>
+    <string name="budget_monthly_breakdown_title">Modele göre aylık döküm</string>
+    <string name="agent_budget_daily_exceeded_fmt">Günlük harcama sınırına ulaşıldı ($%1$s / $%2$s). Ayarlar → Harcama ve Bütçe bölümünden değiştirin.</string>
+    <string name="agent_budget_run_exceeded_fmt">Çalıştırma harcama sınırına ulaşıldı ($%1$s / $%2$s). Ayarlar → Harcama ve Bütçe bölümünden değiştirin.</string>
+    <string name="unsaved_banner_hint">Kaydedilmemiş değişiklikler var — çıkmadan önce Kaydet\'e dokunun</string>
+    <string name="unsaved_changes_title">Kaydedilmemiş değişiklikler</string>
+    <string name="unsaved_changes_body">Mevcut düzenlemeleriniz kaydedilmedi. Vazgeçip geçilsin mi?</string>
+    <string name="unsaved_discard_btn">Vazgeç</string>
+    <string name="voice_handsfree_title">Eller Serbest Ses</string>
+    <string name="voice_handsfree_btn">Eller Serbest Ses</string>
+    <string name="voice_handsfree_listening">Dinleniyor…</string>
+    <string name="voice_handsfree_transcribing">Yazıya dökülüyor…</string>
+    <string name="voice_handsfree_thinking">Düşünüyor…</string>
+    <string name="voice_handsfree_speaking">Konuşuyor…</string>
+    <string name="voice_handsfree_paused">Duraklatıldı</string>
+    <string name="voice_handsfree_tap_send">Doğal konuşun veya hemen göndermek için küreye dokunun</string>
+    <string name="voice_handsfree_tap_interrupt">Sözünü kesip konuşmak için küreye dokunun</string>
+    <string name="voice_handsfree_pause">Duraklat</string>
+    <string name="voice_handsfree_resume">Devam et</string>
+    <string name="voice_handsfree_end">Bitir</string>
+    <string name="media_gen_field_max_images">İstek başına maks. görsel (1–100)</string>
+    <string name="media_gen_max_images_hint">Klasik API\'ler (OpenAI, Imagen) genelde istek başına en fazla 4 görsele izin verir. Daha fazlasını destekleyen köprüler için artırabilirsiniz.</string>
+    <string name="media_gen_max_images_warn">4\'ün üzerindeki değerler standart bulut API\'leri tarafından reddedilebilir (HTTP 400). Yalnızca bu uç nokta destekliyorsa artırın.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">Paralel sohbetler (çoklu model)</string>
+    <string name="settings_parallel_chats_sub">Aynı anda kaç farklı sohbetin model ve araç çalıştırabileceği (1 = sıralı)</string>
+    <string name="settings_parallel_chats_off">1 (Kapalı)</string>
+    <string name="parallel_chats_dialog_title_fmt">Çalışan sohbetler (%1$d)</string>
+    <string name="parallel_chats_stop_all">Tümünü durdur</string>
+    <string name="context_dlg_chunk_title">Sıkıştırma parça boyutu</string>
+    <string name="context_dlg_chunk_auto">Otomatik</string>
+    <string name="context_dlg_chunk_hint_fmt">Tek geçişte sıkıştırılacak token sayısı. Otomatik, özeti her parçaya geri eklemeden bu model için ≈%1$d tokena kadar güvenle kullanır.</string>
 </resources>

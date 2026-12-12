@@ -88,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -418,6 +419,30 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         }
     }
 
+    private fun executeQuickControl(binding: com.forgemind.app.data.model.QuickControlBinding) {
+        val legacy = com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)
+        val mcp = com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)
+        val spec = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id)
+        when {
+            legacy != null -> executeQuickAction(legacy)
+            mcp != null -> vm.toggleQuickMcpServer(mcp)
+            spec?.kind == com.forgemind.app.quickcontrols.QuickSettingKind.BOOLEAN -> vm.toggleQuickSetting(binding)
+            com.forgemind.app.quickcontrols.QuickChatAction.fromId(binding.id) != null -> {
+                openOrAddModuleWindow(EdgeModuleType.CHAT, getString(R.string.nav_chat))
+                vm.requestQuickChatAction(binding, windowed = true)
+            }
+            spec != null -> {
+                val existing = vm.edgeWorkspaceConfig.value.triggers.firstOrNull { it.quickControl == binding }
+                val trigger = existing ?: com.forgemind.app.quickcontrols.QuickControlActions.newTrigger(
+                    binding, com.forgemind.app.quickcontrols.QuickControlLabels.title(spec, resources.configuration.locales[0].language == "ru")
+                ).copy(showEdgeButton = false)
+                if (existing == null) vm.updateEdgeWorkspaceConfig { it.copy(triggers = it.triggers + trigger) }
+                EdgeWorkspaceBridge.openTriggerWindow(this, trigger.id, vm.edgeWorkspaceConfig.value.allowMultiWindow)
+            }
+            else -> vm.showToast("Кнопка недоступна. Измените её привязку.")
+        }
+    }
+
     private fun executeQuickAction(action: EdgeQuickAction) {
         val cfg = vm.edgeWorkspaceConfig.value
         when (action) {
@@ -499,7 +524,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     private fun openOrAddModuleWindow(module: EdgeModuleType, fallbackTitle: String) {
         val cfg = vm.edgeWorkspaceConfig.value
         val existing = cfg.triggers.firstOrNull {
-            it.enabled && it.quickAction == null && it.modules == listOf(module) &&
+            it.enabled && it.quickControl == null && it.quickAction == null && it.modules == listOf(module) &&
                 (module != EdgeModuleType.APP_SCREEN_PORTAL || it.portalSection == "SETTINGS")
         }
         if (existing != null) {
@@ -541,7 +566,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         val openSettingsTrigger = openIds.asReversed().firstNotNullOfOrNull { id ->
             cfg.triggers.firstOrNull { tr ->
                 tr.id == id &&
-                    tr.quickAction == null &&
+                    tr.quickControl == null && tr.quickAction == null &&
                     EdgeModuleType.APP_SCREEN_PORTAL in tr.modules &&
                     tr.portalSection.equals("SETTINGS", ignoreCase = true)
             }
@@ -670,11 +695,9 @@ class EdgeWorkspaceActivity : ComponentActivity() {
             onPickUploadSource = { src -> launchAttachmentPick(src, PickTarget.EXPLORER) },
             onLanguageChanged = { recreate() },
             onExecuteQuickAction = { executeQuickAction(it) },
+            onExecuteQuickControl = { executeQuickControl(it) },
             onOpenSettingsTabInline = { tab -> openSettingsWindow(tab) },
-            onHideToDesktop = {
-                EdgeWorkspaceBridge.closeAll()
-                finishWithoutAnimation()
-            }
+            onHideToDesktop = { EdgeWorkspaceBridge.closeAll() }
         )
 
         setContent {
@@ -682,6 +705,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 com.forgemind.app.ui.components.EditionAccessDialog(vm)
                 com.forgemind.app.ui.components.ApiJournalDialog(vm)
                 com.forgemind.app.ui.components.TaskPlanDialog(vm)
+                com.forgemind.app.ui.screens.chat.ArchiveImportDialog(vm)
                 val edgeConfig by vm.edgeWorkspaceConfig.collectAsState()
                 val setupProgress by vm.setupWizard.progress.collectAsState()
                 val settingsLoaded by vm.settingsLoaded.collectAsState()
@@ -691,6 +715,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 val hiddenForScreenCapture by EdgeWorkspaceBridge.hiddenForScreenCapture.collectAsState()
                 val pendingEditId by EdgeWorkspaceBridge.pendingEditTriggerId.collectAsState()
                 val pendingQuickAction by EdgeWorkspaceBridge.pendingQuickAction.collectAsState()
+                val pendingControl by EdgeWorkspaceBridge.pendingControl.collectAsState()
+                LaunchedEffect(pendingControl) {
+                    pendingControl?.let { EdgeWorkspaceBridge.consumePendingControl(); executeQuickControl(it) }
+                }
                 val toastMessage by vm.toastMessage.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -749,20 +777,33 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                     openIds.mapNotNull { id -> edgeConfig.triggers.firstOrNull { it.id == id } }
                 }
 
+                // Retain closing windows until their exit finishes. Stable keys keep chat state alive.
+                var retainedWindowIds by remember { mutableStateOf(openIds) }
+                val renderedWindowIds = EdgeWindowMotion.renderedIds(retainedWindowIds, openIds)
+                val renderedTriggers = renderedWindowIds.mapNotNull { id -> edgeConfig.triggers.firstOrNull { it.id == id } }
+                LaunchedEffect(openIds) {
+                    retainedWindowIds = renderedWindowIds
+                    val scale = kotlin.coroutines.coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor ?: 1f
+                    kotlinx.coroutines.delay((EdgeWindowMotion.RETAIN_MS * scale.coerceAtLeast(0f)).toLong())
+                    retainedWindowIds = openIds
+                }
+
                 // Auto-dismiss transparent stage when all windows are closed and neither wizard nor tutorial is active
                 val awaitingSystemPicker by awaitingSystemPickerState
                 LaunchedEffect(
                     openIds.size,
+                    renderedTriggers.size,
                     edgeConfig.layoutLocked,
                     editingTrigger,
                     pendingQuickAction,
+                    pendingControl,
                     pendingEditId,
                     awaitingSystemPicker,
                     showSetupWizard,
                     showButtonsTutorial
                 ) {
-                    if (openIds.isEmpty() && edgeConfig.layoutLocked && editingTrigger == null &&
-                        pendingQuickAction == null && pendingEditId == null && !awaitingSystemPicker &&
+                    if (openIds.isEmpty() && renderedTriggers.isEmpty() && edgeConfig.layoutLocked && editingTrigger == null &&
+                        pendingQuickAction == null && pendingControl == null && pendingEditId == null && !awaitingSystemPicker &&
                         !showSetupWizard && !showButtonsTutorial
                     ) {
                         finishWithoutAnimation()
@@ -834,40 +875,45 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 ) {
                                     if (edgeConfig.layoutLocked && !showSetupWizard && !showButtonsTutorial) {
                                         EdgeWorkspaceBridge.closeAll()
-                                        finishWithoutAnimation()
                                     }
                                 }
                         )
 
                         // Render every open frameless window in Z-order (keyed by trigger id so bringToFront never resets drag state)
-                        openTriggers.forEach { trig ->
+                        val topTriggerId = openTriggers.lastOrNull()?.id
+                        renderedTriggers.forEach { trig ->
                             key(trig.id) {
-                                EdgeFloatingWindowCard(
-                                    trigger = trig,
-                                    globalLocked = edgeConfig.layoutLocked,
-                                    stageWidthPx = stageW,
-                                    stageHeightPx = stageH,
-                                    visibleStageHeightPx = visibleStageH,
-                                    stageWidthDp = stageWDp,
-                                    stageHeightDp = stageHDp,
-                                    vm = vm,
-                                    callbacks = callbacks,
-                                    onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
-                                    onUpdateTrigger = { updated ->
-                                        val norm = updated.normalized()
-                                        vm.updateEdgeWorkspaceConfig { cur ->
-                                            cur.copy(
-                                                triggers = cur.triggers.map { if (it.id == norm.id) norm else it }
-                                            )
-                                        }
-                                    },
-                                    onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
-                                    onOpenEditor = {
-                                        isCreatingNew = false
-                                        editingTrigger = trig
-                                    },
-                                    onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
-                                )
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    com.forgemind.app.ui.components.LocalEdgeWindowIsTop provides (trig.id == topTriggerId)
+                                ) {
+                                    EdgeFloatingWindowCard(
+                                        trigger = trig,
+                                        isVisible = trig.id in openIds,
+                                        globalLocked = edgeConfig.layoutLocked,
+                                        stageWidthPx = stageW,
+                                        stageHeightPx = stageH,
+                                        visibleStageHeightPx = visibleStageH,
+                                        stageWidthDp = stageWDp,
+                                        stageHeightDp = stageHDp,
+                                        vm = vm,
+                                        callbacks = callbacks,
+                                        onBringToFront = { EdgeWorkspaceBridge.bringToFront(trig.id) },
+                                        onUpdateTrigger = { updated ->
+                                            val norm = updated.normalized()
+                                            vm.updateEdgeWorkspaceConfig { cur ->
+                                                cur.copy(
+                                                    triggers = cur.triggers.map { if (it.id == norm.id) norm else it }
+                                                )
+                                            }
+                                        },
+                                        onToggleLayoutEdit = { vm.setEdgeLayoutLocked(!edgeConfig.layoutLocked) },
+                                        onOpenEditor = {
+                                            isCreatingNew = false
+                                            editingTrigger = trig
+                                        },
+                                        onClose = { EdgeWorkspaceBridge.closeTrigger(trig.id) }
+                                    )
+                                }
                             }
                         }
 
@@ -880,6 +926,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                                 shadowElevation = 18.dp,
                                 modifier = Modifier
                                     .align(Alignment.Center)
+                                    .imePadding()
                                     .fillMaxWidth(0.96f)
                                     .fillMaxHeight(0.92f)
                             ) {
@@ -963,6 +1010,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .imePadding()
                             .padding(bottom = 12.dp, start = 12.dp, end = 12.dp)
                     ) {
                         Surface(
@@ -1115,6 +1163,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 editingTrigger?.let { target ->
                     EdgeTriggerEditorDialog(
                         initial = target,
+                        vm = vm,
                         isNew = isCreatingNew,
                         onDismiss = { editingTrigger = null },
                         onSave = { saved ->
@@ -1129,7 +1178,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                             }
                             // A new button opens its window so its content can be seen; editing an
                             // existing one leaves the windows as they were.
-                            if (clean.quickAction == null && isCreatingNew) {
+                            if (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(clean) && isCreatingNew) {
                                 EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceActivity, clean.id, edgeConfig.allowMultiWindow)
                             }
                             editingTrigger = null
@@ -1145,6 +1194,7 @@ class EdgeWorkspaceActivity : ComponentActivity() {
 @Composable
 private fun EdgeFloatingWindowCard(
     trigger: EdgeTriggerConfig,
+    isVisible: Boolean,
     globalLocked: Boolean,
     stageWidthPx: Int,
     stageHeightPx: Int,
@@ -1160,6 +1210,12 @@ private fun EdgeFloatingWindowCard(
     onClose: () -> Unit
 ) {
     val density = LocalDensity.current
+    val windowPresence = remember(trigger.id) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(isVisible) {
+        windowPresence.animateTo(if (isVisible) 1f else 0f,
+            androidx.compose.animation.core.tween(if (isVisible) EdgeWindowMotion.ENTER_MS else EdgeWindowMotion.EXIT_MS,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
     val isLocked = globalLocked || trigger.locked
     var isFullscreen by rememberSaveable(trigger.id) { mutableStateOf(trigger.presentation == WindowPresentation.FULLSCREEN_OVERLAY) }
 
@@ -1260,11 +1316,22 @@ private fun EdgeFloatingWindowCard(
     val latestOnUpdateTrigger by rememberUpdatedState(onUpdateTrigger)
     val latestOnBringToFront by rememberUpdatedState(onBringToFront)
 
-    val accentColor = remember(trigger.colorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(trigger.colorHex)) }.getOrDefault(ForgeColors.AccentText)
+    // Cache by the entire theme contract, not only by a saved per-window colour.
+    val bgBaseColor = remember(
+        trigger.windowBgHex, ForgeColors.SurfaceDark, ForgeColors.BgDeep,
+        ForgeColors.TextPrimary, ForgeColors.TextSecondary, ForgeColors.TextTertiary,
+        ForgeColors.AccentText, ForgeColors.AccentCyan, ForgeColors.AccentTint,
+        ForgeColors.AccentEmerald, ForgeColors.AccentAmber, ForgeColors.DangerRed
+    ) {
+        ForgeColors.windowBackground(
+            runCatching { Color(android.graphics.Color.parseColor(trigger.windowBgHex)) }.getOrDefault(ForgeColors.SurfaceDark)
+        )
     }
-    val bgBaseColor = remember(trigger.windowBgHex) {
-        runCatching { Color(android.graphics.Color.parseColor(trigger.windowBgHex)) }.getOrDefault(ForgeColors.SurfaceDark)
+    val accentColor = remember(trigger.colorHex, bgBaseColor, ForgeColors.AccentText) {
+        ForgeColors.readableOn(
+            runCatching { Color(android.graphics.Color.parseColor(trigger.colorHex)) }.getOrDefault(ForgeColors.AccentText),
+            listOf(bgBaseColor)
+        )
     }
     val cornerDp = if (isFullscreen) 0.dp else trigger.windowCornerRadiusDp.dp
     // Inset the rectangular content past the rounded corners (r * (1 - 1/sqrt(2))).
@@ -1310,15 +1377,21 @@ private fun EdgeFloatingWindowCard(
         onDispose { EdgeWorkspaceBridge.removeOpenWindowScreenBounds(trigger.id) }
     }
 
+    val isTopEdgeWindow = com.forgemind.app.ui.components.LocalEdgeWindowIsTop.current
     Surface(
         color = bgBaseColor.copy(alpha = trigger.windowAlpha),
         shape = RoundedCornerShape(cornerDp),
         border = when {
             !isLocked -> BorderStroke(1.8.dp, ForgeColors.AccentEmerald.copy(alpha = 0.85f))
             isFullscreen || showFramelessChrome -> null
-            else -> BorderStroke(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.75f))
+            isTopEdgeWindow -> BorderStroke(1.2.dp, ForgeColors.AccentFill.copy(alpha = 0.58f))
+            else -> BorderStroke(1.dp, ForgeColors.BorderSubtle.copy(alpha = 0.72f))
         },
-        shadowElevation = if (isFullscreen) 0.dp else 14.dp,
+        shadowElevation = when {
+            isFullscreen -> 0.dp
+            isTopEdgeWindow -> 18.dp
+            else -> 10.dp
+        },
         modifier = Modifier
             .offset {
                 if (isFullscreen) IntOffset.Zero else IntOffset(
@@ -1331,6 +1404,13 @@ private fun EdgeFloatingWindowCard(
                 val h = curH().roundToInt()
                 val placeable = measurable.measure(Constraints.fixed(w, h))
                 layout(w, h) { placeable.place(0, 0) }
+            }
+            .graphicsLayer {
+                val progress = windowPresence.value
+                alpha = progress
+                scaleX = .975f + .025f * progress
+                scaleY = scaleX
+                translationY = with(density) { 6.dp.toPx() } * (1f - progress)
             }
             .onGloballyPositioned { coords ->
                 val wRect = coords.boundsInWindow()
@@ -1347,13 +1427,24 @@ private fun EdgeFloatingWindowCard(
                 )
             }
             .clip(RoundedCornerShape(cornerDp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onBringToFront() }
+            .pointerInput(trigger.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        if (ev.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                            latestOnBringToFront()
+                        }
+                    }
+                }
+            }
     ) {
         Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
-            Column(modifier = Modifier.fillMaxSize().padding(contentInset)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentInset)
+                    .padding(top = if (showFramelessChrome) 24.dp else 0.dp)
+            ) {
                 // Ultra-sleek top bar (raw-screen-coordinate drag handle in edit mode, minimal controls when locked)
                 if (!showFramelessChrome) {
                     val tabRangesPx = remember(trigger.id) { HashMap<Int, Pair<Float, Float>>() }
@@ -1659,7 +1750,7 @@ private fun EdgeFloatingWindowCard(
                                     val dx = ev.getRawX(idx) - brState.downRawX
                                     val dy = ev.getRawY(idx) - brState.downRawY
                                     val maxW = (latestStageW - boxX).coerceAtLeast(latestMinW)
-                                    val maxH = (latestStageH - boxY).coerceAtMost(latestMaxH).coerceAtLeast(latestMinH)
+                                    val maxH = (latestVisibleStageH - boxY).coerceAtMost(latestMaxH).coerceAtLeast(latestMinH)
                                     boxW = (brState.startW + dx).coerceIn(latestMinW, maxW)
                                     boxH = (brState.startH + dy).coerceIn(latestMinH, maxH)
                                     true
@@ -1730,7 +1821,7 @@ private fun EdgeFloatingWindowCard(
                                     if (idx < 0) return@pointerInteropFilter true
                                     val dx = ev.getRawX(idx) - blState.downRawX
                                     val dy = ev.getRawY(idx) - blState.downRawY
-                                    val maxH = (latestStageH - boxY).coerceAtMost(latestMaxH).coerceAtLeast(latestMinH)
+                                    val maxH = (latestVisibleStageH - boxY).coerceAtMost(latestMaxH).coerceAtLeast(latestMinH)
                                     val nextX = (blState.startX + dx)
                                         .coerceIn(0f, (blState.fixedRightEdge - latestMinW).coerceAtLeast(0f))
                                     boxW = (blState.fixedRightEdge - nextX).coerceIn(latestMinW, latestStageW.toFloat())

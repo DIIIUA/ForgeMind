@@ -85,10 +85,10 @@ internal fun WebSearchSettingsPane(vm: MainViewModel) {
             onSelect = { vm.saveSearchSettings(saved.copy(primaryEngine = it)) }
         )
         when (saved.primaryEngine) {
-            SearchEngineType.TAVILY -> ForgeTextSetting("Tavily API Key", saved.tavilyApiKey, { vm.saveSearchSettings(saved.copy(tavilyApiKey = it)) }, save)
-            SearchEngineType.BRAVE -> ForgeTextSetting("Brave Search API Key", saved.braveApiKey, { vm.saveSearchSettings(saved.copy(braveApiKey = it)) }, save)
+            SearchEngineType.TAVILY -> ForgeTextSetting("Tavily API Key", saved.tavilyApiKey, { vm.saveSearchSettings(saved.copy(tavilyApiKey = it)) }, save, secret = true)
+            SearchEngineType.BRAVE -> ForgeTextSetting("Brave Search API Key", saved.braveApiKey, { vm.saveSearchSettings(saved.copy(braveApiKey = it)) }, save, secret = true)
             SearchEngineType.GOOGLE_CSE -> {
-                ForgeTextSetting("Google CSE API Key", saved.googleCseKey, { vm.saveSearchSettings(saved.copy(googleCseKey = it)) }, save)
+                ForgeTextSetting("Google CSE API Key", saved.googleCseKey, { vm.saveSearchSettings(saved.copy(googleCseKey = it)) }, save, secret = true)
                 ForgeTextSetting("Search Engine ID (cx)", saved.googleCseCx, { vm.saveSearchSettings(saved.copy(googleCseCx = it)) }, save)
             }
             SearchEngineType.SEARXNG -> ForgeTextSetting("SearXNG Base URL", saved.searxngUrl, { vm.saveSearchSettings(saved.copy(searxngUrl = it)) }, save)
@@ -96,7 +96,7 @@ internal fun WebSearchSettingsPane(vm: MainViewModel) {
         }
     }
     ForgeCard {
-        ForgeSwitchRow(stringResource(R.string.settings_headless_js), saved.enableJsScrape) {
+        ForgeSwitchRow(stringResource(R.string.settings_headless_js), saved.enableJsScrape, quickControlId = "setting:search:enableJsScrape") {
             vm.saveSearchSettings(saved.copy(enableJsScrape = it))
         }
     }
@@ -179,7 +179,7 @@ internal fun ScreenControlSettingsPane(vm: MainViewModel) {
             checked = hostCfg.visualTouchFeedback,
             onCheckedChange = { vm.updateMcpHostSettings(hostCfg.copy(visualTouchFeedback = it)) },
             subtitle = stringResource(R.string.a11y_visual_touch_desc)
-        )
+        , quickControlId = "setting:mcp_host:visualTouchFeedback")
     }
 }
 
@@ -254,21 +254,47 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
     }
 
     ForgeCard {
-        ForgeSwitchRow(stringResource(R.string.settings_enable_tools), a.enableTools) { put(a.copy(enableTools = it)) }
+        ForgeSwitchRow(stringResource(R.string.settings_enable_tools), a.enableTools, quickControlId = "setting:agent:enableTools") { put(a.copy(enableTools = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
         ForgeSwitchRow(
             title = stringResource(R.string.settings_code_mode_tools),
             checked = a.codeModeTools,
             subtitle = stringResource(R.string.settings_code_mode_tools_sub)
-        ) { put(a.copy(codeModeTools = it)) }
+        , quickControlId = "setting:agent:codeModeTools") { put(a.copy(codeModeTools = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_fallback_ask), a.askBeforeModelFallback, stringResource(R.string.settings_fallback_sub)) { put(a.copy(askBeforeModelFallback = it)) }
+        ForgeSwitchRow(stringResource(R.string.settings_fallback_ask), a.askBeforeModelFallback, stringResource(R.string.settings_fallback_sub), quickControlId = "setting:agent:askBeforeModelFallback") { put(a.copy(askBeforeModelFallback = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_local_only_mode), a.localOnlyMode, stringResource(R.string.settings_local_only_mode_sub)) { put(a.copy(localOnlyMode = it)) }
+        ForgeSwitchRow(stringResource(R.string.settings_local_only_mode), a.localOnlyMode, stringResource(R.string.settings_local_only_mode_sub), quickControlId = "setting:agent:localOnlyMode") { put(a.copy(localOnlyMode = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_parallel_calls), a.parallelToolCalls) { put(a.copy(parallelToolCalls = it)) }
+        ForgeSwitchRow(stringResource(R.string.settings_parallel_calls), a.parallelToolCalls, quickControlId = "setting:agent:parallelToolCalls") { put(a.copy(parallelToolCalls = it)) }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_auto_snapshot), a.autoSnapshotBeforeEdit) { put(a.copy(autoSnapshotBeforeEdit = it)) }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_parallel_chats_title),
+                fontSize = ForgeType.Body,
+                fontWeight = FontWeight.Medium,
+                color = ForgeColors.TextPrimary
+            )
+            Text(
+                text = stringResource(R.string.settings_parallel_chats_sub),
+                fontSize = ForgeType.Caption,
+                color = ForgeColors.TextSecondary
+            )
+            ForgeChoiceChips(
+                options = listOf(1, 2, 3, 4, 6, 8).map { n ->
+                    n to if (n == 1) stringResource(R.string.settings_parallel_chats_off) else n.toString()
+                },
+                selected = a.maxParallelChats.coerceIn(1, 8).let { cur ->
+                    listOf(1, 2, 3, 4, 6, 8).minBy { kotlin.math.abs(it - cur) }
+                },
+                onSelect = { put(a.copy(maxParallelChats = it)) }
+            )
+        }
+        HorizontalDivider(color = ForgeColors.Divider)
+        ForgeSwitchRow(stringResource(R.string.settings_auto_snapshot), a.autoSnapshotBeforeEdit, quickControlId = "setting:agent:autoSnapshotBeforeEdit") { put(a.copy(autoSnapshotBeforeEdit = it)) }
     }
 
     ForgeCard(title = stringResource(R.string.permissions_tools_title)) {
@@ -360,7 +386,7 @@ internal fun AgentContextSettingsPane(vm: MainViewModel) {
             title = stringResource(R.string.settings_preserve_full_history),
             checked = a.preserveFullHistoryPrefix,
             subtitle = stringResource(R.string.settings_preserve_full_history_sub)
-        ) { enabled ->
+        , quickControlId = "setting:agent:preserveFullHistoryPrefix") { enabled ->
             vm.saveAgentSettings(
                 a.copy(
                     preserveFullHistoryPrefix = enabled,
@@ -369,7 +395,7 @@ internal fun AgentContextSettingsPane(vm: MainViewModel) {
             )
         }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_auto_compact), a.autoCompactContext) {
+        ForgeSwitchRow(stringResource(R.string.settings_auto_compact), a.autoCompactContext, quickControlId = "setting:agent:autoCompactContext") {
             vm.saveAgentSettings(a.copy(autoCompactContext = it))
         }
         if (a.autoCompactContext) {
@@ -572,11 +598,11 @@ internal fun AgentPromptSettingsPane(vm: MainViewModel) {
 internal fun ChatReadingSettingsPane(vm: MainViewModel) {
     val a by vm.agentSettings.collectAsState()
     ForgeCard {
-        ForgeSwitchRow(stringResource(R.string.settings_reading_autofollow), a.chatAutoFollow) {
+        ForgeSwitchRow(stringResource(R.string.settings_reading_autofollow), a.chatAutoFollow, quickControlId = "setting:agent:chatAutoFollow") {
             vm.saveAgentSettings(a.copy(chatAutoFollow = it))
         }
         HorizontalDivider(color = ForgeColors.Divider)
-        ForgeSwitchRow(stringResource(R.string.settings_reading_pin_start), a.chatPinAnswerStart) {
+        ForgeSwitchRow(stringResource(R.string.settings_reading_pin_start), a.chatPinAnswerStart, quickControlId = "setting:agent:chatPinAnswerStart") {
             vm.saveAgentSettings(a.copy(chatPinAnswerStart = it))
         }
     }

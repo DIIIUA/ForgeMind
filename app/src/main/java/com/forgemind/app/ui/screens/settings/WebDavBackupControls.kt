@@ -42,10 +42,13 @@ internal fun WebDavBackupControls(vm: MainViewModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = draft.username, onValueChange = { draft = draft.copy(username = it) },
                 label = { Text(stringResource(R.string.webdav_username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = password, onValueChange = { password = it },
-                label = { Text(stringResource(R.string.webdav_password)) }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            com.forgemind.app.ui.components.SecretOutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text(stringResource(R.string.webdav_password)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.webdav_enabled), Modifier.weight(1f))
                 Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })

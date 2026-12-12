@@ -55,13 +55,13 @@ object AppShutdownCoordinator {
             val app = appCtx as? ForgeMindApp
             if (app != null) {
                 runCatching { app.container.agentEngine.cancelRun() }
-                runCatching { app.container.ttsManager.stop() }
+                runCatching { app.container.ttsManager.shutdown() }
                 runCatching { app.container.audioRecorder.cancelRecording() }
                 runCatching { app.container.sttManager.cancelAndroidSpeech() }
                 runCatching { app.container.voiceCaptureCoordinator.resetBusy() }
                 runCatching { app.container.localPreviewServer.stop() }
                 runCatching { app.container.mcpHostServer.stop() }
-                runCatching { app.container.chatDrafts.flushSoon() }
+                runCatching { app.container.chatDrafts.flushNowSync() }
             }
 
             // 3. Stop foreground agent service and clear the shared notification.

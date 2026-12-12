@@ -2774,4 +2774,50 @@
     <string name="media_gen_field_models_url">Models catalog URL (optional override)</string>
     <string name="sched_status_queued">Queued</string>
     <string name="sched_status_queued_pos_fmt">Queued after active run (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">Spend &amp; Budget</string>
+    <string name="settings_row_usage_budget_sub">Today/7d/30d USD totals, model breakdown, hard spend caps</string>
+    <string name="budget_period_today">Today</string>
+    <string name="budget_period_7d">7 days</string>
+    <string name="budget_period_30d">30 days</string>
+    <string name="budget_daily_progress_title">Daily budget usage</string>
+    <string name="budget_limits_card_title">Hard spend limits (USD)</string>
+    <string name="budget_limits_desc">Stops agent runs automatically before the next turn when known USD spend reaches your daily or per-run cap. Leave empty or 0 to disable.</string>
+    <string name="budget_daily_limit_label">Daily cap (USD)</string>
+    <string name="budget_per_run_limit_label">Per-run cap (USD)</string>
+    <string name="budget_preset_off">Off</string>
+    <string name="budget_saved_toast">Budget limits saved</string>
+    <string name="budget_monthly_breakdown_title">Monthly breakdown by model</string>
+    <string name="agent_budget_daily_exceeded_fmt">Daily spend limit reached ($%1$s / $%2$s). Adjust it in Settings → Spend &amp; Budget.</string>
+    <string name="agent_budget_run_exceeded_fmt">Per-run spend limit reached ($%1$s / $%2$s). Adjust it in Settings → Spend &amp; Budget.</string>
+    <string name="unsaved_banner_hint">You have unsaved changes — tap Save before leaving</string>
+    <string name="unsaved_changes_title">Unsaved changes</string>
+    <string name="unsaved_changes_body">Your current edits have not been saved. Discard them and switch?</string>
+    <string name="unsaved_discard_btn">Discard</string>
+    <string name="voice_handsfree_title">Hands-Free Voice</string>
+    <string name="voice_handsfree_btn">Hands-Free Voice</string>
+    <string name="voice_handsfree_listening">Listening…</string>
+    <string name="voice_handsfree_transcribing">Transcribing…</string>
+    <string name="voice_handsfree_thinking">Thinking…</string>
+    <string name="voice_handsfree_speaking">Speaking…</string>
+    <string name="voice_handsfree_paused">Paused</string>
+    <string name="voice_handsfree_tap_send">Speak naturally or tap orb to send now</string>
+    <string name="voice_handsfree_tap_interrupt">Tap orb to interrupt and speak</string>
+    <string name="voice_handsfree_pause">Pause</string>
+    <string name="voice_handsfree_resume">Resume</string>
+    <string name="voice_handsfree_end">End</string>
+    <string name="media_gen_field_max_images">Max images per request (1–100)</string>
+    <string name="media_gen_max_images_hint">Classic APIs (OpenAI, Imagen) usually allow up to 4 images per request. Increase for custom bridges or gateways that support more.</string>
+    <string name="media_gen_max_images_warn">Values above 4 may be rejected (HTTP 400) by standard cloud APIs. Use higher limits only if this endpoint/bridge supports them.</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">Parallel chats (simultaneous models)</string>
+    <string name="settings_parallel_chats_sub">How many different chats can run models and tools at the same time (1 = sequential)</string>
+    <string name="settings_parallel_chats_off">1 (Off)</string>
+    <string name="parallel_chats_dialog_title_fmt">Running chats (%1$d)</string>
+    <string name="parallel_chats_stop_all">Stop all</string>
+    <string name="context_dlg_chunk_title">Compaction chunk size</string>
+    <string name="context_dlg_chunk_auto">Auto</string>
+    <string name="context_dlg_chunk_hint_fmt">How many tokens to send per compaction pass. Auto uses up to ≈%1$d tokens safely for this model without feeding the growing summary back into each chunk.</string>
 </resources>

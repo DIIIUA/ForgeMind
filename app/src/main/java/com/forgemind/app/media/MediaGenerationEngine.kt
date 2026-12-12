@@ -21,10 +21,12 @@ import com.forgemind.app.llm.RequestDiagnosticsHub
 import com.forgemind.app.llm.RequestLabels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -86,10 +88,16 @@ data class VideoGenerationRequest(
     val internalProject: String = "default",
     val sshServer: String? = null,
     val attachToChat: Boolean = true,
-    val waitTimeoutSeconds: Int = 240,
+    val waitTimeoutSeconds: Int = DEFAULT_VIDEO_WAIT_TIMEOUT_SECONDS,
     val pollOnlyJobId: String? = null,
     val sessionId: String = ""
-)
+) {
+    companion object {
+        /** Default wait per call (3 min, configurable 10..600 s). Inside Code Mode, automatically yields 10 s before script timeout with IN_PROGRESS + job_id. */
+        const val DEFAULT_VIDEO_WAIT_TIMEOUT_SECONDS = 180
+        const val CODE_MODE_DEADLINE_BUFFER_MS = 10_000L
+    }
+}
 
 data class GeneratedMediaFile(
     val workspacePath: String,
@@ -266,6 +274,36 @@ class MediaGenerationEngine(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val DATA_URI_REGEX = Regex("""data:((?:image|video)/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)""")
 
+        internal fun appendPathSegmentsPreservingQuery(rawUrl: String, vararg segments: String): String {
+            val parsed = rawUrl.trim().toHttpUrlOrNull()
+            if (parsed != null) {
+                val b = parsed.newBuilder()
+                segments.forEach { seg -> if (seg.isNotBlank()) b.addPathSegment(seg) }
+                return b.build().toString()
+            }
+            val clean = rawUrl.trim().trimEnd('/')
+            val encoded = segments.filter { it.isNotBlank() }.joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+            return if (encoded.isEmpty()) clean else "$clean/$encoded"
+        }
+
+        internal fun replaceOrAppendVeniceRetrieve(rawUrl: String): String {
+            val parsed = rawUrl.trim().toHttpUrlOrNull()
+            if (parsed != null) {
+                val segs = parsed.pathSegments.filter { it.isNotEmpty() }
+                val b = parsed.newBuilder()
+                if (segs.lastOrNull() == "queue") {
+                    val lastIdx = parsed.pathSegments.indexOfLast { it == "queue" }
+                    if (lastIdx >= 0) {
+                        b.setPathSegment(lastIdx, "retrieve")
+                        return b.build().toString()
+                    }
+                }
+                return b.addPathSegment("retrieve").build().toString()
+            }
+            val clean = rawUrl.trim().trimEnd('/')
+            return if (clean.endsWith("/queue")) clean.removeSuffix("/queue") + "/retrieve" else "$clean/retrieve"
+        }
+
         /** Dot-separated path extractor supporting object keys and numeric array indices, e.g. `data.0.b64_json`. */
         fun extractJsonPath(root: JsonElement, path: String): JsonElement? {
             if (path.isBlank()) return null
@@ -381,6 +419,9 @@ class MediaGenerationEngine(
                         put("status", JsonPrimitive(reason))
                         put("default_size", JsonPrimitive(ep.defaultSize))
                         put("default_aspect_ratio", JsonPrimitive(ep.defaultAspectRatio))
+                        if (ep.kind == MediaEndpointKind.IMAGE) {
+                            put("max_images_per_request", JsonPrimitive(ep.resolvedMaxImages()))
+                        }
                         if (ep.kind == MediaEndpointKind.VIDEO) {
                             put("default_duration_seconds", JsonPrimitive(ep.defaultDurationSeconds))
                             put("default_resolution", JsonPrimitive(ep.defaultResolution))
@@ -418,7 +459,7 @@ class MediaGenerationEngine(
         val model = request.modelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: ep.resolvedModel()
         val url = ep.resolvedUrl(providers)
         val apiKey = ep.resolvedApiKey(providers)
-        val count = request.count.coerceIn(1, 4)
+        val count = request.count.coerceIn(1, ep.resolvedMaxImages())
 
         try {
             val (payloads, revisedPrompt) = withEndpointDiagnostics(ep, providers, model, request.sessionId, "media_image") { client ->
@@ -521,7 +562,14 @@ class MediaGenerationEngine(
         val model = request.modelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: ep.resolvedModel()
         val url = ep.resolvedUrl(providers)
         val apiKey = ep.resolvedApiKey(providers)
-        val waitBudgetMs = request.waitTimeoutSeconds.coerceIn(10, 600) * 1000L
+        val requestedWaitBudgetMs = request.waitTimeoutSeconds.coerceIn(10, 600) * 1000L
+        val codeModeDeadlineMs = currentCoroutineContext()[com.forgemind.app.agent.codemode.CodeModeDeadlineContext]?.deadlineMs
+        val waitBudgetMs = if (codeModeDeadlineMs != null) {
+            val remainingBeforeBuffer = codeModeDeadlineMs - System.currentTimeMillis() - VideoGenerationRequest.CODE_MODE_DEADLINE_BUFFER_MS
+            remainingBeforeBuffer.coerceIn(1_000L, requestedWaitBudgetMs)
+        } else {
+            requestedWaitBudgetMs
+        }
 
         try {
             val outcome = withEndpointDiagnostics(ep, providers, model, request.sessionId, "media_video") { client ->
@@ -534,6 +582,11 @@ class MediaGenerationEngine(
                 }
             }
             if (!outcome.completed) {
+                val detailMsg = if (outcome.statusLabel == "paused_in_progress") {
+                    "Task pause requested while video job is rendering on '${ep.name}'. Job preserved: resume polling with poll_only_job_id='${outcome.jobId}' and endpoint='${ep.id}'."
+                } else {
+                    "Video job is still rendering (${outcome.statusLabel}). Resume polling with poll_only_job_id='${outcome.jobId}' and endpoint='${ep.id}'."
+                }
                 return@withContext MediaGenerationResult(
                     ok = true,
                     status = "IN_PROGRESS",
@@ -542,7 +595,7 @@ class MediaGenerationEngine(
                     protocol = ep.protocol.name,
                     model = model,
                     jobId = outcome.jobId,
-                    error = "Video job is still rendering (${outcome.statusLabel}). Resume polling with poll_only_job_id='${outcome.jobId}' and endpoint='${ep.id}'.",
+                    error = detailMsg,
                     elapsedMs = System.currentTimeMillis() - startedAt
                 )
             }
@@ -715,19 +768,17 @@ class MediaGenerationEngine(
         val client = LlmHttpFactory.clientForConfig(synth, baseHttpClient)
         val hub = diagnostics
         if (hub == null) return block(client)
-        val prev = RequestDiagnostics.binding.get()
-        RequestDiagnostics.binding.set(
-            RequestBinding(
-                hub = hub,
-                labels = RequestLabels(synth),
-                sessionId = sessionId,
-                purpose = purpose
+        return kotlinx.coroutines.withContext(
+            RequestDiagnostics.binding.asContextElement(
+                RequestBinding(
+                    hub = hub,
+                    labels = RequestLabels(synth),
+                    sessionId = sessionId,
+                    purpose = purpose
+                )
             )
-        )
-        return try {
+        ) {
             block(client)
-        } finally {
-            if (prev == null) RequestDiagnostics.binding.remove() else RequestDiagnostics.binding.set(prev)
         }
     }
 
@@ -749,7 +800,58 @@ class MediaGenerationEngine(
         return builder
     }
 
-    private fun executeJsonPost(
+    private suspend fun isTaskPauseRequested(): Boolean =
+        currentCoroutineContext()[com.forgemind.app.agent.tasks.TaskRunContext]?.gate?.shouldSkipPendingTool() == true
+
+    private suspend fun delayOrPause(ms: Long): Boolean {
+        val gate = currentCoroutineContext()[com.forgemind.app.agent.tasks.TaskRunContext]?.gate
+        if (gate == null) {
+            delay(ms)
+            return false
+        }
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            currentCoroutineContext().ensureActive()
+            if (gate.shouldSkipPendingTool()) return true
+            delay(minOf(200L, (end - System.currentTimeMillis()).coerceAtLeast(1L)))
+        }
+        return gate.shouldSkipPendingTool()
+    }
+
+    private suspend fun <T> executeCancellable(
+        client: OkHttpClient,
+        req: Request,
+        onResponse: (okhttp3.Response, okhttp3.Call) -> T
+    ): T = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val call = client.newCall(req)
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (cont.isActive) {
+                    if (call.isCanceled()) cont.cancel(CancellationException("Media HTTP request cancelled", e))
+                    else cont.resumeWith(Result.failure(e))
+                }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val result = response.use { onResponse(it, call) }
+                    if (cont.isActive) cont.resumeWith(Result.success(result))
+                } catch (ce: CancellationException) {
+                    if (cont.isActive) cont.cancel(ce)
+                } catch (e: java.io.IOException) {
+                    if (cont.isActive) {
+                        if (call.isCanceled()) cont.cancel(CancellationException("Media HTTP stream cancelled", e))
+                        else cont.resumeWith(Result.failure(e))
+                    }
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(t))
+                }
+            }
+        })
+    }
+
+    private suspend fun executeJsonPost(
         client: OkHttpClient,
         url: String,
         body: JsonObject,
@@ -762,18 +864,18 @@ class MediaGenerationEngine(
         val req = buildAuthorizedRequest(url, ep, providers, apiKey, defaultAuthMode)
             .post(merged.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        client.newCall(req).execute().use { resp ->
+        return executeCancellable(client, req) { resp, _ ->
             val rawBytes = resp.body?.bytes() ?: ByteArray(0)
             val contentType = resp.header("Content-Type").orEmpty()
             if (!resp.isSuccessful) {
                 val snippet = rawBytes.toString(Charsets.UTF_8).take(500)
                 error("HTTP ${resp.code} from ${ep.name}: $snippet")
             }
-            return contentType to rawBytes
+            contentType to rawBytes
         }
     }
 
-    private fun executeAuthorizedGet(
+    private suspend fun executeAuthorizedGet(
         client: OkHttpClient,
         url: String,
         ep: MediaEndpointConfig,
@@ -786,7 +888,7 @@ class MediaGenerationEngine(
         return executeDownloadCall(client, req, ep.name, maxBytes)
     }
 
-    private fun downloadMediaUrl(
+    private suspend fun downloadMediaUrl(
         client: OkHttpClient,
         url: String,
         ep: MediaEndpointConfig,
@@ -810,46 +912,45 @@ class MediaGenerationEngine(
         return DecodedMediaPayload(bytes, mime)
     }
 
-    private fun executeDownloadCall(
+    private suspend fun executeDownloadCall(
         client: OkHttpClient,
         req: Request,
         label: String,
         maxBytes: Long
-    ): Pair<String, ByteArray> {
-        client.newCall(req).execute().use { resp ->
-            val ct = resp.header("Content-Type").orEmpty()
-            if (!resp.isSuccessful) {
-                val snippet = resp.body?.string().orEmpty().take(500)
-                error("HTTP ${resp.code} downloading media from $label: $snippet")
-            }
-            val body = resp.body ?: error("Empty response body from $label")
-            val contentLen = body.contentLength()
-            if (contentLen > maxBytes) {
-                error("Media response ($contentLen bytes) exceeds limit (${maxBytes / (1024 * 1024)} MiB).")
-            }
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(16_384)
-            var total = 0L
-            body.byteStream().use { stream ->
-                while (true) {
-                    val read = stream.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > maxBytes) {
-                        error("Media stream exceeded limit (${maxBytes / (1024 * 1024)} MiB).")
-                    }
-                    out.write(buf, 0, read)
-                }
-            }
-            return ct to out.toByteArray()
+    ): Pair<String, ByteArray> = executeCancellable(client, req) { resp, call ->
+        val ct = resp.header("Content-Type").orEmpty()
+        if (!resp.isSuccessful) {
+            val snippet = resp.body?.string().orEmpty().take(500)
+            error("HTTP ${resp.code} downloading media from $label: $snippet")
         }
+        val body = resp.body ?: error("Empty response body from $label")
+        val contentLen = body.contentLength()
+        if (contentLen > maxBytes) {
+            error("Media response ($contentLen bytes) exceeds limit (${maxBytes / (1024 * 1024)} MiB).")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        body.byteStream().use { stream ->
+            while (true) {
+                if (call.isCanceled()) throw CancellationException("Media download cancelled")
+                val read = stream.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    error("Media stream exceeded limit (${maxBytes / (1024 * 1024)} MiB).")
+                }
+                out.write(buf, 0, read)
+            }
+        }
+        ct to out.toByteArray()
     }
 
     // =========================================================================
     // IMAGE PROTOCOLS
     // =========================================================================
 
-    private fun executeOpenAiImage(
+    private suspend fun executeOpenAiImage(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -879,7 +980,7 @@ class MediaGenerationEngine(
             val httpReq = buildAuthorizedRequest(editUrl, ep, providers, apiKey, ProviderAuthMode.BEARER)
                 .post(mp.build())
                 .build()
-            client.newCall(httpReq).execute().use { resp ->
+            executeCancellable(client, httpReq) { resp, _ ->
                 val b = resp.body?.bytes() ?: ByteArray(0)
                 if (!resp.isSuccessful) error("HTTP ${resp.code} from ${ep.name}: ${b.toString(Charsets.UTF_8).take(500)}")
                 resp.header("Content-Type").orEmpty() to b
@@ -899,7 +1000,7 @@ class MediaGenerationEngine(
         return parseImageResponse(client, ep, providers, apiKey, ct, rawBytes, defaultAuthMode = ProviderAuthMode.BEARER)
     }
 
-    private fun executeOpenRouterChatImage(
+    private suspend fun executeOpenRouterChatImage(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -948,7 +1049,7 @@ class MediaGenerationEngine(
         return parseImageResponse(client, ep, providers, apiKey, ct, rawBytes, defaultAuthMode = ProviderAuthMode.BEARER)
     }
 
-    private fun executeVeniceImage(
+    private suspend fun executeVeniceImage(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -975,7 +1076,7 @@ class MediaGenerationEngine(
         return parseImageResponse(client, ep, providers, apiKey, ct, rawBytes, defaultAuthMode = ProviderAuthMode.BEARER)
     }
 
-    private fun executeGeminiImage(
+    private suspend fun executeGeminiImage(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -1033,7 +1134,7 @@ class MediaGenerationEngine(
         }
         val merged = LlmHttpFactory.mergeExtraBody(body, ep.extraBodyJson)
         val httpReq = reqBuilder.post(merged.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        val (ct, rawBytes) = client.newCall(httpReq).execute().use { resp ->
+        val (ct, rawBytes) = executeCancellable(client, httpReq) { resp, _ ->
             val b = resp.body?.bytes() ?: ByteArray(0)
             if (!resp.isSuccessful) error("HTTP ${resp.code} from ${ep.name}: ${b.toString(Charsets.UTF_8).take(500)}")
             resp.header("Content-Type").orEmpty() to b
@@ -1041,7 +1142,7 @@ class MediaGenerationEngine(
         return parseImageResponse(client, ep, providers, apiKey, ct, rawBytes, defaultAuthMode = ProviderAuthMode.NONE)
     }
 
-    private fun executeCustomImage(
+    private suspend fun executeCustomImage(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -1077,7 +1178,7 @@ class MediaGenerationEngine(
         return parseImageResponse(client, ep, providers, apiKey, ct, rawBytes, defaultAuthMode = defaultAuth)
     }
 
-    private fun parseImageResponse(
+    private suspend fun parseImageResponse(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -1095,7 +1196,7 @@ class MediaGenerationEngine(
         val results = mutableListOf<DecodedMediaPayload>()
         var revisedPrompt: String? = null
 
-        fun addFromStringValue(rawVal: String, defaultMime: String = "image/png") {
+        suspend fun addFromStringValue(rawVal: String, defaultMime: String = "image/png") {
             val s = rawVal.trim()
             if (s.isEmpty()) return
             val dataMatch = DATA_URI_REGEX.find(s)
@@ -1269,7 +1370,7 @@ class MediaGenerationEngine(
         var lastStatus = "queued"
         while (true) {
             currentCoroutineContext().ensureActive()
-            val statusUrl = "$baseUrl/${URLEncoder.encode(jobId, "UTF-8")}"
+            val statusUrl = appendPathSegmentsPreservingQuery(baseUrl, jobId)
             val (_, rawBytes) = executeAuthorizedGet(client, statusUrl, ep, providers, apiKey, ProviderAuthMode.BEARER, MAX_IMAGE_DOWNLOAD_BYTES)
             val obj = LlmHttpFactory.json.parseToJsonElement(rawBytes.toString(Charsets.UTF_8)).jsonObject
             lastStatus = obj["status"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
@@ -1281,7 +1382,8 @@ class MediaGenerationEngine(
                     val payload = if (!directUrl.isNullOrBlank()) {
                         downloadMediaUrl(client, directUrl, ep, providers, apiKey, withAuth = false, defaultAuthMode = ProviderAuthMode.BEARER, maxBytes = MAX_VIDEO_DOWNLOAD_BYTES)
                     } else {
-                        downloadMediaUrl(client, "$statusUrl/content", ep, providers, apiKey, withAuth = true, defaultAuthMode = ProviderAuthMode.BEARER, maxBytes = MAX_VIDEO_DOWNLOAD_BYTES)
+                        val contentUrl = appendPathSegmentsPreservingQuery(statusUrl, "content")
+                        downloadMediaUrl(client, contentUrl, ep, providers, apiKey, withAuth = true, defaultAuthMode = ProviderAuthMode.BEARER, maxBytes = MAX_VIDEO_DOWNLOAD_BYTES)
                     }
                     return VideoExecutionOutcome(completed = true, jobId = jobId, statusLabel = lastStatus, payloads = listOf(payload))
                 }
@@ -1290,10 +1392,15 @@ class MediaGenerationEngine(
                     error(errText)
                 }
             }
+            if (isTaskPauseRequested()) {
+                return VideoExecutionOutcome(completed = false, jobId = jobId, statusLabel = "paused_in_progress")
+            }
             if (System.currentTimeMillis() >= deadline) {
                 return VideoExecutionOutcome(completed = false, jobId = jobId, statusLabel = lastStatus.ifBlank { "in_progress" })
             }
-            delay(pollIntervalMs(waitBudgetMs))
+            if (delayOrPause(pollIntervalMs(waitBudgetMs))) {
+                return VideoExecutionOutcome(completed = false, jobId = jobId, statusLabel = "paused_in_progress")
+            }
         }
     }
 
@@ -1309,11 +1416,7 @@ class MediaGenerationEngine(
         waitBudgetMs: Long
     ): VideoExecutionOutcome {
         val queueUrl = url.trimEnd('/')
-        val retrieveUrl = if (queueUrl.endsWith("/queue")) {
-            queueUrl.removeSuffix("/queue") + "/retrieve"
-        } else {
-            "$queueUrl/retrieve"
-        }
+        val retrieveUrl = replaceOrAppendVeniceRetrieve(queueUrl)
         val queueId = pollOnlyJobId ?: run {
             val dur = (req.durationSeconds ?: ep.defaultDurationSeconds).coerceIn(1, 60)
             val body = buildJsonObject {
@@ -1367,10 +1470,15 @@ class MediaGenerationEngine(
                     error(obj["error"]?.toString()?.take(400) ?: "Venice video generation failed")
                 }
             }
+            if (isTaskPauseRequested()) {
+                return VideoExecutionOutcome(completed = false, jobId = queueId, statusLabel = "paused_in_progress")
+            }
             if (System.currentTimeMillis() >= deadline) {
                 return VideoExecutionOutcome(completed = false, jobId = queueId, statusLabel = lastStatus.ifBlank { "PROCESSING" })
             }
-            delay(pollIntervalMs(waitBudgetMs))
+            if (delayOrPause(pollIntervalMs(waitBudgetMs))) {
+                return VideoExecutionOutcome(completed = false, jobId = queueId, statusLabel = "paused_in_progress")
+            }
         }
     }
 
@@ -1411,7 +1519,7 @@ class MediaGenerationEngine(
             val httpReq = buildAuthorizedRequest(submitUrl, ep, providers, apiKey, ProviderAuthMode.NONE).apply {
                 if (ep.authMode == ProviderAuthMode.AUTO && apiKey.isNotBlank()) header("x-goog-api-key", apiKey)
             }.post(merged.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-            val raw = client.newCall(httpReq).execute().use { resp ->
+            val raw = executeCancellable(client, httpReq) { resp, _ ->
                 val txt = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code} from ${ep.name}: ${txt.take(500)}")
                 txt
@@ -1427,7 +1535,7 @@ class MediaGenerationEngine(
             val pollReq = buildAuthorizedRequest(pollUrl, ep, providers, apiKey, ProviderAuthMode.NONE).apply {
                 if (ep.authMode == ProviderAuthMode.AUTO && apiKey.isNotBlank()) header("x-goog-api-key", apiKey)
             }.get().build()
-            val raw = client.newCall(pollReq).execute().use { resp ->
+            val raw = executeCancellable(client, pollReq) { resp, _ ->
                 val txt = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code} polling ${ep.name}: ${txt.take(500)}")
                 txt
@@ -1457,10 +1565,15 @@ class MediaGenerationEngine(
                 }
                 return VideoExecutionOutcome(completed = true, jobId = opName, statusLabel = "done", payloads = payloads)
             }
+            if (isTaskPauseRequested()) {
+                return VideoExecutionOutcome(completed = false, jobId = opName, statusLabel = "paused_in_progress")
+            }
             if (System.currentTimeMillis() >= deadline) {
                 return VideoExecutionOutcome(completed = false, jobId = opName, statusLabel = "running")
             }
-            delay(pollIntervalMs(waitBudgetMs))
+            if (delayOrPause(pollIntervalMs(waitBudgetMs))) {
+                return VideoExecutionOutcome(completed = false, jobId = opName, statusLabel = "paused_in_progress")
+            }
         }
     }
 
@@ -1544,14 +1657,19 @@ class MediaGenerationEngine(
             if (extracted.isNotEmpty()) {
                 return VideoExecutionOutcome(completed = true, jobId = currentJobId, statusLabel = lastStatus.ifBlank { "completed" }, payloads = extracted)
             }
+            if (isTaskPauseRequested()) {
+                return VideoExecutionOutcome(completed = false, jobId = currentJobId, statusLabel = "paused_in_progress")
+            }
             if (System.currentTimeMillis() >= deadline) {
                 return VideoExecutionOutcome(completed = false, jobId = currentJobId, statusLabel = lastStatus.ifBlank { "processing" })
             }
-            delay(pollIntervalMs(waitBudgetMs))
+            if (delayOrPause(pollIntervalMs(waitBudgetMs))) {
+                return VideoExecutionOutcome(completed = false, jobId = currentJobId, statusLabel = "paused_in_progress")
+            }
         }
     }
 
-    private fun extractVideoFromJson(
+    private suspend fun extractVideoFromJson(
         client: OkHttpClient,
         ep: MediaEndpointConfig,
         providers: Map<String, ProviderConfig>,
@@ -1560,7 +1678,7 @@ class MediaGenerationEngine(
         defaultAuthMode: ProviderAuthMode
     ): List<DecodedMediaPayload> {
         val out = mutableListOf<DecodedMediaPayload>()
-        fun accept(raw: String) {
+        suspend fun accept(raw: String) {
             val s = raw.trim()
             if (s.isEmpty()) return
             val dataMatch = DATA_URI_REGEX.find(s)
@@ -1578,8 +1696,8 @@ class MediaGenerationEngine(
         }
         if (ep.outputJsonPath.isNotBlank()) {
             val hit = extractJsonPath(root, ep.outputJsonPath)
-            if (hit is JsonPrimitive) hit.contentOrNull?.let(::accept)
-            else if (hit is JsonArray) hit.forEach { (it as? JsonPrimitive)?.contentOrNull?.let(::accept) }
+            if (hit is JsonPrimitive) hit.contentOrNull?.let { accept(it) }
+            else if (hit is JsonArray) hit.forEach { el -> (el as? JsonPrimitive)?.contentOrNull?.let { accept(it) } }
             if (out.isNotEmpty()) return out
         }
         val candidates = listOf(
@@ -1588,7 +1706,7 @@ class MediaGenerationEngine(
         )
         for (path in candidates) {
             val el = extractJsonPath(root, path)
-            if (el is JsonPrimitive) el.contentOrNull?.let(::accept)
+            if (el is JsonPrimitive) el.contentOrNull?.let { accept(it) }
             if (out.isNotEmpty()) break
         }
         return out

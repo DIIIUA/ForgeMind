@@ -125,6 +125,9 @@ internal fun TempStorageSettingsPane(vm: MainViewModel) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             }
         } else {
+            if (busy) {
+                androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             current.categories.forEachIndexed { idx, item ->
                 if (idx > 0) HorizontalDivider(color = ForgeColors.Divider)
                 val titleRes = when (item.category) {
@@ -225,7 +228,7 @@ internal fun TempStorageSettingsPane(vm: MainViewModel) {
                 )
             }
             Button(
-                enabled = !busy && ((current?.totalFiles ?: 0) > 0 || current != null),
+                enabled = !busy && ((current?.totalFiles ?: 0) > 0 || (current?.totalBytes ?: 0L) > 0L),
                 colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed),
                 onClick = { confirmClearAll = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),

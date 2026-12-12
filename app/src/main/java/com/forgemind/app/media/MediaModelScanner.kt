@@ -177,11 +177,17 @@ class MediaModelScanner(
                             )
                             val imgCount = parsed.models.count { it.supportsImage }
                             val vidCount = parsed.models.count { it.supportsVideo }
+                            val stepStatus = when {
+                                parsed.models.isNotEmpty() -> "ok"
+                                parsed.format == "non_json" -> "non_json"
+                                parsed.format == "unrecognized_json" -> "unrecognized"
+                                else -> "empty"
+                            }
                             trace += MediaDiscoveryTraceStep(
                                 url = safeTraceUrl,
                                 httpCode = resp.code,
                                 latencyMs = elapsedMs,
-                                status = if (parsed.models.isNotEmpty()) "ok" else "empty",
+                                status = stepStatus,
                                 detectedFormat = parsed.format,
                                 rawEntriesCount = parsed.rawEntriesCount,
                                 matchedImageCount = imgCount,
@@ -802,7 +808,10 @@ class MediaModelScanner(
             }
             ProviderAuthMode.QUERY_KEY -> {
                 if (rawUrl.contains("key=", ignoreCase = true)) rawUrl
-                else if ('?' in rawUrl) "$rawUrl&key=$apiKey" else "$rawUrl?key=$apiKey"
+                else {
+                    val encoded = java.net.URLEncoder.encode(apiKey, "UTF-8")
+                    if ('?' in rawUrl) "$rawUrl&key=$encoded" else "$rawUrl?key=$encoded"
+                }
             }
             ProviderAuthMode.CUSTOM_HEADER -> {
                 val hdr = endpoint.customAuthHeader.trim().ifBlank { "Authorization" }

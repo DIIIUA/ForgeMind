@@ -146,7 +146,40 @@ class ConversationFeatureStore(
             resultMessageId = resultMessageId.ifBlank { it.resultMessageId }
         ) else it
     }))
-    @Synchronized fun releaseUnstartedRun(id: String) = save(state.copy(runs = state.runs.filterNot { it.id == id }))
+    /**
+     * Atomically claims an unstarted run OR promotes an existing QUEUED placeholder into STARTED.
+     * Prevents TOCTOU races between WorkManager and ScheduleService.onAgentIdle().
+     */
+    @Synchronized fun claimOrPromoteQueuedRun(run: com.forgemind.app.scheduling.ScheduledRun): Boolean {
+        val existing = state.runs.firstOrNull { it.id == run.id }
+        if (existing != null && existing.status != com.forgemind.app.scheduling.SchedulePolicy.STATUS_QUEUED) {
+            return false
+        }
+        val nextRuns = if (existing != null) {
+            state.runs.map { if (it.id == run.id) run else it }
+        } else {
+            (state.runs + run).takeLast(1000)
+        }
+        save(state.copy(runs = nextRuns))
+        return true
+    }
+
+    @Synchronized fun releaseUnstartedRun(id: String) = save(
+        state.copy(
+            runs = state.runs.filterNot {
+                it.id == id && (it.status == com.forgemind.app.scheduling.SchedulePolicy.STATUS_QUEUED || it.status == "STARTED")
+            }
+        )
+    )
+
+    /** Removes a run placeholder ONLY if it is still QUEUED (never deletes an already STARTED/DONE run). */
+    @Synchronized fun releaseQueuedRun(id: String) = save(
+        state.copy(
+            runs = state.runs.filterNot {
+                it.id == id && it.status == com.forgemind.app.scheduling.SchedulePolicy.STATUS_QUEUED
+            }
+        )
+    )
     @Synchronized fun updateScheduleObservability(
         taskId: String,
         expectedRevision: Long,

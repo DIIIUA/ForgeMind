@@ -83,15 +83,20 @@ class AgentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val status=intent?.getStringExtra(EXTRA_STATUS)?.takeIf{it.isNotBlank()} ?: getString(R.string.chat_agent_working)
-        if(!enterForeground(status))return START_NOT_STICKY
         if (intent?.action == ACTION_STOP_AGENT) {
+            wantedRunning = false
+            main.removeCallbacks(shutdown)
             runCatching {
                 (application as? ForgeMindApp)?.container?.agentEngine?.cancelRun()
             }
-            scheduleShutdown()
+            serviceReady = false
+            val stillActive = UnifiedStatusNotification.updateAgent(this, active = false, status = null)
+            UnifiedStatusNotification.detachOrRemoveForeground(this, stillActive)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
+        val status=intent?.getStringExtra(EXTRA_STATUS)?.takeIf{it.isNotBlank()} ?: getString(R.string.chat_agent_working)
+        if(!enterForeground(status))return START_NOT_STICKY
         if(!wantedRunning) {scheduleShutdown();return START_NOT_STICKY}
 
         if (wakeLock == null) {

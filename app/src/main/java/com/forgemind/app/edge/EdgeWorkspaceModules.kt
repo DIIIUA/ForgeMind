@@ -139,6 +139,7 @@ data class EdgeModuleCallbacks(
     val onPickUploadSource: (AttachmentPickSource) -> Unit,
     val onLanguageChanged: () -> Unit,
     val onExecuteQuickAction: (EdgeQuickAction) -> Unit,
+    val onExecuteQuickControl: (com.forgemind.app.data.model.QuickControlBinding) -> Unit,
     val onOpenSettingsTabInline: (String) -> Unit,
     val onHideToDesktop: () -> Unit
 )
@@ -196,9 +197,14 @@ fun EdgeModuleSurface(
     callbacks: EdgeModuleCallbacks,
     modifier: Modifier = Modifier
 ) {
+    if (module == EdgeModuleType.APP_SCREEN_PORTAL && trigger.quickControl != null) {
+        com.forgemind.app.quickcontrols.QuickSettingPane(trigger.quickControl, vm, modifier)
+        return
+    }
     var inlineSettingsTab by remember(trigger.id, module) { mutableStateOf<String?>(null) }
 
-    androidx.activity.compose.BackHandler(enabled = inlineSettingsTab != null) {
+    val isTopWindow = com.forgemind.app.ui.components.LocalEdgeWindowIsTop.current
+    androidx.activity.compose.BackHandler(enabled = isTopWindow && inlineSettingsTab != null) {
         inlineSettingsTab = null
     }
 
@@ -260,7 +266,9 @@ fun EdgeModuleSurface(
                     onImportZip = callbacks.onImportZip,
                     onPickSafFolder = callbacks.onPickSafFolder,
                     onToggleFloatingChat = { callbacks.onHideToDesktop() },
-                    isFloatingChatActive = true,
+                    isFloatingChatActive = false,
+                    showFloatingChatButton = false,
+                    quickActionsWindowed = true,
                     // Keep navigation in this window, without relying on a second window or
                     // changing the shared classic section. The existing Back action restores Chat.
                     onOpenSettingsTab = { inlineSettingsTab = it }
@@ -398,7 +406,8 @@ fun EdgeModuleSurface(
                 EdgeCustomButtonsPane(
                     trigger = trigger,
                     vm = vm,
-                    onExecuteQuickAction = callbacks.onExecuteQuickAction
+                    onExecuteQuickAction = callbacks.onExecuteQuickAction,
+                    onExecuteQuickControl = callbacks.onExecuteQuickControl
                 )
             }
         }
@@ -774,6 +783,9 @@ private fun EdgeMcpPane(
                         IconButton(onClick = { vm.testMcpServer(srv.id) }, modifier = Modifier.size(26.dp)) {
                             Icon(FmIcons.Refresh, null, tint = ForgeColors.AccentText, modifier = Modifier.size(15.dp))
                         }
+                        IconButton(onClick = { vm.pinQuickControl(com.forgemind.app.data.model.QuickControlBinding("mcp:${srv.id}"), srv.name) }, modifier = Modifier.size(30.dp)) {
+                            Icon(FmIcons.Layers, "Добавить быструю кнопку", Modifier.size(16.dp), tint = ForgeColors.TextSecondary)
+                        }
                         Switch(checked = srv.enabled, onCheckedChange = { vm.toggleMcpServer(srv, it) })
                     }
                 }
@@ -939,7 +951,7 @@ private fun EdgeSkillsPromptsPane(vm: MainViewModel) {
         ) {
             Button(
                 onClick = { vm.updateSessionCustomPrompt(promptDraft.trim()) },
-                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.AccentFill, contentColor = ForgeColors.contentOn(ForgeColors.AccentFill)),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f).height(34.dp)
             ) {
@@ -1074,7 +1086,9 @@ private fun EdgeAgentControlPane(
     vm: MainViewModel,
     onExecuteQuickAction: (EdgeQuickAction) -> Unit
 ) {
-    val isRunning by vm.isAgentRunning.collectAsState()
+    val runningIds by vm.runningAgentSessionIds.collectAsState()
+    val runningSid by vm.runningAgentSessionId.collectAsState()
+    val isRunning = runningIds.isNotEmpty()
     val banner by vm.agentStatusBanner.collectAsState()
     val approvals by vm.pendingApprovals.collectAsState()
 
@@ -1088,8 +1102,8 @@ private fun EdgeAgentControlPane(
     ) {
         Surface(
             color = ForgeColors.SurfaceCard,
-            shape = ForgeRadius.ShapeS,
-            border = BorderStroke(1.dp, if (isRunning) ForgeColors.AccentEmerald.copy(alpha = 0.6f) else ForgeColors.BorderSubtle),
+            shape = ForgeRadius.ShapeM,
+            border = BorderStroke(1.dp, if (isRunning) ForgeColors.AccentEmerald.copy(alpha = 0.55f) else ForgeColors.BorderHighlight.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1098,33 +1112,45 @@ private fun EdgeAgentControlPane(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    StatusDot(color = if (isRunning) ForgeColors.AccentEmerald else ForgeColors.TextTertiary)
-                    Column {
-                        Text(
-                            text = if (isRunning) stringResource(R.string.edge_agent_working) else stringResource(R.string.edge_agent_idle),
-                            fontSize = ForgeType.Meta,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ForgeColors.TextPrimary
-                        )
+                    StatusDot(color = if (isRunning) ForgeColors.AccentEmerald else ForgeColors.TextTertiary, size = 8.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (isRunning) stringResource(R.string.edge_agent_working) else stringResource(R.string.edge_agent_idle),
+                                fontSize = ForgeType.Meta,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ForgeColors.TextPrimary
+                            )
+                            if (runningIds.size > 1) {
+                                com.forgemind.app.ui.components.ForgeBadge(
+                                    text = "${runningIds.size}",
+                                    color = ForgeColors.AccentEmerald
+                                )
+                            }
+                        }
                         if (!banner.isNullOrBlank()) {
                             Text(banner.orEmpty(), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 if (isRunning) {
-                    Button(
-                        onClick = { vm.stopAgent() },
-                        colors = ButtonDefaults.buttonColors(containerColor = ForgeColors.DangerRed, contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Icon(FmIcons.Stop, null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_stop), fontSize = ForgeType.Caption)
-                    }
+                    com.forgemind.app.ui.components.ForgeActionPill(
+                        text = if (runningIds.size > 1) stringResource(R.string.parallel_chats_stop_all) else stringResource(R.string.action_stop),
+                        icon = FmIcons.Stop,
+                        onClick = { if (runningIds.size > 1) vm.stopAllAgents() else vm.stopAgent(runningSid) },
+                        accentColor = ForgeColors.DangerRed,
+                        contentColor = ForgeColors.DangerRed,
+                        containerColor = ForgeColors.DangerRed.copy(alpha = 0.14f),
+                        borderColor = ForgeColors.DangerRed.copy(alpha = 0.38f),
+                        fontSize = ForgeType.Caption,
+                        minHeight = 32.dp,
+                        horizontalPadding = 10.dp
+                    )
                 }
             }
         }
+
+        com.forgemind.app.ui.components.TaskPlanStrip(vm, forRunningChat = true)
 
         approvals.forEach { approval ->
             PendingApprovalBanner(
@@ -1265,7 +1291,8 @@ fun autoSpeakModeLabel(mode: AutoSpeakMode): String = when (mode) {
 private fun EdgeCustomButtonsPane(
     trigger: EdgeTriggerConfig,
     vm: MainViewModel,
-    onExecuteQuickAction: (EdgeQuickAction) -> Unit
+    onExecuteQuickAction: (EdgeQuickAction) -> Unit,
+    onExecuteQuickControl: (com.forgemind.app.data.model.QuickControlBinding) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1274,6 +1301,13 @@ private fun EdgeCustomButtonsPane(
             .verticalScroll(rememberScrollState())
             .padding(10.dp)
     ) {
+        trigger.customControls.chunked(trigger.customButtonColumns.coerceIn(1, 4)).forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { binding ->
+                    com.forgemind.app.quickcontrols.QuickControlTile(binding, vm, { onExecuteQuickControl(binding) }, Modifier.weight(1f))
+                }
+            }
+        }
         EdgeActionGrid(
             actions = trigger.customButtons,
             columns = trigger.customButtonColumns,
@@ -1458,10 +1492,11 @@ fun InAppAiTickerOverlay(
         val density = LocalDensity.current
         val maxHpx = constraints.maxHeight.coerceAtLeast(1)
         val stripHpx = with(density) { stripHeightDp.dp.roundToPx() }
-        // Inside the app the strip lives between the chat header and the input field: placed by the raw
-        // screen fraction (as over other apps) it covered the header and swallowed taps on its buttons.
-        val topSafePx = with(density) { 100.dp.roundToPx() }
-        val bottomSafePx = with(density) { 230.dp.roundToPx() }
+        // Inside the app in portrait the strip stays between the chat header and input field;
+        // in landscape / compact viewports keep top safe padding minimal so the ticker can reach the top.
+        val isCompactH = maxHeight < 520.dp
+        val topSafePx = with(density) { (if (isCompactH) 4.dp else 64.dp).roundToPx() }
+        val bottomSafePx = with(density) { (if (isCompactH) 72.dp else 180.dp).roundToPx() }
         val bandPx = (maxHpx - stripHpx - topSafePx - bottomSafePx).coerceAtLeast(1)
         var dragFraction by remember { mutableStateOf<Float?>(null) }
         var pendingFraction by remember { mutableStateOf<Float?>(null) }

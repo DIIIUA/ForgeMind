@@ -41,9 +41,13 @@ fun ProviderProxyFields(proxy: ProviderProxyConfig,portText: String,onPortChange
             if(proxy.authEnabled) {
                 OutlinedTextField(value=proxy.username,onValueChange={onChange(proxy.copy(username=it))},
                     label={Text(stringResource(R.string.proxy_username))},singleLine=true,modifier=Modifier.fillMaxWidth())
-                OutlinedTextField(value=proxy.password,onValueChange={onChange(proxy.copy(password=it,credentialsAvailable=true))},
-                    label={Text(stringResource(R.string.proxy_password))},singleLine=true,visualTransformation=PasswordVisualTransformation(),
-                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
+                com.forgemind.app.ui.components.SecretOutlinedTextField(
+                    value=proxy.password,
+                    onValueChange={onChange(proxy.copy(password=it,credentialsAvailable=true))},
+                    label={Text(stringResource(R.string.proxy_password))},
+                    singleLine=true,
+                    modifier=Modifier.fillMaxWidth()
+                )
                 Text(stringResource(R.string.proxy_secret_hint),style=MaterialTheme.typography.bodySmall)
                 if(!proxy.credentialsAvailable) Text(stringResource(R.string.proxy_secret_unavailable),color=MaterialTheme.colorScheme.error)
             }

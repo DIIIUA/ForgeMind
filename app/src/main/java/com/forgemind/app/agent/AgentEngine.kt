@@ -86,6 +86,7 @@ class AgentEngine(
     private val taskPlans: TaskPlanRepository? = null,
     private val historySource: com.forgemind.app.data.history.ChatHistorySource? = null,
     private val teamController: AgentTeamController? = null,
+    private val usageLedger: com.forgemind.app.data.usage.UsageLedgerRepository? = null,
     private val onRunStarting: (() -> Unit)? = null,
     private val onRunBecameIdle: (() -> Unit)? = null
 ) {
@@ -117,17 +118,26 @@ class AgentEngine(
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+    private val _runningSessionIds = MutableStateFlow<Set<String>>(emptySet())
+    val runningSessionIds: StateFlow<Set<String>> = _runningSessionIds.asStateFlow()
+
     private val _runningSessionId = MutableStateFlow<String?>(null)
     val runningSessionId: StateFlow<String?> = _runningSessionId.asStateFlow()
+
+    private val _statusBannersBySession = MutableStateFlow<Map<String, String>>(emptyMap())
+    val statusBannersBySession: StateFlow<Map<String, String>> = _statusBannersBySession.asStateFlow()
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     /**
-     * In-memory live snapshot of the currently streaming assistant message.
-     * UI overlays this on top of Room rows so streaming renders smoothly at 12+ Hz
-     * without hitting SQLite / Room invalidation / full CursorWindow reloads 20+ times/sec.
+     * Per-session in-memory live snapshots of currently streaming assistant messages.
+     * UI overlays the active chat's entry on top of Room rows so multiple parallel chats
+     * stream smoothly without fighting each other or hammering SQLite.
      */
+    private val _liveStreamingMessages = MutableStateFlow<Map<String, ChatMessageEntity>>(emptyMap())
+    val liveStreamingMessages: StateFlow<Map<String, ChatMessageEntity>> = _liveStreamingMessages.asStateFlow()
+
     private val _liveStreamingMessage = MutableStateFlow<ChatMessageEntity?>(null)
     val liveStreamingMessage: StateFlow<ChatMessageEntity?> = _liveStreamingMessage.asStateFlow()
 
@@ -144,30 +154,107 @@ class AgentEngine(
     private val fallbackApproval = ModelFallbackApproval()
     val pendingModelFallback = fallbackApproval.pending
     fun resolveModelFallback(id: String, allow: Boolean) {
-        synchronized(runStateLock) {
-            if (pendingModelFallback.value?.id != id) return
-            if (allow) fallbackApproval.resolve(id, true) else cancelRun()
+        val targetSid = synchronized(runStateLock) {
+            val pending = pendingModelFallback.value
+            if (pending?.id != id) return
+            if (allow) {
+                fallbackApproval.resolve(id, true)
+                return
+            }
+            pending.sessionId
         }
+        cancelRun(targetSid)
     }
+
+    private class ActiveRunSlot(
+        val sessionId: String,
+        val runToken: String,
+        val pauseGate: TaskPauseGate,
+        @Volatile var job: Job? = null,
+        @Volatile var toolBatchTarget: Pair<String, String>? = null,
+        @Volatile var streamToken: Long = 0L,
+        @Volatile var scheduledRunId: String? = null
+    )
 
     private val runStateLock = Any()
     private val compactionMutex = Mutex()
     val compactionFailures by lazy {com.forgemind.app.llm.AndroidCompactionFailures.create(context)}
-    private var activeJob: Job? = null
-    private var cancellingJob: Job? = null
-    @Volatile private var activeToolBatchTarget: Pair<String, String>? = null
-    private var storageRecoveryJob: Job? = null
+    private val activeRuns = LinkedHashMap<String, ActiveRunSlot>()
+    private val cancellingJobsBySession = LinkedHashMap<String, Pair<Job, Pair<String, String>?>>()
+    @Volatile private var focusedSessionId: String? = null
+    private val storageRecoveryJobs = mutableListOf<Job>()
     private var storageRecoveryMessage: ChatMessageEntity? = null
-    private var activePauseGate: TaskPauseGate? = null
+    private val _taskPauseStatesBySession = MutableStateFlow<Map<String, TaskPauseState>>(emptyMap())
+    val taskPauseStatesBySession: StateFlow<Map<String, TaskPauseState>> = _taskPauseStatesBySession.asStateFlow()
     private val _taskPauseState = MutableStateFlow(TaskPauseState.IDLE)
     val taskPauseState = _taskPauseState.asStateFlow()
-    private var scheduledRunId: String? = null
     @Volatile private var maintenance = false
     private var storageRecoveryFrozen = false
     @Volatile private var immediateHandoff = false
     private val immediateInputMutex = Mutex()
     private val startupCleanupDone = java.util.concurrent.atomic.AtomicBoolean(false)
     private var stopEpoch = 0L
+
+    fun setFocusedSession(sessionId: String?) {
+        synchronized(runStateLock) {
+            focusedSessionId = sessionId
+            syncLegacyRunFlowsLocked()
+        }
+    }
+
+    fun isSessionRunning(sessionId: String): Boolean = synchronized(runStateLock) {
+        activeRuns.containsKey(sessionId)
+    }
+
+    private fun effectiveMaxParallel(): Int =
+        settingsRepo.agentSettings.value.maxParallelChats.coerceIn(1, 8)
+
+    private fun canStartSlotLocked(sessionId: String): Boolean =
+        !maintenance && !immediateHandoff && !activeRuns.containsKey(sessionId) && activeRuns.size < effectiveMaxParallel()
+
+    private fun syncLegacyRunFlowsLocked() {
+        val ids = activeRuns.keys.toSet()
+        _runningSessionIds.value = ids
+        _isRunning.value = ids.isNotEmpty()
+        val focus = focusedSessionId?.takeIf { it in ids } ?: activeRuns.keys.lastOrNull()
+        _runningSessionId.value = focus
+        val liveMap = _liveStreamingMessages.value
+        _liveStreamingMessage.value = focus?.let { liveMap[it] } ?: liveMap.values.lastOrNull()
+        val banners = _statusBannersBySession.value
+        _statusBanner.value = focus?.let { banners[it] } ?: banners.values.lastOrNull()
+        val pauses = _taskPauseStatesBySession.value
+        _taskPauseState.value = focus?.let { pauses[it] } ?: TaskPauseState.IDLE
+    }
+
+    private fun updateSessionBanner(sessionId: String, text: String?) {
+        synchronized(runStateLock) {
+            if (!activeRuns.containsKey(sessionId) && text != null) return
+            val next = _statusBannersBySession.value.toMutableMap()
+            if (text == null) next.remove(sessionId) else next[sessionId] = text
+            _statusBannersBySession.value = next
+            syncLegacyRunFlowsLocked()
+        }
+    }
+
+    private fun updateSessionLiveMessage(sessionId: String, msg: ChatMessageEntity?) {
+        synchronized(runStateLock) {
+            val next = _liveStreamingMessages.value.toMutableMap()
+            if (msg == null) next.remove(sessionId) else next[sessionId] = msg
+            _liveStreamingMessages.value = next
+            syncLegacyRunFlowsLocked()
+        }
+    }
+
+    private fun clearSessionLiveMessageIfMatches(sessionId: String, msgId: String) {
+        synchronized(runStateLock) {
+            if (_liveStreamingMessages.value[sessionId]?.id == msgId) {
+                val next = _liveStreamingMessages.value.toMutableMap()
+                next.remove(sessionId)
+                _liveStreamingMessages.value = next
+                syncLegacyRunFlowsLocked()
+            }
+        }
+    }
 
     /**
      * Runs once per process startup to finalize dangling `RUNNING`/`NEEDS_APPROVAL` tool cards
@@ -207,13 +294,15 @@ class AgentEngine(
         val (previous, prevToolTarget, ticket)=synchronized(runStateLock) {
             check(!maintenance) { "Дождитесь завершения изменения истории" }
             immediateHandoff=true
-            val old=activeJob ?: cancellingJob
-            val oldTarget=activeToolBatchTarget
-            cancelRun()
-            Triple(old, oldTarget, stopEpoch)
+            val slot = activeRuns[sessionId]
+            val prevCancelling = cancellingJobsBySession[sessionId]
+            val old = slot?.job ?: prevCancelling?.first
+            val oldTarget = slot?.toolBatchTarget ?: prevCancelling?.second
+            Triple(old, oldTarget, stopEpoch + 1L)
         }
+        cancelRun(sessionId)
         try {
-            awaitCancellingJobBounded(previous, prevToolTarget)
+            awaitCancellingJobBounded(previous, prevToolTarget, sessionId)
             synchronized(runStateLock) {
                 if(stopEpoch!=ticket)return@synchronized false // an explicit newer Stop wins
                 immediateHandoff=false
@@ -222,13 +311,14 @@ class AgentEngine(
             }
         } finally { synchronized(runStateLock) {
             immediateHandoff=false
-            if(!_isRunning.value)AgentForegroundService.stop(context)
+            if(activeRuns.isEmpty())AgentForegroundService.stop(context)
         } }
     }
 
     private suspend fun awaitCancellingJobBounded(
         job: Job?,
         staleToolTarget: Pair<String, String>? = null,
+        sessionId: String? = null,
         timeoutMs: Long = CANCEL_JOIN_GRACE_MS
     ) {
         if (job == null) return
@@ -237,7 +327,11 @@ class AgentEngine(
             true
         } ?: false
         synchronized(runStateLock) {
-            if (cancellingJob === job) cancellingJob = null
+            if (sessionId != null) {
+                if (cancellingJobsBySession[sessionId]?.first === job) cancellingJobsBySession.remove(sessionId)
+            } else {
+                cancellingJobsBySession.entries.removeAll { it.value.first === job }
+            }
         }
         if (!completed) {
             android.util.Log.w(
@@ -298,13 +392,15 @@ class AgentEngine(
     }
 
     suspend fun <T> withMaintenance(block: suspend () -> T): T {
-        val pendingCancel = synchronized(runStateLock) {
-            if(_isRunning.value || maintenance || immediateHandoff)throw AgentMaintenanceBusy()
+        val pendingCancels = synchronized(runStateLock) {
+            if(activeRuns.isNotEmpty() || maintenance || immediateHandoff)throw AgentMaintenanceBusy()
             maintenance = true
-            cancellingJob
+            cancellingJobsBySession.entries.map { Triple(it.key, it.value.first, it.value.second) }
         }
         return try {
-            awaitCancellingJobBounded(pendingCancel)
+            for ((sid, job, target) in pendingCancels) {
+                awaitCancellingJobBounded(job, target, sid)
+            }
             block()
         } finally {
             synchronized(runStateLock) { maintenance = storageRecoveryFrozen }
@@ -319,10 +415,8 @@ class AgentEngine(
         manageForegroundService: Boolean = false,
         onFinished: (Boolean) -> Unit
     ): Boolean = synchronized(runStateLock) {
-        if (_isRunning.value || maintenance || immediateHandoff) return@synchronized false
-        scheduledRunId = runId
-        launchAgentJob(sessionId, null, onFinished = { success ->
-            synchronized(runStateLock) { if (scheduledRunId == runId) scheduledRunId = null }
+        if (!canStartSlotLocked(sessionId)) return@synchronized false
+        launchAgentJob(sessionId, null, scheduledRunId = runId, onFinished = { success ->
             onFinished(success)
         }) {
             val session = sessionDao.getById(sessionId) ?: error("Чат удалён")
@@ -333,8 +427,11 @@ class AgentEngine(
         true
     }
 
-    fun cancelScheduledTurn(runId: String) = synchronized(runStateLock) {
-        if (scheduledRunId == runId) cancelRun()
+    fun cancelScheduledTurn(runId: String) {
+        val targetSid = synchronized(runStateLock) {
+            activeRuns.values.firstOrNull { it.scheduledRunId == runId }?.sessionId
+        }
+        if (targetSid != null) cancelRun(targetSid)
     }
 
     /** Messages the user sent while the agent was busy (see [QueuedUserInput]). */
@@ -357,23 +454,22 @@ class AgentEngine(
         if (text.isBlank() && attachments.isEmpty()) return
         if (onReplyComplete != null) queuedReplyCallback = onReplyComplete
         _queuedInputs.update { it + QueuedUserInput(sessionId = sessionId, text = text, attachments = attachments, mode = mode) }
-        if (mode == QueuedInputMode.NEXT_STEP && _runningSessionId.value == sessionId) {
-            _pendingApprovals.value.toList().forEach { resolveApproval(it.id, false) }
-            pendingModelFallback.value?.let { fallbackApproval.resolve(it.id, false) }
+        if (mode == QueuedInputMode.NEXT_STEP && isSessionRunning(sessionId)) {
+            _pendingApprovals.value.filter { it.sessionId == sessionId }.forEach { resolveApproval(it.id, false) }
+            pendingModelFallback.value?.takeIf { it.sessionId == sessionId }?.let { fallbackApproval.resolve(it.id, false) }
         }
-        if (!_isRunning.value) drainQueueAfterRun()
+        if (synchronized(runStateLock) { canStartSlotLocked(sessionId) }) drainQueueAfterRun(preferredSessionId = sessionId)
     }
 
-    /** "Send now" on a queued item: hand it to the running agent, or start a turn if the agent is idle. */
+    /** "Send now" on a queued item: hand it to the running agent, or start a turn if a slot is available. */
     fun sendQueuedNow(id: String): Boolean {
         val item = _queuedInputs.value.firstOrNull { it.id == id } ?: return false
-        return if (_isRunning.value && _runningSessionId.value == item.sessionId) {
+        return if (isSessionRunning(item.sessionId)) {
             _queuedInputs.update { list -> list.map { if (it.id == id) it.copy(mode = QueuedInputMode.NEXT_STEP) else it } }
-            _pendingApprovals.value.toList().forEach { resolveApproval(it.id,false) }
-            pendingModelFallback.value?.let { fallbackApproval.resolve(it.id,false) }
+            _pendingApprovals.value.filter { it.sessionId == item.sessionId }.forEach { resolveApproval(it.id,false) }
+            pendingModelFallback.value?.takeIf { it.sessionId == item.sessionId }?.let { fallbackApproval.resolve(it.id,false) }
             true
-        } else if (!_isRunning.value) {
-            if (maintenance || immediateHandoff) return false
+        } else if (synchronized(runStateLock) { canStartSlotLocked(item.sessionId) }) {
             var removed: QueuedUserInput? = null
             _queuedInputs.update { list ->
                 removed = list.firstOrNull { it.id == id }
@@ -418,23 +514,32 @@ class AgentEngine(
     private fun hasNextStepInput(sessionId: String): Boolean =
         _queuedInputs.value.any { it.sessionId == sessionId && it.mode == QueuedInputMode.NEXT_STEP }
 
-    /** Start the queued messages of one chat (the most recently used first) as a new turn. */
+    /** Start queued messages into any free parallel slots (preferred chat first). */
     private fun drainQueueAfterRun(preferredSessionId: String? = null) {
-        val queue = _queuedInputs.value
-        if (queue.isEmpty() || _isRunning.value || maintenance || immediateHandoff) return
-        val sessionId = queue.firstOrNull { it.sessionId == preferredSessionId }?.sessionId ?: queue.first().sessionId
-        launchAgentJob(sessionId, queuedReplyCallback) {
-            val items = takeQueued(sessionId) { true }
-            if (items.isEmpty()) return@launchAgentJob ""
-            var session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
-            var parent = ConversationBranching.resolve(
-                messageGraph(sessionId),
-                session.branchSelectionsJson
-            ).activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
-            for (item in items) parent = insertUserMessage(sessionId, parent, item.text, item.attachments)
-            sessionDao.touchUpdatedAt(sessionId)
-            session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
-            runAgentLoop(initialSession = session, initialParentOverride = parent)
+        while (true) {
+            val nextSessionId = synchronized(runStateLock) {
+                if (maintenance || immediateHandoff || activeRuns.size >= effectiveMaxParallel()) return@synchronized null
+                val queue = _queuedInputs.value
+                if (queue.isEmpty()) return@synchronized null
+                val preferred = preferredSessionId?.takeIf { sid ->
+                    !activeRuns.containsKey(sid) && queue.any { it.sessionId == sid }
+                }
+                preferred ?: queue.firstOrNull { !activeRuns.containsKey(it.sessionId) }?.sessionId
+            } ?: break
+            val launched = launchAgentJob(nextSessionId, queuedReplyCallback) {
+                val items = takeQueued(nextSessionId) { true }
+                if (items.isEmpty()) return@launchAgentJob ""
+                var session = sessionDao.getById(nextSessionId) ?: return@launchAgentJob ""
+                var parent = ConversationBranching.resolve(
+                    messageGraph(nextSessionId),
+                    session.branchSelectionsJson
+                ).activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
+                for (item in items) parent = insertUserMessage(nextSessionId, parent, item.text, item.attachments)
+                sessionDao.touchUpdatedAt(nextSessionId)
+                session = sessionDao.getById(nextSessionId) ?: return@launchAgentJob ""
+                runAgentLoop(initialSession = session, initialParentOverride = parent)
+            }
+            if (!launched) break
         }
     }
 
@@ -513,10 +618,13 @@ class AgentEngine(
                 waiter.complete(ToolDecision(pending.editedArguments, true, true))
             } catch (failure: Exception) {
                 waiter.complete(ToolDecision(pending.editedArguments, false, false))
-                _statusBanner.value = uiStr(
-                    R.string.agent_approval_grant_failed_fmt,
-                    failure.message.orEmpty(),
-                    fallback = "Permission was not saved: ${failure.message}"
+                updateSessionBanner(
+                    pending.sessionId,
+                    uiStr(
+                        R.string.agent_approval_grant_failed_fmt,
+                        failure.message.orEmpty(),
+                        fallback = "Permission was not saved: ${failure.message}"
+                    )
                 )
             }
             _pendingApprovals.update { it.filterNot { p -> p.id == approvalId } }
@@ -525,15 +633,20 @@ class AgentEngine(
         }
     }
 
-    fun requestTaskPause() = synchronized(runStateLock) { activePauseGate?.request() }
-    fun resumeLiveTask() = synchronized(runStateLock) { activePauseGate?.resume() }
+    fun requestTaskPause(sessionId: String? = null) = synchronized(runStateLock) {
+        val target = sessionId ?: focusedSessionId ?: activeRuns.keys.lastOrNull()
+        target?.let { activeRuns[it]?.pauseGate?.request() }
+    }
+    fun resumeLiveTask(sessionId: String? = null) = synchronized(runStateLock) {
+        val target = sessionId ?: focusedSessionId ?: activeRuns.keys.lastOrNull()
+        target?.let { activeRuns[it]?.pauseGate?.resume() }
+    }
 
     suspend fun resumeSavedTask(sessionId: String, onReplyComplete: ((String) -> Unit)? = null) {
         val task = taskPlans?.get(sessionId) ?: error("Task storage is unavailable")
         check(task.status in setOf(TaskRunStatus.PAUSED, TaskRunStatus.INTERRUPTED, TaskRunStatus.WAITING_CONTINUATION, TaskRunStatus.STOPPED, TaskRunStatus.FAILED)) { "No interrupted task to resume" }
-        check(!_isRunning.value && !maintenance && !immediateHandoff) { "Another run is active" }
         synchronized(runStateLock) {
-            check(!_isRunning.value && !maintenance && !immediateHandoff) { "Another run is active" }
+            check(canStartSlotLocked(sessionId)) { "Another run is active" }
             sendUserTurn(sessionId, context.getString(R.string.task_resume_prompt), emptyList(), onReplyComplete ?: queuedReplyCallback)
         }
     }
@@ -547,15 +660,22 @@ class AgentEngine(
         val run = kotlinx.coroutines.currentCoroutineContext()[TaskRunContext] ?: return
         run.gate.boundary(onPaused = {
             taskPlans?.checkpoint(sessionId, run.gate.runId, phase, parent, paused = true)
-            _statusBanner.value = context.getString(R.string.task_status_paused)
-            streamingSpeech?.stop()
-            AgentForegroundService.stop(context)
+            updateSessionBanner(sessionId, context.getString(R.string.task_status_paused))
+            val token = synchronized(runStateLock) { activeRuns[sessionId]?.streamToken ?: 0L }
+            if (token > 0L) streamingSpeech?.stopIfToken(token)
+            val allPaused = synchronized(runStateLock) {
+                activeRuns.keys.all { _taskPauseStatesBySession.value[it] == TaskPauseState.PAUSED }
+            }
+            if (allPaused) AgentForegroundService.stop(context)
         }, onResumed = {
             taskPlans?.checkpoint(sessionId, run.gate.runId, phase, parent)
-            _statusBanner.value = context.getString(R.string.task_status_running)
+            updateSessionBanner(sessionId, context.getString(R.string.task_status_running))
             AgentForegroundService.startAndAwait(context, "")
             val speech = settingsRepo.voiceSettings.value
-            if (run.streamingSpeech && speech.autoSpeakReplies && speech.streamSpeakReplies) streamingSpeech?.startStreaming(speech)
+            if (run.streamingSpeech && speech.autoSpeakReplies && speech.streamSpeakReplies) {
+                val tok = streamingSpeech?.startStreaming(speech) ?: 0L
+                synchronized(runStateLock) { activeRuns[sessionId]?.streamToken = tok }
+            }
         })
     }
 
@@ -579,7 +699,7 @@ class AgentEngine(
                 if (!toolRegistry.requiresExecutionApproval(pending.toolName, args, settings, env) &&
                     toolRegistry.validateArguments(pending.toolName, args) == null) {
                     synchronized(runStateLock) {
-                        if (_runningSessionId.value == sessionId && approvalWaiters[id] === waiter)
+                        if (activeRuns.containsKey(sessionId) && approvalWaiters[id] === waiter)
                             waiter.complete(ToolDecision(args, approved = true, userConfirmed = false))
                     }
                 }
@@ -596,15 +716,17 @@ class AgentEngine(
         synchronized(runStateLock) {
             storageRecoveryFrozen = true
             maintenance = true
-            if (activeJob != null) storageRecoveryJob = activeJob
+            storageRecoveryJobs.clear()
+            activeRuns.values.mapNotNullTo(storageRecoveryJobs) { it.job }
             _liveStreamingMessage.value?.let { storageRecoveryMessage = it }
         }
         cancelRun()
     }
     suspend fun quiesceForStorageRecovery(): String = immediateInputMutex.withLock {
         freezeForStorageRecovery()
+        val jobs = synchronized(runStateLock) { storageRecoveryJobs.toList() }
         withTimeoutOrNull(CANCEL_JOIN_GRACE_MS) {
-            synchronized(runStateLock) { storageRecoveryJob }?.join()
+            jobs.forEach { it.join() }
         }
         capturedStorageRecoveryData()
     }
@@ -621,46 +743,90 @@ class AgentEngine(
             storageRecoveryMessage?.let { put("live_message",LlmHttpFactory.json.encodeToJsonElement(ChatMessageEntity.serializer(),it)) }
         }.toString()
 
-    fun cancelRun() {
-        var cancelledJob: Job? = null
-        var cancelledToolTarget: Pair<String, String>? = null
+    fun cancelRun() = cancelRun(sessionId = null)
+
+    fun cancelRun(sessionId: String?) {
+        val cancelledEntries = mutableListOf<Triple<String, Job, Pair<String, String>?>>()
+        val cancelledStreamTokens = mutableListOf<Long>()
+        var becameEmpty = false
         synchronized(runStateLock) {
             stopEpoch++
-            val prev = activeJob
-            if (prev != null) {
-                cancellingJob = prev
-                cancelledJob = prev
-                cancelledToolTarget = activeToolBatchTarget
-                prev.cancel()
+            if (sessionId == null) {
+                for ((sid, slot) in activeRuns) {
+                    slot.job?.let { job ->
+                        cancellingJobsBySession[sid] = job to slot.toolBatchTarget
+                        cancelledEntries += Triple(sid, job, slot.toolBatchTarget)
+                        job.cancel()
+                    }
+                    if (slot.streamToken > 0L) cancelledStreamTokens += slot.streamToken
+                }
+                activeRuns.clear()
+                fallbackApproval.cancel()
+                _statusBannersBySession.value = emptyMap()
+                _liveStreamingMessages.value = emptyMap()
+                _taskPauseStatesBySession.value = emptyMap()
+                approvalJobs.values.forEach { it.cancel() }
+                approvalJobs.clear()
+                approvalWaiters.values.forEach { it.cancel() }
+                approvalWaiters.clear()
+                _pendingApprovals.value = emptyList()
+                syncLegacyRunFlowsLocked()
+                becameEmpty = true
+            } else {
+                val slot = activeRuns.remove(sessionId)
+                if (slot != null) {
+                    slot.job?.let { job ->
+                        cancellingJobsBySession[sessionId] = job to slot.toolBatchTarget
+                        cancelledEntries += Triple(sessionId, job, slot.toolBatchTarget)
+                        job.cancel()
+                    }
+                    if (slot.streamToken > 0L) cancelledStreamTokens += slot.streamToken
+                }
+                if (pendingModelFallback.value?.sessionId == sessionId) {
+                    fallbackApproval.cancel()
+                }
+                _statusBannersBySession.value = _statusBannersBySession.value - sessionId
+                _liveStreamingMessages.value = _liveStreamingMessages.value - sessionId
+                _taskPauseStatesBySession.value = _taskPauseStatesBySession.value - sessionId
+                val toRemove = _pendingApprovals.value.filter { it.sessionId == sessionId }.map { it.id }.toSet()
+                if (toRemove.isNotEmpty()) {
+                    toRemove.forEach { aid ->
+                        approvalJobs.remove(aid)?.cancel()
+                        approvalWaiters.remove(aid)?.cancel()
+                    }
+                    _pendingApprovals.update { list -> list.filterNot { it.id in toRemove } }
+                }
+                syncLegacyRunFlowsLocked()
+                becameEmpty = activeRuns.isEmpty()
             }
-            fallbackApproval.cancel()
-            activeJob = null
-            activePauseGate = null
-            _taskPauseState.value = TaskPauseState.IDLE
-            _isRunning.value = false
-            _runningSessionId.value = null
-            _statusBanner.value = null
-            _liveStreamingMessage.value = null
-            approvalJobs.values.forEach { it.cancel() }
-            approvalJobs.clear()
-            approvalWaiters.values.forEach { it.cancel() }
-            approvalWaiters.clear()
-            _pendingApprovals.value = emptyList()
         }
-        runCatching { toolRegistry.cancelActiveOperations() }
-        streamingSpeech?.stop()
-        _queuedInputs.update { list -> list.map { it.copy(mode = QueuedInputMode.AFTER_RUN) } }
-        if(!immediateHandoff)AgentForegroundService.stop(context)
-        if (cancelledJob != null) {
-            val jobToWatch = cancelledJob
-            val targetToClean = cancelledToolTarget
+        if (becameEmpty) {
+            runCatching { toolRegistry.cancelActiveOperations() }
+            streamingSpeech?.stop()
+        } else {
+            cancelledStreamTokens.forEach { tok -> streamingSpeech?.stopIfToken(tok) }
+        }
+        if (sessionId == null) {
+            _queuedInputs.update { list -> list.map { it.copy(mode = QueuedInputMode.AFTER_RUN) } }
+        } else {
+            _queuedInputs.update { list ->
+                list.map { if (it.sessionId == sessionId) it.copy(mode = QueuedInputMode.AFTER_RUN) else it }
+            }
+        }
+        if (becameEmpty && !immediateHandoff) AgentForegroundService.stop(context)
+        if (cancelledEntries.isNotEmpty()) {
             scope.launch {
-                awaitCancellingJobBounded(jobToWatch, targetToClean)
-                if (!_isRunning.value && !maintenance && !immediateHandoff) {
+                for ((sid, jobToWatch, targetToClean) in cancelledEntries) {
+                    awaitCancellingJobBounded(jobToWatch, targetToClean, sid)
+                }
+                val isNowIdle = synchronized(runStateLock) { activeRuns.isEmpty() && !maintenance && !immediateHandoff }
+                if (isNowIdle) {
                     runCatching { onRunBecameIdle?.invoke() }
+                } else if (sessionId != null) {
+                    drainQueueAfterRun()
                 }
             }
-        } else if (!_isRunning.value && !maintenance && !immediateHandoff) {
+        } else if (becameEmpty && !maintenance && !immediateHandoff) {
             runCatching { onRunBecameIdle?.invoke() }
         }
     }
@@ -671,11 +837,11 @@ class AgentEngine(
         attachments: List<ChatAttachment>,
         onReplyComplete: ((assistantText: String) -> Unit)? = null
     ) {
-        if (_isRunning.value || maintenance || immediateHandoff) {
+        if (!synchronized(runStateLock) { canStartSlotLocked(sessionId) }) {
             enqueueUserInput(sessionId, userText, attachments, QueuedInputMode.AFTER_RUN, onReplyComplete)
             return
         }
-        launchAgentJob(sessionId, onReplyComplete) {
+        val launched = launchAgentJob(sessionId, onReplyComplete) {
             val session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
             val allMsgs = messageGraph(sessionId)
             val resolved = ConversationBranching.resolve(allMsgs, session.branchSelectionsJson)
@@ -718,6 +884,9 @@ class AgentEngine(
                 initialParentOverride = userMsg.id
             )
         }
+        if (!launched) {
+            enqueueUserInput(sessionId, userText, attachments, QueuedInputMode.AFTER_RUN, onReplyComplete)
+        }
     }
 
     /** Explicit owner action: no coordinator model must guess or emit a tool call to start comparison. */
@@ -732,7 +901,7 @@ class AgentEngine(
             })
         })))
         return synchronized(runStateLock) {
-            if(_isRunning.value || maintenance || immediateHandoff) return@synchronized false
+            if(!canStartSlotLocked(sessionId)) return@synchronized false
             launchAgentJob(sessionId,null) {
                 val run=kotlinx.coroutines.currentCoroutineContext()[TaskRunContext] ?: error("Missing run")
                 taskPlans?.beginRun(sessionId,run.gate.runId)
@@ -749,7 +918,7 @@ class AgentEngine(
                 messageDao.upsert(assistant)
                 val current=sessionDao.getById(sessionId) ?: return@launchAgentJob ""
                 sessionDao.updateBranchSelections(sessionId,ConversationBranching.withSelection(current.branchSelectionsJson,user,assistant.id))
-                _statusBanner.value=context.getString(R.string.team_running)
+                updateSessionBanner(sessionId, context.getString(R.string.team_running))
                 var output: ToolRunOutput?=null
                 var completed=false
                 try {
@@ -888,34 +1057,50 @@ class AgentEngine(
     private fun launchAgentJob(
         sessionId: String,
         onReplyComplete: ((assistantText: String) -> Unit)?,
+        scheduledRunId: String? = null,
         onFinished: ((Boolean) -> Unit)? = null,
         block: suspend () -> String
-    ) {
+    ): Boolean {
         val started = synchronized(runStateLock) {
-            if (_isRunning.value || maintenance || immediateHandoff) return@synchronized false
-            _isRunning.value = true
-            _runningSessionId.value = sessionId
-            _statusBanner.value = uiStr(R.string.chat_agent_working, fallback = "Agent working…")
+            if (!canStartSlotLocked(sessionId)) return@synchronized false
             val runToken = UUID.randomUUID().toString()
             val pauseGate = TaskPauseGate(runToken) { state -> synchronized(runStateLock) {
-                if (activePauseGate?.runId == runToken) _taskPauseState.value = state
+                if (activeRuns[sessionId]?.runToken == runToken) {
+                    _taskPauseStatesBySession.value = _taskPauseStatesBySession.value + (sessionId to state)
+                    syncLegacyRunFlowsLocked()
+                }
             } }
-            activePauseGate = pauseGate
-            _taskPauseState.value = TaskPauseState.IDLE
-            val pendingCancel = cancellingJob
-            val pendingToolTarget = activeToolBatchTarget
+            val slot = ActiveRunSlot(
+                sessionId = sessionId,
+                runToken = runToken,
+                pauseGate = pauseGate,
+                scheduledRunId = scheduledRunId
+            )
+            activeRuns[sessionId] = slot
+            _statusBannersBySession.value = _statusBannersBySession.value + (
+                sessionId to uiStr(R.string.chat_agent_working, fallback = "Agent working…")
+            )
+            _taskPauseStatesBySession.value = _taskPauseStatesBySession.value + (sessionId to TaskPauseState.IDLE)
+            syncLegacyRunFlowsLocked()
+            val prevCancelling = cancellingJobsBySession[sessionId]
+            val pendingCancel = prevCancelling?.first
+            val pendingToolTarget = prevCancelling?.second
+            val allowStreamingSpeech = (focusedSessionId == null || focusedSessionId == sessionId || activeRuns.size == 1)
             lateinit var launched: Job
             launched = scope.launch {
-                awaitCancellingJobBounded(pendingCancel, pendingToolTarget)
+                awaitCancellingJobBounded(pendingCancel, pendingToolTarget, sessionId)
                 val thisJob = kotlinx.coroutines.currentCoroutineContext()[Job]
                 var finishedNormally = false
                 var taskResult = TaskRunStatus.STOPPED
                 val speechSettings = settingsRepo.voiceSettings.value
-                val streaming = speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
+                val streaming = allowStreamingSpeech && speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
                 var streamToken = 0L
                 try {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (streaming) streamToken = streamingSpeech?.startStreaming(speechSettings) ?: 0L
+                    if (streaming) {
+                        streamToken = streamingSpeech?.startStreaming(speechSettings) ?: 0L
+                        slot.streamToken = streamToken
+                    }
                     val finalAssistantText = kotlinx.coroutines.withContext(com.forgemind.app.llm.RequestSessionContext(sessionId) +
                         com.forgemind.app.llm.UsageOwnerContext(sessionId,runToken) + TaskRunContext(pauseGate, streaming)) { block() }
                     val latestSession = sessionDao.getById(sessionId)
@@ -957,18 +1142,17 @@ class AgentEngine(
                     )
                 } finally {
                     kotlinx.coroutines.withContext(NonCancellable) { runCatching { taskPlans?.finish(sessionId, runToken, taskResult) } }
-                    val isCurrent = synchronized(runStateLock) {
-                        if (activeJob === thisJob) {
-                            activeJob = null
-                            activePauseGate = null
-                            _taskPauseState.value = TaskPauseState.IDLE
-                            _isRunning.value = false
-                            _runningSessionId.value = null
-                            _statusBanner.value = null
-                            _liveStreamingMessage.value = null
-                            true
+                    val (isCurrent, allIdleNow) = synchronized(runStateLock) {
+                        val curSlot = activeRuns[sessionId]
+                        if (curSlot === slot && (curSlot.job === thisJob || curSlot.job == null)) {
+                            activeRuns.remove(sessionId)
+                            _statusBannersBySession.value = _statusBannersBySession.value - sessionId
+                            _liveStreamingMessages.value = _liveStreamingMessages.value - sessionId
+                            _taskPauseStatesBySession.value = _taskPauseStatesBySession.value - sessionId
+                            syncLegacyRunFlowsLocked()
+                            true to activeRuns.isEmpty()
                         } else {
-                            false
+                            false to activeRuns.isEmpty()
                         }
                     }
                     if (isCurrent) {
@@ -979,23 +1163,27 @@ class AgentEngine(
                                 streamingSpeech?.stopIfToken(streamToken)
                             }
                         }
-                        AgentForegroundService.stop(context)
+                        if (allIdleNow) {
+                            AgentForegroundService.stop(context)
+                        }
                         if (finishedNormally) drainQueueAfterRun(preferredSessionId = sessionId)
                     } else if (streaming && streamToken > 0L) {
                         streamingSpeech?.stopIfToken(streamToken)
                     }
                     onFinished?.invoke(finishedNormally)
-                    if (isCurrent && !_isRunning.value && !maintenance && !immediateHandoff) {
+                    val trulyIdleAfterDrain = synchronized(runStateLock) { activeRuns.isEmpty() && !maintenance && !immediateHandoff }
+                    if (isCurrent && trulyIdleAfterDrain) {
                         runCatching { onRunBecameIdle?.invoke() }
                     }
                 }
             }
-            activeJob = launched
+            slot.job = launched
             true
         }
         if (started) {
             runCatching { onRunStarting?.invoke() }
         }
+        return started
     }
 
     internal fun compactionConfig(session: ChatSessionEntity, active: ProviderConfig, settings: AgentSettings): ProviderConfig {
@@ -1086,9 +1274,17 @@ class AgentEngine(
                 val startOrder = if (archive.databaseMode) archive.upToOrder else 0
                 ChatSummarySource(archive.summary, activeBranch.filter { it.orderIndex >= startOrder })
             } else {
-                ChatContextArchivePolicy.summarySource(session, activeBranch)
+                ChatContextArchivePolicy.summarySource(session, activeBranch, archive)
             }
             val allMessages = source.messages
+            if (!useDatabase && allMessages.isEmpty()) {
+                when {
+                    source.preservedDatabaseUpToOrder > 0 ->
+                        error("Весь контекст до текущего момента уже свёрнут в базу чата — повторное сжатие не требуется.")
+                    source.previousSummary.isNotBlank() ->
+                        error("Весь контекст до текущего момента уже сжат — новых сообщений для сжатия нет.")
+                }
+            }
             val nonStreaming = allMessages.takeWhile { !it.isStreaming }
             val compactable = if (preserveLiveTurn && nonStreaming.lastOrNull()?.let {
                     it.role == LlmRole.ASSISTANT.name && it.toolCallsJson.isNotBlank() && it.toolCallsJson != "[]"
@@ -1104,7 +1300,19 @@ class AgentEngine(
             } else {
                 usableCompactionSplitIndex(compactable, keepTail)
             }
-            check(split > 0) { "Диалог слишком короткий для сжатия" }
+            check(split > 0) {
+                if (!useDatabase && source.preservedDatabaseUpToOrder > 0) {
+                    "Новых сообщений после свёрнутой базы чата недостаточно для отдельного сжатия."
+                } else {
+                    "Диалог слишком короткий для сжатия"
+                }
+            }
+            val sliceToCompact = allMessages.take(split)
+            if (!useDatabase) {
+                check(compactor.transcript(sliceToCompact).isNotBlank()) {
+                    "Новых сообщений для сжатия нет (служебные события не сжимаются)."
+                }
+            }
             val activeConfig = settingsRepo.getProviderConfig(session.providerId).let { it.copy(modelId = session.modelId.ifBlank { it.modelId }) }
             val selected = if (useDatabase) null else runCatching { compactionConfig(session, activeConfig, settings) }
             if (!useDatabase) {
@@ -1112,11 +1320,22 @@ class AgentEngine(
                 if (!forceModelSummary && compactionFailures.isBlocked(sessionId, key)) error(context.getString(R.string.context_dlg_auto_paused))
                 attemptKey = key
             }
-            val database = if (useDatabase) prepareDatabaseCompaction(session, allMessages.take(split)) else null
-            val outcome = database?.outcome ?: withContext(com.forgemind.app.llm.RequestSessionContext(sessionId)+
+            val database = if (useDatabase) prepareDatabaseCompaction(session, sliceToCompact) else null
+            val rawOutcome = database?.outcome ?: withContext(com.forgemind.app.llm.RequestSessionContext(sessionId)+
                 com.forgemind.app.llm.UsageOwnerContext(sessionId,UUID.randomUUID().toString())) {
-                compactor.compactMessages(requireNotNull(selected).getOrThrow(), source.previousSummary,
-                    allMessages.take(split), settings.compactCustomPrompt)
+                compactor.compactMessages(
+                    requireNotNull(selected).getOrThrow(),
+                    source.previousSummary,
+                    sliceToCompact,
+                    settings.compactCustomPrompt,
+                    chunkTokensOverride = settings.compactionChunkTokens
+                )
+            }
+            val outcome = if (database == null && source.preservedDatabaseUpToOrder > 0) {
+                val withDbNote = ChatContextArchivePolicy.withPreservedDatabaseNote(rawOutcome.newSummary, source.preservedDatabaseUpToOrder)
+                rawOutcome.copy(newSummary = withDbNote, tokensAfter = compactor.estimateTokens(withDbNote))
+            } else {
+                rawOutcome
             }
             val estimate = compactor.estimateSessionTokens(buildSystemPrompt(session, activeConfig, emptyList()), outcome.newSummary, allMessages.drop(split))
             saveCompaction(session, outcome, estimate, checkpointId = database?.checkpointId ?: UUID.randomUUID().toString())
@@ -1369,7 +1588,7 @@ class AgentEngine(
                 ?: messageDao.getForSession(session.id),current.branchSelectionsJson).activeMessages.lastOrNull()?.id ?: invocation.id
             val injected=takeQueued(session.id) { it.mode==QueuedInputMode.NEXT_STEP }
             for(item in injected) last=insertUserMessage(session.id,last,item.text,item.attachments)
-            _statusBanner.value=context.getString(R.string.group_participant_running,participant.role)
+            updateSessionBanner(session.id, context.getString(R.string.group_participant_running,participant.role))
         }
         withContext(NonCancellable) {
             val latest=sessionDao.getById(session.id)
@@ -1433,12 +1652,15 @@ class AgentEngine(
             localOnlyMode = liveLocalOnly
         ) ?: return FailureFallbackAction.Stop
         if (step.requiresConfirmation) {
-            _statusBanner.value = context.getString(
-                when {
-                    step.crossesToExternal -> R.string.fallback_external_guard_title
-                    step.mandatoryGuard -> R.string.fallback_guard_title
-                    else -> R.string.fallback_title
-                }
+            updateSessionBanner(
+                session.id,
+                context.getString(
+                    when {
+                        step.crossesToExternal -> R.string.fallback_external_guard_title
+                        step.mandatoryGuard -> R.string.fallback_guard_title
+                        else -> R.string.fallback_title
+                    }
+                )
             )
             val allowed = fallbackApproval.await(PendingModelFallback(
                 UUID.randomUUID().toString(), session.id, step
@@ -1505,6 +1727,68 @@ class AgentEngine(
             providerCfg = candidateProviderCfg,
             nextParentId = event.id
         )
+    }
+
+    private suspend fun checkSpendBudgetExceeded(
+        turnSettings: AgentSettings,
+        runStartedAtMs: Long,
+        sessionId: String,
+        nextParentId: String
+    ): Pair<String, String>? {
+        val ledger = usageLedger ?: return null
+        if (turnSettings.dailySpendLimitUsd <= 0.0 && turnSettings.perRunSpendLimitUsd <= 0.0) return null
+        val zone = java.time.ZoneId.systemDefault()
+        val todayStartMs = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
+        val todayUsd = if (turnSettings.dailySpendLimitUsd > 0.0) {
+            runCatching { ledger.knownUsdSpendBetween(todayStartMs, Long.MAX_VALUE) }
+                .getOrDefault(java.math.BigDecimal.ZERO)
+        } else java.math.BigDecimal.ZERO
+        val runUsd = if (turnSettings.perRunSpendLimitUsd > 0.0) {
+            runCatching { ledger.knownUsdSpendForChatSince(sessionId, runStartedAtMs) }
+                .getOrDefault(java.math.BigDecimal.ZERO)
+        } else java.math.BigDecimal.ZERO
+        val eval = com.forgemind.app.data.usage.TokenAccounting.evaluateSpendBudget(
+            todayUsd = todayUsd,
+            runUsd = runUsd,
+            dailyLimitUsd = turnSettings.dailySpendLimitUsd,
+            perRunLimitUsd = turnSettings.perRunSpendLimitUsd
+        )
+        if (!eval.exceeded) return null
+        val spentStr = eval.currentUsd.setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        val limitStr = eval.limitUsd.setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        val msg = when (eval.kind) {
+            com.forgemind.app.data.usage.TokenAccounting.SpendLimitKind.DAILY -> uiStr(
+                R.string.agent_budget_daily_exceeded_fmt,
+                spentStr,
+                limitStr,
+                fallback = "Daily spend limit reached (\$$spentStr / \$$limitStr). Adjust the limit in Settings → Spend & Budget."
+            )
+            com.forgemind.app.data.usage.TokenAccounting.SpendLimitKind.PER_RUN -> uiStr(
+                R.string.agent_budget_run_exceeded_fmt,
+                spentStr,
+                limitStr,
+                fallback = "Per-run spend limit reached (\$$spentStr / \$$limitStr). Adjust the limit in Settings → Spend & Budget."
+            )
+            com.forgemind.app.data.usage.TokenAccounting.SpendLimitKind.NONE -> return null
+        }
+        val errMsg = ChatMessageEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            orderIndex = messageDao.getMaxOrderIndex(sessionId) + 1,
+            role = LlmRole.ASSISTANT.name,
+            content = msg,
+            isError = true,
+            parentMessageId = nextParentId
+        )
+        messageDao.upsert(errMsg)
+        sessionDao.getById(sessionId)?.let { cur ->
+            sessionDao.updateBranchSelections(
+                sessionId,
+                ConversationBranching.withSelection(cur.branchSelectionsJson, nextParentId, errMsg.id)
+            )
+        }
+        updateSessionBanner(sessionId, msg)
+        return errMsg.id to msg
     }
 
     private suspend fun runAgentLoop(
@@ -1580,6 +1864,7 @@ class AgentEngine(
             ?: initialResolved.activeMessages.lastOrNull()?.id
             ?: ConversationBranching.ROOT_KEY
 
+        val runStartedAtMs = System.currentTimeMillis()
         var turn = 0
         while (turn < maxTurns) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -1587,6 +1872,11 @@ class AgentEngine(
             maxTurns = normalizeMaxTurns(turnSettings.maxTurns)
             thinkEvery = normalizeThinkInterval(turnSettings.thinkEveryToolCalls)
             if (turn >= maxTurns) break
+            checkSpendBudgetExceeded(turnSettings, runStartedAtMs, session.id, nextParentId)?.let { (errId, errMsg) ->
+                nextParentId = errId
+                lastVisibleText = errMsg
+                break
+            }
             turn++
             session = sessionDao.getById(session.id) ?: break
             if (kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.gate?.state?.value == TaskPauseState.REQUESTED) recentSignatures.clear()
@@ -1596,7 +1886,7 @@ class AgentEngine(
             if (injected.isNotEmpty()) {
                 for (item in injected) nextParentId = insertUserMessage(session.id, nextParentId, item.text, item.attachments)
                 recentSignatures.clear()
-                _statusBanner.value = uiStr(R.string.agent_status_next_step_sent, fallback = "New message delivered to model…")
+                updateSessionBanner(session.id, uiStr(R.string.agent_status_next_step_sent, fallback = "New message delivered to model…"))
                 session = sessionDao.getById(session.id) ?: break
             }
             // A UI selection is applied only after the preceding response/tool batch was persisted.
@@ -1677,7 +1967,7 @@ class AgentEngine(
                     current.branchSelectionsJson, nextParentId, event.id
                 ))
                 nextParentId = event.id
-                _statusBanner.value = context.getString(R.string.context_autocompact_failed_short)
+                updateSessionBanner(session.id, context.getString(R.string.context_autocompact_failed_short))
                 sessionDao.getById(session.id) ?: break
             }
 
@@ -1756,7 +2046,7 @@ class AgentEngine(
                 transientNudgePrompt = "Предыдущий ответ содержал только служебные рассуждения: видимого ответа и вызова инструмента не получено. " +
                     "Заверши текущий ход сейчас в обычном поле ответа. Если нужен инструмент, верни настоящий вызов API либо отдельный закрытый <tool_call> с валидным JSON в поле ответа, согласно протоколу этой сессии. " +
                     "Текст внутри рассуждений, цитат и блоков кода не выполняется. Не повторяй рассуждения и не выдавай примеры за выполненные действия."
-                _statusBanner.value = "Получены только рассуждения — запрашиваю итоговый ответ..."
+                updateSessionBanner(session.id, "Получены только рассуждения — запрашиваю итоговый ответ...")
                 continue
             }
             val thinkingOnlyFailure = if (thinkingOnly)
@@ -1790,7 +2080,7 @@ class AgentEngine(
                     val waitMs=if(network) reconnectBudget.failed(outcome.retryAfterMillis)
                         else GenerationRetryPolicy.nextRetryDelayMs(++generationFailures)
                     if(waitMs!=null) {
-                        if(_liveStreamingMessage.value?.id==outcome.assistantMsg.id) _liveStreamingMessage.value=null
+                        clearSessionLiveMessageIfMatches(session.id, outcome.assistantMsg.id)
                         if(hasProgress) {
                             nextParentId=savedAttempt.id
                             transientNudgePrompt=GenerationRecoveryPolicy.continuation(savedAttempt,outcome.cleanedText.isNotBlank(),activeNudge)
@@ -1801,10 +2091,13 @@ class AgentEngine(
                         }
                         finalizingThinkingOnly=false
                         com.forgemind.app.llm.TransportRecoveryPolicy.awaitRetry(waitMs) {remaining ->
-                            _statusBanner.value=context.getString(R.string.generation_retry_countdown_fmt,
-                                if(network) reconnectBudget.failures else generationFailures,
-                                if(network) com.forgemind.app.llm.TransportRecoveryPolicy.MAX_RECONNECTS+1 else GenerationRetryPolicy.MAX_ATTEMPTS_BEFORE_FALLBACK,
-                                remaining)
+                            updateSessionBanner(
+                                session.id,
+                                context.getString(R.string.generation_retry_countdown_fmt,
+                                    if(network) reconnectBudget.failures else generationFailures,
+                                    if(network) com.forgemind.app.llm.TransportRecoveryPolicy.MAX_RECONNECTS+1 else GenerationRetryPolicy.MAX_ATTEMPTS_BEFORE_FALLBACK,
+                                    remaining)
+                            )
                         }
                         turn--;continue
                     }
@@ -1932,7 +2225,7 @@ class AgentEngine(
                     )
                 ) {
                     didNudgePlainShellOnce = true
-                    _statusBanner.value = "Перевод текстовой команды в вызов инструмента..."
+                    updateSessionBanner(session.id, "Перевод текстовой команды в вызов инструмента...")
                     val extractedCmd = extractFirstShellCodeBlock(effectiveCleanedText)
                     messageDao.deleteById(outcome.assistantMsg.id)
                     nextParentId = prevParentBeforeTurn
@@ -1968,10 +2261,13 @@ class AgentEngine(
                 return lastVisibleText
             }
 
+            val isMediaVideoPollOnly = isExpectedMediaPollTurn(effectiveToolCalls)
             val turnSig = effectiveToolCalls.joinToString("|") { "${it.name}:${it.argumentsJson.hashCode()}" }
-            recentSignatures.addLast(turnSig)
-            if (recentSignatures.size > 4) recentSignatures.removeFirst()
-            val isLooping = recentSignatures.size == 4 &&
+            if (!isMediaVideoPollOnly) {
+                recentSignatures.addLast(turnSig)
+                if (recentSignatures.size > 4) recentSignatures.removeFirst()
+            }
+            val isLooping = !isMediaVideoPollOnly && recentSignatures.size == 4 &&
                 recentSignatures.elementAt(0) == recentSignatures.elementAt(2) &&
                 recentSignatures.elementAt(1) == recentSignatures.elementAt(3)
 
@@ -2057,9 +2353,12 @@ class AgentEngine(
         }
         val split = autoCompactionSplitIndex(active, agentSettings.compactKeepMessages.coerceIn(0, 100))
         if (split <= 0) return@withLock fresh.copy(estimatedContextTokens = estimate)
-        _statusBanner.value = uiStr(
-            R.string.agent_status_compacting,
-            fallback = "Compacting context with rollback checkpoint…"
+        updateSessionBanner(
+            session.id,
+            uiStr(
+                R.string.agent_status_compacting,
+                fallback = "Compacting context with rollback checkpoint…"
+            )
         )
         // Failure propagates without changing the saved summary/order; no lossy silent fallback.
         val database=if(view.archive.databaseMode) prepareDatabaseCompaction(fresh.copy(estimatedContextTokens=estimate),active.take(split),upToParentId) else null
@@ -2069,7 +2368,16 @@ class AgentEngine(
             val currentBranch = branchHistory(fresh, upToParentId)
             hydrateHistory(currentBranch, currentBranch.graph.filter { it.id in compactedIds })
         } else emptyList()
-        val outcome = database?.outcome ?: compactor.compactMessages(compactionConfig(fresh, providerCfg, agentSettings), view.archive.summary, compactedOriginals, agentSettings.compactCustomPrompt)
+        if (database == null && compactor.transcript(compactedOriginals).isBlank()) {
+            return@withLock fresh.copy(estimatedContextTokens = estimate)
+        }
+        val outcome = database?.outcome ?: compactor.compactMessages(
+            compactionConfig(fresh, providerCfg, agentSettings),
+            view.archive.summary,
+            compactedOriginals,
+            agentSettings.compactCustomPrompt,
+            chunkTokensOverride = agentSettings.compactionChunkTokens
+        )
         val remainingOriginals=retryOnStaleHistory {
             val currentBranch = branchHistory(fresh, upToParentId)
             hydrateHistory(currentBranch, currentBranch.graph.filter { it.id in remainingIds })
@@ -2112,7 +2420,8 @@ class AgentEngine(
             parentMessageId = parentMessageId
         )
         messageDao.upsert(assistantMsg)
-        _liveStreamingMessage.value = assistantMsg
+        updateSessionLiveMessage(session.id, assistantMsg)
+        val allowStreamSpeechForTurn = kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.streamingSpeech == true
         val freshSession = sessionDao.getById(session.id) ?: session
         val updatedSel = ConversationBranching.withSelection(
             freshSession.branchSelectionsJson,
@@ -2123,20 +2432,23 @@ class AgentEngine(
             sessionDao.updateBranchSelections(session.id, updatedSel)
         }
 
-        _statusBanner.value = if (isReflectionStep) {
-            uiStr(
-                R.string.agent_status_reflecting_fmt,
-                toolCallsSinceThink,
-                providerCfg.modelId,
-                fallback = "Reflecting after $toolCallsSinceThink calls (${providerCfg.modelId})…"
-            )
-        } else {
-            uiStr(
-                R.string.agent_status_responding_fmt,
-                providerCfg.modelId,
-                fallback = "Model responding (${providerCfg.modelId})…"
-            )
-        }
+        updateSessionBanner(
+            session.id,
+            if (isReflectionStep) {
+                uiStr(
+                    R.string.agent_status_reflecting_fmt,
+                    toolCallsSinceThink,
+                    providerCfg.modelId,
+                    fallback = "Reflecting after $toolCallsSinceThink calls (${providerCfg.modelId})…"
+                )
+            } else {
+                uiStr(
+                    R.string.agent_status_responding_fmt,
+                    providerCfg.modelId,
+                    fallback = "Model responding (${providerCfg.modelId})…"
+                )
+            }
+        )
         val textBuf = StringBuilder()
         val thinkBuf = StringBuilder()
         val toolCalls = mutableListOf<ToolCallInfo>()
@@ -2195,9 +2507,9 @@ class AgentEngine(
                                     append(liveThink)
                                 }
                             }
-                            if (!isReflectionStep) streamingSpeech?.updateStreaming(assistantMsg.id, liveText)
+                            if (!isReflectionStep && allowStreamSpeechForTurn) streamingSpeech?.updateStreaming(assistantMsg.id, liveText)
                             assistantMsg = assistantMsg.copy(content = liveText, thinking = mergedThink)
-                            _liveStreamingMessage.value = assistantMsg
+                            updateSessionLiveMessage(session.id, assistantMsg)
                             if (now - lastDbCheckpointMs >= dbCheckpointIntervalMs) {
                                 lastDbCheckpointMs = now
                                 if (sessionDao.getById(session.id) != null) {
@@ -2213,7 +2525,7 @@ class AgentEngine(
                         if (now - lastFlushMs >= 100L) {
                             lastFlushMs = now
                             assistantMsg = assistantMsg.copy(thinking = thinkBuf.toString())
-                            _liveStreamingMessage.value = assistantMsg
+                            updateSessionLiveMessage(session.id, assistantMsg)
                             if (now - lastDbCheckpointMs >= dbCheckpointIntervalMs) {
                                 lastDbCheckpointMs = now
                                 if (sessionDao.getById(session.id) != null) {
@@ -2240,7 +2552,7 @@ class AgentEngine(
                         if(now-lastDbCheckpointMs>=dbCheckpointIntervalMs) {
                             lastDbCheckpointMs=now
                             assistantMsg=assistantMsg.copy(toolCardsJson=toolDrafts.cardsJson(toolCalls,interrupted=false))
-                            _liveStreamingMessage.value = assistantMsg
+                            updateSessionLiveMessage(session.id, assistantMsg)
                             if (sessionDao.getById(session.id) != null) {
                                 messageDao.upsert(assistantMsg)
                             }
@@ -2264,7 +2576,7 @@ class AgentEngine(
                             assistantMsg = assistantMsg.copy(
                                 attachmentsJson = LlmHttpFactory.json.encodeToString(generatedAttachments)
                             )
-                            _liveStreamingMessage.value = assistantMsg
+                            updateSessionLiveMessage(session.id, assistantMsg)
                             if (sessionDao.getById(session.id) != null) {
                                 messageDao.upsert(assistantMsg)
                             }
@@ -2278,7 +2590,7 @@ class AgentEngine(
                         val totalUsed = ev.promptTokens + ev.completionTokens
                         if (totalUsed > 0) sessionDao.updateContextTokens(session.id, totalUsed)
                     }
-                    is LlmStreamEvent.StatusNote -> _statusBanner.value = ev.text
+                    is LlmStreamEvent.StatusNote -> updateSessionBanner(session.id, ev.text)
                     is LlmStreamEvent.Error -> {
                         streamErr = ev.message
                         streamErrRetryable = ev.retryable
@@ -2286,7 +2598,7 @@ class AgentEngine(
                         retryAfterMillis=ev.retryAfterMillis
                     }
                     is LlmStreamEvent.Done -> {
-                        if (!isReflectionStep) {
+                        if (!isReflectionStep && allowStreamSpeechForTurn) {
                             val (_, text) = splitLiveEmbeddedThink(textBuf.toString())
                             streamingSpeech?.updateStreaming(assistantMsg.id, stripLiveDsmlPreview(text))
                         }
@@ -2325,9 +2637,7 @@ class AgentEngine(
                         )
                     )
                 }
-                if (_liveStreamingMessage.value?.id == assistantMsg.id) {
-                    _liveStreamingMessage.value = null
-                }
+                clearSessionLiveMessageIfMatches(session.id, assistantMsg.id)
             }
             throw ce
         } catch(error:Exception) {
@@ -2343,9 +2653,7 @@ class AgentEngine(
         if (streamErr != null && textBuf.isEmpty() && toolCalls.isEmpty() && generatedAttachments.isEmpty()) {
             val failed=assistantMsg.copy(content="⚠️ $streamErr",thinking=thinkBuf.toString(),toolCardsJson=toolDrafts.cardsJson(toolCalls),isStreaming=false,isError=true)
             messageDao.upsert(failed)
-            if (_liveStreamingMessage.value?.id == assistantMsg.id) {
-                _liveStreamingMessage.value = null
-            }
+            clearSessionLiveMessageIfMatches(session.id, assistantMsg.id)
             return TurnStreamOutcome(failed, "", failed.thinking, failed.content, false, streamErr, toolCalls,
                 hardStreamFailure = true, streamErrRetryable = streamErrRetryable, streamHttpCode=streamHttpCode,retryAfterMillis=retryAfterMillis,hasToolDrafts=toolDrafts.hasDrafts(),hasGeneratedAttachments=receivedArtifacts>0,missingApiKey = missingKey)
         }
@@ -2390,9 +2698,7 @@ class AgentEngine(
             isStreaming = false
         )
         messageDao.upsert(assistantMsg)
-        if (_liveStreamingMessage.value?.id == assistantMsg.id) {
-            _liveStreamingMessage.value = null
-        }
+        clearSessionLiveMessageIfMatches(session.id, assistantMsg.id)
         return TurnStreamOutcome(
             assistantMsg = assistantMsg,
             cleanedText = cleanedText,
@@ -2465,12 +2771,15 @@ class AgentEngine(
         )
         messageDao.upsert(assistantMsg)
         val batchTarget = session.id to assistantMsg.id
-        activeToolBatchTarget = batchTarget
+        synchronized(runStateLock) { activeRuns[session.id]?.toolBatchTarget = batchTarget }
 
-        _statusBanner.value = uiStr(
-            R.string.agent_status_running_tools_fmt,
-            toolCalls.size,
-            fallback = "Running tools (${toolCalls.size})…"
+        updateSessionBanner(
+            session.id,
+            uiStr(
+                R.string.agent_status_running_tools_fmt,
+                toolCalls.size,
+                fallback = "Running tools (${toolCalls.size})…"
+            )
         )
         val canRunParallel = agentSettings.parallelToolCalls &&
             toolCalls.size > 1 &&
@@ -2597,8 +2906,11 @@ class AgentEngine(
             persistedBatch = true
             persistCompletedBatch(interrupted = false)
         } finally {
-            if (activeToolBatchTarget == batchTarget) {
-                activeToolBatchTarget = null
+            synchronized(runStateLock) {
+                val slot = activeRuns[session.id]
+                if (slot?.toolBatchTarget == batchTarget) {
+                    slot.toolBatchTarget = null
+                }
             }
             if (!persistedBatch) {
                 kotlinx.coroutines.withContext(NonCancellable) {
@@ -2663,7 +2975,7 @@ class AgentEngine(
             val waiter = CompletableDeferred<ToolDecision>()
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             synchronized(runStateLock) {
-            check(_runningSessionId.value==session.id) { "Ход остановлен" }
+            check(activeRuns.containsKey(session.id)) { "Ход остановлен" }
             approvalWaiters[appId] = waiter
             _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
                 id = appId,
@@ -2811,7 +3123,7 @@ class AgentEngine(
                 val approvalTracker = kotlinx.coroutines.currentCoroutineContext()[com.forgemind.app.agent.codemode.CodeModeApprovalTracker]
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 synchronized(runStateLock) {
-                    check(_runningSessionId.value == session.id) { "Ход остановлен" }
+                    check(activeRuns.containsKey(session.id)) { "Ход остановлен" }
                     approvalWaiters[appId] = waiter
                     _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
                         id = appId,
@@ -2943,7 +3255,7 @@ class AgentEngine(
         val run=kotlinx.coroutines.currentCoroutineContext()[TaskRunContext] ?: error("Missing parent run")
         suspend fun checkOwner(): ChatSessionEntity {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            check(run.gate.runId==call.record.parentRunId && _runningSessionId.value==owner && activePauseGate===run.gate) { "Parent run stopped" }
+            check(run.gate.runId==call.record.parentRunId && synchronized(runStateLock) { activeRuns[owner]?.pauseGate === run.gate }) { "Parent run stopped" }
             val chat=sessionDao.getById(child.record.childSessionId) ?: throw AgentTeamChatDeleted()
             if(chat.providerId!=call.record.providerId || chat.modelId!=call.record.modelId || chat.assistantId!=call.record.profileId ||
                 child.workspaceEnv?.let { it!=chat.workspaceEnv }==true || child.workspacePath?.let { it!=chat.workspacePath }==true) throw AgentTeamSuperseded()
@@ -2977,7 +3289,7 @@ class AgentEngine(
             taskPlans?.checkpoint(chat.id,AgentTeamPolicy.runId(child.record),TaskPhase.APPROVAL,child.record.answerMessageId)
             val id=UUID.randomUUID().toString();val waiter=CompletableDeferred<ToolDecision>()
             synchronized(runStateLock) {
-                check(_runningSessionId.value==owner && activePauseGate===run.gate) { "Parent run stopped" }
+                check(activeRuns[owner]?.pauseGate === run.gate) { "Parent run stopped" }
                 approvalWaiters[id]=waiter
                 _pendingApprovals.update { it+PendingApproval(id=id,toolName=tool.name,
                     title=context.getString(R.string.agent_team_tool_approval,tool.name,call.record.role),
@@ -3013,6 +3325,12 @@ class AgentEngine(
         const val NO_TOOL_NEEDED_MARKER = "[[NO_TOOL_NEEDED]]"
         const val MAX_TURNS_UPPER_BOUND = 500
         const val THINK_INTERVAL_UPPER_BOUND = 200
+
+        /** True when a turn only polls an in-progress async video job; repeated polls are expected and not a loop. */
+        internal fun isExpectedMediaPollTurn(toolCalls: List<ToolCallInfo>): Boolean =
+            toolCalls.isNotEmpty() && toolCalls.all { tc ->
+                tc.name == "media_generate_video" && tc.argumentsJson.contains("poll_only_job_id")
+            }
 
         fun normalizeMaxTurns(value: Int): Int = value.coerceIn(1, MAX_TURNS_UPPER_BOUND)
 

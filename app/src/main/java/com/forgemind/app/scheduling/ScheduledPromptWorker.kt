@@ -131,11 +131,8 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
                 return ExecutionOutcome.DEFERRED_BUSY
             }
 
-            // Transition any pre-recorded QUEUED placeholder for this occurrence into an atomically claimed STARTED run.
-            if (c.conversationFeatures.runStatus(occurrence) == SchedulePolicy.STATUS_QUEUED) {
-                c.conversationFeatures.releaseUnstartedRun(occurrence)
-            }
-            if (!c.conversationFeatures.claimRun(ScheduledRun(occurrence, task.id, isRunNow = isRunNow, resultSessionId = task.sessionId))) {
+            // Atomically claim a fresh run OR promote an existing QUEUED placeholder into STARTED in one lock.
+            if (!c.conversationFeatures.claimOrPromoteQueuedRun(ScheduledRun(occurrence, task.id, isRunNow = isRunNow, resultSessionId = task.sessionId))) {
                 c.conversationFeatures.removePendingScheduleRun(occurrence)
                 if (!isRunNow) {
                     val existingStatus = c.conversationFeatures.runStatus(occurrence)

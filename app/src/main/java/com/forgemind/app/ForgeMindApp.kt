@@ -126,6 +126,7 @@ class AppContainer(app: Application) {
             {source,workspace,action->historySync.ownerKey(source,workspace,action)},{historySync.ownerIntentCurrent()})
     }
     val settingsRepo: SettingsRepository by lazy { SettingsRepository(app) }
+    val quickSettings by lazy { com.forgemind.app.quickcontrols.ApplicationQuickSettings(this) }
     val skillRepository by lazy { com.forgemind.app.data.skills.SkillRepository(
         com.forgemind.app.data.skills.FileSkillBackend(java.io.File(app.filesDir,"skills/library.json"),com.forgemind.app.data.config.AndroidConfigurationStore.gate(app))) }
     val credentialVault by lazy { com.forgemind.app.data.credentials.CredentialVault(
@@ -281,7 +282,14 @@ class AppContainer(app: Application) {
     val modelScanner: ModelScanner by lazy { ModelScanner() }
     val lanAiScanner: LanAiScanner by lazy { LanAiScanner() }
     val compactor: ContextCompactor by lazy { ContextCompactor(llmRouter) }
-    val audioRecorder: AudioRecorder by lazy { AudioRecorder(app) }
+    val audioRecorder: AudioRecorder by lazy {
+        AudioRecorder(app).apply {
+            onUnexpectedStop = {
+                ttsManager.onUserMicFinished()
+                voiceCaptureCoordinator.syncMicrophoneForeground(false)
+            }
+        }
+    }
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
     val voiceCaptureCoordinator: VoiceCaptureCoordinator by lazy { VoiceCaptureCoordinator() }
@@ -449,6 +457,7 @@ class AppContainer(app: Application) {
             taskPlans = taskPlans,
             historySource = com.forgemind.app.data.history.ChatHistorySource(db),
             teamController = agentTeam,
+            usageLedger = usageLedger,
             onRunStarting = {
                 if (localBackupsDelegate.isInitialized()) {
                     localBackups.yieldToInteractiveAgent()

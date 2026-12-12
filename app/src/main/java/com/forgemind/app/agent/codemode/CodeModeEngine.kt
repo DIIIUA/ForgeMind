@@ -20,6 +20,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Carries the active Code Mode script deadline so long-polling inner tools (e.g. video generation) yield cleanly before CODEMODE_TIMEOUT. */
+class CodeModeDeadlineContext(val deadlineMs: Long) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CodeModeDeadlineContext>
+}
 
 /**
  * Cloudflare-style MCP Code Mode engine (`codemode_search` + `codemode_execute`).
@@ -415,7 +422,8 @@ class CodeModeEngine(
         }
 
         val approvalTracker = CodeModeApprovalTracker()
-        val runResult = kotlinx.coroutines.withContext(approvalTracker) {
+        val deadlineCtx = CodeModeDeadlineContext(System.currentTimeMillis() + timeoutMs)
+        val runResult = kotlinx.coroutines.withContext(approvalTracker + deadlineCtx) {
             jsRuntimeProvider().execute(
                 code = trimmedCode,
                 serverSlugs = serverSlugs,
@@ -842,7 +850,7 @@ class CodeModeEngine(
                             put("minimum", JsonPrimitive(5))
                             put("maximum", JsonPrimitive(MAX_TIMEOUT_MS / 1000))
                             put("default", JsonPrimitive(DEFAULT_TIMEOUT_MS / 1000))
-                            put("description", JsonPrimitive("Execution timeout in seconds (5..${MAX_TIMEOUT_MS / 1000}, default ${DEFAULT_TIMEOUT_MS / 1000}). Use higher values for multi-image local vision batches or long Termux builds."))
+                            put("description", JsonPrimitive("Execution timeout in seconds (5..${MAX_TIMEOUT_MS / 1000}, default ${DEFAULT_TIMEOUT_MS / 1000}). Use higher values (up to ${MAX_TIMEOUT_MS / 1000}s) for video generation, multi-image local vision batches, or long Termux builds."))
                         })
                     })
                     put("required", buildJsonArray { add(JsonPrimitive("code")) })

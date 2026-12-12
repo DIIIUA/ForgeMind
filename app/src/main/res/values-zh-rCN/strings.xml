@@ -2743,4 +2743,50 @@
     <string name="media_gen_field_models_url">模型目录 URL（可选覆盖）</string>
     <string name="sched_status_queued">排队中</string>
     <string name="sched_status_queued_pos_fmt">正在当前任务后排队 (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">花费与预算</string>
+    <string name="settings_row_usage_budget_sub">今日/7天/30天 USD 统计、模型明细与硬性预算上限</string>
+    <string name="budget_period_today">今日</string>
+    <string name="budget_period_7d">7天</string>
+    <string name="budget_period_30d">30天</string>
+    <string name="budget_daily_progress_title">每日预算使用进度</string>
+    <string name="budget_limits_card_title">硬性花费上限 (USD)</string>
+    <string name="budget_limits_desc">当已知 USD 花费达到每日或单次运行上限时，将在下一步前自动停止代理。留空或填 0 表示不限制。</string>
+    <string name="budget_daily_limit_label">每日上限 (USD)</string>
+    <string name="budget_per_run_limit_label">单次上限 (USD)</string>
+    <string name="budget_preset_off">关闭</string>
+    <string name="budget_saved_toast">预算上限已保存</string>
+    <string name="budget_monthly_breakdown_title">按月模型花费明细</string>
+    <string name="agent_budget_daily_exceeded_fmt">已达到每日花费上限 ($%1$s / $%2$s)。请在 设置 → 花费与预算 中调整。</string>
+    <string name="agent_budget_run_exceeded_fmt">已达到单次运行花费上限 ($%1$s / $%2$s)。请在 设置 → 花费与预算 中调整。</string>
+    <string name="unsaved_banner_hint">有未保存的更改 — 离开前请点击保存</string>
+    <string name="unsaved_changes_title">未保存的更改</string>
+    <string name="unsaved_changes_body">当前编辑尚未保存，确定放弃并切换吗？</string>
+    <string name="unsaved_discard_btn">放弃</string>
+    <string name="voice_handsfree_title">免提语音对话</string>
+    <string name="voice_handsfree_btn">免提语音对话</string>
+    <string name="voice_handsfree_listening">正在聆听…</string>
+    <string name="voice_handsfree_transcribing">正在转写…</string>
+    <string name="voice_handsfree_thinking">正在思考…</string>
+    <string name="voice_handsfree_speaking">正在播报…</string>
+    <string name="voice_handsfree_paused">已暂停</string>
+    <string name="voice_handsfree_tap_send">自然说话，或轻触光球立即发送</string>
+    <string name="voice_handsfree_tap_interrupt">轻触光球打断播报并直接说话</string>
+    <string name="voice_handsfree_pause">暂停</string>
+    <string name="voice_handsfree_resume">继续</string>
+    <string name="voice_handsfree_end">结束</string>
+    <string name="media_gen_field_max_images">单次请求最大图片数 (1–100)</string>
+    <string name="media_gen_max_images_hint">经典 API（OpenAI、Imagen 等）通常单次最多支持 4 张图片；对于支持更高数量的网桥或网关可以调高。</string>
+    <string name="media_gen_max_images_warn">标准云端 API 可能会拒绝大于 4 的值（HTTP 400）。请仅在当前端点或网桥支持时调高。</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">并行聊天（多模型同时运行）</string>
+    <string name="settings_parallel_chats_sub">允许多少个不同聊天同时运行模型与工具（1 = 顺序执行）</string>
+    <string name="settings_parallel_chats_off">1 (关闭)</string>
+    <string name="parallel_chats_dialog_title_fmt">运行中的聊天 (%1$d)</string>
+    <string name="parallel_chats_stop_all">全部停止</string>
+    <string name="context_dlg_chunk_title">压缩分块大小</string>
+    <string name="context_dlg_chunk_auto">自动</string>
+    <string name="context_dlg_chunk_hint_fmt">每次压缩处理的 token 数量。自动模式会为当前模型安全使用最多约 %1$d token，且不会将摘要重复送入每个分块。</string>
 </resources>

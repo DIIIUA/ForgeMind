@@ -1,5 +1,6 @@
 package com.forgemind.app.ui.screens.chat
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -11,12 +12,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.forgemind.app.R
 import com.forgemind.app.scheduling.SchedulePolicy
 import com.forgemind.app.scheduling.ScheduledPrompt
 import com.forgemind.app.ui.MainViewModel
+import com.forgemind.app.ui.components.CompactFeatureDialog
+import com.forgemind.app.ui.components.ForgeActionPill
+import com.forgemind.app.ui.components.ForgeBadge
+import com.forgemind.app.ui.components.ForgeFilledButton
+import com.forgemind.app.ui.components.StatusDot
+import com.forgemind.app.ui.theme.FmIcons
 import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.ui.theme.ForgeRadius
 import com.forgemind.app.ui.theme.ForgeType
 import java.text.DateFormat
 import java.time.LocalDateTime
@@ -72,6 +82,23 @@ private fun buildOnceFromTime(rawTime: String): String {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SchedulesDialog(vm: MainViewModel) {
+    LaunchedEffect(Unit) { vm.clearScheduleError() }
+    DisposableEffect(Unit) { onDispose { vm.clearScheduleError() } }
+    CompactFeatureDialog(
+        title = stringResource(R.string.chat_menu_schedules),
+        onClose = {
+            vm.clearScheduleError()
+            vm.showSchedules.value = false
+        },
+        scrollable = true
+    ) {
+        SchedulesContent(vm = vm, embedded = false)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SchedulesContent(vm: MainViewModel, embedded: Boolean = false) {
     val tasks by vm.scheduledPrompts.collectAsState()
     val pendingQueue by vm.pendingScheduleQueue.collectAsState()
     val session by vm.currentSession.collectAsState()
@@ -89,35 +116,38 @@ fun SchedulesDialog(vm: MainViewModel) {
     }
     val dateFormatter = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
 
-    LaunchedEffect(Unit) { vm.clearScheduleError() }
-    DisposableEffect(Unit) { onDispose { vm.clearScheduleError() } }
+    if (embedded) {
+        LaunchedEffect(Unit) { vm.clearScheduleError() }
+        DisposableEffect(Unit) { onDispose { vm.clearScheduleError() } }
+    }
 
-    AlertDialog(
-        onDismissRequest = {
-            vm.clearScheduleError()
-            vm.showSchedules.value = false
-        },
-        containerColor = ForgeColors.SurfaceCard,
-        titleContentColor = ForgeColors.TextPrimary,
-        textContentColor = ForgeColors.TextPrimary,
-        title = { Text(stringResource(R.string.chat_menu_schedules), fontSize = ForgeType.Title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(R.string.sched_desc),
-                    fontSize = ForgeType.Meta,
+                    fontSize = ForgeType.Caption,
+                    lineHeight = 17.sp,
                     color = ForgeColors.TextSecondary
                 )
                 if (editor == null) {
-                    error?.let { Text(it, color = ForgeColors.DangerRed, fontSize = ForgeType.Meta) }
+                    error?.let {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = ForgeRadius.ShapeS,
+                            color = ForgeColors.DangerRed.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, ForgeColors.DangerRed.copy(alpha = 0.38f))
+                        ) {
+                            Text(it, color = ForgeColors.DangerRed, fontSize = ForgeType.Caption, modifier = Modifier.padding(10.dp))
+                        }
+                    }
                 }
-                TextButton(
+                ForgeFilledButton(
+                    text = stringResource(R.string.sched_create_for_chat),
+                    icon = FmIcons.Add,
                     enabled = session != null,
+                    height = 38.dp,
+                    horizontalPadding = 14.dp,
                     onClick = {
-                        val s = session ?: return@TextButton
+                        val s = session ?: return@ForgeFilledButton
                         vm.clearScheduleError()
                         editor = ScheduleEditorState(
                             task = ScheduledPrompt(
@@ -129,16 +159,25 @@ fun SchedulesDialog(vm: MainViewModel) {
                             ),
                             isNew = true
                         )
-                    }
-                ) { Text(stringResource(R.string.sched_create_for_chat)) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 if (tasks.isEmpty()) {
-                    Text(
-                        stringResource(R.string.sched_empty_state),
-                        fontSize = ForgeType.Meta,
-                        color = ForgeColors.TextSecondary,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = ForgeRadius.ShapeM,
+                        color = ForgeColors.SurfaceElevated,
+                        border = BorderStroke(1.dp, ForgeColors.BorderSubtle)
+                    ) {
+                        Text(
+                            stringResource(R.string.sched_empty_state),
+                            fontSize = ForgeType.Meta,
+                            lineHeight = 18.sp,
+                            color = ForgeColors.TextSecondary,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
 
                 tasks.forEach { task ->
@@ -153,12 +192,41 @@ fun SchedulesDialog(vm: MainViewModel) {
                     } else {
                         localizedScheduleStatus(task.lastStatus)
                     }
-                    OutlinedCard(
+                    val statusColor = when {
+                        task.lastError.isNotBlank() || task.lastStatus == SchedulePolicy.STATUS_FAILED -> ForgeColors.DangerRed
+                        task.lastStatus == SchedulePolicy.STATUS_RUNNING -> ForgeColors.AccentText
+                        task.lastStatus == SchedulePolicy.STATUS_DONE -> ForgeColors.AccentEmerald
+                        queuePos > 0 || task.lastStatus == SchedulePolicy.STATUS_QUEUED -> ForgeColors.AccentAmber
+                        task.enabled -> ForgeColors.AccentText
+                        else -> ForgeColors.TextTertiary
+                    }
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.outlinedCardColors(containerColor = ForgeColors.SurfaceElevated)
+                        shape = ForgeRadius.ShapeM,
+                        color = ForgeColors.SurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (task.enabled) statusColor.copy(alpha = 0.35f) else ForgeColors.BorderSubtle.copy(alpha = 0.7f)
+                        )
                     ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(task.name, fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
+                        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusDot(color = statusColor, hollow = !task.enabled, size = 7.dp)
+                                Text(
+                                    text = task.name,
+                                    fontSize = ForgeType.Meta,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ForgeColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ForgeBadge(text = statusLabel, color = statusColor)
+                            }
                             Text(
                                 text = if (chatTitle != null) {
                                     stringResource(R.string.sched_chat_prefix_fmt, chatTitle)
@@ -166,79 +234,101 @@ fun SchedulesDialog(vm: MainViewModel) {
                                     stringResource(R.string.sched_chat_deleted)
                                 },
                                 fontSize = ForgeType.Caption,
-                                color = if (chatTitle != null) ForgeColors.TextSecondary else ForgeColors.DangerRed
+                                color = if (chatTitle != null) ForgeColors.TextSecondary else ForgeColors.DangerRed,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "$kindLabel: ${task.dateTime} · ${task.timeZone}",
+                                "$kindLabel · ${task.dateTime} · ${task.timeZone}",
                                 fontSize = ForgeType.Caption,
                                 color = ForgeColors.TextSecondary
                             )
                             if (task.enabled && task.nextRunAt > 0L) {
                                 Text(
                                     stringResource(R.string.sched_next_run_fmt, dateFormatter.format(Date(task.nextRunAt))),
-                                    fontSize = ForgeType.Caption,
-                                    color = ForgeColors.TextSecondary
+                                    fontSize = 11.sp,
+                                    color = ForgeColors.TextTertiary
                                 )
                             }
                             if (task.lastRunAt > 0L) {
                                 Text(
                                     stringResource(R.string.sched_last_run_fmt, dateFormatter.format(Date(task.lastRunAt))),
-                                    fontSize = ForgeType.Caption,
-                                    color = ForgeColors.TextSecondary
+                                    fontSize = 11.sp,
+                                    color = ForgeColors.TextTertiary
                                 )
                             }
-                            Text(
-                                statusLabel + if (task.lastError.isNotBlank()) ": ${task.lastError}" else "",
-                                fontSize = ForgeType.Caption,
-                                color = when {
-                                    task.lastError.isNotBlank() -> ForgeColors.DangerRed
-                                    queuePos > 0 || task.lastStatus == SchedulePolicy.STATUS_QUEUED -> ForgeColors.AccentAmber
-                                    else -> ForgeColors.TextSecondary
-                                }
-                            )
+                            if (task.lastError.isNotBlank()) {
+                                Text(
+                                    text = task.lastError,
+                                    fontSize = ForgeType.Caption,
+                                    color = ForgeColors.DangerRed,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(0.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                TextButton(onClick = {
-                                    vm.clearScheduleError()
-                                    editor = ScheduleEditorState(task = task, isNew = false)
-                                }) { Text(stringResource(R.string.action_edit)) }
-                                TextButton(onClick = {
-                                    vm.clearScheduleError()
-                                    if (!task.enabled && task.kind == "once" &&
-                                        runCatching { SchedulePolicy.next(task.copy(enabled = true), System.currentTimeMillis()) }.isFailure
-                                    ) {
-                                        editor = ScheduleEditorState(
-                                            task = task.copy(
-                                                dateTime = LocalDateTime.now().plusMinutes(5).withSecond(0).withNano(0).toString()
-                                            ),
-                                            isNew = false,
-                                            forceEnableOnSave = true
-                                        )
-                                    } else {
-                                        vm.saveSchedule(task.copy(enabled = !task.enabled))
+                                ForgeActionPill(
+                                    text = stringResource(R.string.action_edit),
+                                    icon = FmIcons.Edit,
+                                    borderColor = ForgeColors.BorderSubtle,
+                                    fontSize = ForgeType.Caption,
+                                    minHeight = 32.dp,
+                                    horizontalPadding = 10.dp,
+                                    verticalPadding = 4.dp,
+                                    onClick = {
+                                        vm.clearScheduleError()
+                                        editor = ScheduleEditorState(task = task, isNew = false)
                                     }
-                                }) {
-                                    Text(stringResource(if (task.enabled) R.string.sched_disable else R.string.sched_enable))
-                                }
-                                TextButton(onClick = {
-                                    vm.clearScheduleError()
-                                    deleting = task
-                                }) { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) }
+                                )
+                                ForgeActionPill(
+                                    text = stringResource(if (task.enabled) R.string.sched_disable else R.string.sched_enable),
+                                    active = task.enabled,
+                                    borderColor = if (task.enabled) ForgeColors.AccentText.copy(alpha = 0.4f) else ForgeColors.BorderSubtle,
+                                    fontSize = ForgeType.Caption,
+                                    minHeight = 32.dp,
+                                    horizontalPadding = 10.dp,
+                                    verticalPadding = 4.dp,
+                                    onClick = {
+                                        vm.clearScheduleError()
+                                        if (!task.enabled && task.kind == "once" &&
+                                            runCatching { SchedulePolicy.next(task.copy(enabled = true), System.currentTimeMillis()) }.isFailure
+                                        ) {
+                                            editor = ScheduleEditorState(
+                                                task = task.copy(
+                                                    dateTime = LocalDateTime.now().plusMinutes(5).withSecond(0).withNano(0).toString()
+                                                ),
+                                                isNew = false,
+                                                forceEnableOnSave = true
+                                            )
+                                        } else {
+                                            vm.saveSchedule(task.copy(enabled = !task.enabled))
+                                        }
+                                    }
+                                )
+                                ForgeActionPill(
+                                    text = stringResource(R.string.action_delete),
+                                    icon = FmIcons.Delete,
+                                    accentColor = ForgeColors.DangerRed,
+                                    contentColor = ForgeColors.DangerRed,
+                                    containerColor = ForgeColors.DangerRed.copy(alpha = 0.12f),
+                                    borderColor = ForgeColors.DangerRed.copy(alpha = 0.35f),
+                                    fontSize = ForgeType.Caption,
+                                    minHeight = 32.dp,
+                                    horizontalPadding = 10.dp,
+                                    verticalPadding = 4.dp,
+                                    onClick = {
+                                        vm.clearScheduleError()
+                                        deleting = task
+                                    }
+                                )
                             }
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                vm.clearScheduleError()
-                vm.showSchedules.value = false
-            }) { Text(stringResource(R.string.action_close)) }
-        }
-    )
+    }
 
     editor?.let { state ->
         val task = state.task

@@ -75,9 +75,16 @@ fun KnowledgeManagerDialog(vm: MainViewModel) {
         }
     }
     LaunchedEffect(sid) { vm.refreshKnowledge() }
+    com.forgemind.app.ui.components.RestoreDialogDensity {
+    val maxDialogH = minOf(760.dp, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.88f)
     Dialog(onDismissRequest = vm::closeKnowledge, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth().padding(12.dp).widthIn(max = 820.dp)) {
-            Column(Modifier.padding(16.dp).heightIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
+            contentColor = com.forgemind.app.ui.theme.ForgeColors.TextPrimary,
+            modifier = Modifier.imePadding().fillMaxWidth().padding(12.dp).widthIn(max = 820.dp)
+        ) {
+            Column(Modifier.padding(16.dp).heightIn(max = maxDialogH), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.knowledge_title), style = MaterialTheme.typography.titleLarge)
                 Text(stringResource(R.string.knowledge_description), style = MaterialTheme.typography.bodySmall)
                 Row {
@@ -143,7 +150,7 @@ fun KnowledgeManagerDialog(vm: MainViewModel) {
                             }
                         }
                         items(result.hits, key = { it.citation }) { hit ->
-                            OutlinedCard {
+                            OutlinedCard(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(hit.title, style = MaterialTheme.typography.titleSmall)
                                     Text("${hit.citation} · ${hit.sourceName} · ${hit.startLine}–${hit.endLine}")
@@ -159,7 +166,7 @@ fun KnowledgeManagerDialog(vm: MainViewModel) {
                     item { Text(stringResource(R.string.knowledge_documents), style = MaterialTheme.typography.titleMedium) }
                     if (documents.isEmpty()) item { Text(stringResource(R.string.knowledge_empty)) }
                     items(documents, key = { it.id }) { doc ->
-                        OutlinedCard {
+                        OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp)) {
                                 Text(doc.title, style = MaterialTheme.typography.titleSmall)
                                 Text("${knowledgeScopeLabel(MemoryScope.valueOf(doc.scopeType))} · ${doc.chunkCount} · ${doc.sourceName} · v${doc.revision}", style = MaterialTheme.typography.bodySmall)
@@ -176,25 +183,32 @@ fun KnowledgeManagerDialog(vm: MainViewModel) {
                         TextButton(onClick = { vm.refreshKnowledge(more = true) }, enabled = !busy) { Text(stringResource(R.string.knowledge_more)) }
                     }
                 }
-                TextButton(onClick = vm::closeKnowledge, enabled = !busy) { Text(stringResource(R.string.action_close)) }
+                TextButton(onClick = { if (busy) vm.cancelKnowledge(); vm.closeKnowledge() }) { Text(stringResource(R.string.action_close)) }
             }
         }
     }
+    }
     if (showSemanticSettings) SemanticModelDialog(vm) { showSemanticSettings = false }
-    removing?.let { doc -> AlertDialog(onDismissRequest = { removing = null },
+    removing?.let { doc -> com.forgemind.app.ui.components.RestoreDialogDensity { AlertDialog(onDismissRequest = { removing = null },
+        containerColor = com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
         title = { Text(stringResource(R.string.knowledge_remove)) },
         text = { Text(stringResource(R.string.knowledge_remove_confirm, doc.title)) },
         confirmButton = { TextButton(onClick = { vm.removeKnowledge(doc); removing = null }) { Text(stringResource(R.string.knowledge_remove)) } },
-        dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.action_close)) } }) }
-    reading?.let { hit -> AlertDialog(onDismissRequest = { vm.knowledgeReading.value = null },
+        dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.action_close)) } }) } }
+    reading?.let { hit -> com.forgemind.app.ui.components.RestoreDialogDensity { AlertDialog(onDismissRequest = { vm.knowledgeReading.value = null },
+        containerColor = com.forgemind.app.ui.theme.ForgeColors.SurfaceCard,
         title = { Text(hit.title) },
         text = { LazyColumn(Modifier.heightIn(max = 460.dp)) {
             item { SelectionContainer { Text("${hit.citation}\n${hit.sourceName}\n${hit.startLine}–${hit.endLine}\nSHA-256 ${hit.sourceHash}\n\n${hit.text}") } }
         } },
         confirmButton = { TextButton(onClick = {
-            (androidContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Knowledge citation", hit.citation))
+            runCatching {
+                (androidContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.setPrimaryClip(ClipData.newPlainText("Knowledge citation", hit.citation))
+                vm.showToast(androidContext.getString(R.string.copied_to_clipboard))
+            }
         }) { Text(stringResource(R.string.knowledge_copy_citation)) } },
-        dismissButton = { TextButton(onClick = { vm.knowledgeReading.value = null }) { Text(stringResource(R.string.action_close)) } }) }
+        dismissButton = { TextButton(onClick = { vm.knowledgeReading.value = null }) { Text(stringResource(R.string.action_close)) } }) } }
 }
 
 @Composable

@@ -58,6 +58,25 @@ fun MediaEndpointsSettingsPane(vm: MainViewModel) {
     var editingIsNew by remember { mutableStateOf(false) }
     var testingEndpoint by remember { mutableStateOf<MediaEndpointConfig?>(null) }
     var browsingModelsEndpoint by remember { mutableStateOf<MediaEndpointConfig?>(null) }
+    var deletingEndpoint by remember { mutableStateOf<MediaEndpointConfig?>(null) }
+
+    deletingEndpoint?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingEndpoint = null },
+            containerColor = ForgeColors.SurfaceCard,
+            title = { Text(stringResource(R.string.action_delete)) },
+            text = { Text("${target.name} (${target.modelId.ifBlank { target.protocol.name }})") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteMediaEndpoint(target.id)
+                    deletingEndpoint = null
+                }) { Text(stringResource(R.string.action_delete), color = ForgeColors.DangerRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingEndpoint = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
 
     val imageEndpoints = remember(mediaSettings) { mediaSettings.endpoints.filter { it.kind == MediaEndpointKind.IMAGE } }
     val videoEndpoints = remember(mediaSettings) { mediaSettings.endpoints.filter { it.kind == MediaEndpointKind.VIDEO } }
@@ -203,7 +222,7 @@ fun MediaEndpointsSettingsPane(vm: MainViewModel) {
                             vm.clearMediaTestResult()
                             testingEndpoint = ep
                         },
-                        onDelete = { vm.deleteMediaEndpoint(ep.id) }
+                        onDelete = { deletingEndpoint = ep }
                     )
                 }
             }
@@ -249,7 +268,7 @@ fun MediaEndpointsSettingsPane(vm: MainViewModel) {
                             vm.clearMediaTestResult()
                             testingEndpoint = ep
                         },
-                        onDelete = { vm.deleteMediaEndpoint(ep.id) }
+                        onDelete = { deletingEndpoint = ep }
                     )
                 }
             }
@@ -389,6 +408,14 @@ private fun MediaEndpointCard(
                 ForgeBadge(if (isLocal) "LAN" else "Cloud", if (isLocal) ForgeColors.AccentEmerald else ForgeColors.AccentCyan)
                 if (endpoint.linkedProviderId.isNotBlank()) {
                     ForgeBadge("key:${endpoint.linkedProviderId}", ForgeColors.TextSecondary)
+                }
+                if (endpoint.kind == MediaEndpointKind.IMAGE && endpoint.resolvedMaxImages() != MediaEndpointConfig.DEFAULT_MAX_IMAGES_PER_REQUEST) {
+                    ForgeBadge(
+                        "max ${endpoint.resolvedMaxImages()}",
+                        if (endpoint.resolvedMaxImages() > MediaEndpointConfig.DEFAULT_MAX_IMAGES_PER_REQUEST) {
+                            ForgeColors.AccentAmber
+                        } else ForgeColors.TextSecondary
+                    )
                 }
                 if (cachedDiscovery != null && cachedDiscovery.models.isNotEmpty()) {
                     ForgeBadge(
@@ -843,6 +870,7 @@ private fun MediaEndpointEditorDialog(
     var savedModels by remember(initial) { mutableStateOf(initial.savedModels) }
     var defaultSize by remember(initial) { mutableStateOf(initial.defaultSize) }
     var defaultAspect by remember(initial) { mutableStateOf(initial.defaultAspectRatio) }
+    var maxImages by remember(initial) { mutableStateOf(initial.resolvedMaxImages().toString()) }
     var defaultDuration by remember(initial) { mutableStateOf(initial.defaultDurationSeconds.toString()) }
     var defaultResolution by remember(initial) { mutableStateOf(initial.defaultResolution) }
     var outputJsonPath by remember(initial) { mutableStateOf(initial.outputJsonPath) }
@@ -870,6 +898,8 @@ private fun MediaEndpointEditorDialog(
         savedModels = savedModels,
         defaultSize = defaultSize,
         defaultAspectRatio = defaultAspect,
+        maxImagesPerRequest = (maxImages.toIntOrNull() ?: MediaEndpointConfig.DEFAULT_MAX_IMAGES_PER_REQUEST)
+            .coerceIn(1, MediaEndpointConfig.HARD_MAX_IMAGES_PER_REQUEST),
         defaultDurationSeconds = defaultDuration.toIntOrNull() ?: initial.defaultDurationSeconds,
         defaultResolution = defaultResolution,
         outputJsonPath = outputJsonPath,
@@ -988,12 +1018,11 @@ private fun MediaEndpointEditorDialog(
                         }
                     }
 
-                    OutlinedTextField(
+                    com.forgemind.app.ui.components.SecretOutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text(stringResource(R.string.media_gen_field_api_key)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -1090,6 +1119,54 @@ private fun MediaEndpointEditorDialog(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        val parsedMaxImages = maxImages.trim().toIntOrNull()
+                        val maxImagesInvalid = maxImages.trim().isNotEmpty() &&
+                            (parsedMaxImages == null || parsedMaxImages !in 1..MediaEndpointConfig.HARD_MAX_IMAGES_PER_REQUEST)
+                        val effectiveMaxImages = parsedMaxImages ?: MediaEndpointConfig.DEFAULT_MAX_IMAGES_PER_REQUEST
+                        OutlinedTextField(
+                            value = maxImages,
+                            onValueChange = { v -> maxImages = v.filter(Char::isDigit).take(3) },
+                            label = { Text(stringResource(R.string.media_gen_field_max_images)) },
+                            placeholder = { Text("4") },
+                            isError = maxImagesInvalid,
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(1, 4, 10, 20, 30).forEach { presetVal ->
+                                FilterChip(
+                                    selected = parsedMaxImages == presetVal,
+                                    onClick = { maxImages = presetVal.toString() },
+                                    label = { Text(presetVal.toString(), fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.media_gen_max_images_hint),
+                            fontSize = ForgeType.Caption,
+                            color = ForgeColors.TextSecondary
+                        )
+                        if (effectiveMaxImages > MediaEndpointConfig.DEFAULT_MAX_IMAGES_PER_REQUEST) {
+                            Surface(
+                                color = ForgeColors.AccentAmber.copy(alpha = 0.14f),
+                                shape = ForgeRadius.ShapeS,
+                                border = BorderStroke(1.dp, ForgeColors.AccentAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.media_gen_max_images_warn),
+                                    fontSize = ForgeType.Caption,
+                                    color = ForgeColors.AccentAmber,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
@@ -1145,9 +1222,20 @@ private fun MediaEndpointEditorDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                        val headersInvalid = customHeaders.trim().isNotEmpty() && runCatching {
+                            kotlinx.serialization.json.Json.parseToJsonElement(customHeaders.trim())
+                        }.isFailure
+                        val extraBodyInvalid = extraBody.trim().isNotEmpty() && runCatching {
+                            kotlinx.serialization.json.Json.parseToJsonElement(extraBody.trim())
+                        }.isFailure
+                        val trimmedBaseUrl = baseUrl.trim()
+                        val urlInvalid = trimmedBaseUrl.isNotEmpty() &&
+                            !trimmedBaseUrl.startsWith("http://", ignoreCase = true) &&
+                            !trimmedBaseUrl.startsWith("https://", ignoreCase = true)
                         OutlinedTextField(
                             value = customHeaders,
                             onValueChange = { customHeaders = it },
+                            isError = headersInvalid,
                             label = { Text(stringResource(R.string.media_gen_field_headers)) },
                             minLines = 2,
                             maxLines = 4,
@@ -1156,6 +1244,7 @@ private fun MediaEndpointEditorDialog(
                         OutlinedTextField(
                             value = extraBody,
                             onValueChange = { extraBody = it },
+                            isError = extraBodyInvalid,
                             label = { Text(stringResource(R.string.media_gen_field_extra_body)) },
                             minLines = 2,
                             maxLines = 4,
@@ -1177,6 +1266,23 @@ private fun MediaEndpointEditorDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
+                val canSave = !runCatching {
+                    val h = customHeaders.trim()
+                    if (h.isNotEmpty()) kotlinx.serialization.json.Json.parseToJsonElement(h)
+                    val eb = extraBody.trim()
+                    if (eb.isNotEmpty()) kotlinx.serialization.json.Json.parseToJsonElement(eb)
+                }.isFailure && (
+                    baseUrl.trim().isEmpty() ||
+                        baseUrl.trim().startsWith("http://", ignoreCase = true) ||
+                        baseUrl.trim().startsWith("https://", ignoreCase = true)
+                    ) && (
+                    protocol !in setOf(MediaApiProtocol.CUSTOM_IMAGE_HTTP, MediaApiProtocol.CUSTOM_VIDEO_ASYNC) ||
+                        baseUrl.trim().isNotEmpty()
+                    ) && (
+                    protocol.kind != MediaEndpointKind.IMAGE ||
+                        maxImages.trim().isEmpty() ||
+                        (maxImages.trim().toIntOrNull() in 1..MediaEndpointConfig.HARD_MAX_IMAGES_PER_REQUEST)
+                    )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -1186,7 +1292,7 @@ private fun MediaEndpointEditorDialog(
                         Text(stringResource(R.string.action_cancel))
                     }
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = { onSave(buildDraft()) }) {
+                    Button(enabled = canSave, onClick = { onSave(buildDraft()) }) {
                         Text(stringResource(R.string.action_save))
                     }
                 }

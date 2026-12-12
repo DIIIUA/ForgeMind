@@ -2743,4 +2743,50 @@
     <string name="media_gen_field_models_url">मॉडल कैटलॉग URL (वैकल्पिक)</string>
     <string name="sched_status_queued">कतार में</string>
     <string name="sched_status_queued_pos_fmt">सक्रिय कार्य के बाद कतार में (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">खर्च और बजट</string>
+    <string name="settings_row_usage_budget_sub">आज/7 दिन/30 दिन का USD खर्च, मॉडल विवरण और सख्त सीमाएं</string>
+    <string name="budget_period_today">आज</string>
+    <string name="budget_period_7d">7 दिन</string>
+    <string name="budget_period_30d">30 दिन</string>
+    <string name="budget_daily_progress_title">दैनिक बजट उपयोग</string>
+    <string name="budget_limits_card_title">सख्त खर्च सीमाएं (USD)</string>
+    <string name="budget_limits_desc">जब ज्ञात USD खर्च दैनिक या प्रति-रन सीमा तक पहुंच जाए तो अगले चरण से पहले एजेंट को अपने आप रोक देता है। बंद करने के लिए खाली या 0 छोड़ें।</string>
+    <string name="budget_daily_limit_label">दैनिक सीमा (USD)</string>
+    <string name="budget_per_run_limit_label">प्रति-रन सीमा (USD)</string>
+    <string name="budget_preset_off">बंद</string>
+    <string name="budget_saved_toast">बजट सीमाएं सहेजी गईं</string>
+    <string name="budget_monthly_breakdown_title">मॉडल के अनुसार मासिक विवरण</string>
+    <string name="agent_budget_daily_exceeded_fmt">दैनिक खर्च सीमा पूरी हो गई ($%1$s / $%2$s)। सेटिंग्स → खर्च और बजट में बदलें।</string>
+    <string name="agent_budget_run_exceeded_fmt">प्रति-रन खर्च सीमा पूरी हो गई ($%1$s / $%2$s)। सेटिंग्स → खर्च और बजट में बदलें।</string>
+    <string name="unsaved_banner_hint">असहेजे गए बदलाव हैं — बाहर जाने से पहले सहेजें पर टैप करें</string>
+    <string name="unsaved_changes_title">असहेजे गए बदलाव</string>
+    <string name="unsaved_changes_body">आपके वर्तमान बदलाव सहेजे नहीं गए हैं। क्या उन्हें छोड़कर आगे बढ़ें?</string>
+    <string name="unsaved_discard_btn">छोड़ें</string>
+    <string name="voice_handsfree_title">हैंड्स-फ़्री वॉइस</string>
+    <string name="voice_handsfree_btn">हैंड्स-फ़्री वॉइस</string>
+    <string name="voice_handsfree_listening">सुन रहा है…</string>
+    <string name="voice_handsfree_transcribing">लिपिबद्ध हो रहा है…</string>
+    <string name="voice_handsfree_thinking">सोच रहा है…</string>
+    <string name="voice_handsfree_speaking">बोल रहा है…</string>
+    <string name="voice_handsfree_paused">रुका हुआ</string>
+    <string name="voice_handsfree_tap_send">स्वाभाविक रूप से बोलें या तुरंत भेजने के लिए गोले पर टैप करें</string>
+    <string name="voice_handsfree_tap_interrupt">बीच में रोककर बोलने के लिए गोले पर टैप करें</string>
+    <string name="voice_handsfree_pause">रोकें</string>
+    <string name="voice_handsfree_resume">जारी रखें</string>
+    <string name="voice_handsfree_end">समाप्त</string>
+    <string name="media_gen_field_max_images">प्रति अनुरोध अधिकतम छवियां (1–100)</string>
+    <string name="media_gen_max_images_hint">क्लासिक API (OpenAI, Imagen) आमतौर पर प्रति अनुरोध अधिकतम 4 छवियां देते हैं। अधिक समर्थन वाले ब्रिज/गेटवे के लिए बढ़ा सकते हैं।</string>
+    <string name="media_gen_max_images_warn">मानक क्लाउड API 4 से अधिक मान अस्वीकार (HTTP 400) कर सकते हैं। इसे तभी बढ़ाएं जब यह एंडपॉइंट इसका समर्थन करता हो।</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">समानांतर चैट (एक साथ कई मॉडल)</string>
+    <string name="settings_parallel_chats_sub">एक ही समय में कितनी अलग चैट मॉडल और टूल चला सकती हैं (1 = क्रमिक)</string>
+    <string name="settings_parallel_chats_off">1 (बंद)</string>
+    <string name="parallel_chats_dialog_title_fmt">चल रही चैट (%1$d)</string>
+    <string name="parallel_chats_stop_all">सभी रोकें</string>
+    <string name="context_dlg_chunk_title">कम्प्रेशन चंक आकार</string>
+    <string name="context_dlg_chunk_auto">ऑटो</string>
+    <string name="context_dlg_chunk_hint_fmt">प्रति पास कितने टोकन कंप्रेस करें। ऑटो इस मॉडल के लिए ≈%1$d टोकन तक सुरक्षित उपयोग करता है बिना सारांश को हर हिस्से में वापस डाले।</string>
 </resources>

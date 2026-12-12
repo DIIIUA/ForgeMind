@@ -97,6 +97,8 @@ data class MediaEndpointConfig(
     val savedModels: List<String> = emptyList(),
     val defaultSize: String = "1024x1024",
     val defaultAspectRatio: String = "1:1",
+    /** Per-endpoint maximum number of images allowed per request (default 4 for classic APIs; configurable up to 100 for bridges/gateways). */
+    val maxImagesPerRequest: Int = DEFAULT_MAX_IMAGES_PER_REQUEST,
     val defaultDurationSeconds: Int = 5,
     val defaultResolution: String = "720p",
     val customHeadersJson: String = "{}",
@@ -124,6 +126,7 @@ data class MediaEndpointConfig(
             savedModels = savedModels.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             defaultSize = defaultSize.trim().ifBlank { "1024x1024" },
             defaultAspectRatio = defaultAspectRatio.trim().ifBlank { if (cleanKind == MediaEndpointKind.VIDEO) "16:9" else "1:1" },
+            maxImagesPerRequest = maxImagesPerRequest.coerceIn(1, HARD_MAX_IMAGES_PER_REQUEST),
             defaultDurationSeconds = defaultDurationSeconds.coerceIn(1, 60),
             defaultResolution = defaultResolution.trim().ifBlank { "720p" },
             customHeadersJson = customHeadersJson.trim().ifBlank { "{}" },
@@ -208,7 +211,12 @@ data class MediaEndpointConfig(
         return true
     }
 
+    fun resolvedMaxImages(): Int = maxImagesPerRequest.coerceIn(1, HARD_MAX_IMAGES_PER_REQUEST)
+
     companion object {
+        const val DEFAULT_MAX_IMAGES_PER_REQUEST = 4
+        const val HARD_MAX_IMAGES_PER_REQUEST = 100
+
         fun preset(protocol: MediaApiProtocol): MediaEndpointConfig = when (protocol) {
             MediaApiProtocol.OPENAI_IMAGES -> MediaEndpointConfig(
                 name = "OpenAI Images",

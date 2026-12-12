@@ -369,7 +369,13 @@ class ScheduleService(
                 }
                 val runner = executeQueuedRun
                 if (runner != null) {
-                    runCatching { runner(item) }
+                    try {
+                        runner(item)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Worker handles failure recording cleanly
+                    }
                     return item
                 } else {
                     // Fallback when no in-process runner is attached: enqueue immediate WorkManager run.

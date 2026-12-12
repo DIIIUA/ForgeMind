@@ -2743,4 +2743,50 @@
     <string name="media_gen_field_models_url">モデルカタログ URL（任意）</string>
     <string name="sched_status_queued">待機キュー</string>
     <string name="sched_status_queued_pos_fmt">実行中タスクの後に待機中 (#%1$d)</string>
+
+    <!-- 0.2.29-alpha: Spend Budget, Unsaved Guards, Hands-Free Voice -->
+    <string name="settings_tab_usage_budget">利用額と予算</string>
+    <string name="settings_row_usage_budget_sub">今日/7日/30日のUSD合計、モデル別内訳、上限ガード</string>
+    <string name="budget_period_today">今日</string>
+    <string name="budget_period_7d">7日間</string>
+    <string name="budget_period_30d">30日間</string>
+    <string name="budget_daily_progress_title">1日の予算使用状況</string>
+    <string name="budget_limits_card_title">利用上限ガード (USD)</string>
+    <string name="budget_limits_desc">判明しているUSD利用額が日次または1回の上限に達すると、次のステップ前にエージェントを自動停止します。空欄または0で無効。</string>
+    <string name="budget_daily_limit_label">日次上限 (USD)</string>
+    <string name="budget_per_run_limit_label">実行上限 (USD)</string>
+    <string name="budget_preset_off">オフ</string>
+    <string name="budget_saved_toast">予算上限を保存しました</string>
+    <string name="budget_monthly_breakdown_title">月別モデル内訳</string>
+    <string name="agent_budget_daily_exceeded_fmt">1日の利用上限に達しました ($%1$s / $%2$s)。設定 → 利用額と予算で変更してください。</string>
+    <string name="agent_budget_run_exceeded_fmt">1回の実行上限に達しました ($%1$s / $%2$s)。設定 → 利用額と予算で変更してください。</string>
+    <string name="unsaved_banner_hint">未保存の変更があります — 離れる前に保存してください</string>
+    <string name="unsaved_changes_title">未保存の変更</string>
+    <string name="unsaved_changes_body">現在の編集内容は保存されていません。破棄して切り替えますか？</string>
+    <string name="unsaved_discard_btn">破棄</string>
+    <string name="voice_handsfree_title">ハンズフリー音声会話</string>
+    <string name="voice_handsfree_btn">ハンズフリー音声会話</string>
+    <string name="voice_handsfree_listening">聞き取り中…</string>
+    <string name="voice_handsfree_transcribing">文字起こし中…</string>
+    <string name="voice_handsfree_thinking">応答を生成中…</string>
+    <string name="voice_handsfree_speaking">読み上げ中…</string>
+    <string name="voice_handsfree_paused">一時停止中</string>
+    <string name="voice_handsfree_tap_send">そのまま話すか、オーブをタップして送信</string>
+    <string name="voice_handsfree_tap_interrupt">オーブをタップして割り込み発言</string>
+    <string name="voice_handsfree_pause">一時停止</string>
+    <string name="voice_handsfree_resume">再開</string>
+    <string name="voice_handsfree_end">終了</string>
+    <string name="media_gen_field_max_images">1リクエストあたりの最大画像数 (1–100)</string>
+    <string name="media_gen_max_images_hint">従来のAPI（OpenAI、Imagen等）の上限は通常4枚です。より多く対応するブリッジやゲートウェイでは引き上げられます。</string>
+    <string name="media_gen_max_images_warn">4を超える値は標準のクラウドAPIで拒否される場合があります（HTTP 400）。対応するエンドポイントでのみ使用してください。</string>
+
+    <!-- 0.2.30-alpha: Parallel Chats -->
+    <string name="settings_parallel_chats_title">並列チャット（複数モデル同時実行）</string>
+    <string name="settings_parallel_chats_sub">異なるチャットで同時にモデルとツールを実行できる最大数（1 = 順番実行）</string>
+    <string name="settings_parallel_chats_off">1 (オフ)</string>
+    <string name="parallel_chats_dialog_title_fmt">実行中のチャット (%1$d)</string>
+    <string name="parallel_chats_stop_all">すべて停止</string>
+    <string name="context_dlg_chunk_title">圧縮チャンクサイズ</string>
+    <string name="context_dlg_chunk_auto">自動</string>
+    <string name="context_dlg_chunk_hint_fmt">1回の圧縮パスで処理するトークン数。自動では要約を各チャンクに再投入せず、このモデル向けに最大≈%1$dトークンを安全に使用します。</string>
 </resources>

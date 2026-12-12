@@ -22,7 +22,7 @@ fun ConversationFeatureDialogs(vm: MainViewModel) {
     val history by vm.showCompactionHistory.collectAsState()
     val events by vm.compactionEvents.collectAsState()
     val session by vm.currentSession.collectAsState()
-    val running by vm.isAgentRunning.collectAsState()
+    val running by vm.isCurrentSessionRunning.collectAsState()
 
     if (history) {
         AlertDialog(

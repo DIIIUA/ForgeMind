@@ -1,5 +1,7 @@
 package com.forgemind.app.edge
 
+import kotlinx.coroutines.flow.map
+
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
@@ -46,6 +48,9 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.graphics.ColorUtils
+import androidx.compose.ui.graphics.toArgb
+import com.forgemind.app.ui.theme.ForgeColors
+import com.forgemind.app.data.model.ThemeContrast
 import com.forgemind.app.ForgeMindApp
 import com.forgemind.app.MainActivity
 import com.forgemind.app.R
@@ -127,7 +132,8 @@ class EdgeWorkspaceService : Service() {
         /** A finger is on this button: never move or replace its window until it lifts. */
         var touching: Boolean = false,
         /** A config change arrived while the button was busy; apply it once the gesture or snap ends. */
-        var needsResync: Boolean = false
+        var needsResync: Boolean = false,
+        var themeDirty: Boolean = false
     ) {
         val busy: Boolean get() = touching || snapAnimator?.isRunning == true
     }
@@ -269,8 +275,8 @@ class EdgeWorkspaceService : Service() {
                 serviceScope.launch {
                     val cfg = currentConfig
                     val chatTrig = cfg.triggers.firstOrNull {
-                        it.enabled && it.quickAction == null && EdgeModuleType.CHAT in it.modules
-                    } ?: cfg.triggers.firstOrNull { it.quickAction == null }
+                        it.enabled && com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) && EdgeModuleType.CHAT in it.modules
+                    } ?: cfg.triggers.firstOrNull { com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) }
                     if (chatTrig != null) {
                         EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, chatTrig.id, cfg.allowMultiWindow)
                     }
@@ -430,23 +436,27 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun applyThemeToPalette(t: UiThemeSettings) {
-        val bg = parseColorSafe(t.bgDeepHex, Color.parseColor("#0D0F13"))
-        val surf = parseColorSafe(t.surfaceDarkHex, Color.parseColor("#15181E"))
-        val card = parseColorSafe(t.surfaceCardHex, Color.parseColor("#1C2028"))
-        val accent = parseColorSafe(t.accentHex, Color.parseColor("#2B66DE"))
-        val border = parseColorSafe(t.borderHex, Color.parseColor("#2A2F39"))
-        val accentTxt = if (ColorUtils.calculateLuminance(accent) > 0.36) accent else ColorUtils.blendARGB(accent, Color.WHITE, 0.42f)
-        val elevated = ColorUtils.blendARGB(card, Color.WHITE, 0.06f)
-
-        palette = palette.copy(
-            bgDeep = bg,
-            surfaceDark = surf,
-            surfaceCard = card,
-            surfaceElevated = elevated,
-            accentFill = accent,
-            accentText = accentTxt,
-            borderSubtle = border
+        // Native overlays and Compose use the same semantic palette, including light themes.
+        // The settings flow can emit before the global palette is updated, so resolve it here too.
+        ForgeColors.applyTheme(t)
+        val previousPalette = palette
+        palette = OverlayPalette(
+            bgDeep = ForgeColors.BgDeep.toArgb(),
+            surfaceDark = ForgeColors.SurfaceDark.toArgb(),
+            surfaceCard = ForgeColors.SurfaceCard.toArgb(),
+            surfaceElevated = ForgeColors.SurfaceElevated.toArgb(),
+            accentFill = ForgeColors.AccentFill.toArgb(),
+            accentText = ForgeColors.AccentText.toArgb(),
+            borderSubtle = ForgeColors.BorderSubtle.toArgb(),
+            textPrimary = ForgeColors.TextPrimary.toArgb(),
+            emerald = ForgeColors.AccentEmerald.toArgb(),
+            amber = ForgeColors.AccentAmber.toArgb(),
+            danger = ForgeColors.DangerRed.toArgb()
         )
+        if (palette != previousPalette) {
+            triggerHolders.values.forEach { it.themeDirty = true }
+            syncTriggers(currentConfig)
+        }
     }
 
     private fun observeConfig(app: ForgeMindApp) {
@@ -548,7 +558,7 @@ class EdgeWorkspaceService : Service() {
                             )
                         if (!alreadyShowingApprovalUi) {
                             currentConfig.triggers
-                                .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_APPROVAL }
+                                .filter { it.enabled && com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) && it.autoShowCondition == TriggerCondition.ON_APPROVAL }
                                 .forEach { trig ->
                                     if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
                                         autoOpenedApprovalTriggerIds += trig.id
@@ -558,7 +568,7 @@ class EdgeWorkspaceService : Service() {
                         }
                     } else if (running) {
                         currentConfig.triggers
-                            .filter { it.enabled && it.quickAction == null && it.autoShowCondition == TriggerCondition.ON_AGENT_RUNNING }
+                            .filter { it.enabled && com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) && it.autoShowCondition == TriggerCondition.ON_AGENT_RUNNING }
                             .forEach { trig ->
                                 if (!EdgeWorkspaceBridge.isTriggerOpen(trig.id)) {
                                     EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, trig.id, currentConfig.allowMultiWindow)
@@ -620,6 +630,8 @@ class EdgeWorkspaceService : Service() {
             x = 0
             y = targetY
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = false
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
@@ -856,7 +868,7 @@ class EdgeWorkspaceService : Service() {
             val holder = triggerHolders[t.id] ?: return@forEach
             val targetPos = placements[t.id]?.let { it.x to it.y }
             when {
-                triggerVisualKey(holder.config) != triggerVisualKey(t) -> replaceTrigger(t, sw, sh, editMode, targetPos)
+                holder.themeDirty || triggerVisualKey(holder.config) != triggerVisualKey(t) -> replaceTrigger(t, sw, sh, editMode, targetPos)
                 holder.config != t -> {
                     holder.config = t
                     relayoutTrigger(holder, sw, sh, targetPos)
@@ -925,7 +937,7 @@ class EdgeWorkspaceService : Service() {
         val enabled = visibleEdgeTriggers(currentConfig)
         val placements = computeAllTriggerPlacements(enabled, sw, sh)
         val targetPos = placements[target.id]?.let { it.x to it.y }
-        if (triggerVisualKey(holder.config) != triggerVisualKey(target)) {
+        if (holder.themeDirty || triggerVisualKey(holder.config) != triggerVisualKey(target)) {
             replaceTrigger(target, sw, sh, editMode = !currentConfig.layoutLocked, resolvedPos = targetPos)
         } else {
             holder.config = target
@@ -1030,17 +1042,28 @@ class EdgeWorkspaceService : Service() {
     private fun safeDisplayInsets(): android.graphics.Insets {
         val wm = windowManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
-            val ins = runCatching {
-                wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+            val resolved = runCatching {
+                val (sw, sh) = screenMetrics()
+                val wi = wm.currentWindowMetrics.windowInsets
+                val cutout = wi.getInsets(android.view.WindowInsets.Type.displayCutout())
+                val visibleBars = wi.getInsets(
                     android.view.WindowInsets.Type.statusBars() or
-                        android.view.WindowInsets.Type.displayCutout() or
                         android.view.WindowInsets.Type.navigationBars()
                 )
+                val safe = EdgeTriggerLayoutMath.resolveOverlaySafeInsets(
+                    isLandscape = sw > sh,
+                    cutout = EdgeTriggerLayoutMath.SafeInsets(cutout.left, cutout.top, cutout.right, cutout.bottom),
+                    visibleSystemBars = EdgeTriggerLayoutMath.SafeInsets(visibleBars.left, visibleBars.top, visibleBars.right, visibleBars.bottom)
+                )
+                android.graphics.Insets.of(safe.left, safe.top, safe.right, safe.bottom)
             }.getOrNull()
-            if (ins != null) return ins
+            if (resolved != null) return resolved
         }
         return android.graphics.Insets.NONE
     }
+
+    private fun nonFlushSidePadForScreen(screenW: Int, screenH: Int): Int =
+        if (screenW > screenH) 0 else dp(20)
 
     private fun safeEdgeInsets(): EdgeTriggerLayoutMath.SafeInsets {
         val ins = safeDisplayInsets()
@@ -1053,7 +1076,11 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun triggerBoxForLayout(trig: EdgeTriggerConfig): EdgeTriggerLayoutMath.TriggerBox {
-        val holder = triggerHolders[trig.id]
+        // A pending re-anchor may still have the old native view until its snap finishes.
+        val holder = triggerHolders[trig.id]?.takeIf {
+            it.config.anchor == trig.anchor && it.config.shape == trig.shape &&
+                it.config.widthDp == trig.widthDp && it.config.heightDp == trig.heightDp
+        }
         val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
         val vw = holder?.view?.width?.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(96)
         val vh = holder?.view?.height?.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(44)
@@ -1064,8 +1091,8 @@ class EdgeWorkspaceService : Service() {
                 measuredW to measuredH
             }
             TriggerShape.DIAMOND -> {
-                val diag = (maxOf(dp(trig.widthDp), dp(trig.heightDp)) * 1.42f).roundToInt().coerceAtMost(minOf(vw, vh))
-                diag to diag
+                val size = EdgeTriggerLayoutMath.visualSize(trig.shape, dp(trig.widthDp), dp(trig.heightDp), cornerRadiusPx = dpF(6f))
+                size.width.coerceAtMost(vw) to size.height.coerceAtMost(vh)
             }
             else -> dp(trig.widthDp).coerceAtMost(vw) to dp(trig.heightDp).coerceAtMost(vh)
         }
@@ -1090,8 +1117,8 @@ class EdgeWorkspaceService : Service() {
             screenW = screenW,
             screenH = screenH,
             insets = safeEdgeInsets(),
-            nonFlushSidePadPx = dp(20),
-            nonFlushEdgeInsetPx = dp(2),
+            nonFlushSidePadPx = nonFlushSidePadForScreen(screenW, screenH),
+            nonFlushEdgeInsetPx = 0,
             minCompactGapPx = dp(8),
             preferredCompactGapPx = dp(14),
             minNormalGapPx = dp(4)
@@ -1103,15 +1130,16 @@ class EdgeWorkspaceService : Service() {
      * Group-level non-overlap layout is resolved via [computeAllTriggerPlacements].
      */
     private fun triggerPosition(trig: EdgeTriggerConfig, viewW: Int, viewH: Int, screenW: Int, screenH: Int): Pair<Int, Int> {
-        val visW = if (trig.shape == TriggerShape.BADGE) viewW else dp(trig.widthDp).coerceAtMost(viewW)
-        val visH = if (trig.shape == TriggerShape.BADGE) viewH else dp(trig.heightDp).coerceAtMost(viewH)
+        val size = EdgeTriggerLayoutMath.visualSize(trig.shape, dp(trig.widthDp), dp(trig.heightDp), cornerRadiusPx = dpF(6f))
+        val visW = if (trig.shape == TriggerShape.BADGE) viewW else size.width.coerceAtMost(viewW)
+        val visH = if (trig.shape == TriggerShape.BADGE) viewH else size.height.coerceAtMost(viewH)
         val p = EdgeTriggerLayoutMath.resolveSingle(
             box = EdgeTriggerLayoutMath.TriggerBox(trig, viewW, viewH, visW, visH),
             screenW = screenW,
             screenH = screenH,
             insets = safeEdgeInsets(),
-            nonFlushSidePadPx = dp(20),
-            nonFlushEdgeInsetPx = dp(2)
+            nonFlushSidePadPx = nonFlushSidePadForScreen(screenW, screenH),
+            nonFlushEdgeInsetPx = 0
         )
         return p.x to p.y
     }
@@ -1246,9 +1274,10 @@ class EdgeWorkspaceService : Service() {
     private fun animateMasterDockPulse(holder: TriggerHolder, collapsed: Boolean) {
         val visual = holder.visualView
         visual.animate().cancel()
+        val scale = if (holder.config.anchor == EdgeAnchor.FREE) 1.20f else 1f
         visual.animate()
-            .scaleX(1.20f)
-            .scaleY(1.20f)
+            .scaleX(scale)
+            .scaleY(scale)
             .setDuration(95L)
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
@@ -1286,6 +1315,8 @@ class EdgeWorkspaceService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = false
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
@@ -1676,11 +1707,22 @@ class EdgeWorkspaceService : Service() {
     }
 
     private val litQuickActions = HashMap<String, Boolean>()
+    private var quickMcpEnabled: Map<String, Boolean> = emptyMap()
+    private fun quickControlIsOn(binding: com.forgemind.app.data.model.QuickControlBinding?): Boolean {
+        if (binding == null) return false
+        com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)?.let { return quickMcpEnabled[it] == true }
+        com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)?.let { return quickActionIsOn(it) }
+        val spec = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id) ?: return false
+        if (spec.kind != com.forgemind.app.quickcontrols.QuickSettingKind.BOOLEAN) return false
+        val app = application as? ForgeMindApp ?: return false
+        return app.container.quickSettings.store.read(binding)?.toString() == "true"
+    }
+
 
     private fun refreshQuickActionVisuals() {
         triggerHolders.entries.toList().forEach { (id, holder) ->
-            val action = holder.config.quickAction ?: return@forEach
-            val on = quickActionIsOn(action)
+            val on = if (holder.config.quickControl != null) quickControlIsOn(holder.config.quickControl)
+                else holder.config.quickAction?.let { quickActionIsOn(it) } ?: return@forEach
             if (litQuickActions[id] != on) {
                 litQuickActions[id] = on
                 updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
@@ -1689,6 +1731,21 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun observeQuickActionStates(app: ForgeMindApp) {
+        serviceScope.launch {
+            app.container.db.mcpServerDao().observeAll().collect { servers ->
+                quickMcpEnabled = servers.associate { it.id to it.enabled }
+                refreshQuickActionVisuals()
+            }
+        }
+        serviceScope.launch {
+            val repo = app.container.settingsRepo
+            val changes = listOf(repo.agentSettings, repo.searchSettings, repo.uiThemeSettings,
+                repo.edgeWorkspaceConfig, repo.mcpHostSettings, repo.chatArchiveSettings,
+                repo.localAiSettings, repo.providerConfigs, repo.activeProviderId)
+            kotlinx.coroutines.flow.merge(*changes.map { flow -> flow.map { Unit } }.toTypedArray()).collect {
+                refreshQuickActionVisuals()
+            }
+        }
         serviceScope.launch {
             combine(
                 app.container.browserController.turboModeEnabled,
@@ -1709,10 +1766,14 @@ class EdgeWorkspaceService : Service() {
 
     /** A short bounce acknowledges a one-shot action (stop, new chat, open) on the button itself. */
     private fun flashTrigger(triggerId: String) {
-        val v = triggerHolders[triggerId]?.visualView ?: return
-        v.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90L).setInterpolator(DecelerateInterpolator())
+        val holder = triggerHolders[triggerId] ?: return
+        val v = holder.visualView
+        // Edge-bound silhouettes acknowledge in place; scaling rounded/rotated tips detaches them.
+        val scale = if (holder.config.anchor == EdgeAnchor.FREE) 1.18f else 1f
+        v.animate().scaleX(scale).scaleY(scale).alpha(1f).setDuration(90L).setInterpolator(DecelerateInterpolator())
             .withEndAction {
                 v.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(2f)).start()
+                updateTriggerActiveVisual(triggerId, EdgeWorkspaceBridge.isTriggerOpen(triggerId))
             }
             .start()
     }
@@ -1721,7 +1782,7 @@ class EdgeWorkspaceService : Service() {
         val holder = triggerHolders[triggerId] ?: return
         val trig = holder.config
         @Suppress("NAME_SHADOWING")
-        val isOpen = isOpen || quickActionIsOn(trig.quickAction)
+        val isOpen = isOpen || quickActionIsOn(trig.quickAction) || quickControlIsOn(trig.quickControl)
         val fillColor = parseColorSafe(trig.colorHex, palette.accentText)
         val strokeColor = parseColorSafe(trig.borderColorHex, Color.WHITE)
         holder.visualView.background = buildTriggerBackground(
@@ -1742,7 +1803,7 @@ class EdgeWorkspaceService : Service() {
             val isVoiceTrigger = holder.config.quickAction == EdgeQuickAction.VOICE_INPUT
             val isTickerTrigger = holder.config.quickAction == EdgeQuickAction.TOGGLE_TICKER
             val isApprovalRelevant = holder.config.autoShowCondition == TriggerCondition.ON_APPROVAL ||
-                (holder.config.quickAction == null && !holder.config.isMasterDock() &&
+                (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(holder.config) && !holder.config.isMasterDock() &&
                     (EdgeModuleType.CHAT in holder.config.modules || EdgeModuleType.AGENT_CONTROL in holder.config.modules))
             val shouldPulse = (recording && isVoiceTrigger) || (hasApprovals && isApprovalRelevant) || (running && isTickerTrigger)
             if (shouldPulse && holder.pulseAnimator == null) {
@@ -1779,8 +1840,8 @@ class EdgeWorkspaceService : Service() {
         val visW = dp(trig.widthDp)
         val visH = dp(trig.heightDp)
         if (trig.shape == TriggerShape.DIAMOND) {
-            val diag = (maxOf(visW, visH) * 1.44f).roundToInt().coerceAtLeast(dp(46))
-            return diag to diag
+            val size = EdgeTriggerLayoutMath.visualSize(trig.shape, visW, visH, cornerRadiusPx = dpF(6f))
+            return size.width.coerceAtLeast(dp(46)) to size.height.coerceAtLeast(dp(46))
         }
         return when (trig.anchor) {
             EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> maxOf(visW, dp(38)) to maxOf(visH, dp(56))
@@ -1807,10 +1868,12 @@ class EdgeWorkspaceService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
             x = px
             y = py
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = false
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
@@ -1837,8 +1900,9 @@ class EdgeWorkspaceService : Service() {
             else -> strokeColor
         }
         val strokeAlpha = if (isPanelOpen || editMode) 0.92f else 0.55f
-        val topSheen = lighten(fillColor, if (isPanelOpen) 0.22f else 0.12f)
-        val bottomDepth = darken(fillColor, 0.14f)
+        val label = contrastIconTint(fillColor)
+        val topSheen = ThemeContrast.backgroundForText(lighten(fillColor, if (isPanelOpen) 0.08f else 0.04f), label, fillColor)
+        val bottomDepth = ThemeContrast.backgroundForText(darken(fillColor, 0.05f), label, fillColor)
 
         return when (trig.shape) {
             TriggerShape.EDGE_ARC -> EdgeArcDrawable(
@@ -1917,7 +1981,7 @@ class EdgeWorkspaceService : Service() {
 
         val resolvedDrawable = EdgeIconCatalog.resolveTriggerDrawable(trig)
         val iconTint = when (trig.shape) {
-            TriggerShape.RING, TriggerShape.BADGE -> lighten(fillColor, 0.24f)
+            TriggerShape.RING, TriggerShape.BADGE -> palette.accentText
             else -> contrastIconTint(fillColor)
         }
         val dockExtraRot = if (trig.isMasterDock() && !currentConfig.buttonsCollapsed) 45f else 0f
@@ -2011,15 +2075,23 @@ class EdgeWorkspaceService : Service() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         val childGravity = when (trig.anchor) {
-            EdgeAnchor.LEFT -> Gravity.START or Gravity.CENTER_VERTICAL
-            EdgeAnchor.RIGHT -> Gravity.END or Gravity.CENTER_VERTICAL
+            EdgeAnchor.LEFT -> Gravity.LEFT or Gravity.CENTER_VERTICAL
+            EdgeAnchor.RIGHT -> Gravity.RIGHT or Gravity.CENTER_VERTICAL
             EdgeAnchor.TOP -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
             EdgeAnchor.BOTTOM -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             EdgeAnchor.FREE -> Gravity.CENTER
         }
         val childW = if (trig.shape == TriggerShape.BADGE) ViewGroup.LayoutParams.WRAP_CONTENT else dp(trig.widthDp)
         val childH = if (trig.shape == TriggerShape.BADGE) ViewGroup.LayoutParams.WRAP_CONTENT else dp(trig.heightDp)
-        touchContainer.addView(visual, FrameLayout.LayoutParams(childW, childH, childGravity))
+        if (trig.shape == TriggerShape.DIAMOND) {
+            // Align the rotated envelope, not its unrotated rectangle, to the physical edge.
+            val size = EdgeTriggerLayoutMath.visualSize(trig.shape, childW, childH, cornerRadiusPx = dpF(6f))
+            val slot = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+            slot.addView(visual, FrameLayout.LayoutParams(childW, childH, Gravity.CENTER))
+            touchContainer.addView(slot, FrameLayout.LayoutParams(size.width, size.height, childGravity))
+        } else {
+            touchContainer.addView(visual, FrameLayout.LayoutParams(childW, childH, childGravity))
+        }
         return touchContainer to visual
     }
 
@@ -2027,8 +2099,8 @@ class EdgeWorkspaceService : Service() {
      * Edge button gestures:
      * - tap, or a quick swipe inward while the layout is locked, opens the button;
      * - long press lifts the button (haptic + scale); keep the finger down and drag to move it, even
-     *   with the layout locked, release to drop it. Releasing without moving opens only this button's
-     *   editor;
+     *   with the layout locked, along its selected edge (FREE moves in both axes). Releasing without
+     *   moving opens only this button's editor;
      * - in layout edit mode the button follows the finger at once, in every direction.
      * Nothing here rebuilds windows mid-gesture: the drop is saved once, on release.
      */
@@ -2048,6 +2120,7 @@ class EdgeWorkspaceService : Service() {
         var moved = false
         var lifted = false
         var dragging = false
+        var editingAtDown = false
 
         fun holder() = triggerHolders[triggerId]
 
@@ -2055,8 +2128,9 @@ class EdgeWorkspaceService : Service() {
             if (moved) return@Runnable
             lifted = true
             performHaptic(strong = true)
+            val scale = if (holder()?.config?.anchor == EdgeAnchor.FREE) 1.14f else 1f
             holder()?.visualView?.animate()
-                ?.scaleX(1.14f)?.scaleY(1.14f)?.alpha(1f)
+                ?.scaleX(scale)?.scaleY(scale)?.alpha(1f)
                 ?.setDuration(140L)
                 ?.setInterpolator(DecelerateInterpolator())
                 ?.start()
@@ -2092,6 +2166,7 @@ class EdgeWorkspaceService : Service() {
                     moved = false
                     lifted = false
                     dragging = false
+                    editingAtDown = editMode
                     mainHandler.postDelayed(liftRunnable, LIFT_DELAY_MS)
                     true
                 }
@@ -2101,15 +2176,21 @@ class EdgeWorkspaceService : Service() {
                     if (!moved && hypot(dx.toDouble(), dy.toDouble()) > dragSlop) {
                         moved = true
                         if (!lifted) mainHandler.removeCallbacks(liftRunnable)
-                        dragging = lifted || editMode
+                        dragging = lifted || (editingAtDown && editMode)
                     }
                     if (dragging) {
                         val (sw, sh) = screenMetrics()
                         val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
                         val vw = view.width.takeIf { it > 0 } ?: hbW.takeIf { it > 0 } ?: dp(trig.widthDp)
                         val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
-                        params.x = (startX + dx.roundToInt()).coerceIn(0, (sw - vw).coerceAtLeast(0))
-                        params.y = (startY + dy.roundToInt()).coerceIn(0, (sh - vh).coerceAtLeast(0))
+                        val box = triggerBoxForLayout(trig).copy(viewW = vw, viewH = vh)
+                        val position = EdgeTriggerLayoutMath.constrainDrag(
+                            box, startX + dx.roundToInt(), startY + dy.roundToInt(), sw, sh,
+                            safeEdgeInsets(), nonFlushSidePadForScreen(sw, sh),
+                            editingLayout = editingAtDown && editMode
+                        )
+                        params.x = position.x
+                        params.y = position.y
                         runCatching { wm.updateViewLayout(view, params) }
                     }
                     true
@@ -2121,7 +2202,13 @@ class EdgeWorkspaceService : Service() {
                     when {
                         dragging -> {
                             if (lifted) settleVisual()
-                            persistMovedTriggerPosition(trig, view, params)
+                            if (cancelled) {
+                                params.x = startX
+                                params.y = startY
+                                runCatching { wm.updateViewLayout(view, params) }
+                            } else {
+                                persistMovedTriggerPosition(trig, view, params, allowReanchor = editingAtDown && editMode)
+                            }
                         }
                         lifted -> {
                             settleVisual()
@@ -2206,7 +2293,8 @@ class EdgeWorkspaceService : Service() {
     private fun persistMovedTriggerPosition(
         trig: EdgeTriggerConfig,
         view: View,
-        params: WindowManager.LayoutParams
+        params: WindowManager.LayoutParams,
+        allowReanchor: Boolean
     ) {
         val (sw, sh) = screenMetrics()
         val (hbW, hbH) = triggerHitboxDimensionsPx(trig)
@@ -2214,7 +2302,7 @@ class EdgeWorkspaceService : Service() {
         val vh = view.height.takeIf { it > 0 } ?: hbH.takeIf { it > 0 } ?: dp(trig.heightDp)
 
         val insets = safeEdgeInsets()
-        val updated = computeDraggedTriggerUpdate(
+        var updated = computeDraggedTriggerUpdate(
             trig = trig,
             posX = params.x,
             posY = params.y,
@@ -2228,8 +2316,17 @@ class EdgeWorkspaceService : Service() {
             safeBottom = insets.bottom,
             safeLeft = insets.left,
             safeRight = insets.right,
-            nonFlushSidePadPx = dp(20)
+            nonFlushSidePadPx = nonFlushSidePadForScreen(sw, sh),
+            allowReanchor = allowReanchor
         )
+        if (updated.anchor != trig.anchor || updated.widthDp != trig.widthDp || updated.heightDp != trig.heightDp) {
+            val (newW, newH) = triggerHitboxDimensionsPx(updated)
+            updated = EdgeTriggerLayoutMath.rebaseDrop(
+                triggerBoxForLayout(trig).copy(viewW = vw, viewH = vh), updated, params.x, params.y,
+                newW.takeIf { it > 0 } ?: vw, newH.takeIf { it > 0 } ?: vh,
+                sw, sh, insets, nonFlushSidePadForScreen(sw, sh)
+            )
+        }
         val visualChanged = triggerVisualKey(trig) != triggerVisualKey(updated)
 
         val nextVisible = visibleEdgeTriggers(
@@ -2261,6 +2358,29 @@ class EdgeWorkspaceService : Service() {
     }
 
     private fun onTriggerActivated(trig: EdgeTriggerConfig) {
+        trig.quickControl?.let { binding ->
+            val app = application as? ForgeMindApp ?: return
+            val legacy = com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)
+            val mcp = com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)
+            val setting = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id)
+            when {
+                legacy != null -> executeQuickAction(legacy)
+                mcp != null -> serviceScope.launch {
+                    try { app.container.quickSettings.setMcpServer(mcp) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { showShortToast("Сервер MCP недоступен") }
+                }
+                setting?.kind == com.forgemind.app.quickcontrols.QuickSettingKind.BOOLEAN -> serviceScope.launch {
+                    try { app.container.quickSettings.store.toggle(binding) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { showShortToast("Настройка недоступна") }
+                }
+                com.forgemind.app.quickcontrols.QuickChatAction.fromId(binding.id) != null -> EdgeWorkspaceBridge.requestControl(this, binding)
+                setting != null -> EdgeWorkspaceBridge.openTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
+                else -> showShortToast("Измените или удалите недоступную кнопку")
+            }
+            return
+        }
         val action = trig.quickAction
         if (action != null) {
             if (action != EdgeQuickAction.TOGGLE_DOCK_BUTTONS) {
@@ -2283,7 +2403,7 @@ class EdgeWorkspaceService : Service() {
                 saveUpdatedConfig(currentConfig.copy(layoutLocked = nextLocked, buttonsCollapsed = nextCollapsed))
                 if (!nextLocked) {
                     val firstWindowIds = currentConfig.triggers
-                        .filter { it.enabled && it.showEdgeButton && it.quickAction == null }
+                        .filter { it.enabled && it.showEdgeButton && com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(it) }
                         .map { it.id }
                     EdgeWorkspaceBridge.openEditStage(this, firstWindowIds)
                 }
@@ -2538,6 +2658,11 @@ class EdgeWorkspaceService : Service() {
                             showShortToast(err.message ?: getString(R.string.floating_msg_not_sent))
                         }
                     }
+                } else if (!latestVoice.autoSendAfterVoice) {
+                    val existingDraft = app.container.chatDrafts.get(sid)
+                    val merged = listOf(existingDraft.text.trim(), cleaned).filter { it.isNotBlank() }.joinToString(" ")
+                    app.container.chatDrafts.set(sid, existingDraft.copy(text = merged))
+                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
                 } else {
                     app.container.agentEngine.sendUserTurn(
                         sessionId = sid,
@@ -2617,7 +2742,7 @@ class EdgeWorkspaceService : Service() {
         ColorUtils.blendARGB(color, Color.BLACK, fraction.coerceIn(0f, 1f))
 
     private fun contrastIconTint(bgColor: Int): Int =
-        if (ColorUtils.calculateLuminance(bgColor) > 0.62) palette.bgDeep else Color.WHITE
+        ThemeContrast.contentOn(bgColor)
 
     private fun performHaptic(strong: Boolean = false) {
         if (!currentConfig.hapticFeedback) return
@@ -2797,7 +2922,7 @@ class EdgeWorkspaceService : Service() {
             if (_isRunning.value) stop(context) else start(context, sessionId, openChatImmediately = true)
         }
 
-        /** Pure drag/snap physics helper: supports magnetic re-snap from FREE, safe-inset inverse math, and orientation dimension swap. */
+        /** Normal use preserves the chosen edge; the full layout editor may select a new edge or FREE. */
         internal fun computeDraggedTriggerUpdate(
             trig: EdgeTriggerConfig,
             posX: Int,
@@ -2812,17 +2937,31 @@ class EdgeWorkspaceService : Service() {
             safeBottom: Int = 0,
             safeLeft: Int = 0,
             safeRight: Int = 0,
-            nonFlushSidePadPx: Int = 0
+            nonFlushSidePadPx: Int = 0,
+            allowReanchor: Boolean = false
         ): EdgeTriggerConfig {
             val topPad = maxOf(safeTop, if (trig.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
             val bottomPad = maxOf(safeBottom, if (trig.isFlushEdgeShape()) 0 else nonFlushSidePadPx)
             val availW = (screenW - safeLeft - safeRight - viewW).coerceAtLeast(1)
             val availH = (screenH - topPad - bottomPad - viewH).coerceAtLeast(1)
 
+            val freeX = ((posX - safeLeft).toFloat() / availW).coerceIn(0f, 1f)
+            val freeY = ((posY - topPad).toFloat() / availH).coerceIn(0f, 1f)
+            if (!allowReanchor) {
+                return if (trig.anchor == EdgeAnchor.FREE) trig.copy(
+                    freeXFraction = freeX, freeYFraction = freeY, snapToEdge = false
+                ).normalized() else trig.copy(
+                    edgeOffsetFraction = EdgeTriggerLayoutMath.computeFractionForDrop(
+                        trig.anchor, trig.isFlushEdgeShape(), posX, posY, viewW, viewH, screenW, screenH,
+                        EdgeTriggerLayoutMath.SafeInsets(safeLeft, safeTop, safeRight, safeBottom), nonFlushSidePadPx
+                    ), snapToEdge = true
+                ).normalized()
+            }
+
             val dLeft = posX.coerceAtLeast(0)
             val dRight = (screenW - viewW - posX).coerceAtLeast(0)
-            val dTop = posY.coerceAtLeast(0)
-            val dBottom = (screenH - viewH - posY).coerceAtLeast(0)
+            val dTop = (posY - safeTop).coerceAtLeast(0)
+            val dBottom = (screenH - safeBottom - viewH - posY).coerceAtLeast(0)
             val minSide = minOf(dLeft, dRight, dTop, dBottom)
 
             val shouldSnapToEdge = when {
@@ -2831,24 +2970,19 @@ class EdgeWorkspaceService : Service() {
                 else -> minSide <= edgeSnapBandPx
             }
 
-            val freeX = ((posX - safeLeft).toFloat() / availW).coerceIn(0f, 1f)
-            val freeY = ((posY - topPad).toFloat() / availH).coerceIn(0f, 1f)
-
             if (!shouldSnapToEdge) {
                 return trig.copy(
                     anchor = EdgeAnchor.FREE,
                     snapToEdge = false,
                     freeXFraction = freeX,
                     freeYFraction = freeY
-                )
+                ).normalized()
             }
 
-            val newAnchor = when (minSide) {
-                dLeft -> EdgeAnchor.LEFT
-                dRight -> EdgeAnchor.RIGHT
-                dTop -> EdgeAnchor.TOP
-                else -> EdgeAnchor.BOTTOM
-            }
+            val distances = linkedMapOf(EdgeAnchor.LEFT to dLeft, EdgeAnchor.RIGHT to dRight,
+                EdgeAnchor.TOP to dTop, EdgeAnchor.BOTTOM to dBottom)
+            val newAnchor = if (distances[trig.anchor] == minSide) trig.anchor
+                else distances.entries.first { it.value == minSide }.key
             val newOffset = when (newAnchor) {
                 EdgeAnchor.LEFT, EdgeAnchor.RIGHT -> ((posY - topPad).toFloat() / availH).coerceIn(0f, 1f)
                 EdgeAnchor.TOP, EdgeAnchor.BOTTOM -> ((posX - safeLeft).toFloat() / availW).coerceIn(0f, 1f)

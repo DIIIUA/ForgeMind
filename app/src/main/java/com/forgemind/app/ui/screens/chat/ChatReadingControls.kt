@@ -2,6 +2,9 @@ package com.forgemind.app.ui.screens.chat
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,7 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -30,6 +34,12 @@ class ChatReadingState(val listState: LazyListState) {
     var initialized by mutableStateOf(false)
     var count by mutableIntStateOf(0)
     var leadingItems by mutableIntStateOf(0)
+    var touchActive by mutableStateOf(false)
+    var dragActive by mutableStateOf(false)
+    var manualScrollPending by mutableStateOf(false)
+    var pinnedMessageId by mutableStateOf<String?>(null)
+    var pinnedMinHeightPx by mutableIntStateOf(0)
+    val interacting: Boolean get() = touchActive || dragActive || listState.isScrollInProgress || programmatic
     val atBottom: Boolean get() = !listState.canScrollForward
     suspend fun jump(index: Int) {
         programmatic = true
@@ -37,7 +47,22 @@ class ChatReadingState(val listState: LazyListState) {
         finally { programmatic = false }
     }
     suspend fun jumpMessage(index:Int) {jump(index+leadingItems)}
-    suspend fun bottom() { follow = true; jump(count) }
+    suspend fun bottom() {
+        pinnedMessageId = null
+        pinnedMinHeightPx = 0
+        follow = true
+        jump(count)
+    }
+}
+
+/** Observe the finger before scroll slop is reached; do not consume clicks or list gestures. */
+fun Modifier.chatReadingTouchTracking(state: ChatReadingState): Modifier = pointerInput(state) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        state.touchActive = true
+        try { waitForUpOrCancellation(pass = PointerEventPass.Initial) }
+        finally { state.touchActive = false }
+    }
 }
 
 @Composable
@@ -58,20 +83,22 @@ fun rememberChatReadingState(
     val last = messages.lastOrNull()
     LaunchedEffect(state, last?.id) {
         if (last == null) return@LaunchedEffect
-        if (!state.initialized) {
-            state.initialized = true
-            if (latestWindow && !suppressInitialBottom) state.bottom()
-        } else if (latestWindow && last.role == "USER") {
-            state.bottom()
-        } else if (latestWindow && running && pinStart && last.role == "ASSISTANT") {
-            state.follow = false
-            state.jumpMessage(messages.lastIndex)
-        } else if (latestWindow && autoFollow && state.follow) {
-            state.bottom()
+        val action = ChatScrollPolicy.onNewTail(state.initialized, latestWindow, suppressInitialBottom,
+            last.role, running, pinStart, autoFollow, state.follow, state.interacting)
+        state.initialized = true
+        when (action) {
+            ChatScrollPolicy.Action.NONE -> Unit
+            ChatScrollPolicy.Action.BOTTOM -> state.bottom()
+            ChatScrollPolicy.Action.ANSWER_START -> {
+                state.follow = false
+                state.pinnedMessageId = last.id
+                state.pinnedMinHeightPx = (state.listState.layoutInfo.viewportSize.height - 24).coerceAtLeast(1)
+                state.jumpMessage(messages.lastIndex)
+            }
         }
     }
     LaunchedEffect(state, last?.content?.length, last?.thinking?.length, last?.toolCardsJson?.length) {
-        if (latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized) {
+        if (latestWindow && autoFollow && state.follow && !state.interacting && state.initialized) {
             state.bottom()
         }
     }
@@ -79,18 +106,28 @@ fun rememberChatReadingState(
     LaunchedEffect(state) {
         state.listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
+                state.dragActive = true
+                state.manualScrollPending = true
                 state.follow = false
+            } else if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
+                state.dragActive = false
             }
         }
     }
     // Re-engage auto-follow only when the user manually settles back at the bottom.
     LaunchedEffect(state) {
-        snapshotFlow { Triple(state.listState.isScrollInProgress, state.listState.canScrollForward, state.programmatic) }
+        snapshotFlow {
+            Triple(state.listState.isScrollInProgress && !state.programmatic,
+                state.manualScrollPending && !state.interacting, state.listState.canScrollForward)
+        }
             .distinctUntilChanged()
-            .collect { (scrolling, canDown, prog) ->
-                if (!prog) {
-                    if (scrolling && canDown) state.follow = false
-                    else if (!scrolling && !canDown) state.follow = true
+            .collect { (manualScroll, settled, canDown) ->
+                if (manualScroll) {
+                    state.follow = false
+                    state.manualScrollPending = true
+                } else if (settled) {
+                    state.manualScrollPending = false
+                    state.follow = !canDown
                 }
             }
     }
@@ -101,7 +138,7 @@ fun rememberChatReadingState(
             .distinctUntilChanged()
             .collect { height ->
                 if (previousHeight > 0 && height in 1 until previousHeight &&
-                    latestWindow && autoFollow && state.follow && !state.listState.isScrollInProgress && state.initialized
+                    latestWindow && autoFollow && state.follow && !state.interacting && state.initialized
                 ) {
                     state.bottom()
                 }
@@ -109,20 +146,6 @@ fun rememberChatReadingState(
             }
     }
     return state
-}
-
-@Composable
-fun AnswerStartSpacer(state: ChatReadingState, enabled: Boolean) {
-    val height by remember(state, enabled) {
-        derivedStateOf {
-            if (!enabled) 1 else {
-                val layout = state.listState.layoutInfo
-                val lastHeight = layout.visibleItemsInfo.firstOrNull { it.index == state.count - 1 }?.size ?: 0
-                (layout.viewportSize.height - lastHeight - 24).coerceAtLeast(1)
-            }
-        }
-    }
-    Spacer(Modifier.height(with(LocalDensity.current) { height.toDp() }))
 }
 
 @Composable

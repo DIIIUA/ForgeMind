@@ -1196,6 +1196,7 @@ fun InAppAttachmentViewerDialog(
         }
     }
 
+    RestoreDialogDensity {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1204,11 +1205,12 @@ fun InAppAttachmentViewerDialog(
             color = ForgeColors.BgDeep,
             modifier = Modifier.fillMaxSize()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 Surface(color = ForgeColors.SurfaceDark) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1260,6 +1262,13 @@ fun InAppAttachmentViewerDialog(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                } else if (loadedText == null && file.exists()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = ForgeColors.AccentBlue)
+                    }
                 } else {
                     PlainDocumentReader(
                         text = loadedText.orEmpty(),
@@ -1274,5 +1283,6 @@ fun InAppAttachmentViewerDialog(
                 }
             }
         }
+    }
     }
 }

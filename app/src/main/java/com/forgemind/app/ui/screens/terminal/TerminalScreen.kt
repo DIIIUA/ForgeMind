@@ -143,8 +143,13 @@ fun TerminalScreen(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (sharedAgentView) {
-                    Text("Termux", color = ForgeColors.TerminalPrompt, fontSize = ForgeType.Body)
+                    Text("Termux", color = ForgeColors.TerminalPrompt, fontSize = ForgeType.Body, modifier = Modifier.weight(1f))
                 } else {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 FilterChip(
                     selected = viewMode == TerminalViewMode.WATCH_AGENT,
                     onClick = { vm.setTerminalViewMode(TerminalViewMode.WATCH_AGENT) },
@@ -155,7 +160,8 @@ fun TerminalScreen(vm: MainViewModel) {
                         Text(
                             stringResource(R.string.term_mode_watch_agent),
                             fontSize = ForgeType.Caption,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -169,12 +175,13 @@ fun TerminalScreen(vm: MainViewModel) {
                         Text(
                             stringResource(R.string.term_mode_manual),
                             fontSize = ForgeType.Caption,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                }
                 ForgeIconButton(
                     icon = FmIcons.Palette,
                     contentDescription = stringResource(R.string.term_colors_btn_desc),

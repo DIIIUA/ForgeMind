@@ -24,6 +24,10 @@ interface UsageLedgerDao {
     fun observeChat(session:String):Flow<List<UsageAttemptEntity>>
     @Query("SELECT * FROM usage_attempts WHERE startedAt>=:start AND startedAt<:end ORDER BY startedAt,id")
     fun observeRange(start:Long,end:Long):Flow<List<UsageAttemptEntity>>
+    @Query("SELECT * FROM usage_attempts WHERE startedAt>=:start AND startedAt<:end ORDER BY startedAt,id")
+    suspend fun getRange(start:Long,end:Long):List<UsageAttemptEntity>
+    @Query("SELECT * FROM usage_attempts WHERE (sessionId=:session OR rootSessionId=:session) AND startedAt>=:since ORDER BY startedAt,id")
+    suspend fun getChatSince(session:String,since:Long):List<UsageAttemptEntity>
     @Query("SELECT * FROM usage_attempts ORDER BY startedAt,id") suspend fun all():List<UsageAttemptEntity>
     @Query("SELECT * FROM usage_attempts WHERE outcome='RUNNING'") suspend fun running():List<UsageAttemptEntity>
 }

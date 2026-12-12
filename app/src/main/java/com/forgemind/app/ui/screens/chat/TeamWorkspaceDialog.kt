@@ -32,7 +32,8 @@ fun TeamWorkspaceDialog(vm: MainViewModel,parentId: String) {
     val observedPage by vm.teamWorkspace.collectAsState()
     val page=TeamWorkspacePolicy.visiblePage(observedPage,parentId)
     val error by vm.teamWorkspaceError.collectAsState()
-    val running by vm.isAgentRunning.collectAsState()
+    val runningIds by vm.runningAgentSessionIds.collectAsState()
+    val running = parentId in runningIds
     val busy by vm.groupWorkspaceBusy.collectAsState()
     val groupView by vm.groupConversation.collectAsState()
     val group=groupView.takeIf { it.sessionId==parentId }?.state?.takeIf { it.enabled }

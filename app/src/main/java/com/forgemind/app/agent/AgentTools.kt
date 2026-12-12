@@ -1,5 +1,6 @@
 package com.forgemind.app.agent
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.longOrNull
 
 import okhttp3.Request
@@ -785,7 +786,8 @@ class AgentToolRegistry(
             val proof=ref?.let {source.archiveCheckpoint(it.checkpointId)}
             val archive=ChatContextArchivePolicy.context(session,proof,branch.map {it.graph})
             databaseMode=archive.databaseMode
-            if(!databaseMode && (!settings.memoryEnabled || !settings.historyRecallEnabled || settings.historyRecallBudgetTokens<=0)) return ""
+            val hasPreservedDb = ChatContextArchivePolicy.hasPreservedDatabaseNote(session.compactedSummary)
+            if(!databaseMode && !hasPreservedDb && (!settings.memoryEnabled || !settings.historyRecallEnabled || settings.historyRecallBudgetTokens<=0)) return ""
             if(databaseMode) prepareChatArchive(snapshot,branch.filter {it.graph.orderIndex<archive.upToOrder})
             val question=branch.lastOrNull { it.graph.role=="USER" } ?: return ""
             val query=source.content(question).take(8000)
@@ -1231,7 +1233,36 @@ class AgentToolRegistry(
         }
     }
 
+    /** Serializes Accessibility screen interactions across parallel chats so two agents never tap the shared screen at once. */
+    private val screenActionMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun execute(
+        toolName: String,
+        argsJson: String,
+        defaultEnv: WorkspaceEnvType,
+        internalProject: String,
+        sessionId: String,
+        messageId: String,
+        agentSettings: AgentSettings,
+        searchSettings: SearchSettings,
+        userConfirmed: Boolean = false,
+        codeModeInnerInvoker: CodeModeInnerToolInvoker? = null,
+        codeModeAllowedBuiltIns: Set<String>? = null
+    ): ToolRunOutput = if (toolName.startsWith("screen_", ignoreCase = true)) {
+        screenActionMutex.withLock {
+            executeInternal(
+                toolName, argsJson, defaultEnv, internalProject, sessionId, messageId,
+                agentSettings, searchSettings, userConfirmed, codeModeInnerInvoker, codeModeAllowedBuiltIns
+            )
+        }
+    } else {
+        executeInternal(
+            toolName, argsJson, defaultEnv, internalProject, sessionId, messageId,
+            agentSettings, searchSettings, userConfirmed, codeModeInnerInvoker, codeModeAllowedBuiltIns
+        )
+    }
+
+    private suspend fun executeInternal(
         toolName: String,
         argsJson: String,
         defaultEnv: WorkspaceEnvType,
@@ -1772,7 +1803,7 @@ class AgentToolRegistry(
                         internalProject = internalProject,
                         sshServer = server,
                         attachToChat = bool("attach_to_chat", true),
-                        waitTimeoutSeconds = int("wait_timeout_seconds", 240),
+                        waitTimeoutSeconds = int("wait_timeout_seconds", com.forgemind.app.media.VideoGenerationRequest.DEFAULT_VIDEO_WAIT_TIMEOUT_SECONDS),
                         pollOnlyJobId = pollJobId,
                         sessionId = sessionId
                     )
@@ -4165,7 +4196,7 @@ class AgentToolRegistry(
                     "negative_prompt" to strProp("Что исключить на изображении (поддерживается Venice / Custom / SD)"),
                     "size" to strProp("Размер, например '1024x1024', '1536x1024', '1024x1536'"),
                     "aspect_ratio" to strProp("Соотношение сторон, например '1:1', '16:9', '9:16'"),
-                    "count" to intProp("Количество изображений (1..4, по умолчанию 1)"),
+                    "count" to intProp("Количество изображений за запрос (по умолчанию 1; максимум задаётся отдельно для каждого эндпоинта в настройках — по умолчанию 4, можно поднять до 100, см. max_images_per_request в media_endpoints)"),
                     "quality" to strProp("Качество (например 'low' | 'medium' | 'high' | 'hd')"),
                     "style" to strProp("Стиль (например 'vivid' | 'natural')"),
                     "seed" to intProp("Опциональный seed для воспроизводимости"),
@@ -4199,7 +4230,7 @@ class AgentToolRegistry(
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (если используется termux_ssh)"),
                     "attach_to_chat" to boolProp("Прикрепить готовое видео в чат пользователю (по умолчанию true)"),
-                    "wait_timeout_seconds" to intProp("Сколько секунд ждать завершения генерации за этот вызов (10..600, по умолчанию 240)"),
+                    "wait_timeout_seconds" to intProp("Сколько секунд ждать завершения генерации за этот вызов (10..600, по умолчанию 180; внутри Code Mode автоматически возвращает IN_PROGRESS + job_id за 10 с до таймаута скрипта)"),
                     "poll_only_job_id" to strProp("ID уже запущенной задачи из предыдущего status='IN_PROGRESS' для продолжения ожидания без повторной отправки")
                 ),
                 emptyList()

@@ -164,8 +164,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         actionJournal.result(sessionId,messageId)
     }
 
-    fun requestTaskPause() = c.agentEngine.requestTaskPause()
-    fun resumeLiveTask() = c.agentEngine.resumeLiveTask()
+    fun requestTaskPause(sessionId: String? = null) = c.agentEngine.requestTaskPause(sessionId)
+    fun resumeLiveTask(sessionId: String? = null) = c.agentEngine.resumeLiveTask(sessionId)
     fun confirmExternalTaskActions(sessionId: String) { viewModelScope.launch {
         try { c.taskPlans.confirmExternalActions(sessionId) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -179,7 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         catch (failure: Exception) { showToast(failure.message.orEmpty()) }
     } }
     fun startPlannedTask(sessionId: String, goal: String) {
-        if (c.agentEngine.isRunning.value || goal.isBlank()) return
+        if (c.agentEngine.isSessionRunning(sessionId) || goal.isBlank()) return
         viewModelScope.launch {
             try {
                 c.taskPlans.enablePlanning(sessionId, goal)
@@ -269,6 +269,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val providerConfigs = c.settingsRepo.providerConfigs
     val activeProviderId = c.settingsRepo.activeProviderId
     val hiddenBuiltInProviders: StateFlow<Set<String>> = c.settingsRepo.hiddenBuiltInProviders
+    val quickSettingStore get() = c.quickSettings.store
+    fun observeQuickSetting(binding: com.forgemind.app.data.model.QuickControlBinding): kotlinx.coroutines.flow.Flow<kotlinx.serialization.json.JsonElement?> {
+        val family = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id)?.family ?: return flowOf(null)
+        val changes: kotlinx.coroutines.flow.Flow<*> = when (family) {
+            com.forgemind.app.quickcontrols.QuickSettingFamily.AGENT -> agentSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.VOICE -> voiceSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.SEARCH -> searchSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.THEME -> uiThemeSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.EDGE -> edgeWorkspaceConfig
+            com.forgemind.app.quickcontrols.QuickSettingFamily.MCP_HOST -> mcpHostSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.ARCHIVE -> chatArchiveSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.LOCAL_AI -> c.settingsRepo.localAiSettings
+            com.forgemind.app.quickcontrols.QuickSettingFamily.PROVIDER -> combine(providerConfigs, activeProviderId) { configs, id -> configs to id }
+        }
+        return changes.map { c.quickSettings.store.read(binding) }
+    }
+    suspend fun commitQuickSetting(binding: com.forgemind.app.data.model.QuickControlBinding, input: String): Boolean {
+        return try {
+            val spec = requireNotNull(com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id))
+            c.quickSettings.store.set(binding, com.forgemind.app.quickcontrols.QuickSettingSchema.fromInput(spec, input))
+            true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { showToast("Не удалось сохранить. Проверьте значение и доступность подключения."); false }
+    }
+    fun toggleQuickSetting(binding: com.forgemind.app.data.model.QuickControlBinding) { viewModelScope.launch {
+        try { c.quickSettings.store.toggle(binding) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { showToast("Настройка недоступна. Проверьте подключение кнопки.") }
+    } }
+    fun pinQuickControl(binding: com.forgemind.app.data.model.QuickControlBinding, title: String) { viewModelScope.launch {
+        if (!com.forgemind.app.quickcontrols.QuickControlActions.isKnown(binding.id)) return@launch
+        c.settingsRepo.updateEdgeWorkspaceConfig { current ->
+            val existing = current.triggers.firstOrNull { it.quickControl == binding }
+            current.copy(buttonsCollapsed = false, triggers = if (existing != null) current.triggers.map {
+                if (it.id == existing.id) it.copy(enabled = true, showEdgeButton = true) else it
+            } else current.triggers + com.forgemind.app.quickcontrols.QuickControlActions.newTrigger(binding, title).copy(
+                edgeOffsetFraction = (.2f + (current.triggers.size % 6) * .11f).coerceAtMost(.86f)))
+        }
+        showToast("Кнопка добавлена. Удерживайте её, чтобы изменить вид и положение.")
+    } }
+    private val _quickChatRequest = MutableStateFlow<com.forgemind.app.quickcontrols.QuickChatRequest?>(null)
+    val quickChatRequest = _quickChatRequest.asStateFlow()
+    private var quickChatRequestSequence = 0L
+    fun requestQuickChatAction(binding: com.forgemind.app.data.model.QuickControlBinding, windowed: Boolean = true) { viewModelScope.launch {
+        val action = com.forgemind.app.quickcontrols.QuickChatAction.fromId(binding.id) ?: return@launch
+        val origin = currentSessionId.value
+        val target = binding.targetId ?: origin
+        if (target.isNullOrBlank() || withContext(Dispatchers.IO) { c.db.sessionDao().getById(target) } == null) {
+            showToast("Сначала откройте чат. Закреплённый чат мог быть удалён."); return@launch
+        }
+        if (!com.forgemind.app.quickcontrols.QuickChatDispatch.stillRelevant(origin, currentSessionId.value, target)) return@launch
+        if (target != currentSessionId.value) selectSession(target)
+        val request = com.forgemind.app.quickcontrols.QuickChatRequest(++quickChatRequestSequence, action, target, windowed)
+        _quickChatRequest.value = request
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(10_000)
+            _quickChatRequest.compareAndSet(request, null)
+        }
+    } }
+    fun claimQuickChatAction(request: com.forgemind.app.quickcontrols.QuickChatRequest): Boolean =
+        request.sessionId == currentSessionId.value && _quickChatRequest.compareAndSet(request, null)
+
     val uiThemeSettings: StateFlow<UiThemeSettings> = c.settingsRepo.uiThemeSettings
     val edgeWorkspaceConfig: StateFlow<EdgeWorkspaceConfig> = c.settingsRepo.edgeWorkspaceConfig
     private val _pendingSettingsTab = MutableStateFlow<String?>(null)
@@ -432,6 +494,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val providerHealth: StateFlow<Map<String, Boolean?>> = _providerHealth.asStateFlow()
 
     val runningAgentSessionId = c.agentEngine.runningSessionId
+    val runningAgentSessionIds = c.agentEngine.runningSessionIds
+    val liveStreamingMessages = c.agentEngine.liveStreamingMessages
+    val statusBannersBySession = c.agentEngine.statusBannersBySession
+    val taskPauseStatesBySession = c.agentEngine.taskPauseStatesBySession
     val runningAgentMessage: StateFlow<ChatMessageEntity?> = combine(
         runningAgentSessionId.flatMapLatest { id ->
             if (id == null) flowOf(null) else c.db.messageDao().observeLatestAssistant(id)
@@ -630,7 +696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val sessions = c.db.sessionDao().getLightAll()
                 val protectedIds = buildSet {
                     _currentSessionId.value?.let(::add)
-                    c.agentEngine.runningSessionId.value?.let(::add)
+                    addAll(c.agentEngine.runningSessionIds.value)
                     c.conversationFeatures.schedules.value
                         .filter { it.enabled }
                         .forEach { add(it.sessionId) }
@@ -803,6 +869,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
 
+    val isCurrentSessionRunning: StateFlow<Boolean> = combine(_currentSessionId, runningAgentSessionIds) { sid, ids ->
+        sid != null && sid in ids
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val currentSessionStatusBanner: StateFlow<String?> = combine(_currentSessionId, statusBannersBySession) { sid, banners ->
+        sid?.let { banners[it] }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     private val _workModesBySession = MutableStateFlow<Map<String, com.forgemind.app.ui.components.ChatWorkMode>>(emptyMap())
     val currentWorkMode: StateFlow<com.forgemind.app.ui.components.ChatWorkMode> =
         combine(_currentSessionId, _workModesBySession) { sid, map ->
@@ -827,6 +900,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         c.usageLedger.range(month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli(),
             month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli())
     }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+    val usageRolling30dRecords = run {
+        val zone = java.time.ZoneId.systemDefault()
+        val start30d = java.time.LocalDate.now(zone).minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+        c.usageLedger.range(start30d, Long.MAX_VALUE)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
 
     private val pendingCreatedSession = MutableStateFlow<ChatSessionEntity?>(null)
@@ -944,13 +1022,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectSession(id)
         } else {
             val id = currentSessionId.value ?: error(str(R.string.vm_err_open_chat_first))
-            check(runningAgentSessionId.value != id || !isAgentRunning.value) { str(R.string.vm_err_stop_before_switch_assistant) }
+            check(!c.agentEngine.isSessionRunning(id)) { str(R.string.vm_err_stop_before_switch_assistant) }
             assistantRepository.attach(id,profileId,useModel)
         }
     }
     suspend fun deleteAssistant(profile: com.forgemind.app.data.db.AssistantProfileEntity) {
-        val running = runningAgentSessionId.value?.let { c.db.sessionDao().getById(it) }
-        check(!isAgentRunning.value || running?.assistantId != profile.id) { str(R.string.vm_err_stop_before_delete_assistant) }
+        val runningIds = c.agentEngine.runningSessionIds.value
+        val usedByRunning = runningIds.any { sid -> c.db.sessionDao().getById(sid)?.assistantId == profile.id }
+        check(!usedByRunning) { str(R.string.vm_err_stop_before_delete_assistant) }
         assistantRepository.delete(profile)
         runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
     }
@@ -1352,7 +1431,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catch(_:Exception) {if(currentSessionId.value==id) showToast(str(R.string.history_load_error))}
         }
     }
-    val historyPresentation = combine(historyPage,currentSessionId,currentSession,c.agentEngine.liveStreamingMessage) {page,id,session,live ->
+    val historyPresentation = combine(historyPage,currentSessionId,currentSession,c.agentEngine.liveStreamingMessages) {page,id,session,liveMap ->
+        val live = id?.let { liveMap[it] }
         com.forgemind.app.data.history.ChatHistoryPresentation.resolve(page,id,session,live)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope,SharingStarted.Eagerly,com.forgemind.app.data.history.ChatHistoryPresentation())
@@ -1748,6 +1828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectSession(sessionId: String) {
+        if (_quickChatRequest.value?.sessionId != sessionId) _quickChatRequest.value = null
         fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
             if (pendingCreatedSession.value?.id != sessionId) {
@@ -1765,6 +1846,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _commandMode.value = draft.commandMode
             _pendingChatCommand.value = null
             _currentSessionId.value = sessionId
+            c.agentEngine.setFocusedSession(sessionId)
             memoryFolderOverride.value = null
             memoryQuery.value = ""
             semanticMemoryResults.value = null
@@ -1839,9 +1921,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
-            if (c.agentEngine.runningSessionId.value == sessionId) {
-                c.ttsManager.stop()
-                c.agentEngine.cancelRun()
+            if (c.agentEngine.isSessionRunning(sessionId)) {
+                if (_currentSessionId.value == sessionId) c.ttsManager.stop()
+                c.agentEngine.cancelRun(sessionId)
             } else if (_currentSessionId.value == sessionId && !c.agentEngine.isRunning.value) {
                 c.ttsManager.stop()
             }
@@ -1970,9 +2052,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSessions(ids: Set<String>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            if (c.agentEngine.runningSessionId.value in ids) {
-                c.ttsManager.stop()
-                c.agentEngine.cancelRun()
+            val runningToCancel = ids.filter { c.agentEngine.isSessionRunning(it) }
+            if (runningToCancel.isNotEmpty()) {
+                if (_currentSessionId.value in runningToCancel) c.ttsManager.stop()
+                runningToCancel.forEach { c.agentEngine.cancelRun(it) }
             } else if (_currentSessionId.value in ids && !c.agentEngine.isRunning.value) {
                 c.ttsManager.stop()
             }
@@ -2069,7 +2152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val session = c.db.sessionDao().getById(sessionId) ?: return@launch
                 val view = ConversationBranching.resolve(chatHistorySource.snapshot(sessionId)?.headers?.map {it.graph}.orEmpty(), session.branchSelectionsJson)
                 if (view.activeMessages.none { it.id == hit.messageId }) {
-                    check(c.agentEngine.runningSessionId.value != sessionId) { str(R.string.vm_err_stop_before_branch) }
+                    check(!c.agentEngine.isSessionRunning(sessionId)) { str(R.string.vm_err_stop_before_branch) }
                     changeConversationBranch(sessionId) { fresh, messages ->
                         val parents = ConversationBranching.resolve(messages, fresh.branchSelectionsJson).effectiveParentById
                         check(hit.messageId in parents) { str(R.string.vm_err_msg_deleted) }
@@ -2254,7 +2337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (s != null && modelSwitchSeq.get() == seq) {
                 c.db.sessionDao().updateModel(s.id, providerId, modelId)
                 c.agentEngine.onModelSelectionChanged(s.id, providerId, modelId)
-                if (c.agentEngine.isRunning.value && c.agentEngine.runningSessionId.value == s.id)
+                if (c.agentEngine.isSessionRunning(s.id))
                     showToast(str(R.string.handoff_switch_boundary))
             }
             if (modelSwitchSeq.get() == seq &&
@@ -2532,13 +2615,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (command != null) { previewChatCommand(command, text); return }
 
         val onReply: (String) -> Unit = { replyText ->
-            c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
+            if (_currentSessionId.value == sid || c.agentEngine.runningSessionIds.value.isEmpty()) {
+                c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
+            }
         }
         try {
-            val effectiveMode = if (mode == QueuedInputMode.NEXT_STEP && c.agentEngine.runningSessionId.value != sid) {
+            val runningHere = c.agentEngine.isSessionRunning(sid)
+            val effectiveMode = if (mode == QueuedInputMode.NEXT_STEP && !runningHere) {
                 QueuedInputMode.AFTER_RUN
             } else mode
-            if (c.agentEngine.isRunning.value) c.agentEngine.enqueueUserInput(sid, text, atts, effectiveMode, onReply)
+            if (runningHere) c.agentEngine.enqueueUserInput(sid, text, atts, effectiveMode, onReply)
             else c.agentEngine.sendUserTurn(sid, text, atts, onReply)
             if (overrideText == null) _composerText.value = ""
             _draftAttachments.value = emptyList()
@@ -2581,7 +2667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmRegeneration() {
         val message = regenerationRequest.value ?: return
         regenerationRequest.value = null
-        if (isAgentRunning.value) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
+        if (c.agentEngine.isSessionRunning(message.sessionId)) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
         if (_compactionBusy.value) { showToast(str(R.string.vm_toast_wait_or_cancel_compaction)); return }
         val session = currentSession.value?.takeIf { it.id == message.sessionId } ?: return
         val view = historyPage.value.branch
@@ -2592,7 +2678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun undoRegeneration() {
         val undo = branchUndo.value ?: return
-        if (isAgentRunning.value) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
+        if (c.agentEngine.isSessionRunning(undo.sessionId)) { showToast(str(R.string.vm_toast_stop_turn_first)); return }
         viewModelScope.launch {
             try {
                 changeConversationBranch(undo.sessionId) { _, _ -> undo.selections }
@@ -2871,10 +2957,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun stopAgent() {
-        c.ttsManager.stop()
-        c.agentEngine.cancelRun()
+    fun stopAgent(sessionId: String? = null) {
+        if (sessionId == null || _currentSessionId.value == sessionId) {
+            c.ttsManager.stop()
+        }
+        c.agentEngine.cancelRun(sessionId)
     }
+
+    fun stopAllAgents() = stopAgent(sessionId = null)
     fun resolveModelFallback(id: String, allow: Boolean) = c.agentEngine.resolveModelFallback(id, allow)
 
     fun resolveApproval(id: String, allow: Boolean) = c.agentEngine.resolveApproval(id, allow)
@@ -2931,7 +3021,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun compactContextNow() {
         val sid = _currentSessionId.value ?: return
-        if (_compactionBusy.value || isAgentRunning.value) return
+        if (_compactionBusy.value || c.agentEngine.isSessionRunning(sid)) return
         _compactionBusy.value = true
         compactionJob = viewModelScope.launch {
             try {
@@ -2946,7 +3036,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun archiveContextNow() {
         val sid=_currentSessionId.value ?: return
-        if(_compactionBusy.value || isAgentRunning.value) return
+        if(_compactionBusy.value || c.agentEngine.isSessionRunning(sid)) return
         _compactionBusy.value=true
         compactionJob=viewModelScope.launch {
             try {
@@ -3220,6 +3310,296 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // The button shows the mode; "voice settings saved" told nothing about what changed.
         viewModelScope.launch { c.settingsRepo.saveVoiceSettings(next) }
+    }
+
+    enum class HandsFreeVoicePhase {
+        IDLE,
+        LISTENING,
+        TRANSCRIBING,
+        THINKING,
+        SPEAKING,
+        PAUSED
+    }
+
+    data class HandsFreeVoiceState(
+        val active: Boolean = false,
+        val phase: HandsFreeVoicePhase = HandsFreeVoicePhase.IDLE,
+        val lastUserTranscript: String = "",
+        val lastAssistantSnippet: String = "",
+        val error: String? = null
+    )
+
+    private val _handsFreeState = MutableStateFlow(HandsFreeVoiceState())
+    val handsFreeState: StateFlow<HandsFreeVoiceState> = _handsFreeState.asStateFlow()
+    private var handsFreeJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var handsFreeListenStopSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    fun startHandsFreeVoice() {
+        val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(),
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasMicPermission) {
+            _toastMessage.value = str(R.string.perm_mic_required)
+            return
+        }
+        stopHandsFreeVoice()
+        _handsFreeState.value = HandsFreeVoiceState(active = true, phase = HandsFreeVoicePhase.LISTENING)
+        handsFreeJob = viewModelScope.launch {
+            try {
+                runHandsFreeLoop()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } finally {
+                c.audioRecorder.cancelRecording()
+                c.sttManager.cancelAndroidSpeech()
+                c.ttsManager.onUserMicFinished()
+                c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                c.voiceCaptureCoordinator.resetBusy()
+            }
+        }
+    }
+
+    fun stopHandsFreeVoice() {
+        handsFreeListenStopSignal?.cancel()
+        handsFreeListenStopSignal = null
+        handsFreeJob?.cancel()
+        handsFreeJob = null
+        _handsFreeState.value = HandsFreeVoiceState(active = false, phase = HandsFreeVoicePhase.IDLE)
+        c.audioRecorder.cancelRecording()
+        c.sttManager.cancelAndroidSpeech()
+        c.ttsManager.stop()
+        c.ttsManager.onUserMicFinished()
+        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+        c.voiceCaptureCoordinator.resetBusy()
+    }
+
+    fun toggleHandsFreePause() {
+        val cur = _handsFreeState.value
+        if (!cur.active) return
+        if (cur.phase == HandsFreeVoicePhase.PAUSED) {
+            _handsFreeState.value = cur.copy(phase = HandsFreeVoicePhase.LISTENING, error = null)
+        } else {
+            _handsFreeState.value = cur.copy(phase = HandsFreeVoicePhase.PAUSED, error = null)
+            handsFreeListenStopSignal?.cancel()
+            handsFreeListenStopSignal = null
+            c.audioRecorder.cancelRecording()
+            c.sttManager.cancelAndroidSpeech()
+            c.ttsManager.stop()
+            c.ttsManager.onUserMicFinished()
+            c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+        }
+    }
+
+    fun onHandsFreeOrbTap() {
+        val cur = _handsFreeState.value
+        if (!cur.active) return
+        when (cur.phase) {
+            HandsFreeVoicePhase.LISTENING -> {
+                if (c.sttManager.isAndroidListening.value) {
+                    c.sttManager.stopAndroidSpeech()
+                } else {
+                    handsFreeListenStopSignal?.complete(Unit)
+                }
+            }
+            HandsFreeVoicePhase.SPEAKING -> {
+                // Barge-in: immediately silence TTS so the loop jumps straight back to LISTENING.
+                c.ttsManager.stop()
+            }
+            HandsFreeVoicePhase.PAUSED -> toggleHandsFreePause()
+            HandsFreeVoicePhase.THINKING -> {
+                // Allow interrupting streaming TTS during generation as well.
+                if (c.ttsManager.isSpeaking.value) c.ttsManager.stop()
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun runHandsFreeLoop() {
+        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false && _handsFreeState.value.active) {
+            if (_handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) {
+                kotlinx.coroutines.delay(150)
+                continue
+            }
+            val voice = c.settingsRepo.voiceSettings.value
+            val recognized = listenOneHandsFreeTurn(voice)
+            if (!_handsFreeState.value.active) break
+            if (_handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) continue
+            if (recognized.isNullOrBlank()) {
+                kotlinx.coroutines.delay(320)
+                continue
+            }
+            val sid = _currentSessionId.value ?: run {
+                _handsFreeState.value = _handsFreeState.value.copy(
+                    phase = HandsFreeVoicePhase.PAUSED,
+                    error = str(R.string.vm_toast_send_failed_draft_kept)
+                )
+                continue
+            }
+            _handsFreeState.value = _handsFreeState.value.copy(
+                phase = HandsFreeVoicePhase.THINKING,
+                lastUserTranscript = recognized,
+                lastAssistantSnippet = "",
+                error = null
+            )
+            // Wait briefly if a previous agent run is still finishing
+            while (c.agentEngine.isRunning.value && _handsFreeState.value.active &&
+                _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED
+            ) {
+                kotlinx.coroutines.delay(120)
+            }
+            if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) continue
+
+            val replyDeferred = kotlinx.coroutines.CompletableDeferred<String>()
+            val speakStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+            try {
+                c.agentEngine.sendUserTurn(sid, recognized, emptyList()) { replyText ->
+                    if (!replyDeferred.isCompleted) replyDeferred.complete(replyText)
+                    val curVoice = c.settingsRepo.voiceSettings.value
+                    val liveState = _handsFreeState.value
+                    if (liveState.active && liveState.phase != HandsFreeVoicePhase.PAUSED && replyText.isNotBlank()) {
+                        if (curVoice.autoSpeakMode() != com.forgemind.app.data.model.AutoSpeakMode.STREAMING) {
+                            speakStarted.set(true)
+                            c.ttsManager.speak(null, replyText, curVoice)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _handsFreeState.value = _handsFreeState.value.copy(
+                    phase = HandsFreeVoicePhase.PAUSED,
+                    error = e.message ?: str(R.string.vm_toast_send_failed_draft_kept)
+                )
+                continue
+            }
+
+            // Wait for generation while showing live streaming snippet
+            var sawRunning = false
+            var idleSinceMs = 0L
+            while (_handsFreeState.value.active && _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
+                val streamingText = c.agentEngine.liveStreamingMessage.value?.content.orEmpty()
+                if (streamingText.isNotBlank()) {
+                    _handsFreeState.value = _handsFreeState.value.copy(
+                        lastAssistantSnippet = streamingText.takeLast(280),
+                        phase = if (c.ttsManager.isSpeaking.value) HandsFreeVoicePhase.SPEAKING else HandsFreeVoicePhase.THINKING
+                    )
+                }
+                if (replyDeferred.isCompleted) break
+                if (c.agentEngine.isRunning.value) {
+                    sawRunning = true
+                    idleSinceMs = 0L
+                } else if (sawRunning) {
+                    val now = System.currentTimeMillis()
+                    if (idleSinceMs == 0L) idleSinceMs = now
+                    else if (now - idleSinceMs >= 250L) break
+                }
+                kotlinx.coroutines.delay(100)
+            }
+            if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) continue
+
+            val finalReply = if (replyDeferred.isCompleted) replyDeferred.await() else ""
+            if (finalReply.isNotBlank()) {
+                _handsFreeState.value = _handsFreeState.value.copy(lastAssistantSnippet = finalReply.take(280))
+            }
+
+            // Wait for TTS playback (both streaming and after-reply) to finish; tapping orb triggers barge-in
+            if (speakStarted.get() || c.ttsManager.isSpeaking.value) {
+                _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.SPEAKING)
+                // Brief grace window if streaming TTS is about to flip isSpeaking
+                var graceTicks = 0
+                while (!c.ttsManager.isSpeaking.value && graceTicks < 5 && _handsFreeState.value.active) {
+                    kotlinx.coroutines.delay(70)
+                    graceTicks++
+                }
+                while (c.ttsManager.isSpeaking.value && _handsFreeState.value.active &&
+                    _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED
+                ) {
+                    kotlinx.coroutines.delay(90)
+                }
+            }
+            if (!_handsFreeState.value.active) break
+            if (_handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
+                // Acoustic echo settle before reopening microphone
+                kotlinx.coroutines.delay(380)
+            }
+        }
+    }
+
+    private suspend fun listenOneHandsFreeTurn(voice: VoiceSettings): String? {
+        _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.LISTENING, error = null)
+        c.voiceCaptureCoordinator.syncMicrophoneForeground(true)
+        c.ttsManager.onUserMicStarted()
+        var wavFile: File? = null
+        try {
+            if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
+                val res = c.sttManager.recognizeWithAndroidSpeech(voice.sttLanguage)
+                    .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+                c.ttsManager.onUserMicFinished()
+                return res.fold(
+                    onSuccess = { it.takeIf { s -> s.isNotBlank() } },
+                    onFailure = { err ->
+                        if (_handsFreeState.value.active && _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
+                            _handsFreeState.value = _handsFreeState.value.copy(error = err.message)
+                        }
+                        null
+                    }
+                )
+            }
+            val stopSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+            handsFreeListenStopSignal = stopSignal
+            val out = File(getApplication<ForgeMindApp>().cacheDir, "handsfree_in_${System.currentTimeMillis()}.wav")
+            val started = c.audioRecorder.startRecording(
+                outputFile = out,
+                autoStopOnSilenceMs = 1400L,
+                onSilenceAutoStop = { stopSignal.complete(Unit) }
+            )
+            if (started.isFailure) {
+                handsFreeListenStopSignal = null
+                _handsFreeState.value = _handsFreeState.value.copy(
+                    phase = HandsFreeVoicePhase.PAUSED,
+                    error = started.exceptionOrNull()?.message ?: str(R.string.floating_mic_err)
+                )
+                return null
+            }
+            try {
+                stopSignal.await()
+            } catch (cancelled: CancellationException) {
+                c.audioRecorder.cancelRecording()
+                if (!_handsFreeState.value.active) throw cancelled
+                return null
+            } finally {
+                if (handsFreeListenStopSignal === stopSignal) handsFreeListenStopSignal = null
+            }
+            if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) {
+                c.audioRecorder.cancelRecording()
+                return null
+            }
+            wavFile = c.audioRecorder.stopRecording()
+            c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+            val file = wavFile
+            if (file == null) {
+                c.ttsManager.onUserMicFinished()
+                return null
+            }
+            _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.TRANSCRIBING)
+            val primary = c.sttManager.transcribeAudioFile(file, voice)
+            val res = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
+                c.sttManager.recognizeWithAndroidSpeech(voice.sttLanguage)
+            } else primary
+            c.ttsManager.onUserMicFinished()
+            val cleaned = res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
+            return cleaned.fold(
+                onSuccess = { it.takeIf { s -> s.isNotBlank() } },
+                onFailure = { err ->
+                    _handsFreeState.value = _handsFreeState.value.copy(error = err.message)
+                    null
+                }
+            )
+        } finally {
+            runCatching { wavFile?.delete() }
+            c.ttsManager.onUserMicFinished()
+            c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+        }
     }
 
     fun speakMessage(messageId: String?, text: String) {
@@ -4766,17 +5146,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleMcpServer(server: McpServerEntity, enabled: Boolean) {
-        viewModelScope.launch {
-            try { c.mcpManager.saveServer(server.copy(enabled = enabled)) }
-            catch (_: com.forgemind.app.license.EditionLimitException) { return@launch }
-            if (!enabled) {
-                c.mcpManager.resetServerSession(server.id)
-            }
-            // On-demand MCP: do NOT auto-probe or auto-connect on toggle.
-            // Connection happens only on explicit "Test" click or when the model queries this server.
-        }
-    }
+    fun toggleMcpServer(server: McpServerEntity, enabled: Boolean) { viewModelScope.launch {
+        try { c.quickSettings.setMcpServer(server.id, enabled) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: com.forgemind.app.license.EditionLimitException) { }
+        catch (_: Exception) { showToast("Не удалось изменить состояние MCP") }
+    } }
+    fun toggleQuickMcpServer(id: String) { viewModelScope.launch {
+        try { c.quickSettings.setMcpServer(id) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: com.forgemind.app.license.EditionLimitException) { }
+        catch (_: Exception) { showToast("Сервер MCP недоступен. Измените или удалите кнопку.") }
+    } }
 
     fun deleteMcpServer(id: String) {
         viewModelScope.launch {
@@ -5121,6 +5502,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun forgetWebDavPassword() {
         viewModelScope.launch(Dispatchers.IO) {
             try { c.webDavBackups.store.forgetPassword(); _toastMessage.value = str(R.string.webdav_password_removed) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { _toastMessage.value = failure.message ?: str(R.string.webdav_backup_failure) }
         }
     }
@@ -5364,6 +5746,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _tempStorageReport.value = tempStorageManager.inspect(refs)
                 val sizeStr = com.forgemind.app.bridge.TempStorageManager.formatBytes(res.freedBytes)
                 _toastMessage.value = str(R.string.storage_toast_cleared_fmt, res.deletedFiles, sizeStr)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 _toastMessage.value = e.message ?: "Cleanup failed"
             } finally {
@@ -5383,6 +5767,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _tempStorageReport.value = tempStorageManager.inspect(refs)
                 val sizeStr = com.forgemind.app.bridge.TempStorageManager.formatBytes(res.freedBytes)
                 _toastMessage.value = str(R.string.storage_toast_cleared_fmt, res.deletedFiles, sizeStr)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 _toastMessage.value = e.message ?: "Cleanup failed"
             } finally {

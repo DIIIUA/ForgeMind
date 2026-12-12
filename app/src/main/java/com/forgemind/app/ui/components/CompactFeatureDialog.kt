@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,16 +27,26 @@ import com.forgemind.app.ui.theme.ForgeColors
 /** Modal dialogs keep the app's base density when a floating module scales its own content. */
 val LocalDialogDensity = staticCompositionLocalOf<Density?> { null }
 
+/** True when this screen is in Classic mode or is the topmost active Edge floating window. */
+val LocalEdgeWindowIsTop = compositionLocalOf { true }
+
+/** Restores unscaled app density inside Dialog / AlertDialog / ModalBottomSheet opened from Edge windows. */
+@Composable
+fun RestoreDialogDensity(content: @Composable () -> Unit) {
+    val density = LocalDialogDensity.current ?: LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides density, content = content)
+}
+
 /** Fixed close/header with a bounded, independently scrolling body in classic and overlay chat. */
 @Composable
 fun CompactFeatureDialog(title:String,onClose:()->Unit,scrollable:Boolean=true,
     content:@Composable ColumnScope.()->Unit) {
     val maxHeight=minOf(560.dp,LocalConfiguration.current.screenHeightDp.dp*0.76f)
-    val density=LocalDialogDensity.current ?: LocalDensity.current
-    CompositionLocalProvider(LocalDensity provides density) {
+    RestoreDialogDensity {
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Surface(Modifier.widthIn(max=520.dp).fillMaxWidth(0.94f).heightIn(max=maxHeight),
+        Surface(Modifier.imePadding().widthIn(max=520.dp).fillMaxWidth(0.94f).heightIn(max=maxHeight),
             shape=RoundedCornerShape(20.dp),color=ForgeColors.SurfaceCard,contentColor=ForgeColors.TextPrimary,
+            border=androidx.compose.foundation.BorderStroke(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.5f)),
             tonalElevation=4.dp) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start=16.dp,end=4.dp,top=4.dp,bottom=2.dp),

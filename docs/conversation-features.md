@@ -1,6 +1,6 @@
-# Conversation features in 0.2.7-alpha (development)
+# Conversation features in 0.2.31-alpha
 
-This describes the local development version. It does not announce a published release.
+The direct Demo and SF1-unlocked edition share these chat controls; workspace capacity limits still apply.
 
 ## Finding the controls
 
@@ -39,3 +39,9 @@ This describes the local development version. It does not announce a published r
 Room schema 9 adds `assistant_profiles.generationConfigJson`, default `{}`; existing profiles inherit provider settings. A source-code rollback does not downgrade an already migrated database. Export data before installing an older application version.
 
 New feature dialogs currently use Russian labels. This change does not claim completion of the application's full translation backlog or device-specific audio acceptance.
+
+## Edge quick buttons
+
+Use Settings → Edge workspace → Add quick button to select a supported action or setting. The picker separates Buttons / Settings, supports groups and search, and lists saved MCP connections by name. Long-press supported chat action tiles to pin them. Chat actions use the active chat unless a fixed chat is explicitly selected; this does not create per-chat MCP settings. MCP switches remain global. Internal API keys and transport parameters are configured on their normal settings pages.
+
+Reconnect stack uses the existing connection runner. In normal mode, attached buttons move along their chosen edge. In the full layout editor, dragging can select another edge or leave a button free in the middle.
