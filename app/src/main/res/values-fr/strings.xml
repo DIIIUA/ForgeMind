@@ -2789,4 +2789,19 @@ Pour l\'ouvrir sur votre téléphone : lancez l\'application système Fichiers /
     <string name="context_dlg_chunk_title">Taille de bloc de compaction</string>
     <string name="context_dlg_chunk_auto">Auto</string>
     <string name="context_dlg_chunk_hint_fmt">Nombre de jetons compressés par passe. Auto utilise jusqu\'à ≈%1$d jetons en toute sécurité sans réinjecter le résumé dans chaque bloc.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Changement rapide de chat</string>
+    <string name="chat_switcher_open_fmt">Chats : %1$d</string>
+    <string name="chat_switcher_choose">Choisir des chats</string>
+    <string name="chat_switcher_hint">Les chats épinglés restent jusqu’à leur retrait. Les chats automatiques restent pendant la réponse et 5 minutes après la dernière activité.</string>
+    <string name="chat_switcher_empty">Choisis les chats à garder ici.</string>
+    <string name="chat_switcher_untitled">Chat sans titre</string>
+    <string name="chat_switcher_archived">Archivé</string>
+    <string name="chat_switcher_pinned">Épinglé</string>
+    <string name="chat_switcher_automatic">Automatique · 5 minutes sans activité</string>
+    <string name="chat_switcher_pin">Épingler le chat</string>
+    <string name="chat_switcher_unpin">Désépingler le chat</string>
+    <string name="chat_switcher_remove">Retirer du sélecteur</string>
+    <string name="chat_switcher_save_error">Impossible de sauvegarder la liste des chats</string>
 </resources>

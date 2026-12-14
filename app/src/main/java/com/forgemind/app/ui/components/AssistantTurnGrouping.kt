@@ -76,6 +76,7 @@ object AssistantTurnGrouping {
 
     private fun isGroupableAssistant(msg: ChatMessageEntity): Boolean {
         if (msg.role != LlmRole.ASSISTANT.name) return false
+        if (com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(msg)) return false
         if (ChatLineagePolicy.parseHandoffCard(msg) != null) return false
         return true
     }
@@ -87,6 +88,7 @@ object AssistantTurnGrouping {
     ): Boolean {
         if (!isGroupableAssistant(candidate)) return false
         val first = currentBucket.first()
+        if (candidate.providerId != first.providerId || candidate.modelId != first.modelId) return false
         if (candidate.excludedFromContext != first.excludedFromContext) return false
         // If the candidate itself starts an explicit mid-turn branch split, keep it independently switchable.
         val candidateBranch = switchByMessageId[candidate.id]

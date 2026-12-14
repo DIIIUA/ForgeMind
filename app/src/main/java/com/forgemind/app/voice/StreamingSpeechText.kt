@@ -37,7 +37,8 @@ private val CLEAN_MULTI_PUNCT_REGEX = Regex("([.!?])(?:\\s*[.!?])+")
 class StreamingSpeechText(
     private val firstChunkChars: Int = Int.MAX_VALUE,
     private val nextChunkChars: Int = Int.MAX_VALUE,
-    private val skipCodeBlocks: Boolean = true
+    private val skipCodeBlocks: Boolean = true,
+    private val minimumPartialChars: Int = 32
 ) {
     private val pending = StringBuilder()
     private var fence: String? = null
@@ -95,7 +96,7 @@ class StreamingSpeechText(
             }
             val uncertain = findUncertainTagStart()
             val target = if (emittedSpeech) nextChunkChars else firstChunkChars
-            val partialEnd = if (pending.length > target || flushPartial && pending.length >= 32) {
+            val partialEnd = if (pending.length > target || flushPartial && pending.length >= minimumPartialChars) {
                 val safeLimit = minOf(target, pending.length - 1, uncertain ?: Int.MAX_VALUE)
                 (safeLimit downTo 1).firstOrNull { pending[it].isWhitespace() } ?: -1
             } else -1

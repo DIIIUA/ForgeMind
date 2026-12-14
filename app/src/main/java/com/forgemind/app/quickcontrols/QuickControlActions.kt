@@ -12,7 +12,10 @@ enum class QuickChatAction(val titleRu: String, val titleEn: String) {
     MERGE_BRANCH("Объединить ветки", "Merge branches"), CONTINUE_CHAT("Продолжить в новом чате", "Continue in a new chat"),
     COPY_CHAT("Копировать чат", "Copy chat"), EXPORT_CHAT("Экспорт чата", "Export chat"),
     SEARCH("Поиск по чату", "Search this chat"), MODELS("Выбрать модель", "Choose model"),
-    HANDS_FREE("Без рук", "Hands-free"), PAUSE("Пауза задачи", "Pause task"),
+    HANDS_FREE("Без рук", "Hands-free"),
+    HANDS_FREE_PAUSE("Без рук: пауза / продолжить", "Hands-free: pause / resume"),
+    HANDS_FREE_END("Завершить разговор", "End voice conversation"),
+    HANDS_FREE_SETTINGS("Без рук: настройки", "Hands-free: settings"), PAUSE("Пауза задачи", "Pause task"),
     RESUME("Продолжить задачу", "Resume task"), API_JOURNAL("Журнал API", "API journal");
     val id: String get() = "chat:${name.lowercase()}"
     companion object { fun fromId(id: String) = entries.firstOrNull { it.id == id } }

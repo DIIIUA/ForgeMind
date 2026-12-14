@@ -39,7 +39,8 @@ object QuickSettingSchema {
         QuickSettingFamily.VOICE to setOf("sttProvider", "sttModel", "sttLanguage", "sttAutoFallback",
             "autoSendAfterVoice", "voiceInterruptMode", "ttsProvider", "edgeTtsVoice", "edgeTtsPitchHz",
             "xttsVoice", "xttsLanguage", "xttsPitch", "xttsKeepTempo", "ttsSpeed", "xttsExternalVoice",
-            "openAiTtsModel", "openAiTtsVoice", "autoSpeakReplies", "streamSpeakReplies", "skipCodeInTts"),
+            "openAiTtsModel", "openAiTtsVoice", "autoSpeakReplies", "streamSpeakReplies", "skipCodeInTts",
+            "handsFreeBackend", "realtimeProvider", "realtimeOpenAi", "realtimeGemini", "realtimeGrok", "realtimeCustom"),
         QuickSettingFamily.SEARCH to setOf("primaryEngine", "enableJsScrape"),
         QuickSettingFamily.MCP_HOST to setOf("enabled", "visualTouchFeedback"),
         QuickSettingFamily.PROVIDER to setOf("modelId", "systemPrompt", "temperature", "maxTokens", "contextWindow",
@@ -67,6 +68,7 @@ object QuickSettingSchema {
                     if (prefix.isEmpty() && name in hidden) continue
                     if (prefix.isEmpty() && useful[family]?.let { name !in it } == true) continue
                     if (name in secrets) continue
+                    if (family == QuickSettingFamily.VOICE && prefix.startsWith("realtime") && name !in setOf("model", "voice")) continue
                     val child = descriptor.getElementDescriptor(i)
                     val path = if (prefix.isEmpty()) name else "$prefix.$name"
                     if (child.kind == StructureKind.CLASS && !child.isNullable) {

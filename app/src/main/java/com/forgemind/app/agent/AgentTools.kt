@@ -66,6 +66,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+@kotlinx.serialization.Serializable
 data class ToolRunOutput(
     val text: String,
     val isError: Boolean = false,
@@ -140,6 +141,8 @@ class AgentToolRegistry(
     private val dynamicSchemas = ConcurrentHashMap<String, JsonObject>()
     private val dynamicServerIdentities = ConcurrentHashMap<String, String>()
     private val commandTasks by lazy { CommandTaskService(termuxBridge) }
+    private val toolCalls by lazy { ToolCallRegistry(appContext?.filesDir?.let { File(it, "tool_calls") }) }
+    fun cancelToolCalls(sessionId: String?) { toolCalls.cancelForSession(sessionId) }
     private val historySource by lazy { db?.let { com.forgemind.app.data.history.ChatHistorySource(it) } }
     private val historyIndex by lazy { appContext?.let { context -> historySource?.let {
         com.forgemind.app.data.history.HistoryRecallIndex(context,it,embedder=semanticSearch).also { idx ->
@@ -1248,7 +1251,8 @@ class AgentToolRegistry(
         userConfirmed: Boolean = false,
         codeModeInnerInvoker: CodeModeInnerToolInvoker? = null,
         codeModeAllowedBuiltIns: Set<String>? = null
-    ): ToolRunOutput = if (toolName.startsWith("screen_", ignoreCase = true)) {
+    ): ToolRunOutput = toolCalls.track(toolName, sessionId, messageId) {
+      if (toolName.startsWith("screen_", ignoreCase = true)) {
         screenActionMutex.withLock {
             executeInternal(
                 toolName, argsJson, defaultEnv, internalProject, sessionId, messageId,
@@ -1260,6 +1264,7 @@ class AgentToolRegistry(
             toolName, argsJson, defaultEnv, internalProject, sessionId, messageId,
             agentSettings, searchSettings, userConfirmed, codeModeInnerInvoker, codeModeAllowedBuiltIns
         )
+    }
     }
 
     private suspend fun executeInternal(
@@ -1897,6 +1902,188 @@ class AgentToolRegistry(
                     val proposal = repository.propose(context, str("action") ?: "create", str("scope"), str("title"), str("content"), str("note_id"))
                     ToolRunOutput("Предложение памяти ${proposal.id} ожидает решения пользователя в меню чата → Память. Область: ${proposal.scopeType}. Это ещё не сохранённая память. Не повторяй предложение и не утверждай, что запись уже принята.")
                 }
+    }
+
+    // Keep control/status state machines separate from the large built-in dispatcher (JVM method limit).
+    private suspend fun executeCommandControlTool(
+        toolName: String, args: JsonObject, str: (String) -> String?,
+        int: (String, Int) -> Int, bool: (String, Boolean) -> Boolean,
+        resolveEnv: () -> WorkspaceEnvType, sessionId: String
+    ): ToolRunOutput {
+        return when (toolName) {
+            "check_command_status" -> {
+                val callId = str("call_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: str("task_id")?.takeIf { it.startsWith("call_") }
+                if (callId != null) return toolCalls.status(callId, sessionId)
+                val resolvedTaskId = str("task_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.let { opId ->
+                        withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId)?.id }
+                            ?: return ToolRunOutput("No command task found for operation_id '$opId'.", isError = true, errorCode = "OPERATION_ID_NOT_FOUND")
+                    }
+                resolvedTaskId?.let { id ->
+                    val stdoutOff = (args["stdout_offset"] as? JsonPrimitive)?.longOrNull
+                        ?: (args["since_offset"] as? JsonPrimitive)?.longOrNull
+                    val stderrOff = (args["stderr_offset"] as? JsonPrimitive)?.longOrNull
+                    val eventOff = (args["event_offset"] as? JsonPrimitive)?.intOrNull
+                    val status = commandTasks.controller.status(id, int("lines", 60), stdoutOff, stderrOff, eventOff)
+                    val baseObj = LlmHttpFactory.json.encodeToJsonElement(status) as? JsonObject
+                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST)
+                    val commandSucceeded: Boolean? = when (status.state) {
+                        CommandTaskState.COMPLETED -> status.exitCode == 0
+                        CommandTaskState.CANCELLED -> false
+                        else -> null
+                    }
+                    val enriched = buildJsonObject {
+                        baseObj?.forEach { (k, v) -> put(k, v) }
+                        put("operation_ok", JsonPrimitive(!isErr))
+                        commandSucceeded?.let { put("command_succeeded", JsonPrimitive(it)) }
+                    }
+                    return ToolRunOutput(
+                        text = enriched.toString(),
+                        isError = isErr,
+                        structuredData = enriched,
+                        errorCode = if (isErr) "TASK_${status.state.name}" else null,
+                        retryable = status.state == CommandTaskState.UNKNOWN
+                    )
+                }
+                val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старые pid и log_file.", isError = true)
+                val logFile = str("log_file") ?: return ToolRunOutput("Для старого pid нужен log_file. Для новой задачи достаточно task_id.", isError = true)
+                val lines = int("lines", 60)
+                val server = str("server")
+                val env = resolveEnv()
+                val shell = terminalManager?.embeddedAiShell
+                if (!pid.startsWith("tmux:") && (pid.startsWith("local_") || (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank())) && shell != null) {
+                    ToolRunOutput(shell.checkAsyncStatus(pid, logFile, lines))
+                } else {
+                    val statusText = termuxBridge.checkCommandStatus(pid, logFile, lines, serverHint = server)
+                    ToolRunOutput(statusText, isError = statusText.startsWith("Ошибка") || statusText.startsWith("Status check failed") || statusText.startsWith("__LOST__"))
+                }
+            }
+
+            "kill_command" -> {
+                val callId = str("call_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: str("task_id")?.takeIf { it.startsWith("call_") }
+                if (callId != null) return toolCalls.cancel(callId, sessionId)
+                val resolvedKillTaskId = str("task_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.let { opId ->
+                        withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId)?.id }
+                            ?: return ToolRunOutput("No command task found for operation_id '$opId'.", isError = true, errorCode = "OPERATION_ID_NOT_FOUND")
+                    }
+                resolvedKillTaskId?.let { id ->
+                    val status = commandTasks.controller.cancel(id)
+                    val baseObj = LlmHttpFactory.json.encodeToJsonElement(status) as? JsonObject
+                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST, CommandTaskState.RUNNING)
+                    val commandSucceeded: Boolean? = when (status.state) {
+                        CommandTaskState.COMPLETED -> status.exitCode == 0
+                        CommandTaskState.CANCELLED -> false
+                        else -> null
+                    }
+                    val enriched = buildJsonObject {
+                        baseObj?.forEach { (k, v) -> put(k, v) }
+                        put("operation_ok", JsonPrimitive(!isErr))
+                        commandSucceeded?.let { put("command_succeeded", JsonPrimitive(it)) }
+                    }
+                    return ToolRunOutput(
+                        text = enriched.toString(),
+                        isError = isErr,
+                        structuredData = enriched,
+                        errorCode = if (isErr) "TASK_${status.state.name}" else null
+                    )
+                }
+                val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старый pid с исходной средой.", isError = true)
+                val server = str("server")
+                val env = resolveEnv()
+                val shell = terminalManager?.embeddedAiShell
+                if (!pid.startsWith("tmux:") && (pid.startsWith("local_") || (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank())) && shell != null) {
+                    shell.killAsync(pid).fold(
+                        onSuccess = { ToolRunOutput(it) },
+                        onFailure = { ToolRunOutput("Ошибка kill_command: ${it.message}", isError = true) }
+                    )
+                } else {
+                    val res = termuxBridge.killCommand(pid, serverHint = server)
+                    ToolRunOutput(res.stdout.ifBlank { res.stderr.ifBlank { res.error ?: "Завершено" } }, isError = res.error != null || res.exitCode != 0)
+                }
+            }
+
+            "list_command_tasks" -> {
+                val limit = int("limit", 20).coerceIn(1, 100)
+                val offset = int("offset", 0).coerceAtLeast(0)
+                val listing = withContext(Dispatchers.IO) { commandTasks.store.list(limit, offset) }
+                val result = buildJsonObject {
+                    put("has_more", JsonPrimitive(listing.hasMore))
+                    if (listing.hasMore) put("next_offset", JsonPrimitive(offset.toLong() + listing.tasks.size))
+                    put("unreadable_records", JsonPrimitive(listing.unreadableRecords))
+                    put("tasks", buildJsonArray {
+                        listing.tasks.forEach { task -> add(buildJsonObject {
+                            put("task_id", JsonPrimitive(task.id))
+                            put("backend", JsonPrimitive(task.backend.name))
+                            put("workdir", JsonPrimitive(task.workDir))
+                            put("created_at_ms", JsonPrimitive(task.createdAt))
+                            task.operationId?.let { put("operation_id", JsonPrimitive(it)) }
+                            task.serverId?.let { put("server_id", JsonPrimitive(it)) }
+                            put("cancelled", JsonPrimitive(task.cancelled))
+                        }) }
+                    })
+                    if (bool("include_tool_calls", true)) put("tool_calls", buildJsonArray {
+                        toolCalls.list(sessionId, limit, offset).forEach { add(toolCalls.metadata(it)) }
+                    })
+                    put("note", JsonPrimitive("Saved shell tasks plus this chat's tracked tool_calls. Cancel a tool call with kill_command(call_id=...), inspect with check_command_status(call_id=...). Long MCP work can use mcp_call_tool(background=true, operation_id=...). Existing jobs launched before task IDs are not imported."))
+                }
+                ToolRunOutput(result.toString())
+            }
+
+            "wait_command_tasks" -> {
+                val ids = (args["task_ids"] as? JsonArray)?.map {
+                    (it as? JsonPrimitive)?.contentOrNull ?: error("task_ids must contain strings")
+                } ?: return ToolRunOutput("Provide task_ids: an array of 1 to 8 task IDs", isError = true, errorCode = "MISSING_TASK_IDS")
+                val mode = str("mode") ?: "all"
+                require(mode == "all" || mode == "any") { "mode must be all or any" }
+                if (ids.any { it.startsWith("call_") }) {
+                    require(ids.isNotEmpty() && ids.size <= 8) { "Provide 1 to 8 task_ids" }
+                    val budget = int("timeout_seconds", 10).coerceIn(0, 30) * 1000L
+                    val started = System.nanoTime()
+                    var snapshots = emptyList<JsonObject>()
+                    var reason: String
+                    while (true) {
+                        val remaining = budget - (System.nanoTime() - started) / 1_000_000L
+                        val polled = withTimeoutOrNull(if (budget == 0L) 10_000L else remaining.coerceAtLeast(1L)) {
+                            ids.distinct().map { id ->
+                                if (id.startsWith("call_")) toolCalls.snapshot(id, sessionId)
+                                    ?: buildJsonObject { put("task_id", id); put("state", "UNKNOWN") }
+                                else LlmHttpFactory.json.encodeToJsonElement(commandTasks.controller.status(id, int("lines", 30))).jsonObject
+                            }
+                        }
+                        if (polled == null) { reason = "timeout"; break }
+                        snapshots = polled
+                        val terminal = snapshots.map { (it["state"] as? JsonPrimitive)?.contentOrNull in setOf("COMPLETED", "FAILED", "CANCELLED", "LOST") }
+                        if (if (mode == "any") terminal.any { it } else terminal.all { it }) { reason = "finished"; break }
+                        if (snapshots.any { (it["state"] as? JsonPrimitive)?.contentOrNull == "UNKNOWN" }) { reason = "unavailable"; break }
+                        if (budget == 0L) { reason = "snapshot"; break }
+                        if ((System.nanoTime() - started) / 1_000_000L >= budget) { reason = "timeout"; break }
+                        kotlinx.coroutines.delay(100L)
+                    }
+                    val data = buildJsonObject {
+                        put("tasks", JsonArray(snapshots)); put("reason", reason); put("timed_out", reason == "timeout")
+                        put("all_finished", snapshots.isNotEmpty() && snapshots.all { (it["state"] as? JsonPrimitive)?.contentOrNull in setOf("COMPLETED", "FAILED", "CANCELLED", "LOST") })
+                    }
+                    return ToolRunOutput(data.toString(), isError = reason == "unavailable", structuredData = data,
+                        errorCode = if (reason == "unavailable") "TASK_STATUS_UNAVAILABLE" else null, retryable = reason == "timeout")
+                }
+                val result = commandTasks.controller.waitFor(ids,
+                    int("timeout_seconds", 10).coerceIn(0, 30) * 1000L,
+                    any = mode == "any", lines = int("lines", 30))
+                val jsonEl = LlmHttpFactory.json.encodeToJsonElement(result)
+                ToolRunOutput(
+                    text = jsonEl.toString(),
+                    isError = result.reason == "unavailable",
+                    structuredData = jsonEl as? JsonObject,
+                    errorCode = if (result.reason == "unavailable") "TASK_STATUS_UNAVAILABLE" else null,
+                    retryable = result.reason == "unavailable" || result.timedOut
+                )
+            }
+
+        else -> error("Unknown command control: $toolName")
+        }
     }
 
     private suspend fun executeFileMutationTool(
@@ -2989,136 +3176,8 @@ class AgentToolRegistry(
 
             "run_command_async" -> executeRunCommandAsyncTool(args, str, bool, { resolveEnv() }, internalProject)
 
-            "check_command_status" -> {
-                val resolvedTaskId = str("task_id")?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.let { opId ->
-                        withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId)?.id }
-                            ?: return ToolRunOutput("No command task found for operation_id '$opId'.", isError = true, errorCode = "OPERATION_ID_NOT_FOUND")
-                    }
-                resolvedTaskId?.let { id ->
-                    val stdoutOff = (args["stdout_offset"] as? JsonPrimitive)?.longOrNull
-                        ?: (args["since_offset"] as? JsonPrimitive)?.longOrNull
-                    val stderrOff = (args["stderr_offset"] as? JsonPrimitive)?.longOrNull
-                    val eventOff = (args["event_offset"] as? JsonPrimitive)?.intOrNull
-                    val status = commandTasks.controller.status(id, int("lines", 60), stdoutOff, stderrOff, eventOff)
-                    val baseObj = LlmHttpFactory.json.encodeToJsonElement(status) as? JsonObject
-                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST)
-                    val commandSucceeded: Boolean? = when (status.state) {
-                        CommandTaskState.COMPLETED -> status.exitCode == 0
-                        CommandTaskState.CANCELLED -> false
-                        else -> null
-                    }
-                    val enriched = buildJsonObject {
-                        baseObj?.forEach { (k, v) -> put(k, v) }
-                        put("operation_ok", JsonPrimitive(!isErr))
-                        commandSucceeded?.let { put("command_succeeded", JsonPrimitive(it)) }
-                    }
-                    return ToolRunOutput(
-                        text = enriched.toString(),
-                        isError = isErr,
-                        structuredData = enriched,
-                        errorCode = if (isErr) "TASK_${status.state.name}" else null,
-                        retryable = status.state == CommandTaskState.UNKNOWN
-                    )
-                }
-                val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старые pid и log_file.", isError = true)
-                val logFile = str("log_file") ?: return ToolRunOutput("Для старого pid нужен log_file. Для новой задачи достаточно task_id.", isError = true)
-                val lines = int("lines", 60)
-                val server = str("server")
-                val env = resolveEnv()
-                val shell = terminalManager?.embeddedAiShell
-                if (!pid.startsWith("tmux:") && (pid.startsWith("local_") || (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank())) && shell != null) {
-                    ToolRunOutput(shell.checkAsyncStatus(pid, logFile, lines))
-                } else {
-                    val statusText = termuxBridge.checkCommandStatus(pid, logFile, lines, serverHint = server)
-                    ToolRunOutput(statusText, isError = statusText.startsWith("Ошибка") || statusText.startsWith("Status check failed") || statusText.startsWith("__LOST__"))
-                }
-            }
-
-            "kill_command" -> {
-                val resolvedKillTaskId = str("task_id")?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }?.let { opId ->
-                        withContext(Dispatchers.IO) { commandTasks.store.findByOperationId(opId)?.id }
-                            ?: return ToolRunOutput("No command task found for operation_id '$opId'.", isError = true, errorCode = "OPERATION_ID_NOT_FOUND")
-                    }
-                resolvedKillTaskId?.let { id ->
-                    val status = commandTasks.controller.cancel(id)
-                    val baseObj = LlmHttpFactory.json.encodeToJsonElement(status) as? JsonObject
-                    val isErr = status.state in setOf(CommandTaskState.UNKNOWN, CommandTaskState.LOST, CommandTaskState.RUNNING)
-                    val commandSucceeded: Boolean? = when (status.state) {
-                        CommandTaskState.COMPLETED -> status.exitCode == 0
-                        CommandTaskState.CANCELLED -> false
-                        else -> null
-                    }
-                    val enriched = buildJsonObject {
-                        baseObj?.forEach { (k, v) -> put(k, v) }
-                        put("operation_ok", JsonPrimitive(!isErr))
-                        commandSucceeded?.let { put("command_succeeded", JsonPrimitive(it)) }
-                    }
-                    return ToolRunOutput(
-                        text = enriched.toString(),
-                        isError = isErr,
-                        structuredData = enriched,
-                        errorCode = if (isErr) "TASK_${status.state.name}" else null
-                    )
-                }
-                val pid = str("pid") ?: return ToolRunOutput("Укажи task_id из run_command_async/list_command_tasks либо старый pid с исходной средой.", isError = true)
-                val server = str("server")
-                val env = resolveEnv()
-                val shell = terminalManager?.embeddedAiShell
-                if (!pid.startsWith("tmux:") && (pid.startsWith("local_") || (env != WorkspaceEnvType.TERMUX_SSH && server.isNullOrBlank())) && shell != null) {
-                    shell.killAsync(pid).fold(
-                        onSuccess = { ToolRunOutput(it) },
-                        onFailure = { ToolRunOutput("Ошибка kill_command: ${it.message}", isError = true) }
-                    )
-                } else {
-                    val res = termuxBridge.killCommand(pid, serverHint = server)
-                    ToolRunOutput(res.stdout.ifBlank { res.stderr.ifBlank { res.error ?: "Завершено" } }, isError = res.error != null || res.exitCode != 0)
-                }
-            }
-
-            "list_command_tasks" -> {
-                val limit = int("limit", 20).coerceIn(1, 100)
-                val offset = int("offset", 0).coerceAtLeast(0)
-                val listing = withContext(Dispatchers.IO) { commandTasks.store.list(limit, offset) }
-                val result = buildJsonObject {
-                    put("has_more", JsonPrimitive(listing.hasMore))
-                    if (listing.hasMore) put("next_offset", JsonPrimitive(offset.toLong() + listing.tasks.size))
-                    put("unreadable_records", JsonPrimitive(listing.unreadableRecords))
-                    put("tasks", buildJsonArray {
-                        listing.tasks.forEach { task -> add(buildJsonObject {
-                            put("task_id", JsonPrimitive(task.id))
-                            put("backend", JsonPrimitive(task.backend.name))
-                            put("workdir", JsonPrimitive(task.workDir))
-                            put("created_at_ms", JsonPrimitive(task.createdAt))
-                            task.operationId?.let { put("operation_id", JsonPrimitive(it)) }
-                            task.serverId?.let { put("server_id", JsonPrimitive(it)) }
-                            put("cancelled", JsonPrimitive(task.cancelled))
-                        }) }
-                    })
-                    put("note", JsonPrimitive("Saved tasks, including completed ones. Use check_command_status or wait_command_tasks for current state. Existing jobs launched before task IDs are not imported."))
-                }
-                ToolRunOutput(result.toString())
-            }
-
-            "wait_command_tasks" -> {
-                val ids = (args["task_ids"] as? JsonArray)?.map {
-                    (it as? JsonPrimitive)?.contentOrNull ?: error("task_ids must contain strings")
-                } ?: return ToolRunOutput("Provide task_ids: an array of 1 to 8 task IDs", isError = true, errorCode = "MISSING_TASK_IDS")
-                val mode = str("mode") ?: "all"
-                require(mode == "all" || mode == "any") { "mode must be all or any" }
-                val result = commandTasks.controller.waitFor(ids,
-                    int("timeout_seconds", 10).coerceIn(0, 30) * 1000L,
-                    any = mode == "any", lines = int("lines", 30))
-                val jsonEl = LlmHttpFactory.json.encodeToJsonElement(result)
-                ToolRunOutput(
-                    text = jsonEl.toString(),
-                    isError = result.reason == "unavailable",
-                    structuredData = jsonEl as? JsonObject,
-                    errorCode = if (result.reason == "unavailable") "TASK_STATUS_UNAVAILABLE" else null,
-                    retryable = result.reason == "unavailable" || result.timedOut
-                )
-            }
+            "check_command_status", "kill_command", "list_command_tasks", "wait_command_tasks" ->
+                executeCommandControlTool(toolName, args, str, int, bool, resolveEnv, sessionId)
 
             "web_search" -> {
                 val query = str("query") ?: return ToolRunOutput("Отсутствует query", isError = true)
@@ -3416,11 +3475,11 @@ class AgentToolRegistry(
                     val includeResources = bool("include_resources", false)
                     if (srvFilter.isBlank() && query.isBlank() && exactTool.isBlank() && !forceRefresh && !includeResources) {
                         val out = buildString {
-                            appendLine("Настроенные MCP-серверы (${all.size}):")
+                            appendLine("Настроенные MCP-серверы (${all.size}), включено: ${all.count { it.enabled }}. Кэш выключенного сервера не означает доступ к его инструментам:")
                             for (srv in all) {
                                 val cachedCount = mcpManager.decodeTools(srv.cachedToolsJson).size
                                 val state = if (srv.enabled) "enabled" else "disabled"
-                                appendLine("- ${srv.name} (id=${srv.id}, $state, transport=${srv.transport}, tools=$cachedCount)")
+                                appendLine("- ${srv.name} (id=${srv.id}, $state, transport=${srv.transport}, cached_tools=$cachedCount)")
                                 appendLine("  endpoint: ${srv.endpoint}")
                                 if (!srv.lastError.isNullOrBlank()) appendLine("  lastError: ${srv.lastError}")
                             }
@@ -3562,18 +3621,30 @@ class AgentToolRegistry(
                 val target = servers.firstOrNull { it.id==srvQuery }
                     ?: servers.firstOrNull { kotlinx.coroutines.currentCoroutineContext()[com.forgemind.app.agent.skills.SkillExecutionContext]==null && it.name.equals(srvQuery,true) }
                     ?: return ToolRunOutput("MCP-сервер '$srvQuery' не найден", isError = true)
+                suspend fun performCall(): ToolRunOutput {
+                if (!storageAvailable()) return ToolRunOutput("Chat storage unavailable; MCP was not dispatched", true, errorCode = "STORAGE_UNAVAILABLE")
                 val res = mcpManager.callTool(target.id, tName, aJson)
                 val imgs = res.savedFilePaths.mapNotNull { path ->
                     val f = File(path)
                     if (f.exists()) workspaceManager.buildAttachmentFromLocalFile(f, isFromAssistant = true) else null
                 }
-                val note = if (imgs.isNotEmpty()) "\n[Вложения добавлены в чат: ${imgs.size}]" else ""
-                ToolRunOutput(
+                val note = if (imgs.isEmpty()) "" else if (bool("background", false))
+                    "\n[Сохранены вложения: ${imgs.size}; check_command_status доставит их в чат]"
+                else "\n[Вложения добавлены в чат: ${imgs.size}]"
+                return ToolRunOutput(
                     res.text + note,
                     isError = res.isError,
                     mcpServerName = target.name,
                     outgoingAttachments = imgs
                 )
+                }
+                if (bool("background", false)) {
+                    val op = str("operation_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    require(op == null || op.length <= 128) { "operation_id must contain at most 128 characters" }
+                    val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest("${target.id}|$tName|$aJson".toByteArray()).joinToString("") { "%02x".format(it) }
+                    toolCalls.startBackground("mcp:${target.name}:$tName", sessionId, messageId, op, fingerprint) { performCall() }
+                } else performCall()
             }
 
             "mcp_read_resource" -> {
@@ -4281,10 +4352,11 @@ class AgentToolRegistry(
         ),
         spec(
             "check_command_status",
-            "Статус и живой вывод (включая stdout/stderr во время RUNNING, хронологический журнал events с event_offset и output_order, UTF-8-безопасные байтовые курсоры stdout_offset/stderr_offset, last_output_at_ms и раздельные execution_state/transport_state) фоновой задачи по task_id или operation_id. state=COMPLETED означает завершение процесса (успех самой команды проверяй по exit_code == 0 и command_succeeded == true).",
+            "Проверить отдельный tool/MCP-вызов по call_id (или task_id с префиксом call_); для фонового MCP возвращает полный сохранённый результат. Также статус и живой stdout/stderr shell-задачи по task_id или operation_id. state=COMPLETED у shell означает завершение процесса; проверяй exit_code и command_succeeded.",
             objSchema(
                 mapOf(
-                    "task_id" to strProp("ID из run_command_async или list_command_tasks; достаточно одного этого ID"),
+                    "call_id" to strProp("ID отдельного вызова из list_command_tasks.tool_calls или mcp_call_tool(background=true)"),
+                    "task_id" to strProp("ID фоновой shell-задачи либо call_... фонового MCP"),
                     "operation_id" to strProp("Альтернатива task_id: найти задачу по клиентскому ключу operation_id из run_command_async"),
                     "pid" to strProp("PID процесса"),
                     "log_file" to strProp("Путь к лог-файлу"),
@@ -4301,10 +4373,11 @@ class AgentToolRegistry(
         ),
         spec(
             "kill_command",
-            "Остановить сохранённую задачу по task_id или operation_id, проверив владельца процесса. Завершённые задачи не останавливаются повторно. Возвращает operation_ok=true при успешной отмене и итоговое состояние задачи (state=CANCELLED, exit_code=130, termination_reason=owner_cancel, command_succeeded=false). Старый вариант pid + target_env/server поддерживается отдельно.",
+            "Стоп отдельного активного инструмента/MCP/Code Mode этого чата по call_id (узнать через list_command_tasks). Отменяет конкретный вызов, сохраняя сам чат и соседние вызовы. Для долгого MCP сначала используй mcp_call_tool(background=true), затем call_id для проверки/отмены. Удалённая операция отменяется только если это поддерживает сервер: не повторяй автоматически. Также прежняя остановка shell-задачи по task_id/operation_id или pid с проверкой владельца процесса; завершённые задачи не убиваются повторно. operation_ok означает успешную обработку запроса остановки, а не успех исходной команды или подтверждение удалённой отмены; для shell проверяй state, exit_code и command_succeeded.",
             objSchema(
                 mapOf(
-                    "task_id" to strProp("ID задачи; путь лога и текущую среду указывать не нужно"),
+                    "call_id" to strProp("ID активного tool-вызова из list_command_tasks.tool_calls или фонового MCP"),
+                    "task_id" to strProp("ID shell-задачи или call_... фонового MCP; путь лога не нужен"),
                     "operation_id" to strProp("Альтернатива task_id: остановить задачу по клиентскому ключу operation_id из run_command_async"),
                     "pid" to strProp("PID процесса"),
                     "target_env" to envProp(),
@@ -4315,15 +4388,16 @@ class AgentToolRegistry(
         ),
         spec(
             "list_command_tasks",
-            "Восстановить список сохранённых фоновых задач после перезапуска приложения. Список включает завершённые задачи; текущий статус читается отдельно по task_id.",
+            "Список сохраняемых shell-задач и tool_calls этого чата: активные обычные инструменты/Code Mode/MCP и результаты фонового MCP. Используй call_id с kill_command или check_command_status. Состояние LOST после перезапуска не означает, что удалённое действие не выполнялось.",
             objSchema(mapOf(
+                "include_tool_calls" to boolProp("Включить tool_calls для текущего чата (по умолчанию true)"),
                 "limit" to intProp("Число задач на странице: по умолчанию 20, максимум 100"),
                 "offset" to intProp("Смещение страницы: по умолчанию 0; для продолжения используй next_offset")
             ))
         ),
         spec(
             "wait_command_tasks",
-            "Подождать завершения 1–8 фоновых задач (mode=all или any, до 30с). Если часть задач завершилась, а часть нет при истечении timeout_seconds — незавершённые задачи НЕ останавливаются и продолжают выполняться в фоне. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом.",
+            "Подождать завершения 1–8 shell-задач или call_... tool/MCP-вызовов (mode=all или any, до30с). Это окно опроса, а не срок выполнения: незавершённые задачи не отменяются. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом. Полный результат фонового MCP читай через check_command_status(call_id).",
             objSchema(mapOf(
                 "task_ids" to buildJsonObject {
                     put("type", JsonPrimitive("array"))
@@ -4518,12 +4592,14 @@ class AgentToolRegistry(
         ),
         spec(
             "mcp_call_tool",
-            "Вызвать инструмент на подключённом MCP-сервере напрямую.",
+            "Вызвать MCP-инструмент. Для долгой генерации или ожидания используй background=true: сразу вернётся call_id, затем check_command_status(call_id) или kill_command(call_id). Это даёт самой модели возможность остановить ожидание, не блокируя её на одном вызове. Повторяй один operation_id для защиты от повторной отправки; LOST требует проверки на сервере, не автоматического запуска заново. Синхронный режим по умолчанию сохранён.",
             objSchema(
                 mapOf(
                     "server" to strProp("Имя или ID MCP-сервера"),
                     "tool_name" to strProp("Имя инструмента на MCP-сервере"),
-                    "arguments_json" to strProp("JSON-строка с аргументами инструмента")
+                    "arguments_json" to strProp("JSON-строка с аргументами инструмента"),
+                    "background" to boolProp("Запустить отдельно и сразу вернуть call_id (default false). Разрешения на сам MCP-вызов остаются прежними"),
+                    "operation_id" to strProp("Ключ идемпотентности фонового вызова, до128 символов. Повтор с теми же аргументами вернёт прежний call_id без новой генерации")
                 ),
                 listOf("server", "tool_name")
             )

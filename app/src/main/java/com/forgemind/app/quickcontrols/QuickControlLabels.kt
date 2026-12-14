@@ -3,6 +3,9 @@ package com.forgemind.app.quickcontrols
 /** Human labels, independent of the saved address and its current value. */
 object QuickControlLabels {
     val russian = mapOf(
+        "handsFreeBackend" to "Способ разговора",
+        "realtimeProvider" to "Голосовой провайдер",
+        "model" to "Голосовая модель", "voice" to "Голос",
         "enableTools" to "Инструменты ИИ",
         "codeModeTools" to "Единый вызов инструментов",
         "autoApproveSafe" to "Разрешать безопасные действия",
@@ -180,11 +183,23 @@ object QuickControlLabels {
     fun title(spec: QuickSettingSpec, ru: Boolean): String {
         val key = spec.path.substringAfterLast('.')
         val label = if (ru) russian[key] ?: english(key) else english(key)
+        val voiceProvider = when (spec.path.substringBefore('.')) {
+            "realtimeOpenAi" -> "OpenAI"; "realtimeGemini" -> "Gemini"; "realtimeGrok" -> "Grok"
+            "realtimeCustom" -> if (ru) "Свой сервер" else "Custom"
+            else -> null
+        }
+        if (voiceProvider != null) return "$voiceProvider · $label"
         return if (spec.path.startsWith("proxy.") && key == "port") (if (ru) "Порт прокси" else "Proxy port") else label
     }
     private fun english(key: String): String = key.replace(Regex("([a-z])([A-Z])"), "$1 $2")
         .replaceFirstChar { it.uppercase() }
     fun choice(raw: String, ru: Boolean): String = when (raw) {
+        "STANDARD" -> if (ru) "Распознавание и озвучка" else "Speech recognition and TTS"
+        "REALTIME" -> if (ru) "Живой голос" else "Live voice"
+        "OPENAI" -> "OpenAI"
+        "GEMINI" -> "Gemini"
+        "GROK" -> "Grok"
+        "CUSTOM" -> if (ru) "Своё подключение" else "Custom connection"
         "OFF" -> if (ru) "Выключено" else "Off"
         "AUTO" -> if (ru) "Автоматически" else "Automatic"
         "NONE" -> if (ru) "Нет" else "None"

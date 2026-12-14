@@ -2789,4 +2789,19 @@
     <string name="context_dlg_chunk_title">कम्प्रेशन चंक आकार</string>
     <string name="context_dlg_chunk_auto">ऑटो</string>
     <string name="context_dlg_chunk_hint_fmt">प्रति पास कितने टोकन कंप्रेस करें। ऑटो इस मॉडल के लिए ≈%1$d टोकन तक सुरक्षित उपयोग करता है बिना सारांश को हर हिस्से में वापस डाले।</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">चैट जल्दी बदलें</string>
+    <string name="chat_switcher_open_fmt">चैट: %1$d</string>
+    <string name="chat_switcher_choose">चैट चुनें</string>
+    <string name="chat_switcher_hint">पिन की गई चैट हटाने तक रहती हैं। अपने आप जोड़ी गई चैट उत्तर के दौरान और आखिरी गतिविधि के बाद 5 मिनट तक रहती हैं।</string>
+    <string name="chat_switcher_empty">यहाँ रखने के लिए चैट चुनें।</string>
+    <string name="chat_switcher_untitled">बिना शीर्षक की चैट</string>
+    <string name="chat_switcher_archived">संग्रहित</string>
+    <string name="chat_switcher_pinned">पिन की गई</string>
+    <string name="chat_switcher_automatic">अपने आप · 5 मिनट निष्क्रियता</string>
+    <string name="chat_switcher_pin">चैट पिन करें</string>
+    <string name="chat_switcher_unpin">चैट अनपिन करें</string>
+    <string name="chat_switcher_remove">सूची से हटाएँ</string>
+    <string name="chat_switcher_save_error">चैट सूची सहेजी नहीं जा सकी</string>
 </resources>

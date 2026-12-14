@@ -116,6 +116,9 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service android:name=".voice.VoiceForegroundService" android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <service android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" tools:node="merge" />
 

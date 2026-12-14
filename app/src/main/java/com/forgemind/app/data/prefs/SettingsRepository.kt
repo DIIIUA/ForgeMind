@@ -51,6 +51,8 @@ class SettingsRepository(private val context: Context,
         prettyPrint = false
     }
 
+    val chatSwitcher by lazy { ChatSwitcherStore(dataStore) }
+
     val protectedSecrets by lazy {com.forgemind.app.data.credentials.AndroidProviderSecrets.create(context)}
     private val secretPrefs get()=protectedSecrets
 
@@ -97,18 +99,16 @@ class SettingsRepository(private val context: Context,
 
     fun saveMcpServerHeaders(serverId: String, headersJson: String) {
         if (serverId.isBlank()) return
-        val clean = headersJson.trim().ifBlank { "{}" }
         val key = "${Keys.MCP_HEADERS_PREFIX}$serverId"
-        secretPrefs.edit().apply {
-            if (clean == "{}") remove(key) else putString(key, clean)
-        }.commit()
+        // Keep an explicit {} tombstone: an intentional no-auth setting must not resurrect legacy Room headers.
+        McpHeaderStoragePolicy.save(headersJson) { clean -> secretPrefs.edit().putString(key, clean).commit() }
     }
 
     fun getMcpServerHeaders(serverId: String, fallbackPlaintext: String = "{}"): String {
         if (serverId.isBlank()) return fallbackPlaintext.trim().ifBlank { "{}" }
-        val stored = runCatching { secretPrefs.getString("${Keys.MCP_HEADERS_PREFIX}$serverId", null) }.getOrNull()
-        if (!stored.isNullOrBlank() && stored != "{}") return stored
-        return fallbackPlaintext.trim().ifBlank { "{}" }
+        return McpHeaderStoragePolicy.load(fallbackPlaintext) {
+            secretPrefs.getString("${Keys.MCP_HEADERS_PREFIX}$serverId", null)
+        }
     }
 
     fun deleteMcpServerHeaders(serverId: String) {
@@ -683,6 +683,17 @@ class SettingsRepository(private val context: Context,
         }
     }
 
+    suspend fun saveRealtimeVoiceSettings(settings: VoiceSettings) = configurationGate.write {
+        val merged = _voiceSettings.value.copy(handsFreeBackend = settings.handsFreeBackend,
+            realtimeProvider = settings.realtimeProvider, realtimeOpenAi = settings.realtimeOpenAi,
+            realtimeGemini = settings.realtimeGemini, realtimeGrok = settings.realtimeGrok, realtimeCustom = settings.realtimeCustom)
+        listOf(merged.realtimeOpenAi, merged.realtimeGemini, merged.realtimeGrok, merged.realtimeCustom).forEach { it.validateAddress() }
+        val sanitized = merged.copy(sttApiKey = "", xttsCfClientId = "", xttsCfClientSecret = "",
+            xttsBearerToken = "", xttsExternalBearerToken = "", openAiTtsKey = "")
+        dataStore.edit { it[Keys.VOICE_SETTINGS] = json.encodeToString(sanitized) }
+        _voiceSettings.value = merged
+    }
+
     suspend fun saveSearchSettings(settings: SearchSettings) = configurationGate.write {
         secretPrefs.edit()
             .putString("search_tavily", settings.tavilyApiKey)
@@ -816,6 +827,13 @@ class SettingsRepository(private val context: Context,
             if (sessionId == null) it.remove(Keys.ACTIVE_SESSION_ID)
             else it[Keys.ACTIVE_SESSION_ID] = sessionId
         }
+    }
+
+    suspend fun removeFavoriteModel(providerId: String, modelId: String) = configurationGate.write {
+        val token = "${providerId.trim()}::${modelId.trim()}"
+        val next = _favoriteModels.value.filterNot { it == token }
+        dataStore.edit { it[Keys.FAVORITE_MODELS_JSON] = json.encodeToString(next) }
+        _favoriteModels.value = next
     }
 
     suspend fun toggleFavoriteModel(providerId: String, modelId: String) = configurationGate.write {

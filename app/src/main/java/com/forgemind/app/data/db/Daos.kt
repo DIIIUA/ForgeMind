@@ -301,6 +301,14 @@ data class FolderArchiveCount(val folderId: String, val count: Int)
 
 @Dao
 interface McpServerDao {
+    /** Re-read after the recovery lease is acquired; never replay a stale complete server row. */
+    @Transaction
+    suspend fun updateEnabledOnly(id: String, enabled: Boolean): Boolean {
+        val current = getById(id) ?: return false
+        upsert(current.copy(enabled = enabled))
+        return true
+    }
+
     @Query("SELECT * FROM mcp_servers ORDER BY name ASC")
     fun observeAll(): Flow<List<McpServerEntity>>
 

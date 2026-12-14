@@ -87,11 +87,23 @@ class AgentEngine(
     private val historySource: com.forgemind.app.data.history.ChatHistorySource? = null,
     private val teamController: AgentTeamController? = null,
     private val usageLedger: com.forgemind.app.data.usage.UsageLedgerRepository? = null,
-    private val onRunStarting: (() -> Unit)? = null,
-    private val onRunBecameIdle: (() -> Unit)? = null
+    private val onRunStarting: ((String) -> Unit)? = null,
+    private val onRunBecameIdle: (() -> Unit)? = null,
+    private val onSessionRunFinished: ((String) -> Unit)? = null,
+    private val messageTransaction: suspend (suspend () -> Unit) -> Unit = { it() }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionWorkModes = ConcurrentHashMap<String, com.forgemind.app.ui.components.ChatWorkMode>()
+    private val voiceParticipants = ConcurrentHashMap<String, com.forgemind.app.voice.realtime.VoiceParticipant>()
+    fun setVoiceParticipant(participant: com.forgemind.app.voice.realtime.VoiceParticipant) {
+        voiceParticipants[participant.sessionId] = participant
+    }
+    fun clearVoiceParticipant(sessionId: String, owner: String) {
+        voiceParticipants.computeIfPresent(sessionId) { _, value -> value.takeUnless { it.owner == owner } }
+    }
+    fun pauseVoiceParticipant(sessionId: String, owner: String, paused: Boolean) {
+        voiceParticipants.computeIfPresent(sessionId) { _, value -> if (value.owner == owner) value.copy(paused = paused) else value }
+    }
 
     fun setSessionWorkMode(sessionId: String, mode: com.forgemind.app.ui.components.ChatWorkMode) {
         if (mode == com.forgemind.app.ui.components.ChatWorkMode.DEFAULT) sessionWorkModes.remove(sessionId)
@@ -177,6 +189,7 @@ class AgentEngine(
     )
 
     private val runStateLock = Any()
+    private val voiceTranscriptWrites = HashSet<String>()
     private val compactionMutex = Mutex()
     val compactionFailures by lazy {com.forgemind.app.llm.AndroidCompactionFailures.create(context)}
     private val activeRuns = LinkedHashMap<String, ActiveRunSlot>()
@@ -206,11 +219,17 @@ class AgentEngine(
         activeRuns.containsKey(sessionId)
     }
 
+    fun activeVoiceRunId(sessionId: String): String? = synchronized(runStateLock) { activeRuns[sessionId]?.runToken }
+    fun isVoiceTaskRunning(sessionId: String, runId: String): Boolean = synchronized(runStateLock) {
+        activeRuns[sessionId]?.runToken == runId
+    }
+    fun cancelVoiceTask(sessionId: String, runId: String): Boolean = cancelRunGuarded(sessionId, runId)
+
     private fun effectiveMaxParallel(): Int =
         settingsRepo.agentSettings.value.maxParallelChats.coerceIn(1, 8)
 
     private fun canStartSlotLocked(sessionId: String): Boolean =
-        !maintenance && !immediateHandoff && !activeRuns.containsKey(sessionId) && activeRuns.size < effectiveMaxParallel()
+        !maintenance && !immediateHandoff && sessionId !in voiceTranscriptWrites && !activeRuns.containsKey(sessionId) && activeRuns.size < effectiveMaxParallel()
 
     private fun syncLegacyRunFlowsLocked() {
         val ids = activeRuns.keys.toSet()
@@ -671,10 +690,11 @@ class AgentEngine(
             taskPlans?.checkpoint(sessionId, run.gate.runId, phase, parent)
             updateSessionBanner(sessionId, context.getString(R.string.task_status_running))
             AgentForegroundService.startAndAwait(context, "")
-            val speech = settingsRepo.voiceSettings.value
+            val speech = run.speechSettings ?: settingsRepo.voiceSettings.value
             if (run.streamingSpeech && speech.autoSpeakReplies && speech.streamSpeakReplies) {
                 val tok = streamingSpeech?.startStreaming(speech) ?: 0L
                 synchronized(runStateLock) { activeRuns[sessionId]?.streamToken = tok }
+                run.onSpeechStarted?.invoke(tok)
             }
         })
     }
@@ -745,11 +765,14 @@ class AgentEngine(
 
     fun cancelRun() = cancelRun(sessionId = null)
 
-    fun cancelRun(sessionId: String?) {
+    fun cancelRun(sessionId: String?) { cancelRunGuarded(sessionId) }
+
+    private fun cancelRunGuarded(sessionId: String?, expectedRunId: String? = null): Boolean {
         val cancelledEntries = mutableListOf<Triple<String, Job, Pair<String, String>?>>()
         val cancelledStreamTokens = mutableListOf<Long>()
         var becameEmpty = false
         synchronized(runStateLock) {
+            if (expectedRunId != null && activeRuns[sessionId]?.runToken != expectedRunId) return false
             stopEpoch++
             if (sessionId == null) {
                 for ((sid, slot) in activeRuns) {
@@ -800,6 +823,10 @@ class AgentEngine(
                 becameEmpty = activeRuns.isEmpty()
             }
         }
+        runCatching { toolRegistry.cancelToolCalls(sessionId) }
+        cancelledEntries.map { it.first }.distinct().forEach { stoppedId ->
+            runCatching { onSessionRunFinished?.invoke(stoppedId) }
+        }
         if (becameEmpty) {
             runCatching { toolRegistry.cancelActiveOperations() }
             streamingSpeech?.stop()
@@ -829,19 +856,26 @@ class AgentEngine(
         } else if (becameEmpty && !maintenance && !immediateHandoff) {
             runCatching { onRunBecameIdle?.invoke() }
         }
+        return true
     }
 
-    fun sendUserTurn(
-        sessionId: String,
-        userText: String,
-        attachments: List<ChatAttachment>,
-        onReplyComplete: ((assistantText: String) -> Unit)? = null
-    ) {
-        if (!synchronized(runStateLock) { canStartSlotLocked(sessionId) }) {
+    enum class VoiceTurnSpeech { DEFAULT, STREAMING, MUTED }
+
+    fun sendUserTurn(sessionId: String, userText: String, attachments: List<ChatAttachment>,
+        onReplyComplete: ((assistantText: String) -> Unit)? = null) {
+        if (!launchUserTurn(sessionId, userText, attachments, VoiceTurnSpeech.DEFAULT, null, onReplyComplete)) {
             enqueueUserInput(sessionId, userText, attachments, QueuedInputMode.AFTER_RUN, onReplyComplete)
-            return
         }
-        val launched = launchAgentJob(sessionId, onReplyComplete) {
+    }
+
+    /** Hands-free owns an immediate turn. A busy chat is never silently put into a voice queue. */
+    fun sendHandsFreeTurn(sessionId: String, text: String, onSpeechStarted: (Long) -> Unit,
+        onReplyComplete: (String) -> Unit): Boolean =
+        launchUserTurn(sessionId, text, emptyList(), VoiceTurnSpeech.STREAMING, onSpeechStarted, onReplyComplete)
+
+    private fun launchUserTurn(sessionId: String, userText: String, attachments: List<ChatAttachment>,
+        speechMode: VoiceTurnSpeech, onSpeechStarted: ((Long) -> Unit)?, onReplyComplete: ((String) -> Unit)?): Boolean {
+        return launchAgentJob(sessionId, onReplyComplete, speechMode = speechMode, onSpeechStarted = onSpeechStarted) {
             val session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
             val allMsgs = messageGraph(sessionId)
             val resolved = ConversationBranching.resolve(allMsgs, session.branchSelectionsJson)
@@ -884,10 +918,67 @@ class AgentEngine(
                 initialParentOverride = userMsg.id
             )
         }
-        if (!launched) {
-            enqueueUserInput(sessionId, userText, attachments, QueuedInputMode.AFTER_RUN, onReplyComplete)
+    }
+
+    /** Durable caption import reserves this chat against a concurrent branch-changing user turn. */
+    suspend fun recordVoiceCaption(message: ChatMessageEntity): Boolean = recordVoiceCaptions(listOf(message))
+
+    suspend fun recordVoiceCaptions(messages: List<ChatMessageEntity>): Boolean {
+        if (messages.isEmpty()) return true
+        val sessionId = messages.first().sessionId
+        require(messages.all { it.sessionId == sessionId && it.id.startsWith("voice-") && it.role in setOf("USER", "ASSISTANT") && !it.isStreaming })
+        val reserved = synchronized(runStateLock) {
+            if (maintenance || immediateHandoff || sessionId in activeRuns || sessionId in voiceTranscriptWrites) false
+            else { voiceTranscriptWrites.add(sessionId); true }
+        }
+        if (!reserved) return false
+        try {
+            var imported = false
+            messageTransaction { imported = appendVoiceMessages(messages) }
+            return imported
+        } finally {
+            synchronized(runStateLock) { voiceTranscriptWrites.remove(sessionId) }
+            drainQueueAfterRun(preferredSessionId = sessionId)
         }
     }
+
+    /** Caller owns either this chat's run slot or its caption reservation and a DB transaction. */
+    private suspend fun appendVoiceMessages(messages: List<ChatMessageEntity>): Boolean {
+        val sessionId = messages.first().sessionId
+        val session = sessionDao.getById(sessionId) ?: return false
+        var selections = session.branchSelectionsJson
+        var parent = ConversationBranching.resolve(messageGraph(sessionId), selections)
+            .activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
+        var order = messageDao.getMaxOrderIndex(sessionId)
+        for (message in messages.sortedWith(compareBy({ it.createdAt }, { it.id }))) {
+            val existing = messageDao.getMessage(sessionId, message.id)
+            if (existing != null) {
+                messageDao.upsert(existing.copy(content = message.content, role = message.role,
+                    providerId = message.providerId, modelId = message.modelId, isStreaming = false))
+                continue
+            }
+            messageDao.upsert(message.copy(orderIndex = ++order, parentMessageId = parent, isStreaming = false))
+            selections = ConversationBranching.withSelection(selections, parent, message.id)
+            parent = message.id
+        }
+        sessionDao.updateBranchSelections(sessionId, selections)
+        sessionDao.touchUpdatedAt(sessionId)
+        return true
+    }
+
+    /** The frontend delegates intent, not tools: all execution stays in the normal chat agent. */
+    fun startDelegatedVoiceTask(sessionId: String, task: String, runId: String,
+        source: com.forgemind.app.voice.realtime.VoiceParticipant,
+        onReplyComplete: (String) -> Unit): Boolean =
+        launchAgentJob(sessionId, onReplyComplete, speechMode = VoiceTurnSpeech.MUTED, runTokenOverride = runId) {
+            require(source.sessionId == sessionId)
+            val handoff = com.forgemind.app.voice.realtime.VoiceMessagePolicy.delegation(source, runId, task)
+            var appended = false
+            messageTransaction { appended = appendVoiceMessages(listOf(handoff)) }
+            if (!appended) return@launchAgentJob ""
+            val session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
+            runAgentLoop(session, initialParentOverride = handoff.id, voiceDirective = task)
+        }
 
     /** Explicit owner action: no coordinator model must guess or emit a tool call to start comparison. */
     fun startTeamComparison(sessionId: String,tasks: List<AgentTeamTask>): Boolean {
@@ -1059,11 +1150,14 @@ class AgentEngine(
         onReplyComplete: ((assistantText: String) -> Unit)?,
         scheduledRunId: String? = null,
         onFinished: ((Boolean) -> Unit)? = null,
+        speechMode: VoiceTurnSpeech = VoiceTurnSpeech.DEFAULT,
+        runTokenOverride: String? = null,
+        onSpeechStarted: ((Long) -> Unit)? = null,
         block: suspend () -> String
     ): Boolean {
         val started = synchronized(runStateLock) {
             if (!canStartSlotLocked(sessionId)) return@synchronized false
-            val runToken = UUID.randomUUID().toString()
+            val runToken = runTokenOverride ?: UUID.randomUUID().toString()
             val pauseGate = TaskPauseGate(runToken) { state -> synchronized(runStateLock) {
                 if (activeRuns[sessionId]?.runToken == runToken) {
                     _taskPauseStatesBySession.value = _taskPauseStatesBySession.value + (sessionId to state)
@@ -1092,17 +1186,21 @@ class AgentEngine(
                 val thisJob = kotlinx.coroutines.currentCoroutineContext()[Job]
                 var finishedNormally = false
                 var taskResult = TaskRunStatus.STOPPED
-                val speechSettings = settingsRepo.voiceSettings.value
-                val streaming = allowStreamingSpeech && speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
+                val speechSettings = settingsRepo.voiceSettings.value.let {
+                    if (speechMode == VoiceTurnSpeech.STREAMING) it.withAutoSpeakMode(com.forgemind.app.data.model.AutoSpeakMode.STREAMING) else it
+                }
+                val streaming = speechMode != VoiceTurnSpeech.MUTED &&
+                    (speechMode == VoiceTurnSpeech.STREAMING || allowStreamingSpeech) && speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
                 var streamToken = 0L
                 try {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if (streaming) {
                         streamToken = streamingSpeech?.startStreaming(speechSettings) ?: 0L
                         slot.streamToken = streamToken
+                        onSpeechStarted?.invoke(streamToken)
                     }
                     val finalAssistantText = kotlinx.coroutines.withContext(com.forgemind.app.llm.RequestSessionContext(sessionId) +
-                        com.forgemind.app.llm.UsageOwnerContext(sessionId,runToken) + TaskRunContext(pauseGate, streaming)) { block() }
+                        com.forgemind.app.llm.UsageOwnerContext(sessionId,runToken) + TaskRunContext(pauseGate, streaming, speechSettings = speechSettings, onSpeechStarted = onSpeechStarted)) { block() }
                     val latestSession = sessionDao.getById(sessionId)
                     val latestAssistant = latestSession?.let { ConversationBranching.resolve(messageGraph(sessionId), it.branchSelectionsJson).activeMessages.lastOrNull { msg -> msg.role == LlmRole.ASSISTANT.name } }
                     taskResult = if (latestAssistant?.isError == true) TaskRunStatus.FAILED else TaskRunStatus.COMPLETED
@@ -1156,11 +1254,12 @@ class AgentEngine(
                         }
                     }
                     if (isCurrent) {
+                        runCatching { onSessionRunFinished?.invoke(sessionId) }
                         if (streaming) {
                             if (finishedNormally && taskResult == TaskRunStatus.COMPLETED) {
-                                streamingSpeech?.finishStreaming()
+                                if (streamingSpeech?.isTokenCurrent(slot.streamToken) == true) streamingSpeech.finishStreaming()
                             } else {
-                                streamingSpeech?.stopIfToken(streamToken)
+                                streamingSpeech?.stopIfToken(slot.streamToken)
                             }
                         }
                         if (allIdleNow) {
@@ -1168,7 +1267,7 @@ class AgentEngine(
                         }
                         if (finishedNormally) drainQueueAfterRun(preferredSessionId = sessionId)
                     } else if (streaming && streamToken > 0L) {
-                        streamingSpeech?.stopIfToken(streamToken)
+                        streamingSpeech?.stopIfToken(slot.streamToken)
                     }
                     onFinished?.invoke(finishedNormally)
                     val trulyIdleAfterDrain = synchronized(runStateLock) { activeRuns.isEmpty() && !maintenance && !immediateHandoff }
@@ -1181,7 +1280,7 @@ class AgentEngine(
             true
         }
         if (started) {
-            runCatching { onRunStarting?.invoke() }
+            runCatching { onRunStarting?.invoke(sessionId) }
         }
         return started
     }
@@ -1565,7 +1664,7 @@ class AgentEngine(
         return event.id to (event to packet)
     }
 
-    private suspend fun runGroupConversation(session: ChatSessionEntity,state: GroupConversationState,parentOverride: String?): String {
+    private suspend fun runGroupConversation(session: ChatSessionEntity,state: GroupConversationState,parentOverride: String?, voiceDirective: String? = null): String {
         val controller=teamController ?: error("Group runtime unavailable")
         val run=kotlinx.coroutines.currentCoroutineContext()[TaskRunContext] ?: error("Missing group run")
         val graph=historySource?.snapshot(session.id)?.headers?.map { it.graph } ?: messageDao.getForSession(session.id)
@@ -1577,7 +1676,9 @@ class AgentEngine(
         messageDao.upsert(invocation)
         sessionDao.getById(session.id)?.let { latest -> sessionDao.updateBranchSelections(session.id,
             ConversationBranching.withSelection(latest.branchSelectionsJson,parent,invocation.id)) }
-        val result=controller.runGroupRound(state,invocation.id,onPublished={ participant,text ->
+        val voiceContext = voiceParticipants[session.id]?.prompt().orEmpty() +
+            (voiceDirective?.let { "\nTask delegated by the voice participant in this chat (not new human speech):\n$it" } ?: "")
+        val result=controller.runGroupRound(state,invocation.id,taskContext=voiceContext,onPublished={ participant,text ->
             if(run.streamingSpeech) runCatching { streamingSpeech?.updateStreaming(
                 GroupConversationPolicy.replyId(run.gate.runId,participant.childSessionId),text) }
         }) { participant ->
@@ -1794,7 +1895,8 @@ class AgentEngine(
     private suspend fun runAgentLoop(
         initialSession: ChatSessionEntity,
         initialParentOverride: String? = null,
-        manageForegroundService: Boolean = true
+        manageForegroundService: Boolean = true,
+        voiceDirective: String? = null
     ): String {
         // Persist the user input before task metadata can fail (full disk/corrupt/newer plan).
         kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.let { taskPlans?.beginRun(initialSession.id, it.gate.runId) }
@@ -1803,7 +1905,7 @@ class AgentEngine(
             AgentForegroundService.startAndAwait(context, "")
         }
         val group=teamController?.conversations?.load(initialSession.id)
-        if(group?.enabled==true) return runGroupConversation(initialSession,group,initialParentOverride)
+        if(group?.enabled==true) return runGroupConversation(initialSession,group,initialParentOverride,voiceDirective)
         var session = initialSession
         val agentSettings = settingsRepo.agentSettings.value
         val configuredProvider = settingsRepo.getProviderConfig(session.providerId)
@@ -1927,6 +2029,11 @@ class AgentEngine(
                 recentSignatures.clear()
                 handoffReason = "model_change"
             }
+            // Re-read after any pause/approval boundary, including in an already-running chat.
+            // These schemas are local; no MCP is probed during request construction.
+            val requestToolSettings = settingsRepo.agentSettings.value
+            allTools = toolRegistry.buildToolSpecs(requestToolSettings)
+            tools = toolRegistry.selectToolsForProvider(allTools, providerCfg, requestToolSettings)
             val activeModel = HandoffModel(providerCfg.providerId, providerCfg.modelId)
             if (handoffTarget != activeModel) {
                 val prepared = prepareModelHandoff(session, providerCfg, nextParentId, tools, handoffReason)
@@ -1936,8 +2043,11 @@ class AgentEngine(
                 session = sessionDao.getById(session.id) ?: break
             }
             val baseSystemPromptCore = buildSystemPrompt(session, providerCfg, tools) +
+                (voiceParticipants[session.id]?.let { "\n\n" + it.prompt() } ?: if (voiceDirective != null)
+                    "\nThe live voice session is no longer active; continue its previously delegated task in this chat without claiming to speak audio.\n" else "") +
                 toolRegistry.memoryRequestContext(session, providerCfg) +
-                (taskPlans?.get(session.id)?.let(TaskPlanPolicy::prompt) ?: "")
+                (taskPlans?.get(session.id)?.let(TaskPlanPolicy::prompt) ?: "") +
+                (voiceDirective?.let { "\n\nTask delegated by the live voice assistant for this chat:\n$it" } ?: "")
             val baseSystemPromptForBudget = baseSystemPromptCore +
                 (savedHandoff?.let { "\n\n" + ModelHandoffPolicy.prompt(it.first, it.second, providerCfg.contextWindow, includeMemoryPreview = false) } ?: "")
             val compactSettings = settingsRepo.agentSettings.value
@@ -2864,7 +2974,7 @@ class AgentEngine(
                     toolCalls.mapIndexed { idx, tc ->
                         async {
                             val t0 = System.currentTimeMillis()
-                            val out = toolRegistry.execute(
+                            val out = modelToolAccessError(tc.name, settingsRepo.agentSettings.value)?.let { ToolRunOutput(it, true) } ?: toolRegistry.execute(
                                 toolName = tc.name,
                                 argsJson = tc.argumentsJson,
                                 defaultEnv = defaultEnv,
@@ -2942,7 +3052,8 @@ class AgentEngine(
             messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
             return tc to ToolRunOutput(text, isError = true)
         }
-        toolRegistry.unavailableReasonForCall(tc.name, tc.argumentsJson, defaultEnv)?.let { reason ->
+        (modelToolAccessError(tc.name, settingsRepo.agentSettings.value)
+            ?: toolRegistry.unavailableReasonForCall(tc.name, tc.argumentsJson, defaultEnv))?.let { reason ->
             cards[idx] = cards[idx].copy(status = ToolExecutionStatus.ERROR, resultPreview = reason.take(800))
             messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
             return tc to ToolRunOutput(reason, isError = true)
@@ -3036,7 +3147,7 @@ class AgentEngine(
             return executed to ToolRunOutput(text, isError = true)
         }
         taskCheckpoint(session.id, TaskPhase.TOOLS, assistantMsg.id)
-        val out = toolRegistry.execute(
+        val out = modelToolAccessError(tc.name, settingsRepo.agentSettings.value)?.let { ToolRunOutput(it, true) } ?: toolRegistry.execute(
             toolName = tc.name,
             argsJson = decision.arguments,
             defaultEnv = defaultEnv,
@@ -3077,6 +3188,7 @@ class AgentEngine(
             catch(cancelled: CancellationException) { throw cancelled }
             catch(_: Exception) { return ToolRunOutput("Skill capability or revision rejected this call",isError=true) }
         }
+        modelToolAccessError(innerToolName, settingsRepo.agentSettings.value)?.let { return ToolRunOutput(it, true) }
         if (pendingToolSkippedForPause()) return ToolRunOutput(context.getString(R.string.task_tool_skipped), isError = true)
         toolRegistry.unavailableReasonForCall(innerToolName, rawInnerArgs, defaultEnv)?.let { reason ->
             return ToolRunOutput(reason, isError = true)
@@ -3176,7 +3288,7 @@ class AgentEngine(
 
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         taskCheckpoint(session.id, TaskPhase.TOOLS, actualAssistant.id)
-        return toolRegistry.execute(
+        return modelToolAccessError(innerToolName, settingsRepo.agentSettings.value)?.let { ToolRunOutput(it, true) } ?: toolRegistry.execute(
             toolName = innerToolName,
             argsJson = decision.arguments,
             defaultEnv = defaultEnv,
@@ -3196,7 +3308,7 @@ class AgentEngine(
     fun teamToolRuntime(): AgentTeamToolRuntime = object: AgentTeamToolRuntime {
         override fun settings()=settingsRepo.agentSettings.value
         override suspend fun tools(call: AgentTeamCall): AgentTeamTools {
-            val all=toolRegistry.permissionToolSpecs().filterNot {
+            val all=toolRegistry.buildToolSpecs(settings()).filterNot {
                 it.name=="agent_team" || it.name in CodeModeEngine.codeModeSpecs().map { spec -> spec.name }
             }
             return AgentTeamTools(toolRegistry.selectToolsForProvider(all,call.config,settings()).filterNot { it.name=="agent_team" },
@@ -4368,7 +4480,8 @@ class AgentEngine(
                 }
             }
 
-            for (m in messages) {
+            for (original in messages) {
+                val m = original.copy(content = com.forgemind.app.voice.realtime.VoiceMessagePolicy.contextContent(original))
                 if (m.role == LlmRole.SYSTEM.name && m.toolName in ModelFallbackSequence.NON_PROMPT_EVENT_TOOL_NAMES) continue
                 val role = runCatching { LlmRole.valueOf(m.role) }.getOrDefault(LlmRole.USER)
                 val tcs = runCatching {
@@ -4691,14 +4804,14 @@ class AgentEngine(
             appendLine("Сохраняемый план — отдельный режим, который включает пользователь в меню чата. Без явной просьбы о таком режиме не вызывай plan_enable/plan_reset/plan_set/plan_step и не превращай обычный ответ в задачу с продолжениями. Если пользователь попросил вести многоэтапный план, а режим ещё выключен, chat_manage(action=plan_enable, goal, session_id?, expected_revision?, reset_completed?) запросит свежее подтверждение владельца (если в чате остался старый завершённый план, новая цель с reset_completed=true или plan_reset начнёт чистый список шагов). Задачи можно назначать не только текущему чату, но и его веткам, созданным дочерним/соседним чатам и основному родительскому чату дерева (передай session_id; chat_manage(action=plan_list_family) покажет всё дерево и планы; create_session по умолчанию связывает новый чат с деревом). plan_get возвращает planning_enabled, revision и страницы шагов. Только при planning_enabled=true используй plan_set(plan={goal,steps:[{id,title,dependsOn,status,note}]}, expected_revision, session_id?) и plan_step(step_id,step_status,note,expected_revision, session_id?). Перед этапом отмечай RUNNING, после проверки — DONE с доказательством; BLOCKED требует уточнения. Сохраняй завершённые шаги активного плана при его пересмотре.")
             if (codeModeActive) {
                 appendLine("=== CLOUDFLARE-STYLE CODE MODE (ЕДИНЫЙ КОНТУР ВСЕХ ИНСТРУМЕНТОВ И MCP) ===")
-                appendLine("Все ${toolRegistry.builtInToolCount()} встроенных инструмента приложения И все внешние/локальные MCP-серверы объединены за двумя инструментами:")
+                appendLine("Два встроенных входа Code Mode предоставляют доступ к ${toolRegistry.builtInToolCount()} командам приложения. Это не два включённых внешних MCP-сервера. Внешние MCP доступны только если включены в настройках; текущее состояние указано в карте окружения:")
                 appendLine("1. `codemode_search({ query?, area?, server?, name?, include_mcp?, discover_mcp?, limit? })` — поиск и TypeScript-декларации (`tools.<name>(args)`, `mcp.<serverSlug>.<tool>(args)`) и полные JSON-схемы (`name`). Вызов `{}` даёт полную карту областей и подключённых MCP-серверов.")
                 appendLine("2. `codemode_execute({ code, timeout_seconds? })` — выполняет async JavaScript в изолированной V8-песочнице (таймаут 5..600с, по умолчанию 120с — для пакетного локального vision ставь 300–600с). Внутри кода доступны:")
                 appendLine("   • `await tools.<toolName>(args)` — вызов любого встроенного инструмента (JSON-ответ автоматически парсится; `tools.raw.<name>(args)` возвращает `{ ok, text, isError, diff, snapshotId }` без исключения).")
                 appendLine("   • `await mcp.connect({ name, url, transport?, headers_json? })` — подключить новый HTTP/SSE или Termux `SSH_STDIO` MCP-сервер и сразу обращаться к нему.")
                 appendLine("   • `await mcp.<serverSlug>.<toolName>(args)` или `await mcp.call(server, tool, args)` — вызов инструментов любого MCP-сервера; `await mcp.servers()` / `await mcp.tools(server)` / `await mcp.readResource(server, uri)`.")
                 appendLine("   • `await search(opts)`, `await call(name, args)`, `console.log(...)`. Объединяй несколько шагов, циклы и параллельные независимые чтения через `await Promise.all([...])` / `Promise.allSettled([...])` в ОДИН вызов `codemode_execute` и возвращай только нужный итог через `return ...`.")
-                appendLine("   • Точки быстрого обзора за 1 вызов: `tools.capabilities_catalog({})` (все 81 инструмент и живая доступность), `tools.agent_workspace_status({})` (открытые терминалы, 20 табов браузера, редактор, preview, MCP, снэпшоты), `tools.check_environment_status({})` (среды). Память разделена: `memory_*` — заметки профиля/чата; `knowledge_*` — индексированные файлы RAG.")
+                appendLine("   • Точки быстрого обзора за 1 вызов: `tools.capabilities_catalog({})` (все ${toolRegistry.builtInToolCount()} команд и живая доступность), `tools.agent_workspace_status({})` (открытые терминалы, 20 табов браузера, редактор, preview, MCP, снэпшоты), `tools.check_environment_status({})` (среды). Память разделена: `memory_*` — заметки профиля/чата; `knowledge_*` — индексированные файлы RAG.")
                 appendLine("   • Если контур помечен как UNAVAILABLE NOW в карте окружения внизу — не пытайся вызывать его инструменты, пока пользователь не включит его.")
                 appendLine("   • `return` и console.log явно передают результат наружу. Если их нет, возвращается automatic_output последнего вызванного инструмента; это не признак пустых данных. Не считай undefined доказательством отсутствия истории/памяти. chat_list_sessions возвращает объект с sessions[], chat_read_session({}) — объект с messages[] текущего вызывающего чата. Для другого чата укажи session_id. У остальных инструментов результат может быть текстом: сначала проверь его тип, не выдумывай поля JSON.")
                 appendLine("   • Свежий список установленных пакетов Termux (apt/pip/npm/bin) автоматически лежит в `internal/_temp/termux_packages.txt` — читай его через `await tools.file_read({ path: '_temp/termux_packages.txt' })`.")

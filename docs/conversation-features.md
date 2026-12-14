@@ -1,4 +1,4 @@
-# Conversation features in 0.2.31-alpha
+# Conversation features in 0.2.36-alpha
 
 The direct Demo and SF1-unlocked edition share these chat controls; workspace capacity limits still apply.
 
@@ -45,3 +45,17 @@ New feature dialogs currently use Russian labels. This change does not claim com
 Use Settings → Edge workspace → Add quick button to select a supported action or setting. The picker separates Buttons / Settings, supports groups and search, and lists saved MCP connections by name. Long-press supported chat action tiles to pin them. Chat actions use the active chat unless a fixed chat is explicitly selected; this does not create per-chat MCP settings. MCP switches remain global. Internal API keys and transport parameters are configured on their normal settings pages.
 
 Reconnect stack uses the existing connection runner. In normal mode, attached buttons move along their chosen edge. In the full layout editor, dragging can select another edge or leave a button free in the middle.
+
+## Hands-free and realtime voice
+
+Hands-free controls live inside Classic and Edge chat. Standard speech remains available. Realtime uses a separately selected voice model and its existing protected provider connection. The voice frontend delegates substantial work to the chat agent; it does not bypass the chat's permissions or execute external tools itself.
+
+Human audio transcription is USER content. Voice output and task handoffs are ASSISTANT content attributed to the voice model. Final transcripts are imported after the provider ends the turn and queued audio drains; incomplete text is retained on interruption/disconnection. When the primary chat is busy, an atomic local journal retains transcripts until it can import them without changing the running task's branch. A voice transcript is kept separate from the primary assistant's response bubble. Audio packet timing is provider-dependent; interrupted transcripts can contain generated text that was not heard in full.
+
+OpenAI/Gemini/Grok and compatible custom protocol adapters are available, not a universal adapter for every vendor. Model lists come from the configured endpoint. Voice lists use provider discovery where available or documented built-ins otherwise, with manual IDs always available. No paid API access is bundled.
+
+## Chat switcher and MCP work
+
+The chat switcher is always available. Manually pinned chats persist; automatically added chats expire after five inactive minutes once generation stops. MCP enabled-state switches only change enabled state. Protected-header errors never silently turn into a legacy credential write. Explicit no-auth settings remain distinct from missing credentials.
+
+MCP transport has no fixed 60-second HTTP read cutoff. Existing command controls accept `call_id` for state/wait/cancel. Background MCP work must be explicitly requested and is not automatically replayed after an uncertain process restart. These controls cannot guarantee cancellation on a remote server that does not support it.

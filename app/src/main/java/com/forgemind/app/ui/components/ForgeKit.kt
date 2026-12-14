@@ -301,12 +301,14 @@ fun ForgeTextSetting(
     minLines: Int = 1,
     numeric: Boolean = false,
     secret: Boolean = false,
-    quickControlId: String? = null
+    quickControlId: String? = null,
+    importInstructionFile: Boolean = false
 ) {
     var draft by androidx.compose.runtime.remember(saved) { androidx.compose.runtime.mutableStateOf(saved) }
     var revealed by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val dirty = draft != saved
     val single = minLines <= 1
+    if (importInstructionFile) InstructionFileImportButton(label) { draft = it }
     androidx.compose.material3.OutlinedTextField(
         value = draft,
         onValueChange = { draft = if (numeric) it.filter(Char::isDigit) else it },

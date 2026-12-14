@@ -54,6 +54,7 @@ object AppShutdownCoordinator {
             // 2. Stop live agent runs, voice capture/TTS, preview HTTP server, and local MCP host.
             val app = appCtx as? ForgeMindApp
             if (app != null) {
+                runCatching { app.container.voiceCaptureCoordinator.stopHandsFree() }
                 runCatching { app.container.agentEngine.cancelRun() }
                 runCatching { app.container.ttsManager.shutdown() }
                 runCatching { app.container.audioRecorder.cancelRecording() }

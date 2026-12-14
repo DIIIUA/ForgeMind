@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.36-alpha / 0.2.36-alpha-demo (40) — 2026-12-14
+
+- Added hands-free controls inside the existing chat, with standard streaming speech or a realtime voice frontend for OpenAI, Gemini, Grok and compatible custom endpoints, including current/legacy OpenAI and Azure adapters.
+- Discover available realtime models and voices where supported, with documented built-in voices, search and manual selection. Keep credentials in existing protected provider connections.
+- Save full voice transcripts after turn completion and audio playout, retain unfinished text, and journal pending imports atomically while the main agent is busy. Preserve genuine USER speech; attribute voice output and visible task handoffs to the voice ASSISTANT. Mark voice context for normal and group chat agents; retain normal task permissions.
+- Use media volume for realtime voice playback. Improve TTS start latency and speech batching; allow instruction/profile imports from files and removal of stale favourite models.
+- Include the chat switcher, long-running MCP controls and live tool-access updates introduced in the locally prepared 0.2.32 work below.
+- Prevent protected MCP read failures from silently falling back to stale plaintext and overwriting authentication; preserve intentional no-auth entries and report failed saves. MCP toggles never rewrite keys. Backup formats remain compatible.
+- Keep 84 built-in tools in 13 areas. Realtime frontend delegation tools are a separate internal voice interface. No provider credits or hosted models are included. Google Play production availability is independent of this direct Demo release.
+
+## 0.2.32-alpha / 0.2.32-alpha-demo (36) — prepared 2026-12-13
+
+- Made the chat switcher permanently available. Manually pinned chats stay until removed; automatic entries remain while answering and for five minutes of inactivity. Opening, typing and manual reading refresh that lifetime without treating automatic scrolling as user activity.
+- Removed the hidden 60-second MCP HTTP read cutoff and the legacy SSE 25-second reply cutoff. Connection/initialization budgets remain bounded; HTTP waits are cancellable and SSE returns the matching result without waiting for the stream to close.
+- Extended existing command controls with `call_id`: inspect, list, wait for or cancel an individual tool call. Long MCP work can return immediately with `background=true` and a caller `operation_id`, retain its complete result and attachments, and avoid automatic replay after an uncertain process restart. Remote cancellation depends on server support.
+- Refresh tool availability for the next model request in an already-running chat and check live access flags before dispatch. Distinguish the two built-in Code Mode entrypoints from enabled external MCP servers and cached tools on disabled connections.
+- Fixed MCP switches clearing protected authentication headers when a redacted database row was saved as a complete connection. Switches now update only enabled state, without writing secret storage or secret history.
+- Serialize the enabled-state update with existing configuration recovery and a fresh database transaction, so a queued switch does not overwrite restored connection fields or resurrect a deleted connection. Existing encrypted backup/restore formats and Android Keystore aliases remain unchanged.
+- Keep 84 built-in tools, 13 tool areas, all 13 languages, Room schema 17 and chat archive format 10. This version is prepared locally; publication and download links are separate release steps.
+
 ## 0.2.31-alpha / 0.2.31-alpha-demo (35) — 2026-12-12
 
 - Added typed, persisted quick-control bindings for supported individual settings, MCP connection switches, provider parameters and chat actions. The native picker groups Buttons / Settings with search; compact editors preserve the latest underlying settings and exclude credentials / connection plumbing.

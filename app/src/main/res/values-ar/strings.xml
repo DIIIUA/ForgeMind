@@ -2789,4 +2789,19 @@
     <string name="context_dlg_chunk_title">حجم جزء الضغط</string>
     <string name="context_dlg_chunk_auto">تلقائي</string>
     <string name="context_dlg_chunk_hint_fmt">عدد الرموز في كل تمريرة ضغط. يستخدم الوضع التلقائي حتى ≈%1$d رمزاً بأمان دون إعادة إدخال الملخص في كل جزء.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">التبديل السريع بين المحادثات</string>
+    <string name="chat_switcher_open_fmt">المحادثات: %1$d</string>
+    <string name="chat_switcher_choose">اختيار المحادثات</string>
+    <string name="chat_switcher_hint">تبقى المحادثات المثبتة حتى تزيلها. وتبقى المحادثات التلقائية أثناء الرد ولمدة 5 دقائق بعد آخر نشاط.</string>
+    <string name="chat_switcher_empty">اختر المحادثات التي تريد إبقاءها هنا.</string>
+    <string name="chat_switcher_untitled">محادثة بلا عنوان</string>
+    <string name="chat_switcher_archived">مؤرشفة</string>
+    <string name="chat_switcher_pinned">مثبتة</string>
+    <string name="chat_switcher_automatic">تلقائي · 5 دقائق دون نشاط</string>
+    <string name="chat_switcher_pin">تثبيت المحادثة</string>
+    <string name="chat_switcher_unpin">إلغاء تثبيت المحادثة</string>
+    <string name="chat_switcher_remove">إزالة من المبدّل</string>
+    <string name="chat_switcher_save_error">تعذّر حفظ قائمة المحادثات</string>
 </resources>

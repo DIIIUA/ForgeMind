@@ -2789,4 +2789,19 @@
     <string name="context_dlg_chunk_title">Розмір чанка стиснення</string>
     <string name="context_dlg_chunk_auto">Авто</string>
     <string name="context_dlg_chunk_hint_fmt">Скільки токенів стискати за один прохід. «Авто» бере до ≈%1$d токенів під вікно цієї моделі без підмішування резюме в кожен фрагмент.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Швидке перемикання</string>
+    <string name="chat_switcher_open_fmt">Чати: %1$d</string>
+    <string name="chat_switcher_choose">Вибрати чати</string>
+    <string name="chat_switcher_hint">Закріплені чати залишаються до вилучення зі списку. Автоматичні видно під час відповіді та ще 5 хвилин після активності.</string>
+    <string name="chat_switcher_empty">Виберіть чати, щоб вони залишалися тут.</string>
+    <string name="chat_switcher_untitled">Без назви</string>
+    <string name="chat_switcher_archived">В архіві</string>
+    <string name="chat_switcher_pinned">Закріплено</string>
+    <string name="chat_switcher_automatic">Авто · 5 хвилин без активності</string>
+    <string name="chat_switcher_pin">Закріпити чат</string>
+    <string name="chat_switcher_unpin">Відкріпити чат</string>
+    <string name="chat_switcher_remove">Прибрати з перемикача</string>
+    <string name="chat_switcher_save_error">Не вдалося зберегти список чатів</string>
 </resources>

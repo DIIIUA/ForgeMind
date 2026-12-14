@@ -37,6 +37,7 @@ abstract class ForgeMindDatabase : RoomDatabase() {
     abstract fun knowledgeDao(): com.forgemind.app.data.knowledge.KnowledgeDao
     abstract fun apiRequestLogDao(): ApiRequestLogDao
     abstract fun usageLedgerDao(): UsageLedgerDao
+    abstract fun chatSwitcherDao(): ChatSwitcherDao
     protected abstract fun rawSshProfileDao(): SshProfileDao
     protected abstract fun rawSnapshotDao(): FileSnapshotDao
 

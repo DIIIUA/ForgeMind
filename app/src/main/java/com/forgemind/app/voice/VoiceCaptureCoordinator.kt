@@ -27,6 +27,27 @@ class VoiceCaptureCoordinator {
     }
 
     val captureBusy = AtomicBoolean(false)
+    private var handsFreeOwner: String? = null
+    private var handsFreeAction: (() -> Unit)? = null
+    private var handsFreeStop: (() -> Unit)? = null
+
+    @Synchronized fun claimHandsFree(owner: String, stop: (() -> Unit)? = null, action: () -> Unit): Boolean {
+        if (handsFreeOwner != null || !captureBusy.compareAndSet(false, true)) return false
+        handsFreeOwner = owner; handsFreeAction = action; handsFreeStop = stop
+        return true
+    }
+    @Synchronized fun releaseHandsFree(owner: String) {
+        if (handsFreeOwner != owner) return
+        handsFreeOwner = null; handsFreeAction = null; handsFreeStop = null; resetBusy()
+    }
+    fun routeHandsFreeAction(): Boolean {
+        val action = synchronized(this) { handsFreeAction } ?: return false
+        action(); return true
+    }
+    fun stopHandsFree(owner: String? = null) {
+        val stop = synchronized(this) { if (owner == null || handsFreeOwner == owner) handsFreeStop else null }
+        stop?.invoke()
+    }
 
     private val _isTranscribing = MutableStateFlow(false)
     val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
@@ -46,9 +67,9 @@ class VoiceCaptureCoordinator {
         _isTranscribing.value = transcribing
     }
 
-    fun resetBusy() {
+    @Synchronized fun resetBusy() {
         _isTranscribing.value = false
-        captureBusy.set(false)
+        captureBusy.set(handsFreeOwner != null)
     }
 
     companion object {

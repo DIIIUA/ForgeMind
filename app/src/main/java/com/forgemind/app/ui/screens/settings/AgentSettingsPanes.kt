@@ -587,6 +587,7 @@ internal fun AgentPromptSettingsPane(vm: MainViewModel) {
         ForgeTextSetting(
             label = stringResource(R.string.settings_global_sys_prompt),
             saved = a.globalSystemPrompt,
+            importInstructionFile = true,
             onCommit = { vm.saveAgentSettings(a.copy(globalSystemPrompt = it)) },
             saveDescription = stringResource(R.string.action_save),
             minLines = 6

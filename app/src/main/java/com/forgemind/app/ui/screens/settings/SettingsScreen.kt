@@ -3201,6 +3201,8 @@ internal fun VoiceSettingsPane(vm: MainViewModel) {
         body = stringResource(R.string.guide_voice_body)
     )
 
+    com.forgemind.app.ui.components.RealtimeVoiceSettingsCard(vm)
+
     Text(stringResource(R.string.settings_stt_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.AccentBlue)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -4471,8 +4473,9 @@ internal fun McpSettingsPane(vm: MainViewModel) {
                         text = stringResource(R.string.action_edit),
                         icon = FmIcons.Edit,
                         onClick = {
-                            editingServer = srv
-                            showEditor = true
+                            vm.loadMcpServerForEditing(srv.id) { fresh ->
+                                if (fresh != null) { editingServer = fresh; showEditor = true }
+                            }
                         }
                     )
                     ForgeIconButton(

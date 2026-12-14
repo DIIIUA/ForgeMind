@@ -2789,4 +2789,19 @@
     <string name="context_dlg_chunk_title">压缩分块大小</string>
     <string name="context_dlg_chunk_auto">自动</string>
     <string name="context_dlg_chunk_hint_fmt">每次压缩处理的 token 数量。自动模式会为当前模型安全使用最多约 %1$d token，且不会将摘要重复送入每个分块。</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">快速切换聊天</string>
+    <string name="chat_switcher_open_fmt">聊天：%1$d</string>
+    <string name="chat_switcher_choose">选择聊天</string>
+    <string name="chat_switcher_hint">固定的聊天会一直保留，直到你将其移除。自动添加的聊天在回复期间和最后一次活动后的5分钟内保留。</string>
+    <string name="chat_switcher_empty">选择要保留在这里的聊天。</string>
+    <string name="chat_switcher_untitled">未命名聊天</string>
+    <string name="chat_switcher_archived">已归档</string>
+    <string name="chat_switcher_pinned">已固定</string>
+    <string name="chat_switcher_automatic">自动 · 无活动5分钟后隐藏</string>
+    <string name="chat_switcher_pin">固定聊天</string>
+    <string name="chat_switcher_unpin">取消固定</string>
+    <string name="chat_switcher_remove">从切换列表移除</string>
+    <string name="chat_switcher_save_error">无法保存聊天列表</string>
 </resources>

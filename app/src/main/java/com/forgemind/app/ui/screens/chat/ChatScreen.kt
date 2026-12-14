@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import com.forgemind.app.ui.components.ContextRing
 import com.forgemind.app.ui.components.StatusDot
 import com.forgemind.app.ui.components.rememberConnectionHeaderSummary
@@ -327,102 +328,11 @@ fun ChatScreen(
     val usageByMessage=remember(usageRecords) { usageRecords.groupBy { it.messageId } }
     var showUsage by remember(currentSession?.id) { mutableStateOf(false) }
     var usageMessage by remember(currentSession?.id) { mutableStateOf<String?>(null) }
+    val switcherChats by vm.chatSwitcherChats.collectAsState()
     if (showRunningChatsDialog) {
-        val activeById = remember(activeSessions) { activeSessions.associateBy { it.id } }
-        val runningIdsList = remember(runningAgentSessionIds) { runningAgentSessionIds.toList() }
-        AlertDialog(
-            onDismissRequest = { showRunningChatsDialog = false },
-            containerColor = ForgeColors.SurfaceCard,
-            title = {
-                Text(
-                    text = stringResource(R.string.parallel_chats_dialog_title_fmt, runningIdsList.size),
-                    fontSize = ForgeType.Title,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ForgeColors.TextPrimary
-                )
-            },
-            text = {
-                if (runningIdsList.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.edge_state_nothing_running),
-                        fontSize = ForgeType.Body,
-                        color = ForgeColors.TextSecondary
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        runningIdsList.forEach { sid ->
-                            val sess = activeById[sid]
-                            val banner = statusBannersBySession[sid] ?: stringResource(R.string.chat_agent_working)
-                            Surface(
-                                color = ForgeColors.SurfaceElevated,
-                                shape = ForgeRadius.ShapeS,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (sid == currentSession?.id) ForgeColors.AccentFill.copy(alpha = 0.7f) else ForgeColors.BorderSubtle
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(ForgeRadius.ShapeS)
-                                    .clickable {
-                                        vm.selectSession(sid)
-                                        showRunningChatsDialog = false
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    StatusDot(color = ForgeColors.AccentEmerald)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = sess?.title?.ifBlank { sid } ?: sid,
-                                            fontSize = ForgeType.Body,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = ForgeColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = banner,
-                                            fontSize = ForgeType.Caption,
-                                            color = ForgeColors.TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    ForgeIconButton(
-                                        icon = FmIcons.Stop,
-                                        contentDescription = stringResource(R.string.action_stop_full),
-                                        onClick = { vm.stopAgent(sid) },
-                                        tint = ForgeColors.DangerRed,
-                                        size = 36.dp,
-                                        iconSize = 16.dp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (runningIdsList.size > 1) {
-                    TextButton(onClick = {
-                        vm.stopAllAgents()
-                        showRunningChatsDialog = false
-                    }) {
-                        Text(stringResource(R.string.parallel_chats_stop_all), color = ForgeColors.DangerRed)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRunningChatsDialog = false }) {
-                    Text(stringResource(R.string.action_close), color = ForgeColors.TextPrimary)
-                }
-            }
-        )
+        ChatSwitcherDialog(vm, switcherChats, runningAgentSessionIds, statusBannersBySession, currentSession?.id) {
+            showRunningChatsDialog = false
+        }
     }
 
     if (showUsage) com.forgemind.app.ui.components.UsageDetailsDialog(vm,usageMessage) { showUsage=false }
@@ -449,15 +359,18 @@ fun ChatScreen(
     }
     val context = LocalContext.current
     val handsFreeState by vm.handsFreeState.collectAsState()
-    var showHandsFreeHere by remember { mutableStateOf(false) }
-    LaunchedEffect(handsFreeState.active) {
-        if (!handsFreeState.active) showHandsFreeHere = false
+    val realtimeAmplitude by vm.realtimeVoiceAmplitude.collectAsState()
+    var showVoiceConversationSettings by remember { mutableStateOf(false) }
+    if (showVoiceConversationSettings) com.forgemind.app.ui.components.CompactFeatureDialog(
+        stringResource(R.string.voice_handsfree_title), { showVoiceConversationSettings = false }) {
+        com.forgemind.app.ui.components.RealtimeVoiceSettingsCard(vm, onOpenCredentials = {
+            showVoiceConversationSettings = false; vm.openSettingsTab("PROVIDERS")
+        })
     }
     val requestHandsFreeMicPerm = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            showHandsFreeHere = true
             vm.startHandsFreeVoice()
         } else {
             vm.showToast(context.getString(R.string.perm_mic_required))
@@ -469,17 +382,10 @@ fun ChatScreen(
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
-            showHandsFreeHere = true
             vm.startHandsFreeVoice()
         } else {
             requestHandsFreeMicPerm.launch(android.Manifest.permission.RECORD_AUDIO)
         }
-    }
-    if (showHandsFreeHere && handsFreeState.active) {
-        com.forgemind.app.ui.components.HandsFreeVoiceDialog(
-            vm = vm,
-            onDismiss = { showHandsFreeHere = false }
-        )
     }
     // Keep the selected reasoning outside LazyColumn: new agent rows must not dispose its dialog.
     var thinkingMessage by remember(currentSession?.id) { mutableStateOf<ChatMessageEntity?>(null) }
@@ -561,6 +467,15 @@ fun ChatScreen(
         suppressInitialBottom = showChatSearch && chatTarget != null
     )
     val listState = reading.listState
+    LaunchedEffect(reading, session?.id) {
+        snapshotFlow { reading.touchActive || reading.dragActive || (reading.listState.isScrollInProgress && !reading.programmatic) }
+            .distinctUntilChanged().collectLatest { active ->
+                if (active) while (true) {
+                    vm.noteChatSwitcherActivity(session?.id)
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+    }
     val isAtBottom = reading.atBottom
     val searchTargetIndex = displayTurns.indexOfFirst { it.containsMessageId(chatTarget?.messageId) }
     LaunchedEffect(session?.id,chatTarget?.messageId) {
@@ -617,6 +532,9 @@ fun ChatScreen(
             com.forgemind.app.quickcontrols.QuickChatAction.SEARCH -> vm.showChatSearch.value = true
             com.forgemind.app.quickcontrols.QuickChatAction.MODELS -> showModelSheet = true
             com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE -> launchHandsFreeVoice()
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_PAUSE -> vm.toggleHandsFreePause()
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_END -> vm.stopHandsFreeVoice()
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_SETTINGS -> { showVoiceConversationSettings = true }
             com.forgemind.app.quickcontrols.QuickChatAction.PAUSE -> vm.requestTaskPause(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.RESUME -> vm.resumeLiveTask(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.API_JOURNAL -> vm.openApiJournal(request.sessionId)
@@ -837,31 +755,8 @@ fun ChatScreen(
                         }
                     }
                 }
-                val parallelCount = runningAgentSessionIds.size
-                if (parallelCount > 1 || (parallelCount == 1 && !isRunningHere)) {
-                    Surface(
-                        color = ForgeColors.AccentEmerald.copy(alpha = 0.16f),
-                        shape = ForgeRadius.ShapeFull,
-                        border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clip(ForgeRadius.ShapeFull)
-                            .clickable { showRunningChatsDialog = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            StatusDot(color = ForgeColors.AccentEmerald)
-                            Text(
-                                text = parallelCount.toString(),
-                                fontSize = ForgeType.Caption,
-                                fontWeight = FontWeight.Bold,
-                                color = ForgeColors.AccentEmerald
-                            )
-                        }
-                    }
+                ChatSwitcherButton(switcherChats.size, runningAgentSessionIds.size) {
+                    showRunningChatsDialog = true
                 }
                 val edgeCfgForTopBar by vm.edgeWorkspaceConfig.collectAsState()
                 if (showFloatingChatButton && edgeCfgForTopBar.interfaceMode == com.forgemind.app.data.model.AppInterfaceMode.CLASSIC) {
@@ -1416,7 +1311,7 @@ fun ChatScreen(
 
             // "Now speaking" bar: speed + stop (replaces the header pills).
             AnimatedVisibility(
-                visible = isSpeakingTts,
+                visible = isSpeakingTts && !handsFreeState.active,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(120))
             ) {
@@ -1482,6 +1377,18 @@ fun ChatScreen(
                         iconSize = 18.dp
                     )
                 }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(visible = handsFreeState.active) {
+                com.forgemind.app.ui.components.HandsFreeVoiceBar(
+                    state = handsFreeState,
+                    amplitude = if (handsFreeState.voiceModel.isNotBlank()) realtimeAmplitude else voiceAmplitude,
+                    onAction = vm::onHandsFreeOrbTap,
+                    onPause = vm::toggleHandsFreePause,
+                    onEnd = vm::stopHandsFreeVoice,
+                    onSettings = { showVoiceConversationSettings = true },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
             }
 
             // Slash-command palette directly above composer when typing `/`
@@ -1911,6 +1818,7 @@ fun ChatScreen(
             favoriteModels = favoriteModels,
             onScanModels = { cfg, cb -> vm.scanModelsForProvider(cfg, onStatus = cb) },
             onToggleFavorite = { provId, modelId -> vm.toggleFavoriteModel(provId, modelId) },
+            onRemoveFavorite = vm::removeFavoriteModel,
             onUpdateReasoningEffort = { provId, effort -> vm.updateReasoningEffort(provId, effort) },
             onSetContextAuto = { provId, modelId -> vm.setModelContextWindowAuto(provId, modelId) },
             onSetContextManual = { provId, modelId, tokens -> vm.setModelContextWindowManual(provId, modelId, tokens) },
@@ -2707,6 +2615,7 @@ private fun ModelPickerBottomSheet(
     favoriteModels: List<String>,
     onScanModels: (ProviderConfig, (String, Boolean) -> Unit) -> Unit,
     onToggleFavorite: (String, String) -> Unit,
+    onRemoveFavorite: (String, String) -> Unit,
     onUpdateReasoningEffort: (String, ReasoningEffort) -> Unit,
     onSetContextAuto: (String, String) -> Unit = { _, _ -> },
     onSetContextManual: (String, String, Int) -> Unit = { _, _, _ -> },
@@ -2877,19 +2786,29 @@ private fun ModelPickerBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(visibleFavorites, key = { it.first }) { (_, favProv, favModel) ->
+                        val missingFromCatalog = scannedModels[favProv]?.none { it.id == favModel } == true
                         val isCurrentFav = favProv == currentProviderId && favModel == currentModelId
                         val pShort = (providerConfigs[favProv] ?: ProviderConfig(favProv)).resolvedDisplayName(sheetCtx)
                         FilterChip(
                             selected = isCurrentFav,
-                            onClick = { onSelectModel(favProv, favModel) },
+                            onClick = { if (favProv in providerConfigs) onSelectModel(favProv, favModel) },
                             leadingIcon = {
                                 Icon(FmIcons.StarFilled, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(14.dp))
                             },
+                            trailingIcon = {
+                                ForgeIconButton(
+                                    icon = FmIcons.Close,
+                                    contentDescription = stringResource(R.string.model_favorite_remove, favModel),
+                                    onClick = { onRemoveFavorite(favProv, favModel) },
+                                    size = 32.dp, iconSize = 15.dp
+                                )
+                            },
                             label = {
                                 Text(
-                                    "${favModel.substringAfterLast('/')} · $pShort",
+                                    "${favModel.substringAfterLast('/')} · $pShort" +
+                                        if (missingFromCatalog) "\n" + stringResource(R.string.model_favorite_missing) else "",
                                     fontSize = ForgeType.Caption,
-                                    maxLines = 1
+                                    maxLines = 2
                                 )
                             }
                         )

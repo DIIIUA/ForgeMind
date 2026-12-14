@@ -2789,4 +2789,19 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="context_dlg_chunk_title">Sıkıştırma parça boyutu</string>
     <string name="context_dlg_chunk_auto">Otomatik</string>
     <string name="context_dlg_chunk_hint_fmt">Tek geçişte sıkıştırılacak token sayısı. Otomatik, özeti her parçaya geri eklemeden bu model için ≈%1$d tokena kadar güvenle kullanır.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Hızlı sohbet geçişi</string>
+    <string name="chat_switcher_open_fmt">Sohbetler: %1$d</string>
+    <string name="chat_switcher_choose">Sohbet seç</string>
+    <string name="chat_switcher_hint">Sabitlenen sohbetler kaldırılana kadar kalır. Otomatik sohbetler yanıt sırasında ve son etkinlikten sonra 5 dakika kalır.</string>
+    <string name="chat_switcher_empty">Burada tutmak için sohbet seç.</string>
+    <string name="chat_switcher_untitled">Başlıksız sohbet</string>
+    <string name="chat_switcher_archived">Arşivlendi</string>
+    <string name="chat_switcher_pinned">Sabitlendi</string>
+    <string name="chat_switcher_automatic">Otomatik · 5 dakika hareketsizlik</string>
+    <string name="chat_switcher_pin">Sohbeti sabitle</string>
+    <string name="chat_switcher_unpin">Sabitlemeyi kaldır</string>
+    <string name="chat_switcher_remove">Geçiş listesinden kaldır</string>
+    <string name="chat_switcher_save_error">Sohbet listesi kaydedilemedi</string>
 </resources>

@@ -721,7 +721,13 @@ fun ChatMessageBubble(
                     Icon(FmIcons.AiSpark, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(12.dp))
                 }
                 Text(
-                    text = message.modelId?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "AI",
+                    text = (message.modelId?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "AI").let { name ->
+                        when {
+                            com.forgemind.app.voice.realtime.VoiceMessagePolicy.isDelegation(message) -> stringResource(R.string.voice_message_handoff_fmt, name)
+                            com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(message) -> stringResource(R.string.voice_message_transcript_fmt, name)
+                            else -> name
+                        }
+                    },
                     fontSize = ForgeType.Meta,
                     fontWeight = FontWeight.SemiBold,
                     color = ForgeColors.TextPrimary,

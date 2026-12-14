@@ -35,7 +35,7 @@
 <body>
   <main>
     <h1>ForgeMind Privacy Policy</h1>
-    <div class="meta">Effective date: November 20, 2026 · Package: <code>com.forgemind.app</code> · Developer: DIIIUA (<a href="https://silentfish.dev/">silentfish.dev</a>)</div>
+    <div class="meta">Effective date: December 14, 2026 · Package: <code>com.forgemind.app</code> · Developer: DIIIUA (<a href="https://silentfish.dev/">silentfish.dev</a>)</div>
 
     <div class="card">
       <strong>Summary:</strong> ForgeMind is a local-first Android AI workspace. Your chats, memory notes, assistant profiles, attachments, drafts, and API keys stay on your device. ForgeMind does not include advertising SDKs, analytics trackers, or a central cloud database of user conversations.
@@ -46,10 +46,12 @@
 
     <h2>2. User-Configured AI, Voice, and Remote Services</h2>
     <p>ForgeMind does not include a built-in hosted AI account. When you explicitly send a prompt, attach files or images, use cloud speech-to-text / text-to-speech, or connect to remote SSH/MCP servers, the data needed to fulfill your request is transmitted directly from your device to the endpoint you configured (for example OpenAI, Anthropic, Google Gemini, Groq, Microsoft Edge Neural TTS, or your own self-hosted LAN/cloud server). Those services handle requests under their own privacy policies.</p>
+    <p><strong>Realtime hands-free voice:</strong> If you choose a cloud voice endpoint, audio, a bounded recent-chat excerpt and your configured instructions are sent directly to that endpoint to support the conversation. The voice model may delegate work to your separately selected chat model under the chat's normal permissions. Voice transcripts and task handoffs are stored locally in the same chat; pending transcripts use a local durable journal until the chat can accept them. Provider retention and billing follow the selected service's terms. No voice data is routed through a ForgeMind-hosted inference service.</p>
+
 
     <h2>3. Optional Permissions and How They Are Used</h2>
     <ul>
-      <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used only when you press the microphone button (in chat or the optional floating overlay) to transcribe speech into text. Audio is never recorded in the background without your action.</li>
+      <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used when you explicitly start voice input or hands-free mode in a chat. While a realtime hands-free session is active, microphone audio is streamed to your selected voice endpoint, including when the chat is not in the foreground; a visible microphone notification remains available. Pause or Stop ends capture. Audio is never captured without your action.</li>
       <li><strong>Files &amp; Storage (<code>MANAGE_EXTERNAL_STORAGE</code> / Android SAF):</strong> Used only when enabled for the built-in dual-pane file manager, code editor, archive backup/restore (ZIP), and attaching files you select.</li>
       <li><strong>Accessibility Service (<code>BIND_ACCESSIBILITY_SERVICE</code>):</strong> Disabled by default and strictly opt-in. When explicitly enabled by you in Android Settings, it reads visible UI elements and performs on-screen actions you request for hands-free automation and voice control. Screen content is never logged to ForgeMind servers and is only processed for your active request.</li>
       <li><strong>Display over other apps (<code>SYSTEM_ALERT_WINDOW</code>):</strong> Used solely for the optional floating chat overlay widget when enabled by you.</li>

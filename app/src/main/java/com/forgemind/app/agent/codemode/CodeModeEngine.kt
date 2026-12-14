@@ -615,7 +615,8 @@ class CodeModeEngine(
         availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null
     ): String = buildString {
         appendLine("=== FORGEMIND CODE MODE CATALOG (Cloudflare MCP style) ===")
-        appendLine("Built-in tools: ${builtIns.size} | Configured MCP servers: ${servers.size}")
+        appendLine("Built-in tools: ${builtIns.size} | Configured MCP servers: ${servers.size} | Enabled MCP servers: ${servers.count { it.first.enabled }}")
+        appendLine("codemode_search and codemode_execute are two built-in entrypoints, not enabled external MCP servers. Cached tools on disabled servers are unavailable.")
         if (availability != null) {
             appendLine(availability.formatPromptSummary())
         }

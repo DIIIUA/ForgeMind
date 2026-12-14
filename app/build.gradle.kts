@@ -43,8 +43,8 @@ android {
         require(!isDemoBuild || applicationId?.endsWith(".demo") == true) { "Demo must use a separate .demo application ID" }
         require(isDemoBuild || applicationId?.endsWith(".demo") != true) { "A .demo application ID requires forgemindDemo=true" }
         buildConfigField("boolean", "DEMO_BUILD", isDemoBuild.toString())
-        versionCode = 35
-        versionName = if (isDemoBuild) "0.2.31-alpha-demo" else "0.2.31-alpha"
+        versionCode = 40
+        versionName = if (isDemoBuild) "0.2.36-alpha-demo" else "0.2.36-alpha"
 
         testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"

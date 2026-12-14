@@ -42,6 +42,7 @@ fun ChatInstructionsDialog(vm: MainViewModel, session: ChatSessionEntity, onClos
         }
         OutlinedTextField(draft,{draft=it;error=null},placeholder={Text(stringResource(R.string.chat_prompt_dialog_hint))},
             minLines=3,maxLines=7,enabled=!busy,modifier=Modifier.fillMaxWidth())
+        com.forgemind.app.ui.components.InstructionFileImportButton(session.id, enabled = !busy) { draft = it; error = null }
         Text(stringResource(R.string.instruction_preset_scope_hint),style=MaterialTheme.typography.bodySmall,color=ForgeColors.TextSecondary)
         Button(enabled=!busy,onClick={vm.updateSessionCustomPrompt(draft,session.id);onClose()}) {
             Text(stringResource(R.string.chat_prompt_apply))

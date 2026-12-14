@@ -49,6 +49,7 @@ import com.forgemind.app.data.model.SttProviderType
 import com.forgemind.app.data.model.TtsProviderType
 import com.forgemind.app.data.model.UiThemeSettings
 import com.forgemind.app.data.model.VoiceSettings
+import com.forgemind.app.data.model.realtimeProfile
 import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.data.model.WorkspaceFileItem
 import com.forgemind.app.data.prefs.SettingsRepository
@@ -59,6 +60,9 @@ import com.forgemind.app.llm.ModelScanner
 import com.forgemind.app.voice.SttFallbackPolicy
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.voice.XttsHealthStatus
+import com.forgemind.app.voice.realtime.RealtimeVoiceCatalog
+import com.forgemind.app.voice.realtime.RealtimeCatalogState
+import com.forgemind.app.voice.realtime.VoiceCatalogList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -498,6 +502,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val liveStreamingMessages = c.agentEngine.liveStreamingMessages
     val statusBannersBySession = c.agentEngine.statusBannersBySession
     val taskPauseStatesBySession = c.agentEngine.taskPauseStatesBySession
+    val chatSwitcherState = c.settingsRepo.chatSwitcher.state
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.forgemind.app.data.prefs.ChatSwitcherState())
+    private val chatSwitcherClock = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    private val chatSwitcherRuntime = runningAgentSessionIds.scan(com.forgemind.app.data.prefs.ChatSwitcherRuntimeState()) { previous, running ->
+        previous.update(running, System.currentTimeMillis())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, com.forgemind.app.data.prefs.ChatSwitcherRuntimeState())
+    private val chatSwitcherVisibleIds = combine(chatSwitcherState, chatSwitcherRuntime, chatSwitcherClock) { saved, runtime, _ ->
+        val now = System.currentTimeMillis()
+        runtime.merge(saved, now).visibleIds(runtime.runningIds, now)
+    }.distinctUntilChanged()
+    val chatSwitcherChats = chatSwitcherVisibleIds.flatMapLatest { ids ->
+        if (ids.isEmpty()) flowOf(emptyList<com.forgemind.app.data.db.ChatSwitcherEntry>())
+        else combine(ids.chunked(400).map { c.db.chatSwitcherDao().observeByIds(it) }) { groups ->
+            val rows = groups.flatMap { it }.associateBy { it.id }
+            ids.mapNotNull(rows::get)
+        }
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // Subscribed only while the chooser is open. These rows contain labels, never chat context.
+    val chatSwitcherChoices = c.db.chatSwitcherDao().observeChoices()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun setChatSwitcherManual(sessionId: String, selected: Boolean) = viewModelScope.launch {
+        try { c.settingsRepo.chatSwitcher.setManual(sessionId, selected) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { showToast(str(R.string.chat_switcher_save_error)) }
+    }
+    fun removeChatSwitcherEntry(sessionId: String) = viewModelScope.launch {
+        if (sessionId in runningAgentSessionIds.value) return@launch
+        try { c.settingsRepo.chatSwitcher.remove(setOf(sessionId)) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { showToast(str(R.string.chat_switcher_save_error)) }
+    }
+    private val lastSwitcherTouch = mutableMapOf<String, Long>()
+    fun noteChatSwitcherActivity(sessionId: String? = currentSessionId.value) {
+        if (sessionId == null || sessionId !in chatSwitcherState.value.automaticActivityAt) return
+        val now = System.currentTimeMillis()
+        val record = synchronized(lastSwitcherTouch) {
+            val last = lastSwitcherTouch[sessionId]
+            if (last != null && now - last in 0L until 1000L) false
+            else { lastSwitcherTouch[sessionId] = now; true }
+        }
+        if (record) viewModelScope.launch {
+            try { c.settingsRepo.chatSwitcher.touchExisting(sessionId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Chat input and scrolling do not depend on preference writes. */ }
+        }
+    }
     val runningAgentMessage: StateFlow<ChatMessageEntity?> = combine(
         runningAgentSessionId.flatMapLatest { id ->
             if (id == null) flowOf(null) else c.db.messageDao().observeLatestAssistant(id)
@@ -767,7 +823,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val mcpServers = c.db.mcpServerDao().observeAll()
         .conflate()
-        .mapLatest { c.mcpManager.hydrateServers(it) }
+        .mapLatest { c.mcpManager.hydrateServersForDisplay(it) }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -1678,7 +1734,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?: c.db.sessionDao().observeLightByArchive(false, 1).first().firstOrNull()
             }
             if (existing != null) {
-                selectSession(existing.id)
+                selectSession(existing.id, recordSwitcherActivity = false)
             } else {
                 createNewSession()
             }
@@ -1723,7 +1779,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Sync MCP servers into TermuxBridge for automatic Cloudflare Access token reuse
         viewModelScope.launch {
             c.db.mcpServerDao().observeAll().collect { servers ->
-                c.termuxBridge.updateMcpServers(c.mcpManager.hydrateServers(servers))
+                c.termuxBridge.updateMcpServers(c.mcpManager.hydrateAvailableServers(servers))
             }
         }
 
@@ -1827,10 +1883,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun selectSession(sessionId: String) {
+    fun selectSession(sessionId: String, recordSwitcherActivity: Boolean = true) {
+        if (recordSwitcherActivity) viewModelScope.launch {
+            try { c.settingsRepo.chatSwitcher.touchExisting(sessionId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Selection remains available if preference storage is unavailable. */ }
+        }
         if (_quickChatRequest.value?.sessionId != sessionId) _quickChatRequest.value = null
         fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
+            if (_handsFreeState.value.active || c.realtimeVoice.state.value.let { it.active && it.sessionId == _currentSessionId.value }) stopHandsFreeVoice()
             if (pendingCreatedSession.value?.id != sessionId) {
                 pendingCreatedSession.value = null
             }
@@ -1943,6 +2005,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lazyChatHistory.evictSession(sessionId)
             runCatching { c.schedules.deleteForSessions(setOf(sessionId)) }
             c.db.sessionDao().deleteById(sessionId)
+            runCatching { c.settingsRepo.chatSwitcher.remove(setOf(sessionId)) }
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value == sessionId) {
                 val next = c.db.sessionDao().observeLightByArchive(false, 10).first().firstOrNull()
@@ -2075,6 +2138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ids.forEach(lazyChatHistory::evictSession)
             runCatching { c.schedules.deleteForSessions(ids) }
             c.db.sessionDao().deleteByIds(ids.toList())
+            runCatching { c.settingsRepo.chatSwitcher.remove(ids) }
             runCatching { c.knowledgeRepository.pruneUnreferencedSources() }
             if (_currentSessionId.value in ids) {
                 val next = c.db.sessionDao().observeLightByArchive(false, ids.size + 5).first().firstOrNull { it.id !in ids }
@@ -2105,6 +2169,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.db.sessionDao().assignFolderForIds(ids.toList(), folderId)
             _toastMessage.value = str(R.string.toast_batch_moved_folder_fmt, ids.size)
         }
+    }
+
+    fun removeFavoriteModel(providerId: String, modelId: String) {
+        viewModelScope.launch { c.settingsRepo.removeFavoriteModel(providerId, modelId) }
     }
 
     fun toggleFavoriteModel(providerId: String, modelId: String) {
@@ -2434,6 +2502,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Chat Messaging & Agent ----
     fun updateComposerText(text: String) {
+        noteChatSwitcherActivity()
         _composerText.value = text
         persistComposer()
     }
@@ -3175,6 +3244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleVoiceRecording(isWindowed: Boolean = false) {
+        if (c.voiceCaptureCoordinator.routeHandsFreeAction()) return
         val voiceSettings = c.settingsRepo.voiceSettings.value
         val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
             getApplication(),
@@ -3314,6 +3384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     enum class HandsFreeVoicePhase {
         IDLE,
+        CONNECTING,
         LISTENING,
         TRANSCRIBING,
         THINKING,
@@ -3326,56 +3397,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val phase: HandsFreeVoicePhase = HandsFreeVoicePhase.IDLE,
         val lastUserTranscript: String = "",
         val lastAssistantSnippet: String = "",
-        val error: String? = null
+        val error: String? = null,
+        val sessionId: String? = null,
+        val voiceModel: String = ""
     )
 
     private val _handsFreeState = MutableStateFlow(HandsFreeVoiceState())
-    val handsFreeState: StateFlow<HandsFreeVoiceState> = _handsFreeState.asStateFlow()
+    val handsFreeState: StateFlow<HandsFreeVoiceState> = combine(_handsFreeState, c.realtimeVoice.state, _currentSessionId) { ordinary, live, sid ->
+        when {
+            ordinary.active && ordinary.sessionId == sid -> ordinary
+            live.sessionId == sid && (live.active || live.error != null) -> HandsFreeVoiceState(
+                active = true, sessionId = sid, voiceModel = live.model,
+                phase = when {
+                    live.error != null || live.paused -> HandsFreeVoicePhase.PAUSED
+                    live.connecting -> HandsFreeVoicePhase.CONNECTING
+                    live.speaking -> HandsFreeVoicePhase.SPEAKING
+                    live.working -> HandsFreeVoicePhase.THINKING
+                    else -> HandsFreeVoicePhase.LISTENING
+                }, lastUserTranscript = live.transcript, lastAssistantSnippet = live.reply,
+                error = live.error?.let(::voiceConnectionErrorText))
+            ordinary.sessionId == sid -> ordinary
+            else -> HandsFreeVoiceState()
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HandsFreeVoiceState())
+    val realtimeVoiceAmplitude = c.realtimeVoice.amplitude
+    private var handsFreeOwner: String? = null
+    @Volatile private var handsFreeSpeechToken = 0L
+    private var handsFreeRunId: String? = null
     private var handsFreeJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var handsFreeListenStopSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
+    private fun voiceConnectionErrorText(code: String): String = when {
+        code == "voice_key_missing" -> str(R.string.voice_error_key)
+        code == "voice_model_missing" -> str(R.string.voice_error_model)
+        code == "voice_foreground_unavailable" -> str(R.string.voice_error_foreground)
+        code == "voice_audio_unavailable" -> str(R.string.voice_error_microphone)
+        code == "voice_settings_changed" -> str(R.string.voice_error_settings)
+        code in setOf("http_401", "http_403", "invalid_api_key") -> str(R.string.voice_error_auth)
+        code == "http_429" -> str(R.string.voice_error_limit)
+        else -> str(R.string.voice_realtime_error_fmt, code)
+    }
+
     fun startHandsFreeVoice() {
+        val sid = _currentSessionId.value ?: return
         val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
-            getApplication(),
-            android.Manifest.permission.RECORD_AUDIO
+            getApplication(), android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasMicPermission) {
-            _toastMessage.value = str(R.string.perm_mic_required)
+        if (!hasMicPermission) { _toastMessage.value = str(R.string.perm_mic_required); return }
+        c.realtimeVoice.dismissInactiveError()
+        if (c.settingsRepo.voiceSettings.value.handsFreeBackend == com.forgemind.app.data.model.HandsFreeBackend.REALTIME) {
+            if (!c.realtimeVoice.start(sid)) _toastMessage.value = str(R.string.voice_capture_busy)
             return
         }
-        stopHandsFreeVoice()
-        _handsFreeState.value = HandsFreeVoiceState(active = true, phase = HandsFreeVoicePhase.LISTENING)
+        if (handsFreeJob?.isActive == true) return
+        if (c.audioRecorder.isRecording.value || c.sttManager.isAndroidListening.value) {
+            _toastMessage.value = str(R.string.voice_capture_busy); return
+        }
+        val owner = java.util.UUID.randomUUID().toString()
+        if (!c.voiceCaptureCoordinator.claimHandsFree(owner, stop = ::stopHandsFreeVoice, action = ::onHandsFreeOrbTap)) {
+            _toastMessage.value = str(R.string.voice_capture_busy); return
+        }
+        handsFreeOwner = owner
+        _handsFreeState.value = HandsFreeVoiceState(active = true, phase = HandsFreeVoicePhase.LISTENING, sessionId = sid)
         handsFreeJob = viewModelScope.launch {
             try {
-                runHandsFreeLoop()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                c.audioRecorder.cancelRecording()
-                c.sttManager.cancelAndroidSpeech()
-                c.ttsManager.onUserMicFinished()
-                c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
-                c.voiceCaptureCoordinator.resetBusy()
+                com.forgemind.app.voice.VoiceForegroundService.startAndAwait(getApplication(), owner)
+                runHandsFreeLoop(sid)
+            }
+            catch (ce: CancellationException) { throw ce }
+            catch (e: Exception) { _toastMessage.value = str(R.string.voice_realtime_error_fmt, e.javaClass.simpleName) }
+            finally {
+                if (handsFreeOwner == owner) {
+                    c.audioRecorder.cancelRecording(); c.sttManager.cancelAndroidSpeech()
+                    c.ttsManager.stopIfToken(handsFreeSpeechToken)
+                    c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
+                    com.forgemind.app.voice.VoiceForegroundService.stop(getApplication(), owner)
+                    c.voiceCaptureCoordinator.releaseHandsFree(owner)
+                    handsFreeOwner = null; handsFreeRunId = null; handsFreeSpeechToken = 0L
+                    _handsFreeState.value = HandsFreeVoiceState()
+                }
             }
         }
     }
 
     fun stopHandsFreeVoice() {
-        handsFreeListenStopSignal?.cancel()
-        handsFreeListenStopSignal = null
+        val sid = _currentSessionId.value
+        if (c.realtimeVoice.state.value.sessionId == sid) c.realtimeVoice.stop()
+        handsFreeListenStopSignal?.cancel(); handsFreeListenStopSignal = null
         handsFreeJob?.cancel()
-        handsFreeJob = null
-        _handsFreeState.value = HandsFreeVoiceState(active = false, phase = HandsFreeVoicePhase.IDLE)
-        c.audioRecorder.cancelRecording()
-        c.sttManager.cancelAndroidSpeech()
-        c.ttsManager.stop()
-        c.ttsManager.onUserMicFinished()
-        c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
-        c.voiceCaptureCoordinator.resetBusy()
+        _handsFreeState.value = HandsFreeVoiceState()
+        if (handsFreeOwner != null) {
+            c.audioRecorder.cancelRecording(); c.sttManager.cancelAndroidSpeech()
+            c.ttsManager.stopIfToken(handsFreeSpeechToken)
+        }
     }
 
     fun toggleHandsFreePause() {
+        val live = c.realtimeVoice.state.value
+        if (live.sessionId == _currentSessionId.value && (live.active || live.error != null)) {
+            if (live.error != null) startHandsFreeVoice() else c.realtimeVoice.togglePause()
+            return
+        }
         val cur = _handsFreeState.value
         if (!cur.active) return
         if (cur.phase == HandsFreeVoicePhase.PAUSED) {
@@ -3386,37 +3509,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handsFreeListenStopSignal = null
             c.audioRecorder.cancelRecording()
             c.sttManager.cancelAndroidSpeech()
-            c.ttsManager.stop()
-            c.ttsManager.onUserMicFinished()
+            c.ttsManager.stopIfToken(handsFreeSpeechToken)
             c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
         }
     }
 
     fun onHandsFreeOrbTap() {
+        val live = c.realtimeVoice.state.value
+        if (live.sessionId == _currentSessionId.value && (live.active || live.error != null)) {
+            if (live.error != null) startHandsFreeVoice() else c.realtimeVoice.action()
+            return
+        }
         val cur = _handsFreeState.value
         if (!cur.active) return
         when (cur.phase) {
-            HandsFreeVoicePhase.LISTENING -> {
-                if (c.sttManager.isAndroidListening.value) {
-                    c.sttManager.stopAndroidSpeech()
-                } else {
-                    handsFreeListenStopSignal?.complete(Unit)
-                }
-            }
-            HandsFreeVoicePhase.SPEAKING -> {
-                // Barge-in: immediately silence TTS so the loop jumps straight back to LISTENING.
-                c.ttsManager.stop()
-            }
+            HandsFreeVoicePhase.LISTENING -> if (c.sttManager.isAndroidListening.value) c.sttManager.stopAndroidSpeech()
+                else handsFreeListenStopSignal?.complete(Unit)
             HandsFreeVoicePhase.PAUSED -> toggleHandsFreePause()
-            HandsFreeVoicePhase.THINKING -> {
-                // Allow interrupting streaming TTS during generation as well.
-                if (c.ttsManager.isSpeaking.value) c.ttsManager.stop()
+            HandsFreeVoicePhase.SPEAKING, HandsFreeVoicePhase.THINKING -> {
+                c.ttsManager.stopIfToken(handsFreeSpeechToken)
+                val sid = cur.sessionId
+                if (sid != null) handsFreeRunId?.let { c.agentEngine.cancelVoiceTask(sid, it) }
             }
             else -> Unit
         }
     }
 
-    private suspend fun runHandsFreeLoop() {
+    private suspend fun runHandsFreeLoop(sid: String) {
         while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false && _handsFreeState.value.active) {
             if (_handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) {
                 kotlinx.coroutines.delay(150)
@@ -3430,13 +3549,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 kotlinx.coroutines.delay(320)
                 continue
             }
-            val sid = _currentSessionId.value ?: run {
-                _handsFreeState.value = _handsFreeState.value.copy(
-                    phase = HandsFreeVoicePhase.PAUSED,
-                    error = str(R.string.vm_toast_send_failed_draft_kept)
-                )
-                continue
-            }
             _handsFreeState.value = _handsFreeState.value.copy(
                 phase = HandsFreeVoicePhase.THINKING,
                 lastUserTranscript = recognized,
@@ -3444,7 +3556,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 error = null
             )
             // Wait briefly if a previous agent run is still finishing
-            while (c.agentEngine.isRunning.value && _handsFreeState.value.active &&
+            while (c.agentEngine.isSessionRunning(sid) && _handsFreeState.value.active &&
                 _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED
             ) {
                 kotlinx.coroutines.delay(120)
@@ -3452,19 +3564,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) continue
 
             val replyDeferred = kotlinx.coroutines.CompletableDeferred<String>()
-            val speakStarted = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
-                c.agentEngine.sendUserTurn(sid, recognized, emptyList()) { replyText ->
-                    if (!replyDeferred.isCompleted) replyDeferred.complete(replyText)
-                    val curVoice = c.settingsRepo.voiceSettings.value
-                    val liveState = _handsFreeState.value
-                    if (liveState.active && liveState.phase != HandsFreeVoicePhase.PAUSED && replyText.isNotBlank()) {
-                        if (curVoice.autoSpeakMode() != com.forgemind.app.data.model.AutoSpeakMode.STREAMING) {
-                            speakStarted.set(true)
-                            c.ttsManager.speak(null, replyText, curVoice)
-                        }
-                    }
+                val accepted = c.agentEngine.sendHandsFreeTurn(sid, recognized,
+                    onSpeechStarted = { token ->
+                        handsFreeSpeechToken = token
+                        if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) c.ttsManager.stopIfToken(token)
+                    }, onReplyComplete = { replyText -> replyDeferred.complete(replyText) })
+                if (!accepted) {
+                    _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.PAUSED,
+                        error = str(R.string.voice_capture_busy))
+                    continue
                 }
+                handsFreeRunId = c.agentEngine.activeVoiceRunId(sid)
+            } catch (ce: CancellationException) { throw ce
             } catch (e: Exception) {
                 _handsFreeState.value = _handsFreeState.value.copy(
                     phase = HandsFreeVoicePhase.PAUSED,
@@ -3474,10 +3586,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Wait for generation while showing live streaming snippet
-            var sawRunning = false
-            var idleSinceMs = 0L
             while (_handsFreeState.value.active && _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
-                val streamingText = c.agentEngine.liveStreamingMessage.value?.content.orEmpty()
+                val streamingText = c.agentEngine.liveStreamingMessages.value[sid]?.content.orEmpty()
                 if (streamingText.isNotBlank()) {
                     _handsFreeState.value = _handsFreeState.value.copy(
                         lastAssistantSnippet = streamingText.takeLast(280),
@@ -3485,14 +3595,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (replyDeferred.isCompleted) break
-                if (c.agentEngine.isRunning.value) {
-                    sawRunning = true
-                    idleSinceMs = 0L
-                } else if (sawRunning) {
-                    val now = System.currentTimeMillis()
-                    if (idleSinceMs == 0L) idleSinceMs = now
-                    else if (now - idleSinceMs >= 250L) break
-                }
+                if (!c.agentEngine.isSessionRunning(sid)) break
                 kotlinx.coroutines.delay(100)
             }
             if (!_handsFreeState.value.active || _handsFreeState.value.phase == HandsFreeVoicePhase.PAUSED) continue
@@ -3502,20 +3605,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _handsFreeState.value = _handsFreeState.value.copy(lastAssistantSnippet = finalReply.take(280))
             }
 
-            // Wait for TTS playback (both streaming and after-reply) to finish; tapping orb triggers barge-in
-            if (speakStarted.get() || c.ttsManager.isSpeaking.value) {
+            // A pending synthesis job also owns the microphone boundary, even before first audio.
+            while (c.ttsManager.isBusyForToken(handsFreeSpeechToken) && _handsFreeState.value.active &&
+                _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
                 _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.SPEAKING)
-                // Brief grace window if streaming TTS is about to flip isSpeaking
-                var graceTicks = 0
-                while (!c.ttsManager.isSpeaking.value && graceTicks < 5 && _handsFreeState.value.active) {
-                    kotlinx.coroutines.delay(70)
-                    graceTicks++
-                }
-                while (c.ttsManager.isSpeaking.value && _handsFreeState.value.active &&
-                    _handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED
-                ) {
-                    kotlinx.coroutines.delay(90)
-                }
+                kotlinx.coroutines.delay(60)
             }
             if (!_handsFreeState.value.active) break
             if (_handsFreeState.value.phase != HandsFreeVoicePhase.PAUSED) {
@@ -3528,13 +3622,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun listenOneHandsFreeTurn(voice: VoiceSettings): String? {
         _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.LISTENING, error = null)
         c.voiceCaptureCoordinator.syncMicrophoneForeground(true)
-        c.ttsManager.onUserMicStarted()
+        val micOwner = handsFreeOwner ?: return null
+        c.ttsManager.onUserMicStarted(micOwner)
         var wavFile: File? = null
         try {
             if (voice.sttProvider == SttProviderType.ANDROID_SPEECH) {
                 val res = c.sttManager.recognizeWithAndroidSpeech(voice.sttLanguage)
                     .map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
-                c.ttsManager.onUserMicFinished()
                 return res.fold(
                     onSuccess = { it.takeIf { s -> s.isNotBlank() } },
                     onFailure = { err ->
@@ -3578,7 +3672,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
             val file = wavFile
             if (file == null) {
-                c.ttsManager.onUserMicFinished()
                 return null
             }
             _handsFreeState.value = _handsFreeState.value.copy(phase = HandsFreeVoicePhase.TRANSCRIBING)
@@ -3586,7 +3679,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
                 c.sttManager.recognizeWithAndroidSpeech(voice.sttLanguage)
             } else primary
-            c.ttsManager.onUserMicFinished()
             val cleaned = res.map { com.forgemind.app.voice.SttHallucinationFilter.clean(it) }
             return cleaned.fold(
                 onSuccess = { it.takeIf { s -> s.isNotBlank() } },
@@ -3596,8 +3688,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         } finally {
+            c.ttsManager.onUserMicFinished(micOwner)
             runCatching { wavFile?.delete() }
-            c.ttsManager.onUserMicFinished()
             c.voiceCaptureCoordinator.syncMicrophoneForeground(false)
         }
     }
@@ -4931,6 +5023,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveRealtimeVoiceSettings(settings: VoiceSettings) {
+        viewModelScope.launch {
+            try {
+                c.settingsRepo.saveRealtimeVoiceSettings(settings)
+                _toastMessage.value = str(R.string.toast_voice_saved)
+            } catch (ce: CancellationException) { throw ce }
+            catch (_: Exception) { _toastMessage.value = str(R.string.voice_settings_save_failed) }
+        }
+    }
+    private val _realtimeVoiceCatalog = MutableStateFlow(RealtimeCatalogState())
+    val realtimeVoiceCatalog: kotlinx.coroutines.flow.StateFlow<RealtimeCatalogState> = _realtimeVoiceCatalog
+    private var realtimeVoiceCatalogJob: Job? = null
+    fun loadRealtimeVoiceCatalog(settings: VoiceSettings, force: Boolean = false) {
+        val profile = settings.realtimeProfile()
+        val config = c.settingsRepo.providerConfigs.value[profile.connectionId]
+        val target = RealtimeVoiceCatalog.target(profile, config)
+        if (!force && _realtimeVoiceCatalog.value.target == target) return
+        realtimeVoiceCatalogJob?.cancel()
+        val fallback = RealtimeVoiceCatalog.builtinVoices(profile.protocol)
+        _realtimeVoiceCatalog.value = RealtimeCatalogState(target, loading = config != null,
+            voices = fallback, models = VoiceCatalogList(issue = if (config == null) "connection_missing" else null))
+        if (config == null) return
+        realtimeVoiceCatalogJob = viewModelScope.launch {
+            val result = try { RealtimeVoiceCatalog().load(profile, config) }
+            catch (ce: CancellationException) { throw ce }
+            catch (_: Exception) { VoiceCatalogList(issue = "unavailable") to fallback.copy(issue = "unavailable") }
+            ensureActive()
+            if (_realtimeVoiceCatalog.value.target == target)
+                _realtimeVoiceCatalog.value = RealtimeCatalogState(target, models = result.first, voices = result.second)
+        }
+    }
+    val realtimeConnectionTest = MutableStateFlow<String?>(null)
+    private var realtimeConnectionTestJob: kotlinx.coroutines.Job? = null
+    fun clearRealtimeVoiceTest() { realtimeConnectionTestJob?.cancel(); realtimeConnectionTest.value = null }
+    fun testRealtimeVoice(settings: VoiceSettings) {
+        realtimeConnectionTestJob?.cancel()
+        realtimeConnectionTest.value = "…"
+        realtimeConnectionTestJob = viewModelScope.launch {
+            realtimeConnectionTest.value = try {
+                val model = c.realtimeVoice.checkConnection(settings)
+                str(R.string.voice_realtime_connected_fmt, model)
+            } catch (ce: CancellationException) { throw ce }
+            catch (_: Exception) { str(R.string.voice_realtime_test_failed) }
+        }
+    }
+
     fun saveSearchSettings(settings: SearchSettings) {
         viewModelScope.launch {
             c.settingsRepo.saveSearchSettings(settings)
@@ -5112,6 +5250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
+            try {
             val cleanEndpoint = endpoint.trim()
             val normalizedHeaders = headersJson.ifBlank { "{}" }
             val existing = id?.let { c.db.mcpServerDao().getById(it)?.let(c.mcpManager::hydrateServer) }
@@ -5131,9 +5270,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lastConnectedAt = if (sameConfig) existing!!.lastConnectedAt else null,
                 lastError = if (sameConfig) existing!!.lastError else null
             )
-            if (existing != null && !sameConfig) {
-                c.mcpManager.resetServerSession(server.id)
-            }
             try { c.mcpManager.saveServer(server) }
             catch (_: com.forgemind.app.license.EditionLimitException) {
                 onResult(false)
@@ -5142,6 +5278,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onResult(true)
             if (server.enabled) {
                 testMcpServer(server.id)
+            }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                _toastMessage.value = str(R.string.mcp_headers_unavailable)
+                onResult(false)
+            }
+        }
+    }
+
+    fun loadMcpServerForEditing(id: String, onResult: (McpServerEntity?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val current = c.db.mcpServerDao().getById(id)?.let(c.mcpManager::hydrateServer)
+                onResult(current)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                _toastMessage.value = str(R.string.mcp_headers_unavailable)
+                onResult(null)
             }
         }
     }

@@ -603,7 +603,18 @@ data class VoiceSettings(
     val openAiTtsVoice: String = "nova",
     val autoSpeakReplies: Boolean = false,
     val streamSpeakReplies: Boolean = false,
-    val skipCodeInTts: Boolean = true
+    val skipCodeInTts: Boolean = true,
+    val handsFreeBackend: HandsFreeBackend = HandsFreeBackend.STANDARD,
+    val realtimeProvider: RealtimeVoiceProvider = RealtimeVoiceProvider.OPENAI,
+    val realtimeOpenAi: RealtimeVoiceProfile = RealtimeVoiceProfile(),
+    val realtimeGemini: RealtimeVoiceProfile = RealtimeVoiceProfile(
+        protocol = RealtimeVoiceProtocol.GEMINI_LIVE,
+        endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+        model = "gemini-4-live", voice = "Puck", connectionId = "gemini", auth = RealtimeVoiceAuth.GOOGLE_KEY),
+    val realtimeGrok: RealtimeVoiceProfile = RealtimeVoiceProfile(
+        protocol = RealtimeVoiceProtocol.GROK_VOICE, endpoint = "wss://api.x.ai/v1/realtime",
+        model = "grok-voice-latest", voice = "eve", connectionId = "xai_grok"),
+    val realtimeCustom: RealtimeVoiceProfile = RealtimeVoiceProfile(endpoint = "", model = "", connectionId = "")
 ) {
     fun autoSpeakMode(): AutoSpeakMode = when {
         !autoSpeakReplies -> AutoSpeakMode.OFF

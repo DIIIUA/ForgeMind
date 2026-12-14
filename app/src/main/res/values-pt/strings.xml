@@ -2789,4 +2789,19 @@ Para abri-la no telefone: abra o aplicativo Arquivos / Gerenciador de Arquivos d
     <string name="context_dlg_chunk_title">Tamanho do bloco de compactação</string>
     <string name="context_dlg_chunk_auto">Auto</string>
     <string name="context_dlg_chunk_hint_fmt">Quantos tokens compactar por etapa. Auto usa até ≈%1$d tokens com segurança sem reinjetar o resumo em cada bloco.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Troca rápida de chats</string>
+    <string name="chat_switcher_open_fmt">Chats: %1$d</string>
+    <string name="chat_switcher_choose">Escolher chats</string>
+    <string name="chat_switcher_hint">Os chats fixados ficam até serem removidos. Os automáticos ficam durante a resposta e por 5 minutos após a última atividade.</string>
+    <string name="chat_switcher_empty">Escolha os chats para manter aqui.</string>
+    <string name="chat_switcher_untitled">Chat sem título</string>
+    <string name="chat_switcher_archived">Arquivado</string>
+    <string name="chat_switcher_pinned">Fixado</string>
+    <string name="chat_switcher_automatic">Automático · 5 minutos de inatividade</string>
+    <string name="chat_switcher_pin">Fixar chat</string>
+    <string name="chat_switcher_unpin">Desafixar chat</string>
+    <string name="chat_switcher_remove">Remover do seletor</string>
+    <string name="chat_switcher_save_error">Não foi possível salvar a lista de chats</string>
 </resources>

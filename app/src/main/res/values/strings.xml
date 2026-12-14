@@ -2795,15 +2795,15 @@
     <string name="unsaved_changes_title">Unsaved changes</string>
     <string name="unsaved_changes_body">Your current edits have not been saved. Discard them and switch?</string>
     <string name="unsaved_discard_btn">Discard</string>
-    <string name="voice_handsfree_title">Hands-Free Voice</string>
-    <string name="voice_handsfree_btn">Hands-Free Voice</string>
+    <string name="voice_handsfree_title">Hands-free</string>
+    <string name="voice_handsfree_btn">Hands-free</string>
     <string name="voice_handsfree_listening">Listening…</string>
     <string name="voice_handsfree_transcribing">Transcribing…</string>
     <string name="voice_handsfree_thinking">Thinking…</string>
     <string name="voice_handsfree_speaking">Speaking…</string>
     <string name="voice_handsfree_paused">Paused</string>
-    <string name="voice_handsfree_tap_send">Speak naturally or tap orb to send now</string>
-    <string name="voice_handsfree_tap_interrupt">Tap orb to interrupt and speak</string>
+    <string name="voice_handsfree_tap_send">Send now</string>
+    <string name="voice_handsfree_tap_interrupt">Interrupt and speak</string>
     <string name="voice_handsfree_pause">Pause</string>
     <string name="voice_handsfree_resume">Resume</string>
     <string name="voice_handsfree_end">End</string>
@@ -2820,4 +2820,19 @@
     <string name="context_dlg_chunk_title">Compaction chunk size</string>
     <string name="context_dlg_chunk_auto">Auto</string>
     <string name="context_dlg_chunk_hint_fmt">How many tokens to send per compaction pass. Auto uses up to ≈%1$d tokens safely for this model without feeding the growing summary back into each chunk.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Quick chat switcher</string>
+    <string name="chat_switcher_open_fmt">Chats: %1$d</string>
+    <string name="chat_switcher_choose">Choose chats</string>
+    <string name="chat_switcher_hint">Pinned chats stay until you remove them. Automatic chats stay while replying and for 5 minutes after activity.</string>
+    <string name="chat_switcher_empty">Choose chats to keep them here.</string>
+    <string name="chat_switcher_untitled">Untitled chat</string>
+    <string name="chat_switcher_archived">Archived</string>
+    <string name="chat_switcher_pinned">Pinned</string>
+    <string name="chat_switcher_automatic">Automatic · 5 minutes of inactivity</string>
+    <string name="chat_switcher_pin">Pin chat</string>
+    <string name="chat_switcher_unpin">Unpin chat</string>
+    <string name="chat_switcher_remove">Remove from switcher</string>
+    <string name="chat_switcher_save_error">Could not save the chat list</string>
 </resources>

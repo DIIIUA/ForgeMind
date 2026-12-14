@@ -2789,4 +2789,19 @@
     <string name="context_dlg_chunk_title">圧縮チャンクサイズ</string>
     <string name="context_dlg_chunk_auto">自動</string>
     <string name="context_dlg_chunk_hint_fmt">1回の圧縮パスで処理するトークン数。自動では要約を各チャンクに再投入せず、このモデル向けに最大≈%1$dトークンを安全に使用します。</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">チャットのクイック切替</string>
+    <string name="chat_switcher_open_fmt">チャット: %1$d</string>
+    <string name="chat_switcher_choose">チャットを選ぶ</string>
+    <string name="chat_switcher_hint">固定したチャットは削除するまで残ります。自動追加のチャットは回答中と最後の操作から5分間表示されます。</string>
+    <string name="chat_switcher_empty">ここに残すチャットを選んでください。</string>
+    <string name="chat_switcher_untitled">無題のチャット</string>
+    <string name="chat_switcher_archived">アーカイブ済み</string>
+    <string name="chat_switcher_pinned">固定済み</string>
+    <string name="chat_switcher_automatic">自動 · 操作がなくなってから5分</string>
+    <string name="chat_switcher_pin">チャットを固定</string>
+    <string name="chat_switcher_unpin">固定を解除</string>
+    <string name="chat_switcher_remove">切替リストから削除</string>
+    <string name="chat_switcher_save_error">チャット一覧を保存できませんでした</string>
 </resources>

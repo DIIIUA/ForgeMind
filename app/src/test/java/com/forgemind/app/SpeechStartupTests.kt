@@ -46,8 +46,8 @@ class SpeechStartupTests {
         val text = "Это готовый длинный ответ для проверки начала воспроизведения. ".repeat(24)
         val parts = TtsManager.splitIntoProgressiveChunks(text,TtsManager.EDGE_FIRST_CHUNK_MAX_LEN,TtsManager.EDGE_CHUNK_MAX_LEN)
         assertTrue(parts.size > 1)
-        assertTrue(parts.first().length <= 160)
-        assertEquals(160,TtsManager.edgeRequestLimit(true))
+        assertTrue(parts.first().length <= 128)
+        assertTrue(TtsManager.edgeRequestLimit(true) in 64..128)
         assertEquals(480,TtsManager.edgeRequestLimit(false))
         assertTrue(parts[0].length + 1 + parts[1].length > TtsManager.edgeRequestLimit(true))
     }

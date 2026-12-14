@@ -140,6 +140,7 @@ fun AssistantProfilesContent(vm: MainViewModel, embedded: Boolean = false, onDis
                 OutlinedTextField(draft.name,{draft=draft.copy(name=it)},singleLine=true,label={Text(stringResource(R.string.assistant_name_label))},modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(draft.category,{draft=draft.copy(category=it)},singleLine=true,label={Text(stringResource(R.string.assistant_category_label))},modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(draft.instructions,{draft=draft.copy(instructions=it)},label={Text(stringResource(R.string.assistant_instructions_label))},minLines=3,modifier=Modifier.fillMaxWidth())
+                com.forgemind.app.ui.components.InstructionFileImportButton(draft.id, enabled = !busy) { draft = draft.copy(instructions = it) }
                 Box {
                     val chatModelLabel = stringResource(R.string.assistant_chat_model)
                     OutlinedButton(onClick={providerMenu=true}) { Text(draft.defaultProviderId.ifBlank { chatModelLabel }) }

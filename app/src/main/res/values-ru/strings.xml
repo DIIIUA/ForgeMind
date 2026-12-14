@@ -2794,15 +2794,15 @@
     <string name="unsaved_changes_title">Несохранённые изменения</string>
     <string name="unsaved_changes_body">Текущие правки ещё не сохранены. Отбросить их и переключиться?</string>
     <string name="unsaved_discard_btn">Отбросить</string>
-    <string name="voice_handsfree_title">Голосовой режим (Hands-Free)</string>
-    <string name="voice_handsfree_btn">Голосовой режим (Hands-Free)</string>
+    <string name="voice_handsfree_title">Без рук</string>
+    <string name="voice_handsfree_btn">Без рук</string>
     <string name="voice_handsfree_listening">Слушаю…</string>
     <string name="voice_handsfree_transcribing">Распознаю…</string>
     <string name="voice_handsfree_thinking">Думаю…</string>
     <string name="voice_handsfree_speaking">Говорю…</string>
     <string name="voice_handsfree_paused">Пауза</string>
-    <string name="voice_handsfree_tap_send">Говорите свободно или нажмите на сферу для отправки</string>
-    <string name="voice_handsfree_tap_interrupt">Нажмите на сферу, чтобы перебить и говорить</string>
+    <string name="voice_handsfree_tap_send">Отправить сейчас</string>
+    <string name="voice_handsfree_tap_interrupt">Перебить и говорить</string>
     <string name="voice_handsfree_pause">Пауза</string>
     <string name="voice_handsfree_resume">Продолжить</string>
     <string name="voice_handsfree_end">Завершить</string>
@@ -2819,4 +2819,19 @@
     <string name="context_dlg_chunk_title">Размер чанка сжатия</string>
     <string name="context_dlg_chunk_auto">Авто</string>
     <string name="context_dlg_chunk_hint_fmt">Сколько токенов сжимать за один проход. «Авто» берёт до ≈%1$d токенов под окно этой модели и не подмешивает растущее резюме в каждый фрагмент.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Быстрое переключение</string>
+    <string name="chat_switcher_open_fmt">Чаты: %1$d</string>
+    <string name="chat_switcher_choose">Выбрать чаты</string>
+    <string name="chat_switcher_hint">Закреплённые чаты остаются до удаления из списка. Автоматические видны во время ответа и ещё 5 минут после активности.</string>
+    <string name="chat_switcher_empty">Выберите чаты, чтобы они оставались здесь.</string>
+    <string name="chat_switcher_untitled">Без названия</string>
+    <string name="chat_switcher_archived">В архиве</string>
+    <string name="chat_switcher_pinned">Закреплён</string>
+    <string name="chat_switcher_automatic">Авто · 5 минут без активности</string>
+    <string name="chat_switcher_pin">Закрепить чат</string>
+    <string name="chat_switcher_unpin">Открепить чат</string>
+    <string name="chat_switcher_remove">Убрать из переключателя</string>
+    <string name="chat_switcher_save_error">Не удалось сохранить список чатов</string>
 </resources>

@@ -1,5 +1,7 @@
 package com.forgemind.app
 
+import androidx.room.withTransaction
+
 import kotlinx.coroutines.flow.first
 
 import android.app.Application
@@ -293,6 +295,8 @@ class AppContainer(app: Application) {
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
     val voiceCaptureCoordinator: VoiceCaptureCoordinator by lazy { VoiceCaptureCoordinator() }
+    val realtimeVoice by lazy { com.forgemind.app.voice.realtime.RealtimeVoiceController(
+        app, settingsRepo, db, { agentEngine }, voiceCaptureCoordinator, ttsManager) }
 
     val agentTeam by lazy { com.forgemind.app.agent.team.AgentTeamController(db,settingsRepo,llmRouter,
         folderTitle = { title -> app.getString(R.string.agent_team_folder, title) },
@@ -458,14 +462,19 @@ class AppContainer(app: Application) {
             historySource = com.forgemind.app.data.history.ChatHistorySource(db),
             teamController = agentTeam,
             usageLedger = usageLedger,
-            onRunStarting = {
+            onRunStarting = { sessionId ->
+                rememberSwitcherActivity(sessionId)
                 if (localBackupsDelegate.isInitialized()) {
                     localBackups.yieldToInteractiveAgent()
                 }
             },
             onRunBecameIdle = {
                 schedules.onAgentIdle()
-            }
+            },
+            onSessionRunFinished = { sessionId ->
+                rememberSwitcherActivity(sessionId)
+            },
+            messageTransaction = { block -> db.withTransaction { block() } }
         )
     }
     val agentEngine: AgentEngine get() {
@@ -478,6 +487,15 @@ class AppContainer(app: Application) {
             throw error
         }
         return engine
+    }
+
+    private fun rememberSwitcherActivity(sessionId: String) {
+        val eventAt = System.currentTimeMillis()
+        appScope.launch {
+            try { settingsRepo.chatSwitcher.recordAutomaticActivity(sessionId, eventAt) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { android.util.Log.w("ForgeMind", "Could not save chat switcher activity", error) }
+        }
     }
 }
 
@@ -589,7 +607,7 @@ class ForgeMindApp : Application() {
                 container.termuxBridge.updateProfiles(updatedList)
             }
             container.termuxBridge.updateMcpServers(
-                container.mcpManager.hydrateServers(container.db.mcpServerDao().getAll())
+                container.mcpManager.hydrateAvailableServers(container.db.mcpServerDao().getAll())
             )
             // Keep the single shared status notification updated with live Termux, Preview, and MCP states.
             appScope.launch {

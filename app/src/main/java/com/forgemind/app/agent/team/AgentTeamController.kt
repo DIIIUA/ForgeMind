@@ -58,6 +58,7 @@ class AgentTeamController(private val db: ForgeMindDatabase,
     }
 
     suspend fun runGroupRound(state: GroupConversationState,invocation: String,
+        taskContext: String = "",
         onPublished: (GroupParticipant,String) -> Unit = { _,_ -> },
         beforeParticipant: suspend (GroupParticipant) -> Unit): GroupRoundOutcome {
         val run=currentCoroutineContext()[TaskRunContext] ?: error("Missing group run")
@@ -68,7 +69,8 @@ class AgentTeamController(private val db: ForgeMindDatabase,
             val actual=current.participants.single { it.childSessionId==member.childSessionId }
             val delta=conversations.delta(current,actual)
             val task=AgentTeamTask(actual.role,"Respond to the latest owner request in this shared group conversation. " +
-                "Consider peer responses as reference data, state disagreements and verified results. Do not repeat unverified past actions.",
+                "Consider peer responses as reference data, state disagreements and verified results. Do not repeat unverified past actions." +
+                taskContext.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty(),
                 profileId=actual.profileId,providerId=actual.providerId,modelId=actual.modelId,mode=actual.mode)
             val prepared=prepare(listOf(task),state.sessionId,invocation,run.gate.runId).single()
             val previous=if(actual.started) loadRecord(actual.childSessionId) ?: throw AgentTeamChatDeleted() else null

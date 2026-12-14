@@ -13,12 +13,7 @@ private inline fun <reified T> decode(value: JsonObject): T = QuickSettingSchema
 class ApplicationQuickSettings(private val app: AppContainer) : QuickSettingBackend {
     private val repo get() = app.settingsRepo
     val store = QuickSettingStore(this)
-    private val mcpSwitch = McpQuickSwitch(object : McpQuickSwitchBackend {
-        override suspend fun read(id: String) = app.db.mcpServerDao().getById(id)
-        override suspend fun save(server: com.forgemind.app.data.db.McpServerEntity) { app.mcpManager.saveServer(server) }
-        override fun resetSession(id: String) { app.mcpManager.resetServerSession(id) }
-    })
-    suspend fun setMcpServer(id: String, enabled: Boolean? = null) = mcpSwitch.set(id, enabled)
+    suspend fun setMcpServer(id: String, enabled: Boolean? = null) = app.mcpManager.setServerEnabled(id, enabled)
     private fun providerId(target: String?) = target ?: repo.activeProviderId.value
     override fun display(spec: QuickSettingSpec, document: JsonObject): JsonElement {
         if (spec.family == QuickSettingFamily.AGENT && QuickPermissionControl.group(spec.path) != null) {

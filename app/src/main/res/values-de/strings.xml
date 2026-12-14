@@ -2789,4 +2789,19 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="context_dlg_chunk_title">Komprimierungs-Chunk-Größe</string>
     <string name="context_dlg_chunk_auto">Auto</string>
     <string name="context_dlg_chunk_hint_fmt">Wie viele Tokens pro Durchgang komprimiert werden. Auto nutzt bis zu ≈%1$d Tokens sicher für dieses Modell, ohne die Zusammenfassung in jeden Chunk zurückzuspeisen.</string>
+
+    <!-- Persistent chat switcher: manual pins and five-minute automatic activity. -->
+    <string name="chat_switcher_title">Schneller Chatwechsel</string>
+    <string name="chat_switcher_open_fmt">Chats: %1$d</string>
+    <string name="chat_switcher_choose">Chats auswählen</string>
+    <string name="chat_switcher_hint">Angeheftete Chats bleiben bis zum Entfernen. Automatische Chats bleiben während der Antwort und 5 Minuten nach der letzten Aktivität.</string>
+    <string name="chat_switcher_empty">Wähle Chats aus, die hier bleiben sollen.</string>
+    <string name="chat_switcher_untitled">Unbenannter Chat</string>
+    <string name="chat_switcher_archived">Archiviert</string>
+    <string name="chat_switcher_pinned">Angeheftet</string>
+    <string name="chat_switcher_automatic">Automatisch · 5 Minuten Inaktivität</string>
+    <string name="chat_switcher_pin">Chat anheften</string>
+    <string name="chat_switcher_unpin">Chat lösen</string>
+    <string name="chat_switcher_remove">Aus Chatwechsel entfernen</string>
+    <string name="chat_switcher_save_error">Chatliste konnte nicht gespeichert werden</string>
 </resources>

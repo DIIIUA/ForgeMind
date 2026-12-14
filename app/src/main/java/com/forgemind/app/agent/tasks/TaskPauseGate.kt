@@ -14,7 +14,9 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 class TaskRunContext(val gate: TaskPauseGate, val streamingSpeech: Boolean = false,
-    val teamBudget: com.forgemind.app.agent.team.AgentTeamRunBudget = com.forgemind.app.agent.team.AgentTeamRunBudget()) : AbstractCoroutineContextElement(Key) {
+    val teamBudget: com.forgemind.app.agent.team.AgentTeamRunBudget = com.forgemind.app.agent.team.AgentTeamRunBudget(),
+    val speechSettings: com.forgemind.app.data.model.VoiceSettings? = null,
+    val onSpeechStarted: ((Long) -> Unit)? = null) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<TaskRunContext>
 }
 
