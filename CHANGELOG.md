@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.37-alpha / 0.2.37-alpha-demo (41) — 2026-12-15
+
+- Preserve saved MCP authentication and connection metadata when an agent reconnects with omitted or empty headers. Reject silent replacement of existing headers, transport changes and reusing a saved name for another endpoint. Deliberate edits and clearing in Settings remain available.
+- Restore Edge/windowed overlay visibility if a screen capture is cancelled while returning from the UI dispatcher, hiding a later surface fails, or no overlay was visible at the start. Preserve serialized capture and ordinary screen-action protections.
+- Add regression coverage for successful and failed authenticated reconnects, unavailable protected storage, saved-target protection and interrupted overlay capture. Keep Demo limits, licensing, backup/restore and database format unchanged.
+
 ## 0.2.36-alpha / 0.2.36-alpha-demo (40) — 2026-12-14
 
 - Added hands-free controls inside the existing chat, with standard streaming speech or a realtime voice frontend for OpenAI, Gemini, Grok and compatible custom endpoints, including current/legacy OpenAI and Azure adapters.

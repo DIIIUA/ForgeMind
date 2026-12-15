@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.36-alpha-demo/ForgeMind-0.2.36-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.36-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.36-alpha-demo, code 40.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.36-alpha-demo/ForgeMind-0.2.36-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.36-alpha-demo).
+- **Direct Demo: 0.2.37-alpha-demo, code 41.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
@@ -35,7 +35,11 @@ Model adherence, tool support, network latency, Android background limits and lo
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
 
-## In 0.2.36 — voice in your chat and reliable long-running work
+## In 0.2.37 — safer MCP reconnects and reliable window visibility
+
+Reconnecting a saved MCP server reuses its existing authentication and connection settings. Empty headers from an agent no longer clear your credentials; changes to saved authorization stay in Settings. Screen captures restore your window visibility even if capture is interrupted or hiding a surface fails.
+
+### Voice in your chat and long-running work
 
 - **Hands-free in the chat:** keep the conversation, attachments and tools visible. Choose ordinary streaming speech or a separate realtime voice participant using OpenAI Realtime, Gemini Live, Grok Voice or a compatible custom endpoint. Protocol-specific settings include OpenAI current/legacy, Azure, Gemini and Grok adapters; compatibility still depends on the endpoint.
 - **Models and voices:** refresh the available model catalogue and the provider's voice list where the API offers one, search the list, or enter an ID manually. Documented built-in voices are used where the provider has no voice-list API. Voice and primary chat models can differ; provider accounts and API charges are your own.

@@ -27,6 +27,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -186,19 +187,21 @@ class McpClientManager(
     }
 
     suspend fun saveServer(server: McpServerEntity) {
-        configurationMutex.lock()
-        try {
-            if (server.enabled) editionAccess.requireCapacity(
-                com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS,
-                mcpServerDao.getEnabled().count { it.id != server.id }
-            )
-            val previous = mcpServerDao.getById(server.id)?.let(::hydrateServer)
-            if (stripRoomHeaders) {
-                writeSecretHeaders(server.id, server.headersJson)
-            }
-            mcpServerDao.upsert(stripForRoom(server))
-            if (!server.enabled || previous == null || !sameConnection(previous, server)) resetServerSession(server.id)
-        } finally { configurationMutex.unlock() }
+        configurationMutex.withLock { saveServerLocked(server) }
+    }
+
+    /** Caller holds configurationMutex; owner edits and new connections share the same write path. */
+    private suspend fun saveServerLocked(server: McpServerEntity) {
+        if (server.enabled) editionAccess.requireCapacity(
+            com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS,
+            mcpServerDao.getEnabled().count { it.id != server.id }
+        )
+        val previous = mcpServerDao.getById(server.id)?.let(::hydrateServer)
+        if (stripRoomHeaders) {
+            writeSecretHeaders(server.id, server.headersJson)
+        }
+        mcpServerDao.upsert(stripForRoom(server))
+        if (!server.enabled || previous == null || !sameConnection(previous, server)) resetServerSession(server.id)
     }
 
     suspend fun deleteServer(serverId: String) {
@@ -303,32 +306,56 @@ class McpClientManager(
             val cleanHeaders = headersJson.ifBlank { "{}" }
             val parsedHeaders = runCatching { json.parseToJsonElement(cleanHeaders) as? JsonObject }.getOrNull()
                 ?: error("headers_json must be a valid JSON object")
-            val existing = mcpServerDao.getAll().firstOrNull {
-                it.endpoint.equals(endpoint.trim(), ignoreCase = true) ||
-                    it.name.equals(name.trim(), ignoreCase = true)
+            val (entity, created) = configurationMutex.withLock {
+                val rows = mcpServerDao.getAll()
+                fun sameTarget(server: McpServerEntity): Boolean {
+                    val saved = server.endpoint.trim()
+                    val requested = endpoint.trim()
+                    if (server.transport == McpTransport.SSH_STDIO.name) return saved == requested
+                    val url = saved.toHttpUrlOrNull()
+                    return if (url != null) url == requested.toHttpUrlOrNull() else saved == requested
+                }
+                val candidates = rows.filter(::sameTarget)
+                val existing = when (candidates.size) {
+                    0 -> null
+                    1 -> candidates.single()
+                    else -> candidates.singleOrNull { it.name.equals(name.trim(), true) }
+                        ?: error("Several saved MCP connections use this endpoint; specify the saved name")
+                }
+                check(rows.none { it.id != existing?.id && it.name.equals(name.trim(), true) }) {
+                    "This MCP name belongs to another endpoint. Use a different name or edit the connection in Settings."
+                }
+                if (existing != null) {
+                    val current = hydrateServer(existing)
+                    check(current.transport == transport.name) {
+                        "Use the saved MCP transport when reconnecting; change connection settings in Settings."
+                    }
+                    // mcp_connect is an agent create/reconnect operation, not the owner's credential editor.
+                    // Empty/default headers mean reuse; explicit different credentials must not silently replace them.
+                    if (parsedHeaders.isNotEmpty()) check(parsedHeaders == json.parseToJsonElement(current.headersJson)) {
+                        "mcp_connect cannot replace a saved connection's headers. Change authorization in Settings."
+                    }
+                    editionAccess.requireCapacity(com.forgemind.app.license.WorkspaceCapacity.MCP_CONNECTIONS,
+                        mcpServerDao.getEnabled().count { it.id != current.id })
+                    check(mcpServerDao.updateEnabledOnly(current.id, true)) { "MCP connection was removed" }
+                    resetServerSession(current.id)
+                    current.copy(enabled = true) to false
+                } else {
+                    val added = McpServerEntity(
+                        id = UUID.randomUUID().toString(),
+                        name = name.trim().ifBlank { "mcp_${System.currentTimeMillis() % 10000}" },
+                        transport = transport.name, endpoint = endpoint.trim(),
+                        headersJson = parsedHeaders.toString(), enabled = true)
+                    saveServerLocked(added)
+                    added to true
+                }
             }
-            val entity = (existing ?: McpServerEntity(
-                id = UUID.randomUUID().toString(),
-                name = name.trim().ifBlank { "mcp_${System.currentTimeMillis() % 10000}" },
-                transport = transport.name,
-                endpoint = endpoint.trim(),
-                headersJson = parsedHeaders.toString(),
-                enabled = true
-            )).copy(
-                name = name.trim().ifBlank { existing?.name ?: "mcp_${System.currentTimeMillis() % 10000}" },
-                transport = transport.name,
-                endpoint = endpoint.trim(),
-                headersJson = parsedHeaders.toString(),
-                enabled = true
-            )
-            resetServerSession(entity.id)
-            saveServer(entity)
             val expectedRevision = revision(entity.id) + 1
             val discoveredRes = connectAndDiscover(entity.id)
             if (discoveredRes.isFailure) {
                 val err = discoveredRes.exceptionOrNull() ?: IllegalStateException("MCP discovery failed")
                 // Roll back only our untouched brand-new entry, never a user's concurrent edit/toggle.
-                if (existing == null) configurationMutex.withLock {
+                if (created) configurationMutex.withLock {
                     val current = mcpServerDao.getById(entity.id)?.let(::hydrateServer)
                     if (current != null && revision(entity.id) == expectedRevision && sameConnection(entity, current)) {
                         resetServerSession(entity.id)

@@ -2,13 +2,13 @@
 
 **Рабочая среда ИИ на Android: чат, ассистенты, память, инструменты, терминал, файлы и браузер.**
 
-[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.36-alpha-demo/ForgeMind-0.2.36-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.36-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
+[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
 
 ForgeMind — нативное приложение на Kotlin / Jetpack Compose для Android 10+. Подключай свои облачные API, серверы или совместимые модели внутри телефона. Аккаунт модели, личные пресеты и оплаченные API-запросы в сборку не входят.
 
 ## Установка и активация
 
-- **Прямое демо: 0.2.36-alpha-demo, код 40.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.36-alpha-demo/ForgeMind-0.2.36-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.36-alpha-demo).
+- **Прямое демо: 0.2.37-alpha-demo, код 41.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo).
 - **Закрытая альфа Google Play.** [Участие в тесте](https://play.google.com/apps/testing/com.forgemind.app) / [магазин](https://play.google.com/store/apps/details?id=com.forgemind.app). Это отдельный канал.
 - Прямой **SF1-ключ снимает ограничения демо в той же установке**, сохраняя чаты и настройки. Покупка и промокод Google Play этот APK не активируют. [Прямая лицензия](https://silentfish.dev/ru/buy).
 
@@ -32,7 +32,11 @@ ForgeMind — нативное приложение на Kotlin / Jetpack Compos
 
 [Протокол инструментов](docs/TOOLS.md) · [Настройка Termux](docs/TERMUX_SETUP.md) · [Функции чата](docs/conversation-features.md) · [Управление содержимым](docs/chat-content-controls.md).
 
-## В версии 0.2.36 — голос в чате и долгие задачи
+## В версии 0.2.37 — сохранность MCP и видимость окон
+
+При переподключении MCP используются сохранённые авторизация и параметры сервера. Пустые заголовки от агента больше не стирают ключи; изменить авторизацию можно в настройках. После снимка экрана оконный интерфейс возвращается даже при отмене захвата или ошибке скрытия одного из элементов.
+
+### Голос в чате и долгие задачи
 
 - **Без рук прямо в чате:** переписка, вложения и инструменты остаются перед глазами. Выбирай обычную потоковую озвучку или отдельного голосового собеседника OpenAI Realtime, Gemini Live, Grok Voice либо совместимый свой сервер. Есть адаптеры OpenAI current/legacy, Azure, Gemini и Grok; совместимость зависит от API сервера.
 - **Выбор моделей и голосов:** обновляй каталог моделей и голоса, если API предоставляет их список, ищи по названию или вводи ID вручную. Там, где API списка голосов нет, используются документированные встроенные голоса. Голосовая модель может отличаться от основной модели чата; аккаунты и API-запросы оплачиваются отдельно.

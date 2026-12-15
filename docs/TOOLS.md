@@ -1,6 +1,6 @@
 # ForgeMind tool protocol
 
-The 0.2.36 source registers **84 built-in tools in 13 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The 0.2.37 source registers **84 built-in tools in 13 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
 
 ## Calling tools
 
@@ -36,3 +36,7 @@ Permissions can be inherited or overridden per chat. ALL/group controls and expl
 ## Distribution
 
 Demo and Full/Play have different Android application IDs. Edition limits are workspace capacity limits, not message quotas. Termux helpers use separate namespaces; setup must preserve existing Termux sessions and servers. See [installation](INSTALL.md) and [Termux setup](TERMUX_SETUP.md).
+
+### Saved MCP connections
+
+`mcp_connect` creates a new connection or reconnects using the saved name, endpoint and transport. For an existing connection, omit `headers_json` or use `{}` to reuse its saved authentication. The tool does not replace existing headers, rename the saved connection or redirect a saved name to another endpoint; edit saved settings deliberately in the app. An unavailable protected store fails without writing empty credentials.

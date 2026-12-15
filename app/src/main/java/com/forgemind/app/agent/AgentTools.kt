@@ -4579,13 +4579,13 @@ class AgentToolRegistry(
         ),
         spec(
             "mcp_connect",
-            "Подключить внешний или локальный MCP-сервер (Streamable HTTP, SSE или Termux SSH_STDIO). При transport='SSH_STDIO' (например url='python3 ~/my_mcp.py') команда запускается через Termux bridge/SSH и общается напрямую по stdin/stdout JSON-RPC 2.0 (initialize -> notifications/initialized -> call), всегда требуя подтверждения владельца; для постоянных серверов предпочтительнее STREAMABLE_HTTP на http://127.0.0.1:<port>/mcp.",
+            "Добавить новый MCP или переподключить сохранённый, используя его имя, адрес и transport. При переподключении сохранённые заголовки используются автоматически: отсутствие headers_json или {} не удаляет авторизацию. Существующие ключи, адрес, transport и имя меняются в Настройках, а не этим инструментом. При transport='SSH_STDIO' команда запускается через Termux bridge/SSH и всегда требует подтверждения владельца; для постоянных локальных серверов предпочтительнее STREAMABLE_HTTP на http://127.0.0.1:<port>/mcp.",
             objSchema(
                 mapOf(
                     "name" to strProp("Короткое имя сервера"),
                     "url" to strProp("HTTP/SSE URL (в т.ч. http://127.0.0.1:<port>/mcp) или команда запуска для SSH_STDIO (например 'python3 ~/my_mcp.py')"),
                     "transport" to strProp("STREAMABLE_HTTP | HTTP_SSE | SSH_STDIO (stdin/stdout JSON-RPC 2.0 через Termux bridge/SSH)"),
-                    "headers_json" to strProp("JSON заголовки авторизации, например {\"Authorization\":\"Bearer ...\"}")
+                    "headers_json" to strProp("Заголовки только для нового подключения. Для сохранённого не передавайте ключи: заголовки будут использованы из защищённого хранилища; {} не очищает их. Изменение или очистка — через Настройки.")
                 ),
                 listOf("name", "url")
             )

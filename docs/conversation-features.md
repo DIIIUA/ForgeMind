@@ -1,4 +1,4 @@
-# Conversation features in 0.2.36-alpha
+# Conversation features in 0.2.37-alpha
 
 The direct Demo and SF1-unlocked edition share these chat controls; workspace capacity limits still apply.
 

@@ -24,7 +24,8 @@ object ToolCatalog {
     const val DETAIL_BUDGET = 12_000
     private const val MCP_NOTE = "Tools of MCP servers are described by those servers through MCP, not by this catalog: " +
         "use the tools the server provides, mcp_call_tool(server=server_id, tool_name=..., arguments_json=...) " +
-        "and mcp_connect to refresh a server. For long operations use mcp_call_tool(background=true, operation_id=...) " +
+        "and mcp_connect with the saved name, endpoint and transport to reconnect without passing saved credentials. " +
+        "Reconnect reuses saved headers; changing them requires Settings. For long operations use mcp_call_tool(background=true, operation_id=...) " +
         "to receive a call_id immediately. Use check_command_status(call_id=...) or kill_command(call_id=...) " +
         "to inspect/cancel it. list_command_tasks includes this chat's other active tool calls too. " +
         "Waiting is not another tool invocation; status polls are. Remote cancellation requires server support."

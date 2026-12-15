@@ -121,15 +121,23 @@ object ForgeOverlayShield {
         dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
         block: suspend () -> T
     ): T = captureHideMutex.withLock {
-        val hadAnyOverlay = withContext(dispatcher) { hide() }
+        var hideAttempted = false
         try {
+            // Include the dispatch boundary in try/finally: cancellation may be delivered after
+            // the UI was hidden but before withContext returns to the capture coroutine.
+            val hadAnyOverlay = withContext(dispatcher) {
+                hideAttempted = true
+                hide()
+            }
             if (hadAnyOverlay && settleDelayMs > 0L) {
                 // Allow 2-3 SurfaceFlinger frames to composite cleanly without ForgeMind overlays.
                 delay(settleDelayMs)
             }
             block()
         } finally {
-            if (hadAnyOverlay) {
+            // Even a false result can have set a hidden flag for a currently invisible stage.
+            // A partial hide failure must restore the surfaces it already changed as well.
+            if (hideAttempted) {
                 withContext(NonCancellable + dispatcher) {
                     runCatching { restore() }
                 }
