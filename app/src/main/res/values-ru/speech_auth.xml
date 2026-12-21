@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_ws_catalog_format">Формат HTTP-каталогов</string>
+    <string name="speech_transport">Подключение</string>
+    <string name="speech_websocket_path">Путь WebSocket</string>
+    <string name="speech_auth_auto">По правилам сервиса</string>
+    <string name="speech_auth_none">Без авторизации</string>
+    <string name="speech_auth_header">Свой заголовок</string>
+    <string name="speech_custom_tts">Свой сервер озвучки</string>
+    <string name="speech_custom_stt">Свой сервер распознавания</string>
+    <string name="speech_server_format">Формат сервера</string>
+    <string name="speech_ws_custom">Свой формат</string>
+    <string name="speech_ws_help">В шаблонах доступны {{text}}, {{voice}}, {{model}}, {{language}}, {{speed}}, {{request_id}} и {{api_key}} из защищённого поля ключа. Списки загружаются по HTTP. Пустой путь WebSocket использует полный адрес подключения. Аудио: двоичные сообщения или Base64 в JSON.</string>
+    <string name="speech_ws_send">Начало и отправка</string>
+    <string name="speech_ws_init">Первое сообщение, JSON (необязательно)</string>
+    <string name="speech_ws_request">Запрос озвучки, JSON</string>
+    <string name="speech_ws_finish">Сообщение после текста, JSON (необязательно)</string>
+    <string name="speech_ws_ready_path">Поле события готовности</string>
+    <string name="speech_ws_ready_value">Значение готовности (пусто — отправлять сразу)</string>
+    <string name="speech_ws_audio">Получение звука</string>
+    <string name="speech_ws_audio_format">Формат аудио</string>
+    <string name="speech_ws_base64">Поле Base64 в JSON (необязательно)</string>
+    <string name="speech_ws_rate">Частота PCM, Гц</string>
+    <string name="speech_ws_rate_path">Поле частоты в ответе</string>
+    <string name="speech_ws_channels">Каналы звука</string>
+    <string name="speech_ws_events">Завершение и ошибки</string>
+    <string name="speech_ws_done_path">Поле завершения (варианты через |)</string>
+    <string name="speech_ws_done_value">Значение завершения</string>
+    <string name="speech_ws_error_path">Поле ошибки</string>
+    <string name="speech_ws_error_value">Значение ошибки (пусто — любая непустая ошибка)</string>
+    <string name="speech_ws_close_done">Обычное закрытие соединения завершает аудио</string>
+    <string name="speech_ws_header_key">Отправлять ключ в заголовке подключения</string>
+    <string name="speech_ws_timeout">Ожидание ответа, секунд (0 — без ограничения)</string>
+    <string name="speech_ws_cancel">Сообщение отмены, JSON (необязательно)</string>
+    <string name="speech_ws_id_path">Поле ID запроса в ответе (необязательно)</string>
+</resources>

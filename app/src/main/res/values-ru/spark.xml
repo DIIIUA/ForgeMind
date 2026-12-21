@@ -1,0 +1,22 @@
+<resources>
+    <string name="spark_create_hint">Живой разговор, текст и инструменты</string>
+    <string name="spark_create_action">Создать Спарк</string>
+    <string name="spark_mode_badge">Режим Спарк</string>
+    <string name="spark_name">Спарк</string>
+    <string name="spark_new">Новый Спарк</string>
+    <string name="spark_profile">Настройки Спарка</string>
+    <string name="spark_about">Ваш диалог в реальном времени с инструментами всего приложения. У каждого Спарка своя история, инструкции, модель и голос. Контекст других чатов остаётся отдельным.</string>
+    <string name="spark_title">Название</string>
+    <string name="spark_connection">Голосовое подключение</string>
+    <string name="spark_model">Модель</string>
+    <string name="spark_voice">Голос</string>
+    <string name="spark_connections">Управление голосовыми подключениями</string>
+    <string name="spark_connection_required">Добавьте или выберите подключение в реальном времени в настройках голоса.</string>
+    <string name="spark_load_catalogs">Обновить модели и голоса</string>
+    <string name="spark_loading">Загрузка…</string>
+    <string name="spark_catalog_hint">Каталог недоступен или неполон. Можно ввести идентификатор модели или голоса, предоставленный провайдером.</string>
+    <string name="spark_save">Сохранить</string>
+    <string name="spark_save_failed">Не удалось сохранить Спарк. Прежний чат и подключение сохранены.</string>
+    <string name="spark_send_failed">Не удалось отправить Спарку. Черновик сохранён; проверьте голосовое подключение этого чата.</string>
+    <string name="voice_response_stalled">Модель не продолжила ответ. Напишите уточнение или переподключите разговор.</string>
+</resources>

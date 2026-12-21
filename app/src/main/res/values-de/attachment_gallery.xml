@@ -1,0 +1,5 @@
+<resources>
+    <string name="attachment_gallery_previous">Vorherige Datei</string>
+    <string name="attachment_gallery_next">Nächste Datei</string>
+    <string name="attachment_gallery_position">%1$d / %2$d</string>
+</resources>

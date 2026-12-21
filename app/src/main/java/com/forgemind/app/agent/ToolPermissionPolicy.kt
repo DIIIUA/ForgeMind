@@ -9,7 +9,7 @@ enum class ToolPermissionGroup { READ, WRITE, DELETE, TERMINAL, BROWSER, BROWSER
 object ToolPermissionPolicy {
     private val commands = setOf("run_command", "run_command_async", "check_command_status", "kill_command", "list_command_tasks", "wait_command_tasks")
     private val writes = setOf("file_write", "file_edit", "file_patch", "file_append", "file_move", "create_folder", "archive_create", "archive_extract", "transfer_file", "snapshot_restore", "web_download")
-    private val chatReads = setOf("chat_list_sessions", "chat_read_session", "chat_search_history", "session_audit_log")
+    private val chatReads = setOf("chat_list_sessions", "chat_read_session", "chat_search_history", "chat_read_instructions", "session_audit_log")
     private val terminalReads = setOf("terminal_list_tabs", "check_command_status", "list_command_tasks", "wait_command_tasks")
 
     fun groups(toolName: String): Set<ToolPermissionGroup> {

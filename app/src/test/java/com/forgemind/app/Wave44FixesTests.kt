@@ -433,7 +433,7 @@ class Wave44FixesTests {
     fun `CodeModeEngine timeout atomically expires pending approval and returns approval timeout diagnostics`() = runTest {
         val tempDir = Files.createTempDirectory("fm-cm-timeout").toFile()
         try {
-            val (_, mcpManager) = createTempEnv(tempDir)
+            val (registry, mcpManager) = createTempEnv(tempDir)
             val approvalCancelled = AtomicBoolean(false)
             val approvalRegistered = CompletableDeferred<Unit>()
             val timeoutRuntime = object : CodeModeJsRuntime {
@@ -449,6 +449,11 @@ class Wave44FixesTests {
                     val innerJob = bridgeScope.launch {
                         dispatcher.dispatch("tool:knowledge_manage", """{"action":"index"}""")
                     }
+                    // Fail immediately if fixture dispatch is rejected before it reaches approval.
+                    innerJob.invokeOnCompletion { failure ->
+                        if (!approvalRegistered.isCompleted) approvalRegistered.completeExceptionally(
+                            failure ?: IllegalStateException("Fixture tool did not register its pending approval"))
+                    }
                     approvalRegistered.await()
                     tracker?.expireAllPending("expired_on_timeout")
                     innerJob.cancel()
@@ -461,7 +466,7 @@ class Wave44FixesTests {
                 }
             }
             val engine = CodeModeEngine(
-                builtInSpecsProvider = { emptyList() },
+                builtInSpecsProvider = { registry.permissionToolSpecs().filter { it.name == "knowledge_manage" } },
                 mcpManager = mcpManager,
                 jsRuntimeProvider = { timeoutRuntime }
             )

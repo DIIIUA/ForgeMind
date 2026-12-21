@@ -26,7 +26,7 @@ import androidx.room.RoomDatabase
         com.forgemind.app.data.knowledge.KnowledgeChunkEntity::class,
         com.forgemind.app.data.knowledge.KnowledgeFtsEntity::class
     ],
-    version = 17,
+    version = 18,
     exportSchema = true
 )
 abstract class ForgeMindDatabase : RoomDatabase() {
@@ -83,7 +83,13 @@ abstract class ForgeMindDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val SCHEMA_VERSION = 17
+        const val SCHEMA_VERSION = 18
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17,18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_sessions ADD COLUMN chatMode TEXT NOT NULL DEFAULT 'chat'")
+                db.execSQL("ALTER TABLE chat_sessions ADD COLUMN sparkConfigJson TEXT NOT NULL DEFAULT '{}'")
+            }
+        }
         val MIGRATION_16_17 = object : androidx.room.migration.Migration(16,17) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(MessageReadMetadataSql.CREATE)
@@ -241,7 +247,7 @@ abstract class ForgeMindDatabase : RoomDatabase() {
                 context.applicationContext,
                 ForgeMindDatabase::class.java,
                 name
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
                 .addCallback(LOSSLESS_STORAGE_CALLBACK)
             if (factory != null) builder.openHelperFactory(factory)
             if (factory is com.forgemind.app.data.recovery.PreservingSQLiteFactory) {

@@ -1,0 +1,14 @@
+<resources>
+    <string name="speech_connections_title">Голосовые подключения</string>
+    <string name="speech_connection_name">Название подключения</string>
+    <string name="speech_connection_add">Добавить подключение</string>
+    <string name="speech_connection_edit">Изменить</string>
+    <string name="speech_connection_delete">Удалить подключение</string>
+    <string name="speech_connection_delete_confirm">Удалить «%1$s»? Другие подключения сохранятся.</string>
+    <string name="speech_connection_use">Использовать это подключение</string>
+    <string name="speech_connection_selected">Выбрано</string>
+    <string name="speech_connection_private">Ключ хранится отдельно, в защищённом хранилище. Шаблоны не меняют сохранённые подключения.</string>
+    <string name="speech_connection_unavailable">Голосовое подключение недоступно</string>
+    <string name="speech_connection_select_after_save">Выбрать после сохранения</string>
+    <string name="speech_connection_conflict">Подключение изменено в другом окне. Закройте редактор и откройте его снова перед сохранением.</string>
+</resources>

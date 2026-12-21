@@ -100,7 +100,7 @@ object ConfigurationSyncPolicy {
         "historyRecallBudgetTokens","knowledgeEnabled","knowledgeBudgetTokens","preserveFullHistoryPrefix",
         "collapseOldToolResults","keepRecentToolResults","autoSnapshotBeforeEdit","globalSystemPrompt",
         "chatAutoFollow","chatPinAnswerStart","teamMaxJobsPerRun","teamParallelism","teamTimeoutSeconds",
-        "teamMaxModelTurnsPerRun","teamMaxToolCallsPerRun")
+        "teamMaxModelTurnsPerRun","teamMaxToolCallsPerRun","newChatProviderId","newChatModelId")
     internal val preferenceNames=setOf("active_provider","hidden_builtin_providers_json","favorite_models_json",
         "voice_settings_json","search_settings_json","agent_settings_json","ui_theme_settings_json",
         "connection_strip_expanded","editor_theme","dark_mode","language")
@@ -108,7 +108,11 @@ object ConfigurationSyncPolicy {
     internal val sshSecretFields=setOf("password","privateKeyPem","keyPassphrase","cfAccessClientId","cfAccessClientSecret")
     internal val preferenceUrls=mapOf("voice_settings_json" to setOf("sttBaseUrl","xttsBaseUrl","xttsExternalUrl","openAiTtsUrl"),
         "search_settings_json" to setOf("searxngUrl"))
-    private val safeSecretNames=(voiceSecrets.values+searchSecrets.values).toSet()
+    internal val realtimeVoiceSecrets = com.forgemind.app.data.model.RealtimeVoiceProvider.entries
+        .map { "realtime_voice_key_" + it.name.lowercase(java.util.Locale.ROOT) }.toSet()
+    internal val speechConnectionSecrets = setOf(com.forgemind.app.data.model.SpeechConnections.SECRET_SLOT)
+    internal val independentVoiceSecrets = realtimeVoiceSecrets + speechConnectionSecrets
+    private val safeSecretNames=(voiceSecrets.values+searchSecrets.values+independentVoiceSecrets).toSet()
     internal fun secretName(name:String)=name in safeSecretNames || listOf("api_key_","ssh_pwd_","ssh_key_").any{
         name.startsWith(it) && name.length>it.length}
     internal fun objectValue(value:JsonElement)=value as? JsonObject?:error("Configuration synchronization requires an object")
@@ -135,7 +139,16 @@ object ConfigurationSyncPolicy {
         require(name in preferenceNames)
         return when(name) {
             "agent_settings_json"->{val obj=objectValue(value);json.decodeFromJsonElement<AgentSettings>(obj);JsonObject(obj.filterKeys{it in agentFields})}
-            "voice_settings_json"->{val obj=objectValue(value);json.decodeFromJsonElement<VoiceSettings>(obj);JsonObject(obj-voiceSecrets.keys)}
+            "voice_settings_json"->{val obj=objectValue(value);val voice=json.decodeFromJsonElement<VoiceSettings>(obj)
+                // Named metadata duplicates legacy addresses; reject credential-bearing URLs here too.
+                voice.speechConnections.forEach { record ->
+                    if(record.url.isNotBlank()) {
+                        if(record.kind==SpeechConnectionKind.REALTIME) record.realtime?.validateAddress()
+                        else com.forgemind.app.voice.SpeechHttpRequest.validateAddress(record.url)
+                    }
+                    record.realtime?.validateAddress()
+                }
+                JsonObject(obj-voiceSecrets.keys)}
             "search_settings_json"->{val obj=objectValue(value);json.decodeFromJsonElement<SearchSettings>(obj);JsonObject(obj-searchSecrets.keys)}
             "ui_theme_settings_json"->value.also{json.decodeFromJsonElement<UiThemeSettings>(it)}
             "hidden_builtin_providers_json","favorite_models_json"->value.also{require(it is JsonArray && it.all{v->v is JsonPrimitive && v.isString})}

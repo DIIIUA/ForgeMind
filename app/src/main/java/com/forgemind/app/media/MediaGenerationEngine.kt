@@ -30,6 +30,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -382,6 +383,10 @@ class MediaGenerationEngine(
         return buildJsonObject {
             put("ok", JsonPrimitive(true))
             put("local_only_mode", JsonPrimitive(localOnly))
+            put("readiness_scope", "configuration_only")
+            put("network_reachability", "not_probed")
+            put("configured_image_endpoints", readyImages)
+            put("configured_video_endpoints", readyVideos)
             put("ready_image_endpoints", JsonPrimitive(readyImages))
             put("ready_video_endpoints", JsonPrimitive(readyVideos))
             if (!localBase.isNullOrBlank()) {
@@ -416,6 +421,8 @@ class MediaGenerationEngine(
                         put("linked_provider_id", JsonPrimitive(ep.linkedProviderId))
                         put("locality", JsonPrimitive(if (isLocal) "local_lan" else "cloud"))
                         put("ready", JsonPrimitive(ready))
+                        put("configured", ready)
+                        put("network_reachability", "not_probed")
                         put("status", JsonPrimitive(reason))
                         put("default_size", JsonPrimitive(ep.defaultSize))
                         put("default_aspect_ratio", JsonPrimitive(ep.defaultAspectRatio))

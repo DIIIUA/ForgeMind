@@ -456,13 +456,13 @@ class Release0221FixesTests {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Compact workspace status schema & 81 built-in tool count invariant
+    // 5. Compact workspace status schema & 85 built-in tool count invariant
     // -------------------------------------------------------------------------
 
     @Test
-    fun `agent_workspace_status exposes compact projection parameters while keeping 81 built-in tools`() {
+    fun `agent_workspace_status exposes compact projection parameters while keeping 85 built-in tools`() {
         val registry = testRegistry("ws_schema")
-        assertEquals(84, registry.builtInToolCount())
+        assertEquals(85, registry.builtInToolCount())
         val statusSpec = registry.permissionToolSpecs().first { it.name == "agent_workspace_status" }
         val props = statusSpec.parametersSchema.jsonObject.getValue("properties").jsonObject
         assertTrue("compact" in props)

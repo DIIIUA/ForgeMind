@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">Genişletildi</string>
+    <string name="settings_section_collapsed">Daraltıldı</string>
+    <string name="settings_section_connection">Bağlantı ve erişim</string>
+    <string name="settings_section_models">Modeller ve üretim</string>
+    <string name="settings_section_appearance">Renkler ve görünüm</string>
+    <string name="settings_section_windows">Pencereler ve yerleşim</string>
+    <string name="settings_section_advanced">Gelişmiş ayarlar</string>
+    <string name="settings_section_instructions">Talimatlar</string>
+    <string name="settings_section_termux">Termux kurulumu</string>
+    <string name="settings_section_chat_history">Sohbet arşivleri ve paylaşılan bağlam</string>
+    <string name="settings_section_terminal_colors">Terminal renkleri</string>
+    <string name="settings_section_backup_recovery">Yedekten kurtarma</string>
+    <string name="settings_section_sync_recovery">Eşitlemeyi kurtarma</string>
+    <string name="settings_section_ssh_editor">SSH bağlantı ayarları</string>
+    <string name="settings_section_android_permissions">Android izinleri</string>
+    <string name="settings_section_quick_help">Kurulum kılavuzu</string>
+</resources>

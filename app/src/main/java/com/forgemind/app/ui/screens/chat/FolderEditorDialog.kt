@@ -95,88 +95,93 @@ internal fun FolderEditorDialog(
                             onClick = { parentId = folder.id; parentMenu = false })
                     }
                 }
-                OutlinedTextField(value = color, onValueChange = { color = it }, singleLine = true,
-                    label = { Text(stringResource(R.string.folder_color)) }, isError = !FolderHierarchy.validColor(color.trim()), modifier = Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (hex in listOf("", "#60A5FA", "#34D399", "#FBBF24", "#F87171", "#A78BFA")) {
-                        FilterChip(selected = color.equals(hex, ignoreCase = true), onClick = { color = hex },
-                            label = { Text(if(hex.isEmpty()) stringResource(R.string.folder_default_color) else hex, color = chatFolderTint(hex)) })
+                com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.folder_color)) {
+                    OutlinedTextField(value = color, onValueChange = { color = it }, singleLine = true,
+                        label = { Text(stringResource(R.string.folder_color)) }, isError = !FolderHierarchy.validColor(color.trim()), modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (hex in listOf("", "#60A5FA", "#34D399", "#FBBF24", "#F87171", "#A78BFA")) {
+                            FilterChip(selected = color.equals(hex, ignoreCase = true), onClick = { color = hex },
+                                label = { Text(if(hex.isEmpty()) stringResource(R.string.folder_default_color) else hex, color = chatFolderTint(hex)) })
+                        }
                     }
                 }
 
                 if (editing != null && archiveSettings != null && onSaveArchiveOverride != null) {
-                    HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                    Text(
-                        text = stringResource(R.string.folder_archive_section_title),
-                        fontSize = ForgeType.Meta,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ForgeColors.TextPrimary
-                    )
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val modes = listOf(
-                            FolderArchiveMode.INHERIT_FOLDERS_DEFAULT to R.string.folder_archive_mode_inherit,
-                            FolderArchiveMode.FOLDER_DATABASE to R.string.folder_archive_mode_database,
-                            FolderArchiveMode.CUSTOM to R.string.folder_archive_mode_custom,
-                            FolderArchiveMode.NEVER to R.string.folder_archive_mode_never
-                        )
-                        for ((mode, labelRes) in modes) {
-                            FilterChip(
-                                selected = archiveMode == mode,
-                                onClick = {
-                                    archiveMode = mode
-                                    if (mode == FolderArchiveMode.FOLDER_DATABASE && (keepActiveText.toIntOrNull() ?: 0) <= 0) {
-                                        keepActiveText = ChatArchiveSettings.DEFAULT_DATABASE_KEEP_ACTIVE.toString()
-                                    }
-                                },
-                                label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
-                            )
-                        }
-                    }
-                    if (archiveMode == FolderArchiveMode.FOLDER_DATABASE) {
+                    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.folder_archive_section_title)) {
+                        HorizontalDivider(color = ForgeColors.BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
                         Text(
-                            text = stringResource(R.string.folder_archive_mode_database_hint),
-                            fontSize = ForgeType.Caption,
-                            color = ForgeColors.AccentCyan
+                            text = stringResource(R.string.folder_archive_section_title),
+                            fontSize = ForgeType.Meta,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ForgeColors.TextPrimary
                         )
-                    }
-                    if (archiveMode == FolderArchiveMode.CUSTOM || archiveMode == FolderArchiveMode.FOLDER_DATABASE) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = archiveDaysText,
-                                onValueChange = { s -> archiveDaysText = s.filter(Char::isDigit).take(4) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                label = { Text(stringResource(R.string.folder_archive_days_label), fontSize = ForgeType.Caption) },
-                                modifier = Modifier.weight(1f)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val modes = listOf(
+                                FolderArchiveMode.INHERIT_FOLDERS_DEFAULT to R.string.folder_archive_mode_inherit,
+                                FolderArchiveMode.FOLDER_DATABASE to R.string.folder_archive_mode_database,
+                                FolderArchiveMode.CUSTOM to R.string.folder_archive_mode_custom,
+                                FolderArchiveMode.NEVER to R.string.folder_archive_mode_never
                             )
-                            OutlinedTextField(
-                                value = keepActiveText,
-                                onValueChange = { s -> keepActiveText = s.filter(Char::isDigit).take(3) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                label = { Text(stringResource(R.string.folder_archive_keep_active_label), fontSize = ForgeType.Caption) },
-                                modifier = Modifier.weight(1f)
+                            for ((mode, labelRes) in modes) {
+                                FilterChip(
+                                    selected = archiveMode == mode,
+                                    onClick = {
+                                        archiveMode = mode
+                                        if (mode == FolderArchiveMode.FOLDER_DATABASE && (keepActiveText.toIntOrNull() ?: 0) <= 0) {
+                                            keepActiveText = ChatArchiveSettings.DEFAULT_DATABASE_KEEP_ACTIVE.toString()
+                                        }
+                                    },
+                                    label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
+                                )
+                            }
+                        }
+                        if (archiveMode == FolderArchiveMode.FOLDER_DATABASE) {
+                            Text(
+                                text = stringResource(R.string.folder_archive_mode_database_hint),
+                                fontSize = ForgeType.Caption,
+                                color = ForgeColors.AccentCyan
                             )
                         }
+                        if (archiveMode == FolderArchiveMode.CUSTOM || archiveMode == FolderArchiveMode.FOLDER_DATABASE) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = archiveDaysText,
+                                    onValueChange = { s -> archiveDaysText = s.filter(Char::isDigit).take(4) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    label = { Text(stringResource(R.string.folder_archive_days_label), fontSize = ForgeType.Caption) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = keepActiveText,
+                                    onValueChange = { s -> keepActiveText = s.filter(Char::isDigit).take(3) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    label = { Text(stringResource(R.string.folder_archive_keep_active_label), fontSize = ForgeType.Caption) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        FolderToggleRow(
+                            title = stringResource(R.string.folder_shared_context_toggle),
+                            subtitle = stringResource(R.string.folder_shared_context_sub),
+                            checked = sharedContextEnabled,
+                            onCheckedChange = { sharedContextEnabled = it; sharedTouched = true }
+                        )
+                        FolderToggleRow(
+                            title = stringResource(R.string.folder_show_archive_inline_toggle),
+                            subtitle = null,
+                            checked = showArchiveInline,
+                            onCheckedChange = { showArchiveInline = it; inlineTouched = true }
+                        )
+                        FolderToggleRow(
+                            title = stringResource(R.string.folder_include_subfolders_toggle),
+                            subtitle = null,
+                            checked = includeSubfolders,
+                            onCheckedChange = { includeSubfolders = it; subTouched = true }
+                        )
                     }
-                    FolderToggleRow(
-                        title = stringResource(R.string.folder_shared_context_toggle),
-                        subtitle = stringResource(R.string.folder_shared_context_sub),
-                        checked = sharedContextEnabled,
-                        onCheckedChange = { sharedContextEnabled = it; sharedTouched = true }
-                    )
-                    FolderToggleRow(
-                        title = stringResource(R.string.folder_show_archive_inline_toggle),
-                        subtitle = null,
-                        checked = showArchiveInline,
-                        onCheckedChange = { showArchiveInline = it; inlineTouched = true }
-                    )
-                    FolderToggleRow(
-                        title = stringResource(R.string.folder_include_subfolders_toggle),
-                        subtitle = null,
-                        checked = includeSubfolders,
-                        onCheckedChange = { includeSubfolders = it; subTouched = true }
-                    )
+
                 }
             }
         }, confirmButton = {

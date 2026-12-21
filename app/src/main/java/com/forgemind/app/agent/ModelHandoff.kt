@@ -84,12 +84,14 @@ object ModelHandoffPolicy {
             runCatching { decode(message.content) }.getOrNull()?.takeIf { it.sessionId == message.sessionId }
         else null
 
-    /** Call with the resolved branch, never all sibling messages. Excluded rows stay excluded. */
-    fun previousModel(messages: List<ChatMessageEntity>): HandoffModel? {
+    /** Call with the resolved branch. Voice participants do not replace the primary chat model. */
+    fun previousModel(messages: List<ChatMessageEntity>,
+        handoffTarget: (ChatMessageEntity) -> HandoffModel? = { packet(it)?.to }): HandoffModel? {
         for (message in ContextExclusionPolicy.eligible(messages).asReversed()) {
+            if (com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(message)) continue
             if (message.role == "ASSISTANT" && !message.providerId.isNullOrBlank() && !message.modelId.isNullOrBlank())
                 return HandoffModel(message.providerId, message.modelId)
-            packet(message)?.let { return it.to }
+            handoffTarget(message)?.let { return it }
         }
         return null
     }

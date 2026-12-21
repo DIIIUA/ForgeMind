@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">Развёрнуто</string>
+    <string name="settings_section_collapsed">Свёрнуто</string>
+    <string name="settings_section_connection">Подключение и доступ</string>
+    <string name="settings_section_models">Модели и генерация</string>
+    <string name="settings_section_appearance">Цвета и оформление</string>
+    <string name="settings_section_windows">Окна и размещение</string>
+    <string name="settings_section_advanced">Дополнительные настройки</string>
+    <string name="settings_section_instructions">Инструкции</string>
+    <string name="settings_section_termux">Настройка Termux</string>
+    <string name="settings_section_chat_history">Архивы чатов и общий контекст</string>
+    <string name="settings_section_terminal_colors">Цвета терминала</string>
+    <string name="settings_section_backup_recovery">Восстановление резервных копий</string>
+    <string name="settings_section_sync_recovery">Восстановление синхронизации</string>
+    <string name="settings_section_ssh_editor">Настройка SSH-подключения</string>
+    <string name="settings_section_android_permissions">Разрешения Android</string>
+    <string name="settings_section_quick_help">Как настроить</string>
+</resources>

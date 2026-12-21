@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">읽기 · %1$s</string>
+    <string name="tool_action_edit_fmt">편집 · %1$s</string>
+    <string name="tool_action_object_fmt">작업 · %1$s</string>
+    <string name="tool_action_progress_fmt">%2$d개 중 %1$d개 완료</string>
+    <string name="tool_action_errors_fmt">오류: %1$d</string>
+    <string name="tool_action_expand">그룹 펼치기</string>
+    <string name="tool_action_collapse">그룹 접기</string>
+</resources>

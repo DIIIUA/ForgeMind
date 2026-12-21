@@ -141,7 +141,7 @@ internal fun UsageBudgetSettingsPane(
             ratio >= 0.8f -> ForgeColors.AccentAmber
             else -> ForgeColors.AccentEmerald
         }
-        ForgeCard(title = stringResource(R.string.budget_daily_progress_title)) {
+        com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.budget_daily_progress_title)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -165,7 +165,7 @@ internal fun UsageBudgetSettingsPane(
     }
 
     // 2. Hard Spend Limits Guard
-    ForgeCard(title = stringResource(R.string.budget_limits_card_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.budget_limits_card_title)) {
         Text(
             text = stringResource(R.string.budget_limits_desc),
             fontSize = ForgeType.Meta,
@@ -233,7 +233,7 @@ internal fun UsageBudgetSettingsPane(
     }
 
     // 3. Monthly Breakdown by Model & Day
-    ForgeCard(title = stringResource(R.string.budget_monthly_breakdown_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.budget_monthly_breakdown_title)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

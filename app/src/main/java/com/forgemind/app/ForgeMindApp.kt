@@ -295,6 +295,10 @@ class AppContainer(app: Application) {
     val sttManager: SttManager by lazy { SttManager(app, settingsRepo) }
     val ttsManager: TtsManager by lazy { TtsManager(app) }
     val voiceCaptureCoordinator: VoiceCaptureCoordinator by lazy { VoiceCaptureCoordinator() }
+    val chatDictation by lazy { com.forgemind.app.voice.ChatDictationController(voiceCaptureCoordinator,
+        com.forgemind.app.voice.AndroidDictationCapture(app, settingsRepo, audioRecorder, sttManager),
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        onMicStarted = { ttsManager.onUserMicStarted(it) }, onMicFinished = { ttsManager.onUserMicFinished(it) }) }
     val realtimeVoice by lazy { com.forgemind.app.voice.realtime.RealtimeVoiceController(
         app, settingsRepo, db, { agentEngine }, voiceCaptureCoordinator, ttsManager) }
 
@@ -304,6 +308,7 @@ class AppContainer(app: Application) {
 
     val toolRegistry: AgentToolRegistry by lazy {
         AgentToolRegistry(
+            onReadCurrentInstructions = { sid, args -> agentEngine.readCurrentInstructions(sid, args) },
             storageAvailable = { databaseRecovery.state.value.phase == com.forgemind.app.data.recovery.StoragePhase.READY },
             workspaceManager = workspaceManager,
             termuxBridge = termuxBridge,

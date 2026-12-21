@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">Розгорнуто</string>
+    <string name="settings_section_collapsed">Згорнуто</string>
+    <string name="settings_section_connection">Підключення та доступ</string>
+    <string name="settings_section_models">Моделі й генерування</string>
+    <string name="settings_section_appearance">Кольори та оформлення</string>
+    <string name="settings_section_windows">Вікна й розташування</string>
+    <string name="settings_section_advanced">Додаткові налаштування</string>
+    <string name="settings_section_instructions">Інструкції</string>
+    <string name="settings_section_termux">Налаштування Termux</string>
+    <string name="settings_section_chat_history">Архіви чатів і спільний контекст</string>
+    <string name="settings_section_terminal_colors">Кольори термінала</string>
+    <string name="settings_section_backup_recovery">Відновлення резервних копій</string>
+    <string name="settings_section_sync_recovery">Відновлення синхронізації</string>
+    <string name="settings_section_ssh_editor">Налаштування SSH-з’єднання</string>
+    <string name="settings_section_android_permissions">Дозволи Android</string>
+    <string name="settings_section_quick_help">Посібник із налаштування</string>
+</resources>

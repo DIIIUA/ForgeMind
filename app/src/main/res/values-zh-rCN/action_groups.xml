@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">读取 · %1$s</string>
+    <string name="tool_action_edit_fmt">编辑 · %1$s</string>
+    <string name="tool_action_object_fmt">操作 · %1$s</string>
+    <string name="tool_action_progress_fmt">已完成 %1$d / %2$d</string>
+    <string name="tool_action_errors_fmt">错误：%1$d</string>
+    <string name="tool_action_expand">展开分组</string>
+    <string name="tool_action_collapse">收起分组</string>
+</resources>

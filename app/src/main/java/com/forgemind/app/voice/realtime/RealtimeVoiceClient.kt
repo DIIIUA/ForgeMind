@@ -17,6 +17,7 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     private val responseLock = Any()
     private var responseActive = false
     private var responsePending = false
+    private val toolExchange = VoiceToolExchange()
     private val incoming = Channel<VoiceEvent>(256)
     val events = incoming
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
@@ -26,6 +27,9 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     private val request = wire.request(config.parsedKeys().firstOrNull().orEmpty(),
         Json.parseToJsonElement(config.customHeadersJson.ifBlank { "{}" }).jsonObject.mapValues { it.value.jsonPrimitive.content })
     @Volatile private var socket: WebSocket? = null
+
+    val isOpen:Boolean get() = !stopped.get() && ready.isCompleted && !ready.isCancelled
+    fun terminate(code:String) = fail(code)
 
     fun connect() {
         check(socket == null && !stopped.get())
@@ -39,14 +43,20 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
                 try {
                     wire.decode(text).forEach { event ->
                         synchronized(responseLock) {
-                            if (event is VoiceEvent.ResponseStarted) responseActive = true
+                            if (event is VoiceEvent.ResponseStarted || event is VoiceEvent.Audio ||
+                                event is VoiceEvent.Transcript && !event.user) responseActive = true
+                            if (event is VoiceEvent.Tool && toolExchange.register(event.id) &&
+                                wire.profile.protocol != com.forgemind.app.data.model.RealtimeVoiceProtocol.GEMINI_LIVE) responseActive = true
+                            if (event is VoiceEvent.CancelTools) toolExchange.cancel(event.ids)
                             if (event is VoiceEvent.TurnEnded) {
                                 responseActive = false
-                                if (responsePending) { responsePending = false; send(RealtimeWire.obj("type" to JsonPrimitive("response.create"))) }
+                                continueAfterTools()
                             }
+                            if (event is VoiceEvent.ResponseError) { responseActive = false; responsePending = false }
                         }
                         if (event is VoiceEvent.Ready) ready.complete(Unit)
                         if (event is VoiceEvent.Failure) { fail(event.code); return }
+                        if (event is VoiceEvent.ResponseError && !ready.isCompleted) { fail(event.code); return }
                         if (incoming.trySend(event).isFailure) { fail("voice_receive_overflow"); return }
                     }
                 } catch (_: Exception) { fail("voice_protocol_error") }
@@ -58,6 +68,11 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 fail(response?.let { "http_${it.code}" } ?: "voice_connection_failed")
             }
+            override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
+                // A peer close is terminal immediately; waiting for onClosed leaves a half-closed
+                // paused connection falsely active until the handshake eventually times out.
+                fail("voice_connection_closed_$code")
+            }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!stopped.get()) fail("voice_connection_closed_$code")
             }
@@ -65,16 +80,46 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     }
 
     suspend fun awaitReady() = withTimeout(20_000L) { ready.await() }
+    /** A large history frame must leave the queue before live microphone packets are admitted. */
+    suspend fun awaitOutgoingDrained() = withTimeout(30_000L) {
+        while (true) {
+            check(!stopped.get()) { "voice_connection_closed" }
+            val current=socket ?: error("voice_not_connected")
+            if(current.queueSize()==0L) break
+            delay(10)
+        }
+    }
     fun send(event: JsonObject) {
-        if (stopped.get()) return
+        check(!stopped.get()) { "voice_connection_closed" }
         if (event["type"]?.jsonPrimitive?.contentOrNull == "response.create") synchronized(responseLock) {
-            if (responseActive) { responsePending = true; return }
+            if (responseActive || toolExchange.hasPending) { responsePending = true; return }
             responseActive = true
         }
         val ws = socket ?: error("voice_not_connected")
-        if (ws.queueSize() > 512 * 1024 || !ws.send(event.toString())) fail("voice_send_overflow")
+        if (ws.queueSize() > 512 * 1024) {
+            fail("voice_send_overflow"); error("voice_send_overflow")
+        }
+        if(!ws.send(event.toString())) {fail("voice_connection_lost");error("voice_connection_lost")}
     }
     fun audio(base64: String) = send(wire.audio(base64))
+    /** Correlate once, finish the whole parallel tool batch, then continue the provider response. */
+    fun replyTool(id: String, name: String, result: JsonObject, onAccepted: () -> Unit = {}): Boolean = synchronized(responseLock) {
+        if (stopped.get() || !toolExchange.complete(id)) return@synchronized false
+        // Arm controller state before sending: a fast peer can complete before send() returns.
+        onAccepted()
+        wire.toolResult(id, name, result, requestResponse = false).forEach(::send)
+        if (wire.profile.protocol != com.forgemind.app.data.model.RealtimeVoiceProtocol.GEMINI_LIVE) {
+            responsePending = true
+            continueAfterTools()
+        }
+        true
+    }
+    private fun continueAfterTools() {
+        if (responsePending && !responseActive && !toolExchange.hasPending) {
+            responsePending = false
+            send(RealtimeWire.obj("type" to JsonPrimitive("response.create")))
+        }
+    }
     private fun fail(code: String) {
         if (!stopped.compareAndSet(false, true)) return
         val safe = code.takeIf { it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c in "._-" } } ?: "provider_error"

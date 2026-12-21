@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="edge_button_editor_title">Button settings</string>
+    <string name="edge_button_editor_action">Action</string>
+    <string name="edge_button_editor_appearance">Appearance</string>
+    <string name="edge_button_editor_position">Position</string>
+    <string name="edge_button_editor_window">Window</string>
+    <string name="edge_button_editor_delete">Delete button</string>
+    <string name="edge_button_editor_enabled">Button enabled</string>
+    <string name="edge_button_editor_visible">Show on screen</string>
+    <string name="edge_button_editor_position_hint">At an edge, the button stays attached to it. Choose Free to move it anywhere.</string>
+    <string name="edge_button_editor_opacity">Opacity</string>
+    <string name="edge_button_editor_horizontal">Horizontal position</string>
+    <string name="edge_button_editor_vertical">Vertical position</string>
+    <string name="edge_button_editor_edge_offset">Position along the edge</string>
+</resources>

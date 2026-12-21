@@ -144,7 +144,7 @@ class SprintNineFeaturesTest {
     }
 
     @Test
-    fun `orderedProviderConfigs filters hidden built-ins case-insensitively and guarantees non-empty fallback`() {
+    fun `orderedProviderConfigs filters hidden built-ins and keeps a clean empty list`() {
         val userCustom = ProviderConfig(
             providerId = "custom_self_hosted",
             customDisplayName = "Self Hosted Gateway",
@@ -152,7 +152,7 @@ class SprintNineFeaturesTest {
             isUserCreated = true,
             categoryOverride = ProviderCategory.CUSTOM
         )
-        val configs = SettingsRepository.defaultProviderConfigs() + (userCustom.providerId to userCustom)
+        val configs = mapOf("gemini" to ProviderConfig("gemini"), "venice" to ProviderConfig("venice"), "openai" to ProviderConfig("openai")) + (userCustom.providerId to userCustom)
 
         val filtered = SettingsRepository.orderedProviderConfigs(
             configs = configs,
@@ -170,10 +170,10 @@ class SprintNineFeaturesTest {
         val onlyUser = SettingsRepository.orderedProviderConfigs(configs, allBuiltInsHidden)
         assertEquals(listOf("custom_self_hosted"), onlyUser.map { it.providerId })
 
-        // Hide ALL built-ins with zero user providers -> safely falls back to OpenRouter
+        // With no connections, do not invent an OpenRouter account.
         val fallbackList = SettingsRepository.orderedProviderConfigs(emptyMap(), allBuiltInsHidden)
-        assertEquals(1, fallbackList.size)
-        assertEquals(ProviderType.OPENROUTER.id, fallbackList.first().providerId)
+        assertTrue(fallbackList.isEmpty())
+        assertTrue(SettingsRepository.defaultProviderConfigs().isEmpty())
     }
 
     @Test

@@ -50,7 +50,8 @@ object ArchiveStreamInspector {
         private val missingKnowledge=mutableSetOf<String>()
         private var attachmentPaths=emptyMap<String,String>()
         private var invalidAttachmentMetadata=false
-        private var version=10
+        private var version=11
+        private var hasSparkMetadata=false
         private var exportedAt=0L // An absent legacy timestamp is unknown, not a new wall-clock value on each read.
         private var maxCaptured=0
         private fun unique(kind:String,id:String) {
@@ -69,6 +70,7 @@ object ArchiveStreamInspector {
                         unique(name,it.id);folders+=it.copy(name="");visitor.folder(it)
                     }
                     "sessions" -> json.decodeFromString<ChatSessionEntity>(raw).let {
+                        if(it.chatMode!="chat" || it.sparkConfigJson!="{}") hasSparkMetadata=true
                         unique(name,it.id);com.forgemind.app.agent.tasks.TaskPlanCodec.decode(it.agentTaskJson);visitor.session(it)
                     }
                     "messages" -> json.decodeFromString<ChatMessageEntity>(raw).let { message ->
@@ -111,7 +113,8 @@ object ArchiveStreamInspector {
             maxCaptured=reader.maxCapturedChars
         }
         fun finish(observed:Map<String,ArchiveEntryDigest>,verified:Boolean):ArchiveInspectionSummary {
-            require(version in 1..10){"Неподдерживаемая версия архива"}
+            require(version>=11 || !hasSparkMetadata) {"Spark requires archive format 11"}
+            require(version in 1..11){"Неподдерживаемая версия архива"}
             if(version>=6)require(verified){"Нет индекса целостности архива"}
             FolderHierarchy.validate(folders)
             val sessions=identifiers["sessions"].orEmpty()

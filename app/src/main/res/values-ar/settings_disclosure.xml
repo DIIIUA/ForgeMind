@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">موسّع</string>
+    <string name="settings_section_collapsed">مطوي</string>
+    <string name="settings_section_connection">الاتصال والوصول</string>
+    <string name="settings_section_models">النماذج والتوليد</string>
+    <string name="settings_section_appearance">الألوان والمظهر</string>
+    <string name="settings_section_windows">النوافذ والتخطيط</string>
+    <string name="settings_section_advanced">الإعدادات المتقدمة</string>
+    <string name="settings_section_instructions">التعليمات</string>
+    <string name="settings_section_termux">إعداد Termux</string>
+    <string name="settings_section_chat_history">أرشيف المحادثات والسياق المشترك</string>
+    <string name="settings_section_terminal_colors">ألوان الطرفية</string>
+    <string name="settings_section_backup_recovery">استعادة النسخ الاحتياطية</string>
+    <string name="settings_section_sync_recovery">استعادة المزامنة</string>
+    <string name="settings_section_ssh_editor">إعدادات اتصال SSH</string>
+    <string name="settings_section_android_permissions">أذونات Android</string>
+    <string name="settings_section_quick_help">دليل الإعداد</string>
+</resources>

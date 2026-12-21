@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 
 /** Owner-only emergency access; no chat DB/ViewModel/model/tool is needed to rewrap a key. */
 @Composable fun HistorySyncRecoveryControls(manager:HistorySyncManager) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_sync_recovery), initiallyExpanded = false) {
+
     val scope=rememberCoroutineScope()
     var profiles by remember{mutableStateOf<List<HistorySyncJobProfile>>(emptyList())}
     fun identity(profile:HistorySyncJobProfile)=profile.clientEpoch.orEmpty()+"/"+profile.slot
@@ -69,5 +71,7 @@ import kotlinx.coroutines.withContext
         }){Text(stringResource(R.string.history_sync_restore_key))}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(errorRes!=0)Text(stringResource(errorRes),color=MaterialTheme.colorScheme.error)
+    }
+
     }
 }

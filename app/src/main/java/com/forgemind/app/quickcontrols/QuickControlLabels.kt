@@ -11,6 +11,8 @@ object QuickControlLabels {
         "autoApproveSafe" to "Разрешать безопасные действия",
         "autoApproveAll" to "Разрешать все действия",
         "askBeforeModelFallback" to "Спрашивать перед сменой модели",
+        "newChatProviderId" to "Провайдер новых чатов",
+        "newChatModelId" to "Модель новых чатов",
         "localOnlyMode" to "Только локальные модели",
         "dailySpendLimitUsd" to "Бюджет на день",
         "perRunSpendLimitUsd" to "Бюджет на задачу",

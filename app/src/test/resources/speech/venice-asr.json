@@ -1,0 +1,109 @@
+{
+  "data": [
+    {
+      "created": 1760136444,
+      "id": "nvidia/parakeet-tdt-0.6b-v3",
+      "model_spec": {
+        "pricing": {
+          "per_audio_second": {
+            "usd": 0.0001,
+            "diem": 0.0001
+          }
+        },
+        "description": "Parakeet TDT 0.6B v3 is NVIDIA's open-weight speech recognition model, with 600 million parameters and support for 25 European languages, which it detects on its own. It transcribes quickly, with punctuation and capitalization.",
+        "name": "Parakeet ASR",
+        "modelSource": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "asr"
+    },
+    {
+      "created": 1736899200,
+      "id": "openai/whisper-large-v3",
+      "model_spec": {
+        "pricing": {
+          "per_audio_second": {
+            "usd": 0.0001,
+            "diem": 0.0001
+          }
+        },
+        "description": "Whisper Large V3 is OpenAI's open-weight speech recognition model, trained on about 5 million hours of audio and able to transcribe around 100 languages. It's a robust general-purpose choice for multilingual transcription.",
+        "name": "Whisper Large V3",
+        "modelSource": "https://huggingface.co/openai/whisper-large-v3",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "asr"
+    },
+    {
+      "created": 1776384000,
+      "id": "fal-ai/wizper",
+      "model_spec": {
+        "pricing": {
+          "per_audio_second": {
+            "usd": 0.0001,
+            "diem": 0.0001
+          }
+        },
+        "description": "Wizper is an optimized deployment of OpenAI's Whisper Large V3, transcribing the same languages with faster turnaround. It accepts a language hint and returns segment timestamps.",
+        "name": "Wizper (Whisper v3)",
+        "modelSource": "https://huggingface.co/openai/whisper-large-v3",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "asr"
+    },
+    {
+      "created": 1776384000,
+      "id": "elevenlabs/scribe-v2",
+      "model_spec": {
+        "pricing": {
+          "per_audio_second": {
+            "usd": 0.000167,
+            "diem": 0.000167
+          }
+        },
+        "description": "ElevenLabs Scribe V2 is ElevenLabs' speech-to-text model, built for accurate transcription across many languages. It accepts a language hint and returns word-level timestamps with speaker labels.",
+        "name": "ElevenLabs Scribe V2",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "asr"
+    },
+    {
+      "created": 1776470400,
+      "id": "stt-xai-v1",
+      "model_spec": {
+        "pricing": {
+          "per_audio_second": {
+            "usd": 3.1480000000000004e-05,
+            "diem": 3.1480000000000004e-05
+          }
+        },
+        "description": "xAI Speech to Text v1 is xAI's speech recognition model, which transcribes recorded audio into text. It accepts a language hint and returns word-level timestamps.",
+        "name": "xAI Speech to Text v1",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "asr"
+    }
+  ],
+  "object": "list",
+  "type": "asr"
+}

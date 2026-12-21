@@ -105,8 +105,8 @@ class Feature9AgentAndToolsTests {
         val tempDir = Files.createTempDirectory("fm_f9_contract").toFile()
         try {
             val (registry, _) = createRegistry(tempDir)
-            assertEquals(84, registry.builtInToolCount())
-            assertEquals(86, registry.permissionToolSpecs().size)
+            assertEquals(85, registry.builtInToolCount())
+            assertEquals(87, registry.permissionToolSpecs().size)
             assertTrue("mcp_call_tool" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
             assertTrue("schedule_manage" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)
             assertTrue("chat_export_markdown" in AgentToolRegistry.SHELL_AND_WRITE_HOST_TOOLS)

@@ -94,6 +94,7 @@ fun SttProviderType.localizedLabel(context: Context): String = when (this) {
     SttProviderType.GROQ_WHISPER -> context.getString(R.string.stt_groq_whisper)
     SttProviderType.OPENAI_WHISPER -> context.getString(R.string.stt_openai_whisper)
     SttProviderType.CUSTOM_WHISPER -> context.getString(R.string.stt_custom_whisper)
+    SttProviderType.CUSTOM_HTTP -> context.getString(R.string.speech_endpoint)
     SttProviderType.ANDROID_SPEECH -> context.getString(R.string.stt_android)
 }
 
@@ -102,6 +103,7 @@ fun TtsProviderType.localizedLabel(context: Context): String = when (this) {
     TtsProviderType.XTTS_V2 -> context.getString(R.string.tts_xtts_local)
     TtsProviderType.XTTS_EXTERNAL -> context.getString(R.string.tts_xtts_external)
     TtsProviderType.OPENAI_TTS -> context.getString(R.string.tts_openai_compat)
+    TtsProviderType.CUSTOM_HTTP -> context.getString(R.string.speech_endpoint)
     TtsProviderType.ANDROID_TTS -> context.getString(R.string.tts_android)
 }
 

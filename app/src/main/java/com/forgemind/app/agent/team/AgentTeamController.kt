@@ -240,18 +240,19 @@ class AgentTeamController(private val db: ForgeMindDatabase,
         val parent=db.sessionDao().getById(parentId) ?: error("Calling chat no longer exists")
         val origin=db.messageDao().getMessage(parentId,messageId)?.takeIf { it.role=="ASSISTANT" }
             ?: error("The parent assistant invocation no longer exists")
-        val parentProvider=origin.providerId ?: parent.providerId
-        val parentModel=origin.modelId?.takeIf { it.isNotBlank() } ?: parent.modelId
+        val ordinaryParent=if(com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(origin)) parent else
+            parent.copy(providerId=origin.providerId ?: parent.providerId,modelId=origin.modelId?.takeIf {it.isNotBlank()} ?: parent.modelId)
         val group=AgentTeamPolicy.newId()
         return tasks.map { task ->
             val profile=task.profileId?.takeIf { it.isNotBlank() }?.let { db.assistantDao().get(it) ?: error("Assistant profile no longer exists") }
-            val provider=task.providerId?.takeIf { it.isNotBlank() }
-                ?: profile?.defaultProviderId?.takeIf { it.isNotBlank() } ?: parentProvider
+            val requestedProvider=task.providerId?.takeIf {it.isNotBlank()} ?: profile?.defaultProviderId?.takeIf {it.isNotBlank()}
+            val requestedModel=task.modelId?.takeIf {it.isNotBlank()} ?: profile?.defaultModelId?.takeIf {
+                it.isNotBlank() && (profile?.defaultProviderId.orEmpty().isBlank() || profile?.defaultProviderId==requestedProvider) }
+            val choice=com.forgemind.app.data.model.NewChatModelPolicy.resolve(settings.providerConfigs.value,
+                settings.activeProviderId.value,settings.agentSettings.value,ordinaryParent,requestedProvider,requestedModel)
+            val provider=choice.providerId
             val configured=settings.providerConfigs.value[provider] ?: error("Provider is not configured")
-            val model=task.modelId?.takeIf { it.isNotBlank() }
-                ?: profile?.defaultModelId?.takeIf { it.isNotBlank() && (profile?.defaultProviderId.orEmpty().isBlank() || profile?.defaultProviderId==provider) }
-                ?: parentModel.takeIf { it.isNotBlank() && provider==parentProvider } ?: configured.modelId
-            require(model.isNotBlank()) { "Choose a model for each task" }
+            val model=choice.modelId
             val base=configured.copy(modelId=model,contextWindow=configured.resolveContextWindowForModel(model))
             val config=profile?.let { GenerationPreset.decode(it.generationConfigJson).apply(base) } ?: base
             require(!config.requiresApiKey() || config.parsedKeys().isNotEmpty()) { "Configure the selected provider API key before launching this team" }

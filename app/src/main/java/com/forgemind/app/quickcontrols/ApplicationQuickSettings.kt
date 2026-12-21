@@ -50,7 +50,12 @@ class ApplicationQuickSettings(private val app: AppContainer) : QuickSettingBack
                 // The grant store can suspend. Reapply only this field to the freshest settings.
                 repo.saveAgentSettings(change(repo.agentSettings.value))
             }
-            QuickSettingFamily.VOICE -> repo.saveVoiceSettings(decode(document))
+            QuickSettingFamily.VOICE -> {
+                if (spec.path.startsWith("realtime") || spec.path == "handsFreeBackend") {
+                    val value = QuickSettingSchema.read(document, spec)
+                    repo.updateRealtimePreferences { current -> decode(QuickSettingSchema.patch(settingDocument(current), spec.id, value)) }
+                } else repo.saveVoiceSettings(decode(document))
+            }
             QuickSettingFamily.SEARCH -> repo.saveSearchSettings(decode(document))
             QuickSettingFamily.THEME -> {
                 var next = decode<UiThemeSettings>(document)

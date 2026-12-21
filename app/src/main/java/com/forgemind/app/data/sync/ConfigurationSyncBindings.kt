@@ -13,7 +13,7 @@ object ConfigurationSyncBindings {
         ConfigurationSyncKind.SSH_PRIVATE->ConfigurationSyncKey(ConfigurationSyncKind.SSH,key.id)
         ConfigurationSyncKind.PREFERENCE_PRIVATE->ConfigurationSyncKey(ConfigurationSyncKind.PREFERENCE,key.id)
         ConfigurationSyncKind.SECRET->when {
-            key.id in ConfigurationSyncPolicy.voiceSecrets.values->ConfigurationSyncKey(ConfigurationSyncKind.PREFERENCE,"voice_settings_json")
+            key.id in ConfigurationSyncPolicy.voiceSecrets.values || key.id in ConfigurationSyncPolicy.independentVoiceSecrets->ConfigurationSyncKey(ConfigurationSyncKind.PREFERENCE,"voice_settings_json")
             key.id in ConfigurationSyncPolicy.searchSecrets.values->ConfigurationSyncKey(ConfigurationSyncKind.PREFERENCE,"search_settings_json")
             key.id.startsWith("api_key_")->ConfigurationSyncKey(ConfigurationSyncKind.PROVIDER,key.id.removePrefix("api_key_"))
             key.id.startsWith("ssh_pwd_")->ConfigurationSyncKey(ConfigurationSyncKind.SSH,key.id.removePrefix("ssh_pwd_"))
@@ -30,7 +30,7 @@ object ConfigurationSyncBindings {
             ConfigurationSyncKind.MCP->setOf("transport","endpoint")
             ConfigurationSyncKind.SSH->setOf("host","port","username","useCloudflareAccess")
             ConfigurationSyncKind.PREFERENCE->when(row.key.id) {
-                "voice_settings_json"->setOf("sttProvider","sttBaseUrl","ttsProvider","xttsBaseUrl","xttsExternalUrl","openAiTtsUrl")
+                "voice_settings_json"->setOf("sttProvider","sttBaseUrl","ttsProvider","xttsBaseUrl","xttsExternalUrl","openAiTtsUrl","sttHttp","ttsHttp","realtimeOpenAi","realtimeGemini","realtimeGrok","realtimeCustom","speechConnections")
                 "search_settings_json"->setOf("primaryEngine","searxngUrl","googleCseCx")
                 else->error("Unsupported configuration credential target")
             }
@@ -44,6 +44,16 @@ object ConfigurationSyncBindings {
             else->obj
         }
         val selected=defaults.filterKeys{it in fields}.toMutableMap()
+        if(row.key.kind==ConfigurationSyncKind.PREFERENCE && row.key.id=="voice_settings_json") {
+            selected["speechConnections"] = JsonArray(defaults["speechConnections"]!!.jsonArray.sortedBy { it.jsonObject["id"]!!.jsonPrimitive.content }.map { value ->
+                val record=value.jsonObject
+                val identity=record.filterKeys { it !in setOf("name","model","voice","language") }.toMutableMap()
+                (identity["realtime"] as? JsonObject)?.let { profile ->
+                    identity["realtime"]=JsonObject(profile-setOf("model","voice","transcriptionModel"))
+                }
+                JsonObject(identity)
+            })
+        }
         if(row.key.kind==ConfigurationSyncKind.PROVIDER)selected["proxy"]=JsonObject(selected.getValue("proxy").jsonObject-setOf("username","password"))
         return ConfigurationSyncCodec.hash(row.copy(value=JsonObject(selected),targetBinding=null))
     }

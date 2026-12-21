@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="edge_button_editor_title">Настройка кнопки</string>
+    <string name="edge_button_editor_action">Действие</string>
+    <string name="edge_button_editor_appearance">Вид</string>
+    <string name="edge_button_editor_position">Положение</string>
+    <string name="edge_button_editor_window">Окно</string>
+    <string name="edge_button_editor_delete">Удалить кнопку</string>
+    <string name="edge_button_editor_enabled">Кнопка включена</string>
+    <string name="edge_button_editor_visible">Показывать на экране</string>
+    <string name="edge_button_editor_position_hint">У края кнопка остаётся прикреплённой к нему. Выберите «Свободно», чтобы перемещать её по всему экрану.</string>
+    <string name="edge_button_editor_opacity">Непрозрачность</string>
+    <string name="edge_button_editor_horizontal">Положение по горизонтали</string>
+    <string name="edge_button_editor_vertical">Положение по вертикали</string>
+    <string name="edge_button_editor_edge_offset">Положение вдоль края</string>
+</resources>

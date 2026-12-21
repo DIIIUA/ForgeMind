@@ -177,7 +177,7 @@ class ArchiveStreamExporter(
         fun session(id:String)=row(sessionRows.getValue(id),ChatSessionEntity.serializer())
         fun message(id:String)=row(messageRows.getValue(id),ChatMessageEntity.serializer())
         fun manifest(output:OutputStream) {
-            check(sealed);output.write("{\"formatVersion\":10,\"exportedAt\":$exportedAt".toByteArray())
+            check(sealed);output.write("{\"formatVersion\":11,\"exportedAt\":$exportedAt".toByteArray())
             for(kind in listOf("folders","sessions","messages","compactionCheckpoints","assistants","memoryNotes","memoryProposals","schedules","snapshots","knowledgeDocuments","usageAttempts")) {
                 output.write(",\"$kind\":[".toByteArray());fields[kind]?.let{copy(it.file,output)};output.write(']'.code)
             }

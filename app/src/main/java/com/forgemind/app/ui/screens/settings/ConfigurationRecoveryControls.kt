@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 /** Standalone emergency owner controls. No chat, model, plaintext credentials or password persistence. */
 @Composable
 fun ConfigurationRecoveryControls(manager:ConfigurationRecoveryManager) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_backup_recovery), initiallyExpanded = false) {
+
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     var status by remember{mutableStateOf(ConfigurationRecoveryStatus())}
     var busy by remember{mutableStateOf(false)};var errorRes by remember{mutableIntStateOf(0)}
@@ -93,4 +95,6 @@ fun ConfigurationRecoveryControls(manager:ConfigurationRecoveryManager) {
         }}){Text(stringResource(if(ownerRollback==true)R.string.configuration_owner_restore_rollback else R.string.configuration_owner_restore_forward))}},
         dismissButton={TextButton(enabled=!busy,onClick={ownerPassword="";ownerRollback=null}){Text(stringResource(R.string.action_cancel))}})
 
+
+    }
 }

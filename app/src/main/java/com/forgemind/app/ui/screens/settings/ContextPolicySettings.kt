@@ -12,6 +12,8 @@ import com.forgemind.app.data.model.ProviderConfig
 
 @Composable
 fun ContextPolicySettings(value: AgentSettings, providers: Map<String, ProviderConfig>, onChange: (AgentSettings) -> Unit) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.context_policy_title), initiallyExpanded = false) {
+
     var menu by remember { mutableStateOf(false) }
     Text(stringResource(R.string.context_policy_title))
     Box {
@@ -56,4 +58,6 @@ fun ContextPolicySettings(value: AgentSettings, providers: Map<String, ProviderC
         }
     }
     Text(stringResource(R.string.context_policy_note))
+
+    }
 }

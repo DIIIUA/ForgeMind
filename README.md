@@ -2,7 +2,7 @@
 
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
-[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.59-alpha-demo/ForgeMind-0.2.59-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.59-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
 
 [![Android CI](https://img.shields.io/github/actions/workflow/status/DIIIUA/ForgeMind/android-ci.yml?branch=main)](https://github.com/DIIIUA/ForgeMind/actions/workflows/android-ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 ## Get the app
 
-- **Direct Demo: 0.2.37-alpha-demo, code 41.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.37-alpha-demo/ForgeMind-0.2.37-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.37-alpha-demo).
+- **Direct Demo: 0.2.59-alpha-demo, code 63.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.59-alpha-demo/ForgeMind-0.2.59-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.59-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
 - A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
 
@@ -22,7 +22,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 | Chat and context | Streaming responses/reasoning, attachments, branches, folders, search, follow-up queue, immediate intervention, Stop, context controls, compaction and checkpoint restoration |
 | Models and assistants | OpenAI Chat/Responses, Anthropic, Gemini, Ollama and custom gateways; live model discovery, manual context settings, assistant profiles, Image & Video API endpoints with auto-tracing/discovery, and additive global/chat instructions |
 | Memory and retrieval | Approved global user facts, isolated chat memory/context, local document knowledge base (RAG), semantic/text search and optional on-device ONNX reranking |
-| Agent tools | **84 built-in tools across 13 areas**; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
+| Agent tools | Built-in tools for chat, files, terminal and browser; Code Mode discovery/execution, native calling and explicit XML/JSON calling for compatible text-only models; per-tool approval controls |
 | Terminal and Termux | Android shell, SSH and live Termux PTYs, separate managed sessions, Ctrl+C/four arrows, confirmed `/term` chat commands and durable command tasks |
 | Files and editor | App/shared/SAF/SFTP workspaces, dual panes, Sora editor, search, patches, pre-edit snapshots, archives and document text extraction |
 | Browser and screen | Separate user/agent browsers; up to 20 AI tabs and 20 parallel page loads in Full; all-page literal search, parallel per-tab action lanes, DOM, screenshots, JavaScript and optional Android Accessibility actions |
@@ -34,6 +34,13 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 Model adherence, tool support, network latency, Android background limits and local-model compatibility vary by provider/device. Microsoft speech may pause before returning its first audio packet. A GGUF used by an external server is not automatically supported by LiteRT-LM. Long messages, reasoning and tool results are kept in chunked storage; context compaction does not delete their originals. Keep regular exports/backups.
 
 See [tool protocol](docs/TOOLS.md), [Termux setup](docs/TERMUX_SETUP.md), [conversation features](docs/conversation-features.md) and [chat controls](docs/chat-content-controls.md).
+
+## In 0.2.59 — Spark, voice connections and tool reliability
+
+- Spark provides independent realtime conversations with typed messages, preserved model identity, context controls and application tools. Voice assistants can create ordinary task chats with a selected text provider/model and observe their work directly.
+- Saved speech connections support model/voice discovery, explicit authorization and response formats, and HTTP or supported WebSocket adapters. Endpoint compatibility still depends on the service's actual API.
+- Dictation controls, compact action groups and image galleries have been refined. Code Mode adds schema-based syntax adapters, machine-readable discovery and structured error/budget information, with normal permissions retained.
+- Voice tool recipes explain file environments, attachments, task dispatch and the difference between queued clarification and interruption. Pause/resume now protects microphone reads crossing a recorder restart; device-specific voice acceptance remains necessary.
 
 ## In 0.2.37 — safer MCP reconnects and reliable window visibility
 
@@ -69,7 +76,7 @@ Demo retains the existing capacity limits below. An SF1 license unlocks those ca
 
 ## In 0.2.26
 
-- **API Image & Video generation endpoints for chat models & local HTTP:** connect cloud or LAN image/video APIs (**OpenAI Images & Edits**, **OpenAI Sora Videos**, **OpenRouter Image**, **Venice Image & Video**, **Google Imagen & Veo**, and **Custom / LAN HTTP + async polling**) in **Settings → Image & Video API** (reusing existing provider keys/proxies or dedicated encrypted keys, with strict `localOnlyMode` isolation). Exposed as built-in **`media_endpoints`**, **`media_generate_image`**, and **`media_generate_video`** tools (**84 built-in tools across 13 areas**) so any text model in chat can generate images/videos directly into the conversation, plus loopback HTTP routes (`/api/media/endpoints`, `/api/media/generate-image`, `/api/media/generate-video`, `/v1/images/generations`) when MCP Host is enabled.
+- **API Image & Video generation endpoints for chat models & local HTTP:** connect cloud or LAN image/video APIs (**OpenAI Images & Edits**, **OpenAI Sora Videos**, **OpenRouter Image**, **Venice Image & Video**, **Google Imagen & Veo**, and **Custom / LAN HTTP + async polling**) in **Settings → Image & Video API** (reusing existing provider keys/proxies or dedicated encrypted keys, with strict `localOnlyMode` isolation). Exposed as built-in **`media_endpoints`**, **`media_generate_image`**, and **`media_generate_video`** tools (Built-in tools for chat, files, terminal and browser) so any text model in chat can generate images/videos directly into the conversation, plus loopback HTTP routes (`/api/media/endpoints`, `/api/media/generate-image`, `/api/media/generate-video`, `/v1/images/generations`) when MCP Host is enabled.
 - **Persistent FIFO queue for overlapping scheduled tasks:** scheduled runs overlapping with an active agent turn are queued persistently (`STATUS_QUEUED` with `queuePosition`/`queuedCount`) instead of being cancelled or stalled on WorkManager backoff, and execute automatically in strict FIFO order the instant the active run finishes (with WorkManager crash/Doze backup and atomic deduplication).
 
 ## In 0.2.25

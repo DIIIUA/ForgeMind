@@ -1646,6 +1646,15 @@ class FloatingChatService : Service() {
             withContext(Dispatchers.Main) {
                 startObservingMessages(sessionId)
             }
+            if(container.db.sessionDao().getById(sessionId)?.chatMode=="spark") {
+                try { container.realtimeVoice.sendSparkText(sessionId,text) }
+                catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+                catch(_:Exception) { withContext(Dispatchers.Main) {
+                    inputEditText.setText(listOf(inputEditText.text.toString(),text).filter(String::isNotBlank).joinToString("\n"))
+                    android.widget.Toast.makeText(this@FloatingChatService,getString(R.string.spark_send_failed),android.widget.Toast.LENGTH_LONG).show()
+                } }
+                return@launch
+            }
             container.agentEngine.sendUserTurn(
                 sessionId = sessionId,
                 userText = text,
@@ -1682,6 +1691,11 @@ class FloatingChatService : Service() {
                 container.ttsManager.speakAutoReply(null, reply, container.settingsRepo.voiceSettings.value)
             }
             try {
+                if(container.db.sessionDao().getById(sessionId)?.chatMode=="spark") {
+                    if(immediate) container.realtimeVoice.interruptSpark(sessionId)
+                    container.realtimeVoice.sendSparkText(sessionId,clean)
+                    return@launch
+                }
                 if (immediate) {
                     check(container.agentEngine.sendUserTurnImmediately(sessionId, clean, emptyList(), onReply)) {
                         getString(R.string.floating_send_stopped)
@@ -1780,7 +1794,9 @@ class FloatingChatService : Service() {
             return
         }
         val latestVoice = app.container.settingsRepo.voiceSettings.value
-        val interruptNow = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
+        val origin = if (startedInTicker) com.forgemind.app.data.model.VoiceInputOrigin.EDGE_MICROPHONE
+            else com.forgemind.app.data.model.VoiceInputOrigin.WINDOWED_CHAT
+        val interruptNow = latestVoice.voiceInterruptMode.shouldInterrupt(origin)
         val shouldSend = interruptNow || startedInTicker || overlayMode == OverlayMode.TICKER || latestVoice.autoSendAfterVoice
         if (shouldSend) {
             statusTextView.text = getString(R.string.floating_ready)

@@ -164,6 +164,7 @@ data class LiveCapabilityAvailability(
 
         return buildString {
             appendLine("=== LIVE CAPABILITY LEVER (ACTIVE vs UNAVAILABLE NOW) ===")
+            appendLine("Names in this summary are subsystem/area labels, NOT callable tool names. Discover canonical commands with capabilities_catalog or codemode_search. media counts describe configuration, not a successful network probe. probe_commands is a check_environment_status argument; editor_read is not a command (use file_read for disk content or editor_list_tabs for open buffers); memory_save is not a command (memory_propose requires owner review); local_ai is an area (local_ai_status / local_analyze_text / local_analyze_image).")
             appendLine("ACTIVE NOW: ${active.joinToString(", ")}.")
             if (unavailable.isNotEmpty()) {
                 append("UNAVAILABLE NOW (do NOT call until enabled by user): ${unavailable.joinToString("; ")}.")

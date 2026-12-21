@@ -4040,7 +4040,7 @@ class AgentBrowserController(
                 if (!el && cfg.action === 'press_enter') {
                   el = document.activeElement;
                 }
-                if (!el) return 'ERR: Element not found (' + JSON.stringify(cfg) + ')';
+                if (!el) return 'ERR: ELEMENT_NOT_FOUND action=' + cfg.action + ' index=' + (cfg.index === undefined ? 'unset' : cfg.index) + ' selector_provided=' + Boolean(cfg.selector) + ' text_target_provided=' + Boolean(cfg.text);
                 try {
                   el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
                 } catch (_) {

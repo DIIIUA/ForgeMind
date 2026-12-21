@@ -27,6 +27,41 @@ class ModelHandoffTests {
         msg("handoff", 2, "SYSTEM", ModelHandoffPolicy.encode(packet)).copy(
             toolName = ModelHandoffPolicy.EVENT_TOOL_NAME, parentMessageId = parent)
 
+    private fun previousFromBodiesAndHeaders(messages: List<ChatMessageEntity>): List<HandoffModel?> {
+        val headers = messages.map { message -> com.forgemind.app.data.history.HistoryMessageHeader(
+            graph = message.copy(content = ""), contentHash = "",
+            handoffTarget = ModelHandoffPolicy.packet(message)?.to) }
+        val byId = headers.associateBy { it.graph.id }
+        return listOf(ModelHandoffPolicy.previousModel(messages),
+            ModelHandoffPolicy.previousModel(headers.map { it.graph }) { byId[it.id]?.handoffTarget })
+    }
+    private fun voiceTask() = com.forgemind.app.voice.realtime.VoiceMessagePolicy.delegation(
+        com.forgemind.app.voice.realtime.VoiceParticipant("owner", "chat", "gemini", "gemini-live"),
+        "run-voice", "Ask the primary chat model to read the file")
+
+    @Test fun `voice delegation captions and archived conversation do not switch the primary model`() {
+        for (voice in listOf(voiceTask(), voiceTask().copy(id = "voice-caption-1"),
+            voiceTask().copy(id = "voice-conversation-closed"))) {
+            assertEquals(listOf(from, from), previousFromBodiesAndHeaders(listOf(msg("main", 1), voice)))
+        }
+    }
+    @Test fun `voice in a new chat cannot invent a prior primary model`() {
+        assertEquals(listOf(null, null), previousFromBodiesAndHeaders(listOf(voiceTask())))
+    }
+    @Test fun `real primary model change remains detectable after voice delegation`() {
+        val actual = HandoffModel("third", "c")
+        val reply = msg("new-main", 2).copy(providerId = actual.providerId, modelId = actual.modelId)
+        assertEquals(listOf(actual, actual), previousFromBodiesAndHeaders(listOf(msg("old", 1), reply, voiceTask())))
+    }
+    @Test fun `saved primary handoff remains authoritative through a later voice message`() {
+        val target = HandoffModel("new", "b")
+        assertEquals(listOf(target, target), previousFromBodiesAndHeaders(listOf(msg("old", 1), event(), voiceTask())))
+    }
+    @Test fun `voice filtering preserves context exclusion for primary model identity`() {
+        val excluded = msg("excluded", 2).copy(providerId = "excluded", modelId = "x", excludedFromContext = true)
+        assertEquals(listOf(from, from), previousFromBodiesAndHeaders(listOf(msg("main", 1), excluded, voiceTask())))
+    }
+
     @Test fun `empty and unknown legacy history do not invent a source model`() {
         assertNull(ModelHandoffPolicy.previousModel(emptyList()))
         assertNull(ModelHandoffPolicy.previousModel(listOf(msg("legacy", 0).copy(providerId = null))))

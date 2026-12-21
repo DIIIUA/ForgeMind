@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">Okuma · %1$s</string>
+    <string name="tool_action_edit_fmt">Düzenleme · %1$s</string>
+    <string name="tool_action_object_fmt">İşlemler · %1$s</string>
+    <string name="tool_action_progress_fmt">%2$d işlemin %1$d tanesi tamamlandı</string>
+    <string name="tool_action_errors_fmt">Hata: %1$d</string>
+    <string name="tool_action_expand">Grubu genişlet</string>
+    <string name="tool_action_collapse">Grubu daralt</string>
+</resources>

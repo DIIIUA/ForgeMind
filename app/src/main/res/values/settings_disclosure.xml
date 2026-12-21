@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">Expanded</string>
+    <string name="settings_section_collapsed">Collapsed</string>
+    <string name="settings_section_connection">Connection and access</string>
+    <string name="settings_section_models">Models and generation</string>
+    <string name="settings_section_appearance">Colors and appearance</string>
+    <string name="settings_section_windows">Windows and layout</string>
+    <string name="settings_section_advanced">Advanced settings</string>
+    <string name="settings_section_instructions">Instructions</string>
+    <string name="settings_section_termux">Termux setup</string>
+    <string name="settings_section_chat_history">Chat archives and shared context</string>
+    <string name="settings_section_terminal_colors">Terminal colors</string>
+    <string name="settings_section_backup_recovery">Backup recovery</string>
+    <string name="settings_section_sync_recovery">Sync recovery</string>
+    <string name="settings_section_ssh_editor">SSH connection settings</string>
+    <string name="settings_section_android_permissions">Android permissions</string>
+    <string name="settings_section_quick_help">Setup guide</string>
+</resources>

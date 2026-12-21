@@ -1,0 +1,7 @@
+<resources>
+    <string name="new_chat_defaults_title">New chats</string>
+    <string name="new_chat_defaults_enabled">Use a fixed provider and model</string>
+    <string name="new_chat_model_id">Default model ID</string>
+    <string name="new_chat_provider_missing">This provider was removed. Choose another or turn off the fixed default.</string>
+    <string name="new_chat_defaults_hint">Applies to ordinary chats, including chats created by Spark. Otherwise the selected text AI connection is used. Existing fallback through favorite models stays available.</string>
+</resources>

@@ -288,7 +288,7 @@ class LanAndCustomProviderTests {
     }
 
     @Test
-    fun `orderedProviderConfigs includes all built-in and user-created LAN and Custom providers`() {
+    fun `orderedProviderConfigs includes configured providers without adding templates`() {
         val customLan = ProviderConfig(
             providerId = "lan_ollama_192_168_1_50_11434",
             customDisplayName = "My Rig Ollama",
@@ -307,7 +307,7 @@ class LanAndCustomProviderTests {
                 customLan.providerId to customLan
             )
         )
-        assertTrue(ordered.size >= ProviderType.entries.size + 2)
+        assertEquals(2, ordered.size)
         assertTrue(ordered.any { it.providerId == customLan.providerId })
         assertTrue(ordered.any { it.providerId == customExt.providerId })
     }

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import com.forgemind.app.ui.components.ContextRing
+import com.forgemind.app.ui.components.sparkAccentColor
 import com.forgemind.app.ui.components.StatusDot
 import com.forgemind.app.ui.components.rememberConnectionHeaderSummary
 import com.forgemind.app.ui.theme.ForgeType
@@ -199,6 +200,7 @@ import com.forgemind.app.data.db.ChatSessionEntity
 import com.forgemind.app.data.model.AttachmentPickSource
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ContextWindowResolver
+import com.forgemind.app.data.model.effectiveRealtimeProfile
 import com.forgemind.app.data.model.FileBrowserFilterEngine
 import com.forgemind.app.data.model.FileListFilterState
 import com.forgemind.app.data.model.LlmRole
@@ -321,6 +323,9 @@ fun ChatScreen(
     val isTtsPaused by vm.isTtsPaused.collectAsState()
     val speakingMessageId by vm.speakingMessageId.collectAsState()
     val voiceSettings by vm.voiceSettings.collectAsState()
+    val sparkStates by vm.sparkStates.collectAsState()
+    val sparkEditor by vm.sparkEditor.collectAsState()
+    sparkEditor?.let { request -> SparkEditorDialog(vm,request,currentSession) { onOpenSettingsTab("VOICE") } }
     val agentBrowserTurbo by vm.agentBrowserTurbo.collectAsState()
     val agentBrowserTabs by vm.agentBrowserTabs.collectAsState()
 
@@ -360,6 +365,32 @@ fun ChatScreen(
     val context = LocalContext.current
     val handsFreeState by vm.handsFreeState.collectAsState()
     val realtimeAmplitude by vm.realtimeVoiceAmplitude.collectAsState()
+    val dictationTranscribing by vm.isTranscribingVoice.collectAsState()
+    val dictationSession by vm.chatDictation.collectAsState()
+    var showMicrophoneMode by remember { mutableStateOf(false) }
+    if (showMicrophoneMode) com.forgemind.app.ui.components.CompactFeatureDialog(
+        stringResource(R.string.dictation_mode_title), { showMicrophoneMode = false }) {
+        com.forgemind.app.ui.components.DictationModeSelector(voiceSettings.dictationMode, vm::setDictationMode,
+            autoSend = { voiceSettings.shouldAutoSendDictation(it) }, onAutoSend = vm::setDictationAutoSend)
+    }
+    var pendingDictationTap by remember { mutableStateOf<String?>(null) }
+    val requestDictationMic = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+        val target = pendingDictationTap; pendingDictationTap = null
+        if (granted && target != null && vm.currentSessionId.value == target &&
+            vm.voiceSettings.value.dictationMode == com.forgemind.app.data.model.DictationMode.TAP_TO_RECORD) {
+            vm.toggleChatDictation(quickActionsWindowed)
+        } else vm.showToast(context.getString(if (granted) R.string.dictation_permission_ready else R.string.perm_mic_required))
+    }
+    fun canStartDictation(tap: Boolean): Boolean {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            pendingDictationTap = if (tap) vm.currentSessionId.value else null
+            requestDictationMic.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+        return granted
+    }
     var showVoiceConversationSettings by remember { mutableStateOf(false) }
     if (showVoiceConversationSettings) com.forgemind.app.ui.components.CompactFeatureDialog(
         stringResource(R.string.voice_handsfree_title), { showVoiceConversationSettings = false }) {
@@ -419,14 +450,18 @@ fun ChatScreen(
     val scannedCtxForSession = scannedModels[activeProvId]
         ?.firstOrNull { it.id == activeSessionModel.trim() }
         ?.contextLength
-    val contextWindow = activeProvCfg.resolveContextWindowForModel(
+    val sparkContextProfile = if(session?.chatMode=="spark") com.forgemind.app.data.model.SparkChatConfig.decode(session.sparkConfigJson)
+        .resolve(voiceSettings,session.modelId)?.effectiveRealtimeProfile() else null
+    val contextWindow = if(session?.chatMode=="spark") {
+        if(sparkContextProfile?.protocol==com.forgemind.app.data.model.RealtimeVoiceProtocol.GEMINI_LIVE) 128000 else 0
+    } else activeProvCfg.resolveContextWindowForModel(
         targetModelId = activeSessionModel,
         scannedContextLength = scannedCtxForSession,
         preferStoredCurrent = (activeProvCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
             activeProvCfg.effectiveCategory() == ProviderCategory.CUSTOM) && scannedCtxForSession == null
     )
     LaunchedEffect(activeProvId, activeSessionModel) {
-        vm.ensureModelContextResolved(activeProvId, activeSessionModel)
+        if (session?.chatMode!="spark" && activeProvId in providerConfigs) vm.ensureModelContextResolved(activeProvId, activeSessionModel)
     }
 
     val visibleMessages = remember(branchView.activeMessages) {
@@ -506,38 +541,59 @@ fun ChatScreen(
         if (!com.forgemind.app.quickcontrols.QuickChatDispatch.matches(request, session?.id, quickActionsWindowed, isTopChatWindow)) return@LaunchedEffect
         if (!vm.claimQuickChatAction(request)) return@LaunchedEffect
         when (request.action) {
-            com.forgemind.app.quickcontrols.QuickChatAction.INSTRUCTIONS -> promptDialogSession = session
-            com.forgemind.app.quickcontrols.QuickChatAction.MEMORY -> showMemory = true
-            com.forgemind.app.quickcontrols.QuickChatAction.KNOWLEDGE -> vm.openKnowledge()
-            com.forgemind.app.quickcontrols.QuickChatAction.ASSISTANTS -> showAssistants = true
-            com.forgemind.app.quickcontrols.QuickChatAction.TEAM -> vm.openTeamWorkspace()
-            com.forgemind.app.quickcontrols.QuickChatAction.CONTEXT -> showCompactConfirmDialog = true
-            com.forgemind.app.quickcontrols.QuickChatAction.TASK_PLAN -> vm.openTaskPlan(request.sessionId)
-            com.forgemind.app.quickcontrols.QuickChatAction.SCHEDULES -> vm.showSchedules.value = true
-            com.forgemind.app.quickcontrols.QuickChatAction.PERMISSIONS -> showChatPermissions = true
-            com.forgemind.app.quickcontrols.QuickChatAction.USAGE -> { usageMessage = null; showUsage = true }
+            com.forgemind.app.quickcontrols.QuickChatAction.NEW_SPARK ->
+                if(vm.sparkEditor.value?.sessionId==null && vm.sparkEditor.value!=null) vm.sparkEditor.value=null else vm.openSparkEditor()
+            com.forgemind.app.quickcontrols.QuickChatAction.SPARK_PROFILE ->
+                if(vm.sparkEditor.value!=null) vm.sparkEditor.value=null else vm.openSparkEditor(session?.takeIf {it.chatMode=="spark"}?.id)
+            com.forgemind.app.quickcontrols.QuickChatAction.INSTRUCTIONS -> promptDialogSession =
+                if (promptDialogSession?.id == request.sessionId) null else session
+            com.forgemind.app.quickcontrols.QuickChatAction.MEMORY -> showMemory = !showMemory
+            com.forgemind.app.quickcontrols.QuickChatAction.KNOWLEDGE ->
+                if (vm.knowledgeDialogSession.value == request.sessionId) vm.closeKnowledge() else vm.openKnowledge()
+            com.forgemind.app.quickcontrols.QuickChatAction.ASSISTANTS -> showAssistants = !showAssistants
+            com.forgemind.app.quickcontrols.QuickChatAction.TEAM ->
+                if (vm.teamWorkspaceSession.value == request.sessionId) vm.closeTeamWorkspace() else vm.openTeamWorkspace()
+            com.forgemind.app.quickcontrols.QuickChatAction.CONTEXT -> showCompactConfirmDialog = !showCompactConfirmDialog
+            com.forgemind.app.quickcontrols.QuickChatAction.TASK_PLAN ->
+                if (vm.taskPlanDialogSession.value == request.sessionId) vm.closeTaskPlan() else vm.openTaskPlan(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.SCHEDULES -> vm.showSchedules.value = !vm.showSchedules.value
+            com.forgemind.app.quickcontrols.QuickChatAction.PERMISSIONS -> showChatPermissions = !showChatPermissions
+            com.forgemind.app.quickcontrols.QuickChatAction.USAGE -> {
+                showUsage = !showUsage || usageMessage != null
+                usageMessage = null
+            }
             com.forgemind.app.quickcontrols.QuickChatAction.HISTORY_SYNC -> {
                 showHistorySyncSettings = true
                 val active = vm.historySyncState.value.phase in setOf(com.forgemind.app.data.sync.HistorySyncPhase.QUEUED,
                     com.forgemind.app.data.sync.HistorySyncPhase.RUNNING, com.forgemind.app.data.sync.HistorySyncPhase.WAITING)
                 if (active) vm.stopHistorySync() else vm.synchronizeHistory()
             }
-            com.forgemind.app.quickcontrols.QuickChatAction.HISTORY_SYNC_SETTINGS -> showHistorySyncSettings = true
-            com.forgemind.app.quickcontrols.QuickChatAction.MERGE_BRANCH -> vm.openMergeBranchDialog(request.sessionId)
-            com.forgemind.app.quickcontrols.QuickChatAction.CONTINUE_CHAT -> vm.openContinueProjectForSession(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.HISTORY_SYNC_SETTINGS -> showHistorySyncSettings = !showHistorySyncSettings
+            com.forgemind.app.quickcontrols.QuickChatAction.MERGE_BRANCH ->
+                if (vm.mergeBranchDialogSessionId.value == request.sessionId) vm.closeMergeBranchDialog() else vm.openMergeBranchDialog(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.CONTINUE_CHAT ->
+                if (vm.continueProjectDialogState.value?.sourceSessionId == request.sessionId) vm.closeContinueProjectDialog() else vm.openContinueProjectForSession(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.COPY_CHAT -> vm.copyCurrentConversation {
                 com.forgemind.app.ui.components.copyToClipboard(context, "ForgeMind", it)
             }
             com.forgemind.app.quickcontrols.QuickChatAction.EXPORT_CHAT -> onExportMarkdown()
-            com.forgemind.app.quickcontrols.QuickChatAction.SEARCH -> vm.showChatSearch.value = true
-            com.forgemind.app.quickcontrols.QuickChatAction.MODELS -> showModelSheet = true
-            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE -> launchHandsFreeVoice()
+            com.forgemind.app.quickcontrols.QuickChatAction.SEARCH -> {
+                vm.showChatSearch.value = !vm.showChatSearch.value
+                if (!vm.showChatSearch.value) {
+                    vm.chatSearchQuery.value = ""
+                    vm.chatSearchTarget.value = null
+                }
+            }
+            com.forgemind.app.quickcontrols.QuickChatAction.MODELS -> showModelSheet = !showModelSheet
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE ->
+                if (handsFreeState.active) vm.stopHandsFreeVoice() else launchHandsFreeVoice()
             com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_PAUSE -> vm.toggleHandsFreePause()
             com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_END -> vm.stopHandsFreeVoice()
-            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_SETTINGS -> { showVoiceConversationSettings = true }
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_SETTINGS -> { showVoiceConversationSettings = !showVoiceConversationSettings }
             com.forgemind.app.quickcontrols.QuickChatAction.PAUSE -> vm.requestTaskPause(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.RESUME -> vm.resumeLiveTask(request.sessionId)
-            com.forgemind.app.quickcontrols.QuickChatAction.API_JOURNAL -> vm.openApiJournal(request.sessionId)
+            com.forgemind.app.quickcontrols.QuickChatAction.API_JOURNAL ->
+                if (vm.apiJournalVisible.value && vm.apiJournalSession.value == request.sessionId) vm.closeApiJournal() else vm.openApiJournal(request.sessionId)
         }
     }
 
@@ -578,6 +634,7 @@ fun ChatScreen(
                     searchBusy = searchBusy,
                     currentSessionId = session?.id,
                     onSearchQuery = { vm.searchSessions(it) },
+                    onNewSpark = { vm.openSparkEditor(); scope.launch { drawerState.close() } },
                     onNewChat = { folderId ->
                         vm.createNewSession(folderId)
                         scope.launch { drawerState.close() }
@@ -655,8 +712,8 @@ fun ChatScreen(
             } else {
                 0
             }
-            val contextRatio = displayedContextTokens.toFloat() /
-                contextWindow.coerceAtLeast(1024).toFloat()
+            val contextRatio = if(contextWindow>0) displayedContextTokens.toFloat() /
+                contextWindow.coerceAtLeast(1024).toFloat() else 0f
             val contextPct = (contextRatio.coerceIn(0f, 1f) * 100f).toInt()
             val openAiWindowsCount = agentBrowserTabs.size
             val localizedDefaultTitle = stringResource(R.string.floating_new_chat)
@@ -664,7 +721,10 @@ fun ChatScreen(
                 it.isNotBlank() && !com.forgemind.app.data.model.DefaultChatTitles.isDefault(it, localizedDefaultTitle)
             } ?: localizedDefaultTitle
             val modelShort = (session?.modelId ?: activeProvCfg.modelId).substringAfterLast('/')
-            val modelDot = resolveProviderStatusDotColor(
+            val modelDot = if(session?.chatMode=="spark") {
+                val live=sparkStates[session.id]
+                when { live?.error!=null -> ForgeColors.DangerRed; live?.active==true -> sparkAccentColor(); else -> ForgeColors.TextSecondary }
+            } else resolveProviderStatusDotColor(
                 config = activeProvCfg,
                 activeProviderId = activeProvId,
                 providerHealth = providerHealth
@@ -769,12 +829,14 @@ fun ChatScreen(
                         iconSize = 20.dp
                     )
                 }
-                val contextHigh = session != null && ContextWindowResolver.isNearContextLimit(
+                val contextHigh = if(session?.chatMode=="spark") contextWindow>0 && contextRatio>=.9f
+                    else session != null && ContextWindowResolver.isNearContextLimit(
                     usedTokens = displayedContextTokens,
                     maxTokens = activeProvCfg.maxTokens,
                     contextWindow = contextWindow
                 )
-                val ringDesc = stringResource(R.string.chat_context_ring_desc, contextPct)
+                val ringDesc = if(session?.chatMode=="spark" && contextWindow==0) stringResource(R.string.live_context_open_unknown)
+                    else stringResource(R.string.chat_context_ring_desc, contextPct)
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -835,15 +897,15 @@ fun ChatScreen(
                         val planActive = session?.id?.let { curPlan?.forSession(it)?.planningEnabled == true } == true
                         ChatOverflowActionsDialog(
                             speakMode = voiceSettings.autoSpeakMode(),
+                            dictationMode = voiceSettings.dictationMode,
                             tickerOn = tickerOn,
                             pendingMemoryProposals = currentChatProposals.size,
                             taskPlanActive = planActive,
                             syncingHistory = syncing,
                             syncActionEnabled = syncing || !syncSettingsBusy,
                             onDismiss = { showChatMenu = false },
-                            onPinAction = { id, label -> vm.pinQuickControl(com.forgemind.app.data.model.QuickControlBinding(id), label) },
                             onCycleSpeakMode = { vm.cycleAutoSpeakMode() },
-                            onLaunchHandsFreeVoice = { launchHandsFreeVoice() },
+                            onOpenMicrophoneMode = { showMicrophoneMode = true },
                             onToggleTicker = { vm.toggleAiTicker() },
                             onOpenInstructions = { session?.let { promptDialogSession = it } },
                             onOpenMemory = {
@@ -1432,6 +1494,9 @@ fun ChatScreen(
 
             // Composer: the only bordered element besides code blocks.
             val composerShape = ForgeRadius.ShapeL
+            val isCommandDraft = commandMode || com.forgemind.app.ui.ChatTerminalCommand.extract(composerText) != null
+            val hasDraft = composerText.isNotBlank() || draftAttachments.isNotEmpty()
+            val dictatingHere = dictationSession != null && dictationSession?.sessionId == currentSession?.id
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1485,40 +1550,7 @@ fun ChatScreen(
                     }
                 }
 
-                if (commandMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            FmIcons.Terminal,
-                            contentDescription = null,
-                            tint = ForgeColors.AccentAmber,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.chat_cmd_mode_banner),
-                            fontSize = ForgeType.Caption,
-                            color = ForgeColors.AccentAmber,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ForgeIconButton(
-                            icon = FmIcons.Close,
-                            contentDescription = stringResource(R.string.action_close),
-                            onClick = { vm.setCommandMode(false) },
-                            tint = ForgeColors.AccentAmber,
-                            size = 26.dp,
-                            iconSize = 14.dp
-                        )
-                    }
-                }
-
-                if (isRecording) {
+                if (isRecording || dictationTranscribing) {
                     val recTransition = rememberInfiniteTransition(label = "recPulse")
                     val recAlpha by recTransition.animateFloat(
                         initialValue = 0.35f,
@@ -1548,7 +1580,8 @@ fun ChatScreen(
                                 .alpha(recAlpha)
                                 .background(ForgeColors.DangerRed, CircleShape)
                         )
-                        Text(stringResource(R.string.chat_recording), fontSize = ForgeType.Body, color = ForgeColors.TextPrimary)
+                        Text(stringResource(if (dictationTranscribing) R.string.toast_transcribing_voice else R.string.chat_recording),
+                            fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         LinearProgressIndicator(
                             progress = { smoothedAmp },
                             modifier = Modifier
@@ -1566,52 +1599,54 @@ fun ChatScreen(
                             size = 32.dp,
                             iconSize = 16.dp
                         )
-                        ForgeIconButton(
-                            icon = FmIcons.Stop,
-                            contentDescription = stringResource(R.string.action_stop),
-                            onClick = onRequestVoiceRecord,
-                            active = true,
-                            activeColor = ForgeColors.DangerRed,
-                            tint = ForgeColors.DangerRed,
-                            size = 32.dp,
-                            iconSize = 16.dp
-                        )
                     }
                 }
 
                 val inputHint = stringResource(R.string.chat_input_hint)
-                BasicTextField(
-                    value = composerText,
-                    onValueChange = { vm.updateComposerText(it) },
-                    textStyle = TextStyle(
-                        fontFamily = InterFont,
-                        fontSize = ForgeType.Body,
-                        lineHeight = 22.sp,
-                        color = ForgeColors.TextPrimary
-                    ),
-                    cursorBrush = SolidColor(ForgeColors.AccentText),
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .padding(horizontal = 12.dp, vertical = 11.dp)
-                        .semantics { contentDescription = inputHint },
-                    decorationBox = { inner ->
-                        Box {
-                            if (composerText.isEmpty()) {
-                                Text(inputHint, fontSize = ForgeType.Body, lineHeight = 22.sp, color = ForgeColors.TextTertiary, maxLines = 1)
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
+                    BasicTextField(
+                        value = composerText,
+                        onValueChange = { vm.updateComposerText(it) },
+                        textStyle = TextStyle(
+                            fontFamily = InterFont,
+                            fontSize = ForgeType.Body,
+                            lineHeight = 22.sp,
+                            color = ForgeColors.TextPrimary
+                        ),
+                        cursorBrush = SolidColor(ForgeColors.AccentText),
+                        maxLines = 6,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 8.dp, vertical = 13.dp)
+                            .semantics { contentDescription = inputHint },
+                        decorationBox = { inner ->
+                            Box {
+                                if (composerText.isEmpty()) {
+                                    Text(inputHint, fontSize = ForgeType.Body, lineHeight = 22.sp, color = ForgeColors.TextTertiary, maxLines = 1)
+                                }
+                                inner()
                             }
-                            inner()
                         }
-                    }
-                )
+                    )
+                    com.forgemind.app.ui.components.ChatComposerPrimaryAction(
+                        command = isCommandDraft, running = isRunningHere, hasDraft = hasDraft, dictating = dictatingHere,
+                        onSend = { vm.sendMessage() },
+                        onNow = { vm.sendMessage(mode = QueuedInputMode.NEXT_STEP) },
+                        onStop = { vm.stopAgent(session?.id) })
+                }
+                com.forgemind.app.ui.components.ChatComposerSecondaryActions(
+                    command = isCommandDraft, running = isRunningHere, hasDraft = hasDraft, dictating = dictatingHere,
+                    onAfter = { vm.sendMessage(mode = QueuedInputMode.AFTER_RUN) },
+                    onStop = { vm.stopAgent(session?.id) })
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
+                        .height(48.dp)
+                        .padding(end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     ForgeIconButton(
                         icon = FmIcons.Add,
@@ -1622,40 +1657,32 @@ fun ChatScreen(
                     )
                     ForgeIconButton(
                         icon = FmIcons.Terminal,
-                        contentDescription = stringResource(R.string.chat_cmd_mode_desc),
+                        contentDescription = if (commandMode) stringResource(R.string.action_close) + " · " + stringResource(R.string.chat_cmd_mode_desc) else stringResource(R.string.chat_cmd_mode_desc),
                         onClick = { vm.setCommandMode(!commandMode) },
                         active = commandMode,
                         activeColor = ForgeColors.AccentAmber,
                         tint = if (commandMode) ForgeColors.AccentAmber else ForgeColors.TextSecondary,
-                        size = 40.dp,
+                        size = 44.dp,
                         iconSize = 19.dp
                     )
-                    val isCommandDraft = commandMode || com.forgemind.app.ui.ChatTerminalCommand.extract(composerText) != null
-                    val hasDraft = composerText.isNotBlank() || draftAttachments.isNotEmpty()
-                    val showQueueActions = isRunningHere && !isCommandDraft && hasDraft
-                    if (showQueueActions) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    } else {
+                    run {
                         Box(modifier = Modifier.weight(1f)) {
                             val tickerEnabled = vm.edgeWorkspaceConfig.collectAsState().value.tickerEnabled
                             val turboDesc = stringResource(if (agentBrowserTurbo) R.string.turbo_toggle_turn_off else R.string.turbo_toggle_turn_on)
                             Row(
                                 modifier = Modifier
-                                    .height(32.dp)
+                                    .fillMaxWidth()
+                                    .height(36.dp)
                                     .clip(ForgeRadius.ShapeM)
                                     .background(ForgeColors.SurfaceElevated)
                                     .clickable(onClickLabel = connSheetLabel) { showConnectionsSheet = true }
                                     .semantics { contentDescription = connSheetLabel }
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .horizontalScroll(rememberScrollState()),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                com.forgemind.app.ui.components.ConnectionMarqueeRow(
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     HeaderStatusDot(
                                         label = connSummary.sshText ?: "SSH",
@@ -1720,86 +1747,24 @@ fun ChatScreen(
                                     FmIcons.ChevronDown,
                                     contentDescription = null,
                                     tint = ForgeColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
                     }
-                    if (!showQueueActions || isRecording) ForgeIconButton(
-                        icon = if (isRecording) FmIcons.Stop else FmIcons.Mic,
-                        contentDescription = stringResource(R.string.chat_voice_input_desc),
-                        onClick = onRequestVoiceRecord,
-                        active = isRecording,
-                        activeColor = ForgeColors.DangerRed,
-                        tint = if (isRecording) ForgeColors.DangerRed else ForgeColors.TextSecondary,
-                        size = 44.dp,
-                        iconSize = 20.dp
-                    )
-                    if (showQueueActions) {
-                        // Agent is busy and the user typed something: keep Stop visible even on compact 360dp widths.
-                        ForgeActionPill(
-                            text = stringResource(R.string.queue_send_after),
-                            icon = FmIcons.Clock,
-                            onClick = { vm.sendMessage(mode = QueuedInputMode.AFTER_RUN) },
-                            minHeight = 44.dp,
-                            horizontalPadding = 10.dp
-                        )
-                        if (isRunningHere) {
-                            ForgeFilledButton(
-                                text = stringResource(R.string.queue_send_now),
-                                icon = FmIcons.ArrowUp,
-                                onClick = { vm.sendMessage(mode = QueuedInputMode.NEXT_STEP) },
-                                horizontalPadding = 12.dp
-                            )
-                        }
-                        ForgeIconButton(
-                            icon = FmIcons.Stop,
-                            contentDescription = stringResource(R.string.action_stop_full),
-                            onClick = { vm.stopAgent(session?.id) },
-                            tint = ForgeColors.DangerRed,
-                            size = 44.dp,
-                            iconSize = 20.dp
-                        )
-                    } else if (isRunningHere && !isCommandDraft) {
-                        val stopDesc = stringResource(R.string.action_stop_full)
-                        Row(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .clip(ForgeRadius.ShapeL)
-                                .background(ForgeColors.DangerRed.copy(alpha = 0.14f))
-                                .clickable(onClickLabel = stopDesc) { vm.stopAgent(session?.id) }
-                                .padding(start = 14.dp, end = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(FmIcons.Stop, contentDescription = null, tint = ForgeColors.DangerRed, modifier = Modifier.size(16.dp))
-                            Text(
-                                stringResource(R.string.action_stop),
-                                fontSize = ForgeType.Body,
-                                fontWeight = FontWeight.SemiBold,
-                                color = ForgeColors.DangerRed
-                            )
-                        }
-                    } else {
-                        val canSend = composerText.isNotBlank() || draftAttachments.isNotEmpty()
-                        val sendDesc = stringResource(if (isCommandDraft) R.string.chat_review_command_desc else R.string.action_send)
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(if (canSend) ForgeColors.AccentFill else ForgeColors.SurfaceElevated)
-                                .clickable(enabled = canSend, role = Role.Button, onClickLabel = sendDesc) { vm.sendMessage() }
-                                .semantics { contentDescription = sendDesc },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                FmIcons.ArrowUp,
-                                contentDescription = null,
-                                tint = if (canSend) ForgeColors.OnAccentFill else ForgeColors.TextDisabled,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                    com.forgemind.app.ui.components.ChatDictationMic(
+                        mode = voiceSettings.dictationMode, chatId = currentSession?.id, recording = isRecording,
+                        enabled = !dictationTranscribing && !handsFreeState.active,
+                        onToggle = { if (vm.chatDictation.value != null || isRecording || canStartDictation(tap = true)) vm.toggleChatDictation(quickActionsWindowed) },
+                        onStartHold = {
+                            if (vm.chatDictation.value != null || isRecording) { vm.toggleChatDictation(quickActionsWindowed); null }
+                            else if (canStartDictation(tap = false)) vm.startChatDictation(quickActionsWindowed) else null
+                        },
+                        onFinishHold = vm::finishChatDictation, onCancelHold = vm::cancelChatDictation)
+                    com.forgemind.app.ui.components.ChatHandsFreeButton(
+                        active = handsFreeState.active,
+                        enabled = handsFreeState.active || !isRecording && !dictationTranscribing,
+                        onClick = { if (handsFreeState.active) vm.onHandsFreeOrbTap() else launchHandsFreeVoice() })
                 }
             }
         }
@@ -1807,7 +1772,10 @@ fun ChatScreen(
 
     pendingChatCommand?.let { ChatCommandConfirmDialog(it, vm::confirmChatCommand, vm::dismissChatCommand) }
 
-    if (showModelSheet) {
+    if (showModelSheet && session?.chatMode=="spark") {
+        LaunchedEffect(session?.id) { vm.openSparkEditor(session?.id); showModelSheet=false }
+    }
+    if (showModelSheet && session?.chatMode!="spark") {
         ModelPickerBottomSheet(
             currentProviderId = activeProvId,
             currentModelId = session?.modelId ?: activeProvCfg.modelId,
@@ -1980,6 +1948,10 @@ fun ChatScreen(
                         showConnectionsSheet = false
                         onOpenSettingsTab("__ROOT__")
                     },
+                    onOpenSettingsTab = { target ->
+                        showConnectionsSheet = false
+                        onOpenSettingsTab(target)
+                    },
                     onAccessibilityDisclosureAccepted = { vm.recordAccessibilityDisclosureAccepted() }
                 )
             }
@@ -1992,7 +1964,10 @@ fun ChatScreen(
     if (showAssistants) AssistantProfilesDialog(vm) { showAssistants = false }
     if (showMemory) MemoryManagerDialog(vm) { showMemory = false }
 
-    if (showCompactConfirmDialog && session != null) {
+    if (showCompactConfirmDialog && session?.chatMode=="spark") {
+        SparkContextDialog(vm,session,voiceSettings,sparkStates[session.id]) {showCompactConfirmDialog=false}
+    }
+    if (showCompactConfirmDialog && session != null && session.chatMode!="spark") {
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,
             assistantProfiles.firstOrNull { it.id == session.assistantId }?.historyMessageLimit, activeProvCfg.historyMessageLimit)
         val effectiveDialogLimit = com.forgemind.app.agent.ContextHistoryPolicy.effectiveLimit(session.historyMessageLimit, inheritedLimit)
@@ -2625,6 +2600,29 @@ private fun ModelPickerBottomSheet(
 ) {
     val allOrderedProviders = remember(providerConfigs, hiddenBuiltInProviders) {
         SettingsRepository.orderedProviderConfigs(providerConfigs, hiddenBuiltInProviders)
+    }
+    if (allOrderedProviders.isEmpty()) {
+        com.forgemind.app.ui.components.CompactFeatureDialog(stringResource(R.string.chat_provider_modal_title), onDismiss) {
+            Text(stringResource(R.string.providers_empty_hint), color = ForgeColors.TextSecondary)
+            val orphanFavorites = favoriteModels.distinct().mapNotNull { token ->
+                val provider = token.substringBefore("::", ""); val model = token.substringAfter("::", "")
+                if (provider.isBlank() || model.isBlank()) null else Triple(token, provider, model)
+            }
+            if (orphanFavorites.isNotEmpty()) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                items(orphanFavorites, key = { it.first }) { (_, provider, model) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("$model · $provider", Modifier.weight(1f), color = ForgeColors.TextSecondary, maxLines = 2)
+                        IconButton(onClick = { onRemoveFavorite(provider, model) }) {
+                            Icon(FmIcons.Close, stringResource(R.string.model_favorite_remove, model))
+                        }
+                    }
+                }
+            }
+            Button(onClick = { onDismiss(); onOpenSettings() }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.providers_add_template))
+            }
+        }
+        return
     }
     var selectedProv by remember {
         mutableStateOf(

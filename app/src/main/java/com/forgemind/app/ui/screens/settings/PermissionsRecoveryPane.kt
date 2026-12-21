@@ -570,6 +570,7 @@ internal fun PermissionsRecoveryHeaderAndList(
                 it != SetupGrant.STORAGE || Build.VERSION.SDK_INT >= 30
             }
         }
+        com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_android_permissions)) {
         ForgeGroup {
             visibleGrants.forEachIndexed { index, grant ->
                 if (index > 0) ForgeRowDivider()
@@ -628,6 +629,7 @@ internal fun PermissionsRecoveryHeaderAndList(
                     }
                 }
             }
+        }
         }
 
         // Opt-in toggle for auto-restoring previously authorized grants via Local ADB

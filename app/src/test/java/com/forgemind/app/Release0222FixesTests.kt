@@ -100,7 +100,7 @@ class Release0222FixesTests {
         assertTrue(AppShutdownCoordinator.shouldShutdownForClassName(null))
         assertTrue(AppShutdownCoordinator.shouldShutdownForClassName(""))
         assertTrue(AppShutdownCoordinator.shouldShutdownForClassName("com.forgemind.app.MainActivity"))
-        assertTrue(AppShutdownCoordinator.shouldShutdownForClassName("com.forgemind.app.edge.EdgeWorkspaceActivity"))
+        assertFalse(AppShutdownCoordinator.shouldShutdownForClassName("com.forgemind.app.edge.EdgeWorkspaceActivity"))
         assertFalse(AppShutdownCoordinator.shouldShutdownForClassName("com.forgemind.app.ui.recovery.StorageRestartActivity"))
         assertFalse(AppShutdownCoordinator.shouldShutdownForClassName("com.forgemind.app.ui.recovery.StorageRecoveryActivity"))
     }
@@ -164,9 +164,9 @@ class Release0222FixesTests {
     }
 
     @Test
-    fun `knowledge and memory tool schemas expose session_id while total built-in count stays 81`() {
+    fun `knowledge and memory tool schemas expose session_id while total built-in count stays 85`() {
         val (registry, _) = testRegistry("mcp_schemas")
-        assertEquals(84, registry.builtInToolCount())
+        assertEquals(85, registry.builtInToolCount())
         val specs = registry.permissionToolSpecs().associateBy { it.name }
         for (toolName in listOf("knowledge_search", "knowledge_manage", "memory_search", "memory_propose")) {
             val props = specs.getValue(toolName).parametersSchema.jsonObject.getValue("properties").jsonObject

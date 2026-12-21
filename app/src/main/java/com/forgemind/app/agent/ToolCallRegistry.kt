@@ -149,8 +149,9 @@ class ToolCallRegistry(private val directory: File? = null) {
         job.cancel(CancellationException("Model requested cancellation of $id"))
         return summary(next)
     }
-    @Synchronized fun cancelForSession(session: String?) {
-        calls.values.filter { session == null || it.sessionId == session }.forEach { c ->
+    @Synchronized fun cancelForSession(session: String?, exceptMessagePrefix: String? = null) {
+        calls.values.filter { (session == null || it.sessionId == session) &&
+            (exceptMessagePrefix==null || !it.messageId.startsWith(exceptMessagePrefix)) }.forEach { c ->
             jobs[c.callId]?.takeIf { it.isActive && c.state in setOf("RUNNING", "CANCEL_REQUESTED") }
                 ?.let { save(c.copy(state = "CANCEL_REQUESTED", cancelRequested = true)); it.cancel() }
         }

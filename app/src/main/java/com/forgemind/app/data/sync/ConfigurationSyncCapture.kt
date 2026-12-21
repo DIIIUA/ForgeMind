@@ -92,7 +92,7 @@ object ConfigurationSyncCapture {
             val protected=secrets(providers.keys,pair.second.map{it.id}.toSet())
             require(protected.strings.isEmpty() && protected.booleans.isEmpty() && protected.ints.isEmpty() && protected.longs.isEmpty() &&
                 protected.floats.isEmpty() && protected.doubles.isEmpty() && protected.stringSets.isEmpty())
-            val allowed=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+
+            val allowed=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+ConfigurationSyncPolicy.independentVoiceSecrets+
                 providers.keys.map{"api_key_$it"}+pair.second.flatMap{listOf("ssh_pwd_${it.id}","ssh_key_${it.id}")}).toSet()
             require(protected.secrets.keys.all{it in allowed})
             // Protected values take precedence over legacy inline values, including an explicit empty string.

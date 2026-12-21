@@ -77,7 +77,7 @@ internal fun WebSearchSettingsPane(vm: MainViewModel) {
     val saved by vm.searchSettings.collectAsState()
     val save = stringResource(R.string.action_save)
 
-    ForgeCard(title = stringResource(R.string.settings_tab_web_search)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.settings_tab_web_search)) {
         // Five engines: wrapping chips keep every name whole.
         ForgeChoiceChips(
             options = SearchEngineType.entries.map { it to it.localizedLabel(context) },
@@ -199,7 +199,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
     val save = stringResource(R.string.action_save)
     fun put(next: AgentSettings) = vm.saveAgentSettings(next)
 
-    ForgeCard(title = stringResource(R.string.settings_perm_preset_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.settings_perm_preset_title)) {
         ForgeSegmented(
             options = listOf(
                 ApprovalMode.ASK to stringResource(R.string.settings_perm_preset_ask),
@@ -297,7 +297,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
         ForgeSwitchRow(stringResource(R.string.settings_auto_snapshot), a.autoSnapshotBeforeEdit, quickControlId = "setting:agent:autoSnapshotBeforeEdit") { put(a.copy(autoSnapshotBeforeEdit = it)) }
     }
 
-    ForgeCard(title = stringResource(R.string.permissions_tools_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.permissions_tools_title)) {
         Text(stringResource(R.string.permissions_tools_explanation), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
         var showTools by remember { mutableStateOf(false) }
         val tools = remember(vm) { vm.permissionTools() }
@@ -326,7 +326,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
         }
     }
 
-    ForgeCard(title = stringResource(R.string.settings_agent_lists_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.settings_agent_lists_title)) {
         ForgeTextSetting(
             label = stringResource(R.string.settings_blocklist_label),
             saved = a.blockedTools.joinToString(", "),
@@ -343,7 +343,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
         )
     }
 
-    ForgeCard(title = stringResource(R.string.agent_team_settings_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.agent_team_settings_title)) {
         Text(stringResource(R.string.agent_team_settings_description), fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary)
         ForgeTextSetting(label = stringResource(R.string.agent_team_max_jobs), saved = a.teamMaxJobsPerRun.toString(),
             onCommit = { put(a.copy(teamMaxJobsPerRun = (it.toIntOrNull() ?: 8).coerceIn(1,16))) }, saveDescription = save, numeric = true)
@@ -357,7 +357,7 @@ internal fun AgentPermissionsSettingsPane(vm: MainViewModel) {
             onCommit={put(a.copy(teamMaxToolCallsPerRun=(it.toIntOrNull() ?: 60).coerceIn(1,1000)))},saveDescription=save,numeric=true)
     }
 
-    ForgeCard(title = stringResource(R.string.settings_agent_limits_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.settings_agent_limits_title)) {
         ForgeTextSetting(
             label = stringResource(R.string.settings_max_turns),
             saved = a.maxTurns.toString(),
@@ -424,6 +424,8 @@ internal fun AgentContextSettingsPane(vm: MainViewModel) {
 
 @Composable
 internal fun ChatArchiveAndFolderContextSection(vm: MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_chat_history), initiallyExpanded = false) {
+
     val cfg by vm.chatArchiveSettings.collectAsState()
     val save = stringResource(R.string.action_save)
 
@@ -576,6 +578,8 @@ internal fun ChatArchiveAndFolderContextSection(vm: MainViewModel) {
         ) {
             Text(stringResource(R.string.archive_apply_now_btn))
         }
+    }
+
     }
 }
 

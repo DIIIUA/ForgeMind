@@ -130,7 +130,9 @@ class TtsSpeedAndChunkTests {
         try {
             val httpClient = OkHttpClient.Builder().build()
             val url = server.url("/tts_stream").toString()
-            val settings = VoiceSettings(ttsSpeed = 1.5f)
+            val settings = VoiceSettings(ttsSpeed = 1.5f,
+                ttsProvider = com.forgemind.app.data.model.TtsProviderType.XTTS_V2,
+                xttsBaseUrl = server.url("/").toString())
             val payload = TtsManager.buildXttsStreamPayload(
                 text = "Testing retry.",
                 language = "en",

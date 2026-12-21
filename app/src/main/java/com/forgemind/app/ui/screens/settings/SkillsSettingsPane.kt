@@ -45,7 +45,7 @@ fun SkillsSettingsPane(vm: MainViewModel) {
     TextButton(onClick={ draftTarget=null;draftName="";draftBody="";editor=true },enabled=!busy && !unavailable) { Text(stringResource(R.string.skills_create)) }
     Text(stringResource(R.string.skills_package_hint),style=MaterialTheme.typography.bodySmall)
     if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    records.forEach { record -> OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+    records.forEach { record -> com.forgemind.app.ui.components.SettingsDisclosure(title = record.bundle.name) { Column(Modifier.padding(12.dp)) {
         Text(record.bundle.name,style=MaterialTheme.typography.titleMedium)
         Text(stringResource(if(record.approved) R.string.skills_enabled else R.string.skills_pending))
         if(record.bundle.description.isNotBlank()) Text(record.bundle.description)

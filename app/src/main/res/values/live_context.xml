@@ -1,0 +1,28 @@
+<resources>
+    <string name="live_context_title">Live context</string>
+    <string name="live_context_expanded">Expanded Gemini Live context</string>
+    <string name="live_context_open_unknown">Open Live context. Model window size is not reported.</string>
+    <string name="live_context_history">Load this chat history when connecting</string>
+    <string name="live_context_budget">Startup context budget, tokens</string>
+    <string name="live_context_budget_hint">Empty or 0: estimated startup budget of 128,000 for Gemini Live, 32,768 for other protocols. You can enter a different budget. Instructions, tools and reply headroom are reserved first. This does not increase the model API limit.</string>
+    <string name="live_context_auto_value">Automatic</string>
+    <string name="live_context_auto">Manage the provider context automatically</string>
+    <string name="live_context_auto_hint">The provider may remove old turns from its active window. Originals remain in this chat and can be read with history tools. With this off, the API may reject a conversation when its window fills.</string>
+    <string name="live_context_thresholds">Window thresholds</string>
+    <string name="live_context_trigger">Start freeing context at, tokens</string>
+    <string name="live_context_target">Retain after freeing context, tokens</string>
+    <string name="live_context_threshold_hint">0 uses provider defaults. A custom target must be below an explicit trigger. Gemini Live trigger: 5,000–128,000. The provider must support the requested values.</string>
+    <string name="live_context_provider_managed">During this connection, the provider manages its own window. Startup history controls still apply.</string>
+    <string name="live_context_invalid">Check the values: non-negative tokens; target below trigger; Gemini trigger between 5,000 and 128,000.</string>
+    <string name="live_context_usage_actual">Last response input reported by provider: %1$d tokens</string>
+    <string name="live_context_usage_estimate">Estimated loaded context: %1$d tokens</string>
+    <string name="live_context_history_stats">Loaded original messages: %1$d. Outside the startup window: %2$d.</string>
+    <string name="live_context_safe">This is the active chat context. It does not merge chats or change global user memory. All saved originals stay available.</string>
+    <string name="live_context_apply_hint">Saved settings apply on the next connection. Reloading context reconnects an idle conversation without replaying tasks. Busy conversations are kept running.</string>
+    <string name="live_context_reload">Save and reload context</string>
+    <string name="live_context_save">Save for next connection</string>
+    <string name="live_context_busy">Settings saved. Wait for the reply or tools to finish, then reload context.</string>
+    <string name="live_context_saved">Context settings saved for the next connection.</string>
+    <string name="live_context_reloaded">Context reloaded. No tasks were replayed.</string>
+    <string name="live_context_failed">Could not apply context settings. Check the connection and values.</string>
+</resources>

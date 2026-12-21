@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +50,7 @@ private data class ChatHubAction(
 @Composable
 internal fun ChatOverflowActionsDialog(
     speakMode: AutoSpeakMode,
+    dictationMode: com.forgemind.app.data.model.DictationMode,
     tickerOn: Boolean,
     pendingMemoryProposals: Int,
     taskPlanActive: Boolean,
@@ -58,7 +58,7 @@ internal fun ChatOverflowActionsDialog(
     syncActionEnabled: Boolean,
     onDismiss: () -> Unit,
     onCycleSpeakMode: () -> Unit,
-    onLaunchHandsFreeVoice: () -> Unit,
+    onOpenMicrophoneMode: () -> Unit,
     onToggleTicker: () -> Unit,
     onOpenInstructions: () -> Unit,
     onOpenMemory: () -> Unit,
@@ -75,8 +75,7 @@ internal fun ChatOverflowActionsDialog(
     onOpenMergeBranch: () -> Unit,
     onContinueInNewChat: () -> Unit,
     onCopyChat: () -> Unit,
-    onExportMarkdown: () -> Unit,
-    onPinAction: (String, String) -> Unit = { _, _ -> }
+    onExportMarkdown: () -> Unit
 ) {
     val speakModeShort = when (speakMode) {
         AutoSpeakMode.OFF -> stringResource(R.string.tts_mode_off)
@@ -89,27 +88,21 @@ internal fun ChatOverflowActionsDialog(
         onClose = onDismiss,
         scrollable = true
     ) {
-        androidx.compose.material3.TextButton(onClick = {
-            onPinAction("action:RECONNECT_ALL_STACK", "Переподключить весь стек")
-        }, modifier = Modifier.fillMaxWidth()) {
-            Icon(FmIcons.Layers, null, Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(com.forgemind.app.quickcontrols.quickText("Вынести кнопку переподключения стека", "Pin the reconnect-all button"))
-        }
-        // 1) Quick live toggles strip (Voice Hands-Free, Auto-Speak TTS, AI Ticker)
+        // Quick microphone preferences, auto-speech and ticker. Hands-free lives beside the composer mic.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             QuickModeTile(
                 icon = FmIcons.Mic,
-                title = stringResource(R.string.voice_handsfree_btn),
-                subtitle = null,
+                title = stringResource(R.string.dictation_mode_title),
+                subtitle = stringResource(if (dictationMode == com.forgemind.app.data.model.DictationMode.HOLD_TO_RECORD)
+                    R.string.dictation_mode_hold else R.string.dictation_mode_tap),
                 accent = ForgeColors.AccentEmerald,
                 active = true,
                 onClick = {
                     onDismiss()
-                    onLaunchHandsFreeVoice()
+                    onOpenMicrophoneMode()
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -185,7 +178,7 @@ internal fun ChatOverflowActionsDialog(
                 onClick = { onDismiss(); onOpenContext() }
             )
         )
-        ChatHubGrid(actions = aiActions, onPin = onPinAction)
+        ChatHubGrid(actions = aiActions)
 
         HorizontalDivider(color = ForgeColors.Divider)
 
@@ -221,7 +214,7 @@ internal fun ChatOverflowActionsDialog(
                 onClick = { onDismiss(); onOpenUsage() }
             )
         )
-        ChatHubGrid(actions = controlActions, onPin = onPinAction)
+        ChatHubGrid(actions = controlActions)
 
         HorizontalDivider(color = ForgeColors.Divider)
 
@@ -272,7 +265,7 @@ internal fun ChatOverflowActionsDialog(
                 onClick = { onDismiss(); onExportMarkdown() }
             )
         )
-        ChatHubGrid(actions = transferActions, onPin = onPinAction)
+        ChatHubGrid(actions = transferActions)
     }
 }
 
@@ -343,7 +336,7 @@ private fun QuickModeTile(
 }
 
 @Composable
-private fun ChatHubGrid(actions: List<ChatHubAction>, onPin: (String, String) -> Unit) {
+private fun ChatHubGrid(actions: List<ChatHubAction>) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -354,7 +347,7 @@ private fun ChatHubGrid(actions: List<ChatHubAction>, onPin: (String, String) ->
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 pair.forEach { action ->
-                    ChatHubTile(action = action, onPin = { onPin(action.quickId, action.label) }, modifier = Modifier.weight(1f))
+                    ChatHubTile(action = action, modifier = Modifier.weight(1f))
                 }
                 if (pair.size == 1) {
                     Spacer(modifier = Modifier.weight(1f))
@@ -367,7 +360,6 @@ private fun ChatHubGrid(actions: List<ChatHubAction>, onPin: (String, String) ->
 @Composable
 private fun ChatHubTile(
     action: ChatHubAction,
-    onPin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bg = if (action.highlighted) action.accent.copy(alpha = 0.13f) else ForgeColors.SurfaceElevated
@@ -378,8 +370,7 @@ private fun ChatHubTile(
             .heightIn(min = 52.dp)
             .clip(ForgeRadius.ShapeM)
             .then(
-                if (action.enabled) Modifier.combinedClickable(role = Role.Button, onClick = action.onClick,
-                    onLongClickLabel = "Добавить быструю кнопку", onLongClick = onPin)
+                if (action.enabled) Modifier.clickable(role = Role.Button, onClick = action.onClick)
                 else Modifier.alpha(0.45f)
             ),
         shape = ForgeRadius.ShapeM,

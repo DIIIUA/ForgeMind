@@ -44,7 +44,7 @@ import org.junit.Test
  * Discriminating regression tests for ForgeMind 0.2.24-alpha:
  * 1. Separate unfiled vs folder auto-archiving rules + per-folder overrides (NEVER, CUSTOM, FOLDER_DATABASE) + protections.
  * 2. Folder Shared Context & Archive Database formatting (active + archived, categorized by title & session_id, bounded).
- * 3. Self-reported capabilities (`capabilities_catalog`, 81 tools / 12 areas, `chat_search_history(scope=folder)`,
+ * 3. Self-reported capabilities (`capabilities_catalog`, 85 tools / 12 areas, `chat_search_history(scope=folder)`,
  *    `chat_list_sessions` folder database stats, `context_compact(mode=database)`).
  * 4. Read-only trigger check in `ForgeMindDatabase.ensureTriggersInstalled` avoids redundant DDL writes on warm opens.
  */
@@ -210,7 +210,7 @@ class Release0224FixesTests {
     }
 
     @Test
-    fun `capabilities_catalog and tool schemas report 81 tools with folder search and database compact contracts`() = runBlocking {
+    fun `capabilities_catalog and tool schemas report 85 tools with folder search and database compact contracts`() = runBlocking {
         val tempDir = Files.createTempDirectory("fm-0224-catalog-test").toFile()
         try {
             val fakeCtx = object : ContextWrapper(null) {
@@ -243,7 +243,7 @@ class Release0224FixesTests {
             )
             val settings = AgentSettings(autoApproveAll = true)
             val specs = registry.buildToolSpecs(settings)
-            assertEquals(84, specs.size)
+            assertEquals(85, specs.size)
             assertEquals(13, AgentToolRegistry.AREA_TITLES.size)
 
             val searchSpec = specs.first { it.name == "chat_search_history" }

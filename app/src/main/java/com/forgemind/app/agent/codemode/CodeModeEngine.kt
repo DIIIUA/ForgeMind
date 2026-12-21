@@ -2,6 +2,8 @@ package com.forgemind.app.agent.codemode
 
 import com.forgemind.app.agent.AgentToolRegistry
 import com.forgemind.app.agent.ToolCatalog
+import com.forgemind.app.agent.ToolCallCompatibility
+import com.forgemind.app.agent.ToolSyntaxException
 import com.forgemind.app.agent.ToolRunOutput
 import com.forgemind.app.data.db.McpServerEntity
 import com.forgemind.app.data.memory.LocalSemanticSearch
@@ -68,17 +70,20 @@ class CodeModeEngine(
         discoverMcp: Boolean = false,
         mode: String = "auto",
         limit: Int = 18,
-        allowedBuiltInNames: Set<String>? = null
+        allowedBuiltInNames: Set<String>? = null,
+        structured:Boolean=false
     ): String {
         val cleanQuery = query.trim()
         val cleanArea = area.trim()
         val cleanServer = server.trim()
-        val cleanName = name.trim()
+        val requestedName = name.trim()
         val boundedLimit = limit.coerceIn(1, 50)
 
         val builtIns = builtInSpecsProvider().let { list ->
             if (allowedBuiltInNames == null) list else list.filter { it.name in allowedBuiltInNames }
         }
+        val cleanName = if(requestedName.isBlank()) requestedName else
+            runCatching { ToolCallCompatibility(builtIns).resolveName(requestedName) }.getOrNull() ?: requestedName
         val servers = if (includeMcp || cleanServer.isNotBlank() || cleanName.contains(':') || cleanName.contains('.')) {
             loadMcpServers(
                 serverFilter = cleanServer,
@@ -93,12 +98,12 @@ class CodeModeEngine(
 
         // 1) Exact tool detail lookup (built-in or MCP)
         if (cleanName.isNotBlank()) {
-            return renderExactToolDetail(builtIns, servers, cleanName, availability)
+            return renderExactToolDetail(builtIns, servers, cleanName, availability,structured)
         }
 
         // 2) No filters -> compact overview of all built-in areas + configured MCP servers + TS cheatsheet
         if (cleanQuery.isBlank() && cleanArea.isBlank() && cleanServer.isBlank()) {
-            return renderOverview(builtIns, servers, availability)
+            return renderOverview(builtIns, servers, availability,structured)
         }
 
         val entries = mutableListOf<UnifiedEntry>()
@@ -108,7 +113,9 @@ class CodeModeEngine(
                 val toolArea = AgentToolRegistry.toolArea(spec.name)
                 if (cleanArea.isNotBlank() && !toolArea.equals(cleanArea, ignoreCase = true)) continue
                 if (cleanArea.isBlank() && availability?.isToolCurrentlyUnavailable(spec.name) == true) {
-                    skippedUnavailableAreas += toolArea
+                    // One disabled tool (e.g. video) does not disable its whole area when
+                    // another tool (e.g. image generation) is configured and usable.
+                    if (toolArea in availability.unavailableAreas()) skippedUnavailableAreas += toolArea
                     continue
                 }
                 entries += UnifiedEntry(
@@ -153,7 +160,7 @@ class CodeModeEngine(
                         kind = "mcp",
                         area = areaTag,
                         name = t.name,
-                        callExpr = "mcp.$slug.${safeMemberName(t.name)}",
+                        callExpr = "mcp.$slug${safeMemberName(t.name)}",
                         serverName = srv.name,
                         serverSlug = slug,
                         description = t.description,
@@ -174,7 +181,7 @@ class CodeModeEngine(
                 searchMode = "browse",
                 entries = shown,
                 totalMatches = entries.size,
-                servers = servers
+                servers = servers, structured=structured
             )
         }
 
@@ -203,6 +210,7 @@ class CodeModeEngine(
             .map { it.first }
 
         if (mode == "semantic" && semanticSearch?.ready?.value != true) {
+            if(structured) return resultDocument("semantic_unavailable",emptyList())
             return "codemode_search: mode='semantic' requires the local semantic search model (Chat menu → Memory → Download search model). Use mode='auto' or mode='keyword' for keyword search."
         }
         val useSemantic = semanticSearch?.ready?.value == true && (
@@ -225,6 +233,7 @@ class CodeModeEngine(
                 throw td
             } catch (failure: Throwable) {
                 if (mode == "semantic") {
+                    if(structured) return resultDocument("semantic_failed",emptyList())
                     return "codemode_search: semantic search failed (${failure.message ?: failure::class.java.simpleName})."
                 }
                 effectiveSearchMode = "keyword_semantic_unavailable"
@@ -239,9 +248,9 @@ class CodeModeEngine(
             searchMode = effectiveSearchMode,
             entries = ranked.take(boundedLimit),
             totalMatches = ranked.size,
-            servers = servers
+            servers = servers, structured=structured
         )
-        return if (skippedUnavailableAreas.isNotEmpty() && availability != null) {
+        return if (!structured && skippedUnavailableAreas.isNotEmpty() && availability != null) {
             val reasons = availability.unavailableAreas()
             val detail = skippedUnavailableAreas.joinToString("; ") { areaKey ->
                 reasons[areaKey]?.let { "$areaKey ($it)" } ?: areaKey
@@ -311,6 +320,7 @@ class CodeModeEngine(
         val latestMcpServer = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val refreshSchemas = AtomicBoolean(false)
 
+        val compatibility = ToolCallCompatibility((builtInSpecsProvider()+codeModeSpecs()).distinctBy {it.name})
         val dispatcher = CodeModeHostDispatcher { target, argsJson ->
             when {
                 target == "codemode:search" -> {
@@ -325,7 +335,8 @@ class CodeModeEngine(
                         discoverMcp = bool(obj, "discover_mcp", false),
                         mode = str(obj, "mode") ?: "auto",
                         limit = int(obj, "limit", 18),
-                        allowedBuiltInNames = allowedBuiltInNames
+                        allowedBuiltInNames = allowedBuiltInNames,
+                        structured = str(obj,"format")=="json"
                     )
                     CodeModeDispatchResult(ok = true, text = res, isError = false)
                 }
@@ -338,8 +349,14 @@ class CodeModeEngine(
                     CodeModeDispatchResult(ok = true, text = jsonOut, isError = false)
                 }
 
-                target.startsWith("tool:") -> {
-                    val toolName = target.removePrefix("tool:").trim()
+                target.startsWith("tool:") || target.startsWith("tool-pos:") -> {
+                    val call = try { compatibility.normalize(target.substringAfter(':'),argsJson,target.startsWith("tool-pos:")) }
+                    catch(error:ToolSyntaxException) {
+                        val known=runCatching {compatibility.resolveName(target.substringAfter(':'))}.getOrNull() ?: "unknown_tool"
+                        recordChildAudit(known,"other",ToolRunOutput(error.message.orEmpty(),true,errorCode=error.code),0L)
+                        return@CodeModeHostDispatcher CodeModeDispatchResult(ok=false,text=error.message.orEmpty(),isError=true,errorCode=error.code)
+                    }
+                    val toolName = call.name
                     if (toolName == TOOL_EXECUTE) {
                         val denied = ToolRunOutput(
                             "Nested codemode_execute calls are not allowed.",
@@ -359,7 +376,7 @@ class CodeModeEngine(
                         return@CodeModeHostDispatcher CodeModeDispatchResult.fromToolOutput(denied)
                     }
                     val t0 = System.currentTimeMillis()
-                    val out = innerToolInvoker.invoke(toolName, argsJson)
+                    val out = innerToolInvoker.invoke(toolName, call.arguments)
                     val dur = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
                     recordChildAudit(toolName, com.forgemind.app.agent.AppLeverTools.classifyAuditTool(toolName), out, dur)
                     if (out.outgoingAttachments.isNotEmpty()) attachments.addAll(out.outgoingAttachments)
@@ -370,7 +387,7 @@ class CodeModeEngine(
                     CodeModeDispatchResult.fromToolOutput(out)
                 }
 
-                target.startsWith("mcp_call:") -> {
+                target.startsWith("mcp_call:") || target.startsWith("mcp_call_pos:") -> {
                     if (allowedBuiltInNames != null && "mcp_call_tool" !in allowedBuiltInNames) {
                         val denied = ToolRunOutput(
                             "Tool 'mcp_call_tool' is disabled in this Code Mode context.",
@@ -380,7 +397,7 @@ class CodeModeEngine(
                         recordChildAudit("mcp_call_tool", "other", denied, 0L)
                         return@CodeModeHostDispatcher CodeModeDispatchResult.fromToolOutput(denied)
                     }
-                    val rest = target.removePrefix("mcp_call:")
+                    val rest = target.substringAfter(':')
                     val sep = rest.lastIndexOf(':')
                     if (sep <= 0 || sep >= rest.length - 1) {
                         return@CodeModeHostDispatcher CodeModeDispatchResult(
@@ -391,13 +408,28 @@ class CodeModeEngine(
                         )
                     }
                     val serverRef = rest.substring(0, sep)
-                    val mcpToolName = rest.substring(sep + 1)
+                    var mcpToolName = rest.substring(sep + 1)
                     val resolvedServer = resolveMcpServer(serverRef, serverSlugs)
                     val serverIdentifier = resolvedServer?.id ?: serverRef
+                    var mcpArguments=argsJson.ifBlank {"{}"}
+                    val schemas=resolvedServer?.let {mcpManager.decodeTools(it.cachedToolsJson)}.orEmpty().mapNotNull { info ->
+                        runCatching { LlmToolSpec(info.name,info.description,LlmHttpFactory.json.parseToJsonElement(info.inputSchemaJson).jsonObject) }.getOrNull()
+                    }
+                    val mcpCompatibility=ToolCallCompatibility(schemas,nativeAliases=false)
+                    try {
+                        if(mcpCompatibility.resolveName(mcpToolName)!=null) {
+                            val call=mcpCompatibility.normalize(mcpToolName,mcpArguments,target.startsWith("mcp_call_pos:"))
+                            mcpToolName=call.name;mcpArguments=call.arguments
+                        } else if(target.startsWith("mcp_call_pos:")) {
+                            return@CodeModeHostDispatcher CodeModeDispatchResult(false,"Positional MCP calls require a known schema. Read mcp.tools(server), then use named arguments.",true,errorCode="MCP_SCHEMA_REQUIRED")
+                        }
+                    } catch(error:ToolSyntaxException) {
+                        return@CodeModeHostDispatcher CodeModeDispatchResult(false,error.message.orEmpty(),true,errorCode=error.code)
+                    }
                     val wrappedArgs = buildJsonObject {
                         put("server", JsonPrimitive(serverIdentifier))
                         put("tool_name", JsonPrimitive(mcpToolName))
-                        put("arguments_json", JsonPrimitive(argsJson.ifBlank { "{}" }))
+                        put("arguments_json", JsonPrimitive(mcpArguments))
                     }.toString()
                     val t0 = System.currentTimeMillis()
                     val out = innerToolInvoker.invoke("mcp_call_tool", wrappedArgs)
@@ -429,7 +461,8 @@ class CodeModeEngine(
                 serverSlugs = serverSlugs,
                 timeoutMs = timeoutMs,
                 maxCalls = MAX_CALLS_PER_SCRIPT,
-                dispatcher = dispatcher
+                dispatcher = dispatcher,
+                toolBindings = compatibility.javascriptBindings(allowedBuiltInNames)
             )
         }
         val timedOut = !runResult.ok && runResult.errorMessage?.contains("timed out", ignoreCase = true) == true
@@ -464,6 +497,15 @@ class CodeModeEngine(
             put("duration_ms", JsonPrimitive(runResult.durationMs))
             put("execution_ms", JsonPrimitive(executionMs))
             put("approval_wait_ms", JsonPrimitive(approvalWaitMs))
+            put("max_calls",JsonPrimitive(MAX_CALLS_PER_SCRIPT));put("used_calls",JsonPrimitive(runResult.trace.size))
+            put("remaining_calls",JsonPrimitive((MAX_CALLS_PER_SCRIPT-runResult.trace.size).coerceAtLeast(0)))
+            runResult.errorDetails?.let {put("error_details",it)}
+            if(runResult.partialResults.isNotEmpty()) put("partial_results",JsonArray(runResult.partialResults))
+            put("failure_groups",buildJsonArray {
+                childSnapshot.filter {it.isError}.groupBy {it.toolName to it.errorCode}.forEach {(key,events) -> add(buildJsonObject {
+                    put("tool",JsonPrimitive(key.first));put("code",JsonPrimitive(key.second ?: "TOOL_FAILED"));put("count",JsonPrimitive(events.size))
+                })}
+            })
             put("max_approval_wait_ms", JsonPrimitive(approvalTracker.maxApprovalWaitMs))
             put("timed_out", JsonPrimitive(timedOut))
             put("timed_out_waiting_approval", JsonPrimitive(timedOutWaitingApproval))
@@ -539,7 +581,7 @@ class CodeModeEngine(
             it.id == serverRef ||
                 it.name.equals(serverRef, ignoreCase = true) ||
                 CodeModeSandboxJs.toJsSlug(it.name).equals(serverRef, ignoreCase = true)
-        } ?: all.firstOrNull {
+        } ?: all.singleOrNull {
             it.name.contains(serverRef, ignoreCase = true)
         }
     }
@@ -593,6 +635,10 @@ class CodeModeEngine(
                     put("enabled", JsonPrimitive(srv.enabled))
                     put("transport", JsonPrimitive(srv.transport))
                     put("endpoint", JsonPrimitive(srv.endpoint))
+                    put("cached_tool_count",JsonPrimitive(tools.size))
+                    put("advertised_tool_count",JsonPrimitive(if(srv.enabled) tools.size else 0))
+                    put("total_matches",JsonPrimitive(filtered.size));put("truncated",JsonPrimitive(filtered.size>80))
+                    put("verification_state",JsonPrimitive(if(srv.enabled) "schema_advertised_not_execution_proof" else "disabled"))
                     put("tools", buildJsonArray {
                         filtered.take(80).forEach { t ->
                             val schemaEl = runCatching { LlmHttpFactory.json.parseToJsonElement(t.inputSchemaJson) }.getOrNull()
@@ -600,6 +646,8 @@ class CodeModeEngine(
                                 put("name", JsonPrimitive(t.name))
                                 put("description", JsonPrimitive(ToolCatalog.summary(t.description, 160)))
                                 put("signature", JsonPrimitive(ToolCatalog.signature(schemaEl)))
+                                schemaEl?.let {put("input_schema",it)}
+                                put("callable",JsonPrimitive(srv.enabled))
                             })
                         }
                     })
@@ -609,11 +657,37 @@ class CodeModeEngine(
         return arr.toString()
     }
 
+    private fun entryJson(entry:UnifiedEntry):JsonObject = buildJsonObject {
+        put("name",JsonPrimitive(entry.name));put("kind",JsonPrimitive(entry.kind));put("area",JsonPrimitive(entry.area))
+        put("call",JsonPrimitive(entry.callExpr));put("description",JsonPrimitive(entry.description))
+        entry.serverName?.let {put("server",JsonPrimitive(it))};entry.serverSlug?.let {put("server_slug",JsonPrimitive(it))}
+        entry.schema?.let {put("input_schema",it)}
+        if(entry.kind=="builtin") put("result_contract",JsonPrimitive(ToolCatalog.resultContract(entry.name)))
+        put("verification_state",JsonPrimitive("schema_advertised_not_execution_proof"))
+    }
+    private fun resultDocument(kind:String,entries:List<UnifiedEntry>,total:Int=entries.size):String = buildJsonObject {
+        put("kind",JsonPrimitive(kind));put("total_matches",JsonPrimitive(total));put("returned",JsonPrimitive(entries.size))
+        put("tools",buildJsonArray {entries.forEach {add(entryJson(it))}})
+        put("usage",JsonPrimitive("Use input_schema exactly. tools.raw.<name> always returns a result envelope without throwing. tools.<name> returns typed data/text and throws ToolError with tool/code/retryable on failure. No automatic retries."))
+    }.toString()
+
     private fun renderOverview(
         builtIns: List<LlmToolSpec>,
         servers: List<Pair<McpServerEntity, List<McpToolInfo>>>,
-        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null
-    ): String = buildString {
+        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null,
+        structured:Boolean=false
+    ): String {
+        if(structured) {
+            val entries=builtIns.map {UnifiedEntry("builtin:${it.name}","builtin",AgentToolRegistry.toolArea(it.name),it.name,"tools.${it.name}",description=it.description,schema=it.parametersSchema)}
+            val catalogue=LlmHttpFactory.json.parseToJsonElement(resultDocument("catalogue",entries)).jsonObject.toMutableMap()
+            catalogue["servers"]=buildJsonArray {servers.forEach {(server,tools) -> add(buildJsonObject {
+                put("id",JsonPrimitive(server.id));put("name",JsonPrimitive(server.name));put("enabled",JsonPrimitive(server.enabled))
+                put("cached_tool_count",JsonPrimitive(tools.size));put("advertised_tool_count",JsonPrimitive(if(server.enabled) tools.size else 0))
+                put("verification_state",JsonPrimitive(if(server.enabled) "catalogue_only" else "disabled"))
+            })}}
+            return JsonObject(catalogue).toString()
+        }
+        return buildString {
         appendLine("=== FORGEMIND CODE MODE CATALOG (Cloudflare MCP style) ===")
         appendLine("Built-in tools: ${builtIns.size} | Configured MCP servers: ${servers.size} | Enabled MCP servers: ${servers.count { it.first.enabled }}")
         appendLine("codemode_search and codemode_execute are two built-in entrypoints, not enabled external MCP servers. Cached tools on disabled servers are unavailable.")
@@ -657,16 +731,19 @@ class CodeModeEngine(
             }
         }
     }.trimEnd()
+    }
 
     private fun renderExactToolDetail(
         builtIns: List<LlmToolSpec>,
         servers: List<Pair<McpServerEntity, List<McpToolInfo>>>,
         rawName: String,
-        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null
+        availability: com.forgemind.app.agent.LiveCapabilityAvailability? = null,
+        structured:Boolean=false
     ): String {
         val clean = rawName.removePrefix("tools.").removePrefix("tools.raw.").trim()
         val builtIn = builtIns.firstOrNull { it.name.equals(clean, ignoreCase = true) }
         if (builtIn != null) {
+            if(structured) return resultDocument("detail",listOf(UnifiedEntry("builtin:${builtIn.name}","builtin",AgentToolRegistry.toolArea(builtIn.name),builtIn.name,"tools.${builtIn.name}",description=builtIn.description,schema=builtIn.parametersSchema)))
             return buildString {
                 appendLine("=== BUILT-IN TOOL: ${builtIn.name} (area: ${AgentToolRegistry.toolArea(builtIn.name)}) ===")
                 availability?.unavailableReasonForTool(builtIn.name)?.let { reason ->
@@ -699,9 +776,10 @@ class CodeModeEngine(
                 ?: tools.firstOrNull { it.name.contains(toolHint, ignoreCase = true) }
             if (match != null) {
                 val schemaObj = runCatching { LlmHttpFactory.json.parseToJsonElement(match.inputSchemaJson).jsonObject }.getOrNull()
+                if(structured) return resultDocument("detail",listOf(UnifiedEntry("mcp:${srv.id}:${match.name}","mcp",if(srv.enabled) "mcp" else "mcp_disabled",match.name,"mcp.$slug${safeMemberName(match.name)}",serverName=srv.name,serverSlug=slug,description=match.description,schema=schemaObj)))
                 return buildString {
                     appendLine("=== MCP TOOL: ${srv.name} :: ${match.name} ===")
-                    appendLine("TS: ${toTypeScriptSignature("mcp.$slug.${safeMemberName(match.name)}", schemaObj)}")
+                    appendLine("TS: ${toTypeScriptSignature("mcp.$slug${safeMemberName(match.name)}", schemaObj)}")
                     appendLine("Fallback call: await mcp.call(\"${srv.name}\", \"${match.name}\", { ... })")
                     if (match.description.isNotBlank()) appendLine("Description: ${match.description}")
                     appendLine("JSON Schema:")
@@ -710,6 +788,7 @@ class CodeModeEngine(
             }
         }
 
+        if(structured) return resultDocument("not_found",emptyList())
         return "Tool '$rawName' not found in built-in catalog or cached MCP servers. Call codemode_search({ query: '$rawName', discover_mcp: true }) or codemode_search({})."
     }
 
@@ -718,8 +797,11 @@ class CodeModeEngine(
         searchMode: String,
         entries: List<UnifiedEntry>,
         totalMatches: Int,
-        servers: List<Pair<McpServerEntity, List<McpToolInfo>>>
-    ): String = buildString {
+        servers: List<Pair<McpServerEntity, List<McpToolInfo>>>,
+        structured:Boolean=false
+    ): String {
+        if(structured) return resultDocument(searchMode,entries,totalMatches)
+        return buildString {
         appendLine("=== $header [mode=$searchMode, shown=${entries.size}/$totalMatches] ===")
         if (entries.isEmpty()) {
             appendLine("No matching tools found.")
@@ -750,6 +832,7 @@ class CodeModeEngine(
         }
         append("Execute via `codemode_execute({ code: \"...\" })`. Full JSON schema: `codemode_search({ name: \"<tool>\" })`.")
     }.trimEnd()
+    }
 
     private fun formatExecutionReport(run: CodeModeRunResult): String = buildString {
         if (run.ok) {
@@ -761,6 +844,12 @@ class CodeModeEngine(
         } else {
             appendLine("Code Mode execution failed: ${clip(run.errorMessage ?: "unknown error", 8000)}")
         }
+        run.errorDetails?.let {appendLine("error_details: $it")}
+        if(!run.ok && run.partialResults.isNotEmpty()) {
+            appendLine("--- partial results (previews; completed effects were NOT rolled back or replayed) ---")
+            appendLine(clip(JsonArray(run.partialResults).toString(),16000))
+        }
+        appendLine("Call budget: ${run.trace.size}/$MAX_CALLS_PER_SCRIPT used, ${(MAX_CALLS_PER_SCRIPT-run.trace.size).coerceAtLeast(0)} remaining.")
         if (run.logs.isNotEmpty()) {
             appendLine()
             appendLine("--- console ---")
@@ -771,12 +860,12 @@ class CodeModeEngine(
             appendLine()
             val okCount = run.trace.count { it.ok }
             appendLine("--- trace (${run.trace.size} calls, $okCount ok, ${run.durationMs}ms) ---")
-            run.trace.take(25).forEach { t ->
+            run.trace.take(MAX_CALLS_PER_SCRIPT).forEach { t ->
                 val mark = if (t.ok) "OK" else "ERR"
                 appendLine("#${t.index} [$mark ${t.durationMs}ms] ${t.target}")
             }
-            if (run.trace.size > 25) {
-                appendLine("... +${run.trace.size - 25} more calls")
+            if (run.trace.size > MAX_CALLS_PER_SCRIPT) {
+                appendLine("... +${run.trace.size - MAX_CALLS_PER_SCRIPT} more calls")
             }
         }
     }.trim()
@@ -796,6 +885,7 @@ class CodeModeEngine(
                 parametersSchema = buildJsonObject {
                     put("type", JsonPrimitive("object"))
                     put("properties", buildJsonObject {
+                        put("format",buildJsonObject {put("type",JsonPrimitive("string"));put("description",JsonPrimitive("markdown (default) or json for iterable tools[] and full input_schema"))})
                         put("query", buildJsonObject {
                             put("type", JsonPrimitive("string"))
                             put("description", JsonPrimitive("Keywords or natural-language search across built-in and MCP tools."))
@@ -898,8 +988,8 @@ class CodeModeEngine(
         }
 
         private fun safeMemberName(toolName: String): String =
-            if (Regex("^[A-Za-z_$][A-Za-z0-9_$]*$").matches(toolName)) toolName
-            else "[\"${toolName.replace("\"", "\\\"")}\"]"
+            if (Regex("^[A-Za-z_$][A-Za-z0-9_$]*$").matches(toolName)) ".$toolName"
+            else "[${JsonPrimitive(toolName)}]"
 
         private fun parseObj(raw: String): JsonObject =
             runCatching { LlmHttpFactory.json.parseToJsonElement(raw.ifBlank { "{}" }).jsonObject }

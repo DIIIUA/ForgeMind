@@ -249,6 +249,6 @@ class Feature14BackupsRecoveryLicensingTests {
         manager.deleteServer("srv-1")
         assertNull(roomRows["srv-1"])
         assertNull("Deleting MCP server must purge its encrypted headers", secretVault["srv-1"])
-        assertEquals(17, ForgeMindDatabase.SCHEMA_VERSION)
+        assertEquals(18, ForgeMindDatabase.SCHEMA_VERSION)
     }
 }

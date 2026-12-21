@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">विस्तृत</string>
+    <string name="settings_section_collapsed">संक्षिप्त</string>
+    <string name="settings_section_connection">कनेक्शन और पहुँच</string>
+    <string name="settings_section_models">मॉडल और जनरेशन</string>
+    <string name="settings_section_appearance">रंग और रूप</string>
+    <string name="settings_section_windows">विंडो और लेआउट</string>
+    <string name="settings_section_advanced">उन्नत सेटिंग</string>
+    <string name="settings_section_instructions">निर्देश</string>
+    <string name="settings_section_termux">Termux सेटअप</string>
+    <string name="settings_section_chat_history">चैट संग्रह और साझा संदर्भ</string>
+    <string name="settings_section_terminal_colors">टर्मिनल के रंग</string>
+    <string name="settings_section_backup_recovery">बैकअप पुनर्प्राप्ति</string>
+    <string name="settings_section_sync_recovery">सिंक पुनर्प्राप्ति</string>
+    <string name="settings_section_ssh_editor">SSH कनेक्शन सेटिंग</string>
+    <string name="settings_section_android_permissions">Android अनुमतियाँ</string>
+    <string name="settings_section_quick_help">सेटअप गाइड</string>
+</resources>

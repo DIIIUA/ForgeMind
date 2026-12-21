@@ -1,0 +1,28 @@
+<resources>
+    <string name="live_context_title">Контекст Live</string>
+    <string name="live_context_expanded">Расширенный контекст Gemini Live</string>
+    <string name="live_context_open_unknown">Открыть контекст Live. Размер окна модели не сообщён.</string>
+    <string name="live_context_history">Загружать историю этого чата при подключении</string>
+    <string name="live_context_budget">Бюджет начального контекста, токены</string>
+    <string name="live_context_budget_hint">Пусто или 0: ориентировочно 128 000 для Gemini Live, 32 768 для остальных протоколов. Можно задать другой бюджет. Сначала резервируется место для инструкций, инструментов и ответа. Предел API модели от этого не увеличивается.</string>
+    <string name="live_context_auto_value">Автоматически</string>
+    <string name="live_context_auto">Автоматически управлять окном провайдера</string>
+    <string name="live_context_auto_hint">Провайдер может убирать старые ходы из своего рабочего окна. Оригиналы остаются в этом чате и доступны через инструменты истории. При выключении API может отклонить запрос после заполнения окна.</string>
+    <string name="live_context_thresholds">Пороги рабочего окна</string>
+    <string name="live_context_trigger">Начинать освобождение после, токены</string>
+    <string name="live_context_target">Оставлять после освобождения, токены</string>
+    <string name="live_context_threshold_hint">0 — настройки провайдера. Заданный остаток должен быть меньше явно заданного порога. Порог Gemini Live: 5 000–128 000. Провайдер должен поддерживать выбранные значения.</string>
+    <string name="live_context_provider_managed">Во время этого подключения своим окном управляет провайдер. Настройки начальной истории продолжают действовать.</string>
+    <string name="live_context_invalid">Проверьте значения: токены неотрицательные; остаток меньше порога; порог Gemini — от 5 000 до 128 000.</string>
+    <string name="live_context_usage_actual">Вход последнего ответа по данным провайдера: %1$d токенов</string>
+    <string name="live_context_usage_estimate">Оценка загруженного контекста: %1$d токенов</string>
+    <string name="live_context_history_stats">Загружено оригинальных сообщений: %1$d. Вне начального окна: %2$d.</string>
+    <string name="live_context_safe">Это рабочий контекст активного чата. Он не объединяет чаты и не меняет общую память о пользователе. Все сохранённые оригиналы остаются доступны.</string>
+    <string name="live_context_apply_hint">Сохранённые настройки применятся при следующем подключении. Перечитывание переподключает свободный разговор без повторного исполнения задач. Работающий разговор не прерывается.</string>
+    <string name="live_context_reload">Сохранить и перечитать контекст</string>
+    <string name="live_context_save">Сохранить для следующего подключения</string>
+    <string name="live_context_busy">Настройки сохранены. Дождитесь окончания ответа или инструментов, затем перечитайте контекст.</string>
+    <string name="live_context_saved">Настройки контекста сохранены для следующего подключения.</string>
+    <string name="live_context_reloaded">Контекст перечитан. Задачи повторно не запускались.</string>
+    <string name="live_context_failed">Не удалось применить контекст. Проверьте подключение и значения.</string>
+</resources>

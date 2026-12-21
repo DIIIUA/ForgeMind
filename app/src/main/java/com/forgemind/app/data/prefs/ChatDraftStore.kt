@@ -5,6 +5,7 @@ import com.forgemind.app.data.model.ChatAttachment
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -24,6 +25,8 @@ class ChatDraftStore(context: Context, private val scope: CoroutineScope) {
     private val writes = Mutex()
     private val signal = Channel<Unit>(Channel.CONFLATED)
     val error = MutableStateFlow<String?>(null)
+    private val _revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val revisions = _revisions.asStateFlow()
 
     init { scope.launch { for (ignored in signal) { delay(120); runCatching { flush() }.onFailure { error.value = "Не удалось сохранить черновик: ${it.message}" } } } }
 
@@ -35,7 +38,11 @@ class ChatDraftStore(context: Context, private val scope: CoroutineScope) {
     }
 
     fun set(sessionId: String, draft: ChatDraft) {
-        synchronized(lock) { cache[sessionId] = draft; pending[sessionId] = draft }
+        synchronized(lock) {
+            if (cache[sessionId] == draft) return
+            cache[sessionId] = draft; pending[sessionId] = draft
+            _revisions.value = _revisions.value + (sessionId to ((_revisions.value[sessionId] ?: 0L) + 1L))
+        }
         signal.trySend(Unit)
     }
 

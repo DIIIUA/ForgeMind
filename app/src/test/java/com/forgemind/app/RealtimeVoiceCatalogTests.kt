@@ -114,11 +114,11 @@ class RealtimeVoiceCatalogTests {
         assertNull(voice["prebuiltVoiceConfig"])
     }
 
-    @Test fun `Gemini extended thinking advertises only nonblocking delegation tools`() {
+    @Test fun `Gemini extended thinking advertises nonblocking voice environment tools`() {
         val profile = VoiceSettings().realtimeGemini.copy(model = "gemini-3.8-live-extended-thinking")
         val declarations = RealtimeWire(profile).setup("test")["setup"]!!.jsonObject["tools"]!!.jsonArray.single()
             .jsonObject["functionDeclarations"]!!.jsonArray
-        assertEquals(3, declarations.size)
+        assertEquals(com.forgemind.app.voice.realtime.VoiceAgentEnvironment.tools.size, declarations.size)
         assertTrue(declarations.all { it.jsonObject["behavior"]!!.jsonPrimitive.content == "NON_BLOCKING" })
         val standard = RealtimeWire(profile.copy(model = "gemini-2.5-flash-native-audio")).setup("test")
         assertFalse(standard.toString().contains("NON_BLOCKING"))

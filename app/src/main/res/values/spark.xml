@@ -1,0 +1,22 @@
+<resources>
+    <string name="spark_create_hint">Live voice, text and tools</string>
+    <string name="spark_create_action">Create Spark</string>
+    <string name="spark_mode_badge">Spark mode</string>
+    <string name="spark_name">Spark</string>
+    <string name="spark_new">New Spark</string>
+    <string name="spark_profile">Spark settings</string>
+    <string name="spark_about">Your realtime dialogue with tools for the whole app. Each Spark keeps its own history, instructions, model and voice. Other chats keep their separate context.</string>
+    <string name="spark_title">Name</string>
+    <string name="spark_connection">Realtime connection</string>
+    <string name="spark_model">Model</string>
+    <string name="spark_voice">Voice</string>
+    <string name="spark_connections">Manage voice connections</string>
+    <string name="spark_connection_required">Add or choose a realtime connection in Voice settings.</string>
+    <string name="spark_load_catalogs">Refresh models and voices</string>
+    <string name="spark_loading">Loading…</string>
+    <string name="spark_catalog_hint">Catalog unavailable or incomplete. You can enter a model or voice ID supplied by your provider.</string>
+    <string name="spark_save">Save</string>
+    <string name="spark_save_failed">Could not save Spark. The existing chat and connection were kept.</string>
+    <string name="spark_send_failed">Could not send to Spark. Your draft is kept; check this chat’s realtime connection.</string>
+    <string name="voice_response_stalled">The model did not continue its reply. Send a clarification or reconnect the conversation.</string>
+</resources>

@@ -12,7 +12,7 @@ interface VoiceTranscriptJournalFile {
     fun write(data: ByteArray)
     fun delete()
 }
-private class AtomicTranscriptFile(file: File) : VoiceTranscriptJournalFile {
+internal class AtomicTranscriptFile(file: File) : VoiceTranscriptJournalFile {
     private val atomic = AtomicFile(file)
     override fun read(): ByteArray = atomic.readFully()
     override fun write(data: ByteArray) {
@@ -31,9 +31,11 @@ class VoiceTranscriptJournal(private val directory: File,
         directory.mkdirs()
         fileFactory(File(directory, "${message.id}.json")).write(json.encodeToString(message).toByteArray(Charsets.UTF_8))
     }
-    @Synchronized fun pending(): List<ChatMessageEntity> = directory.listFiles().orEmpty()
-        .filter { it.name.endsWith(".json") }.mapNotNull { file ->
-            runCatching { json.decodeFromString<ChatMessageEntity>(fileFactory(file).read().toString(Charsets.UTF_8)) }.getOrNull()
+    @Synchronized fun pending(strict: Boolean = false): List<ChatMessageEntity> = directory.listFiles().orEmpty()
+        .filter { it.name.endsWith(".json") || it.name.endsWith(".json.bak") }
+        .map { File(directory, it.name.removeSuffix(".bak")) }.distinct().mapNotNull { file ->
+            val read = runCatching { json.decodeFromString<ChatMessageEntity>(fileFactory(file).read().toString(Charsets.UTF_8)) }
+            if (strict) read.getOrThrow() else read.getOrNull()
         }.sortedWith(compareBy({ it.createdAt }, { it.id }))
     @Deprecated("Acknowledge the exact imported snapshot to preserve late transcription updates")
     @Synchronized fun imported(id: String) { fileFactory(File(directory, "$id.json")).delete() }

@@ -26,6 +26,8 @@ import kotlinx.coroutines.*
 /** Owner UI only; it can be opened without a chat ViewModel or an available keystore. */
 @Composable
 fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.secret_recovery_title), initiallyExpanded = false) {
+
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val store=remember(settings){settings.protectedSecrets}
@@ -158,5 +160,7 @@ fun SecretRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
                 if(!accepted)ready.close()
             }){Text(stringResource(R.string.secret_recovery_apply))}},
             dismissButton={TextButton(enabled=!busy,onClick={preview=null;ready.close()}){Text(stringResource(R.string.action_cancel))}})
+    }
+
     }
 }

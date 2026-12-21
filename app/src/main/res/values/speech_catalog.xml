@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_catalog_paths_help">Lists always use HTTP GET, including WebSocket connections. Entered paths override the format defaults. Leave a path empty to use the selected format.</string>
+    <string name="speech_catalog_defaults">Use format defaults</string>
+    <string name="speech_catalog_keep_paths">Keep custom paths</string>
+    <string name="speech_catalog_change_title">Catalog settings</string>
+    <string name="speech_catalog_change_help">Keep the entered catalog paths and JSON mapping, or reset them for the selected format? Authentication and keys remain unchanged. Changes apply only after saving this connection.</string>
+    <string name="speech_catalog_http_error">Catalog request: HTTP %1$d.</string>
+    <string name="speech_catalog_denied">Access was denied. Check the authentication type and access policy.</string>
+    <string name="speech_catalog_path_error">The catalog route is unavailable. Check the models and voices paths.</string>
+    <string name="speech_catalog_redirect">The server redirected the request. Redirects are blocked to protect credentials; use the final API address.</string>
+    <string name="speech_catalog_service_error">The server could not complete the catalog request.</string>
+    <string name="speech_catalog_dns">The server name could not be resolved. Check the address and network.</string>
+    <string name="speech_catalog_network">Could not connect to the server. Check the network, port and tunnel.</string>
+    <string name="speech_catalog_timeout">The catalog request timed out.</string>
+    <string name="speech_catalog_tls">Could not establish a trusted secure connection. Check the server certificate and phone date.</string>
+    <string name="speech_catalog_json">The server response is not valid catalog JSON. It may be an access/login page.</string>
+    <string name="speech_catalog_config">Check the connection address, authentication fields and catalog paths.</string>
+    <string name="speech_catalog_empty">The server responded, but no matching entries were found. Check the format, JSON fields and selected model.</string>
+    <string name="speech_catalog_partial">Only part of the catalog was loaded. The available entries can still be selected.</string>
+    <string name="speech_catalog_no_route">This format has no catalog route for the selected list. Enter a custom path or an ID manually.</string>
+</resources>

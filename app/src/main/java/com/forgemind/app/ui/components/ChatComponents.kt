@@ -666,20 +666,13 @@ fun ChatMessageBubble(
             }
             if (attachments.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    attachments.forEach { att ->
-                        ChatAttachmentCard(
-                            attachment = att,
-                            onImageClick = { previewAttachment = att },
-                            onSaveClick = { onSaveAttachment(att) },
-                            onOpenClick = { previewAttachment = att },
-                            onShareClick = { shareAttachmentExternally(context, att, onError) }
-                        )
-                    }
-                }
+                ChatAttachmentStrip(
+                    attachments = attachments,
+                    alignEnd = true,
+                    onOpen = { previewAttachment = it },
+                    onSave = onSaveAttachment,
+                    onShare = { shareAttachmentExternally(context, it, onError) }
+                )
             }
             if (showActions) {
                 Row(
@@ -815,20 +808,13 @@ fun ChatMessageBubble(
             }
 
             if (attachments.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    attachments.forEach { att ->
-                        ChatAttachmentCard(
-                            attachment = att,
-                            onImageClick = { previewAttachment = att },
-                            onSaveClick = { onSaveAttachment(att) },
-                            onOpenClick = { previewAttachment = att },
-                            onShareClick = { shareAttachmentExternally(context, att, onError) }
-                        )
-                    }
-                }
+                ChatAttachmentStrip(
+                    attachments = attachments,
+                    alignEnd = false,
+                    onOpen = { previewAttachment = it },
+                    onSave = onSaveAttachment,
+                    onShare = { shareAttachmentExternally(context, it, onError) }
+                )
             }
 
             MessageUsageLabel(usageRecords,onOpenUsage)
@@ -903,7 +889,16 @@ fun ChatMessageBubble(
         }
     )
     previewAttachment?.let { att ->
-        InAppAttachmentViewerDialog(
+        if (att.isChatImage()) {
+            val batch = chatAttachmentBatch(attachments,att)
+            FullscreenChatImageDialog(
+                imageSource = att.localPath,
+                title = att.name,
+                onDismiss = { previewAttachment = null },
+                onFeedback = onError,
+                images = batch.filter { it.isChatImage() }.map { ChatImagePreview(it.localPath, it.name) }
+            )
+        } else InAppAttachmentViewerDialog(
             attachment = att,
             onDismiss = { previewAttachment = null },
             onSave = { onSaveAttachment(att) },
@@ -1035,7 +1030,12 @@ private fun ToolCardsGroup(
     onRestoreSnapshot: (String) -> Unit,
     onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
 ) {
-    var groupOpen by remember { mutableStateOf(true) }
+    val owner = cards.firstOrNull()?.callId
+    var groupOpen by remember(owner) { mutableStateOf(false) }
+    val blocks = remember(cards) { groupToolActions(cards) }
+    val openSubgroups = remember(owner) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val expandedTools = remember(owner) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val subgroupScroll = remember(owner) { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     val totalMs = remember(cards) { cards.sumOf { it.durationMs } }
     Column(
         modifier = Modifier
@@ -1060,6 +1060,18 @@ private fun ToolCardsGroup(
                     color = ForgeColors.TextSecondary,
                     modifier = Modifier.weight(1f)
                 )
+                if (cards.any { it.status == ToolExecutionStatus.NEEDS_APPROVAL }) {
+                    Icon(FmIcons.Hourglass, null, tint = ForgeColors.AccentAmber, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                } else if (cards.any { it.status == ToolExecutionStatus.RUNNING }) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = ForgeColors.AccentText, strokeWidth = 1.5.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                val errorCount = cards.count { it.status == ToolExecutionStatus.ERROR || it.status == ToolExecutionStatus.DENIED }
+                if (errorCount > 0) {
+                    Text(stringResource(R.string.tool_action_errors_fmt, errorCount), color = ForgeColors.DangerRed, fontSize = ForgeType.Caption)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Icon(
                     imageVector = if (groupOpen) FmIcons.ChevronUp else FmIcons.ChevronDown,
                     contentDescription = null,
@@ -1069,15 +1081,32 @@ private fun ToolCardsGroup(
             }
         }
         if (groupOpen || cards.size == 1) {
-            cards.forEachIndexed { idx, card ->
-                key("${idx}_${card.callId}") {
-                    ToolExecutionCardView(
-                        card = card,
-                        onRestoreSnapshot = onRestoreSnapshot,
-                        onToolQuickJump = onToolQuickJump,
-                        inGroup = true
-                    )
+            androidx.compose.foundation.lazy.LazyColumn(
+                state = androidx.compose.foundation.lazy.rememberLazyListState(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+            ) {
+              items(count = blocks.size, key = { blocks[it].key }) { index ->
+                val block = blocks[index]
+                key(block.key) {
+                    if (block.cards.size > 1 && block.target != null) {
+                        val open = openSubgroups.getOrPut(block.key) {
+                            block.cards.indices.any { expandedTools[toolActionStateKey(block.cards[it], block.startIndex + it)] == true }
+                        }
+                        ToolActionGroupView(
+                            block = block, open = open, onToggle = { openSubgroups[block.key] = !open },
+                            scrollState = subgroupScroll.getOrPut(block.key) { androidx.compose.foundation.lazy.LazyListState() },
+                            expandedTools = expandedTools, onRestoreSnapshot = onRestoreSnapshot, onToolQuickJump = onToolQuickJump
+                        )
+                    } else {
+                        val card = block.cards.single()
+                        val cardKey = toolActionStateKey(card, block.startIndex)
+                        ToolExecutionCardView(
+                            card = card, onRestoreSnapshot = onRestoreSnapshot, onToolQuickJump = onToolQuickJump, inGroup = true,
+                            expandedOverride = expandedTools[cardKey] ?: false, onExpandedChange = { expandedTools[cardKey] = it }
+                        )
+                    }
                 }
+              }
             }
         }
     }
@@ -1088,9 +1117,12 @@ fun ToolExecutionCardView(
     card: ToolExecutionCard,
     onRestoreSnapshot: (String) -> Unit,
     inGroup: Boolean = false,
-    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null
+    onToolQuickJump: ((ToolQuickJump) -> Unit)? = null,
+    expandedOverride: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var localExpanded by remember(card.callId) { mutableStateOf(false) }
+    val expanded = expandedOverride ?: localExpanded
     val presentation = remember(card.toolName, card.argumentsJson, card.resultPreview, card.status, card.mcpServerName) {
         ToolCardPresentationFormatter.format(card)
     }
@@ -1112,7 +1144,7 @@ fun ToolExecutionCardView(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 40.dp)
-                .clickable { expanded = !expanded }
+                .clickable { val next = !expanded; localExpanded = next; onExpandedChange?.invoke(next) }
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1436,33 +1468,40 @@ fun ChatAttachmentCard(
     onImageClick: () -> Unit,
     onSaveClick: () -> Unit,
     onOpenClick: () -> Unit,
-    onShareClick: () -> Unit
+    onShareClick: () -> Unit,
+    modifier: Modifier = Modifier.widthIn(min = 160.dp, max = 280.dp),
+    inGallery: Boolean = false
 ) {
     Surface(
         color = ForgeColors.SurfaceElevated,
         shape = ForgeRadius.ShapeS,
-        border = androidx.compose.foundation.BorderStroke(1.dp, ForgeColors.BorderSubtle),
-        modifier = Modifier.widthIn(min = 160.dp, max = 280.dp)
+        border = if (inGallery) null else androidx.compose.foundation.BorderStroke(1.dp, ForgeColors.BorderSubtle),
+        modifier = modifier
     ) {
         val hasExistingImageFile by produceState(initialValue = false, attachment.localPath, attachment.kind) {
-            value = attachment.kind == AttachmentKind.IMAGE && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            value = attachment.isChatImage() && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 File(attachment.localPath).exists()
             }
         }
         Column(modifier = Modifier.padding(8.dp)) {
-            if (hasExistingImageFile) {
+            if (hasExistingImageFile || (inGallery && attachment.isChatImage())) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
+                        .height(if (inGallery) 200.dp else 160.dp)
                         .clip(ForgeRadius.ShapeS)
                         .clickable { onImageClick() }
                 ) {
-                    AsyncImage(
+                    if (hasExistingImageFile) AsyncImage(
                         model = File(attachment.localPath),
                         contentDescription = attachment.name,
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (inGallery) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
+                    ) else Text(
+                        text = stringResource(R.string.file_not_found_name, attachment.name),
+                        color = ForgeColors.TextSecondary,
+                        fontSize = ForgeType.Caption,
+                        modifier = Modifier.align(Alignment.Center).padding(12.dp)
                     )
                     Box(
                         modifier = Modifier

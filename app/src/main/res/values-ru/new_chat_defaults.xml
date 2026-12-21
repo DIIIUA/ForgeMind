@@ -1,0 +1,7 @@
+<resources>
+    <string name="new_chat_defaults_title">Новые чаты</string>
+    <string name="new_chat_defaults_enabled">Закрепить провайдера и модель</string>
+    <string name="new_chat_model_id">Модель по умолчанию — ID</string>
+    <string name="new_chat_provider_missing">Это подключение удалено. Выберите другое или отключите закрепление.</string>
+    <string name="new_chat_defaults_hint">Для обычных чатов, в том числе созданных Спарком. Без закрепления используется выбранное текстовое ИИ-подключение. Существующая ротация по избранным моделям при ошибках сохраняется.</string>
+</resources>

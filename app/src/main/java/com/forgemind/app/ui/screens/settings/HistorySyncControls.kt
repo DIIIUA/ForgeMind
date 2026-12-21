@@ -21,6 +21,8 @@ import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun HistorySyncPanel(vm:MainViewModel,compact:Boolean) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.history_sync_title), initiallyExpanded = false) {
+
     val profile by vm.historySyncProfile.collectAsState();val saved by vm.historySyncProfiles.collectAsState()
     val state by vm.historySyncState.collectAsState();val busy by vm.historySyncSettingsBusy.collectAsState()
     val comparison by vm.historySyncComparison.collectAsState()
@@ -147,6 +149,8 @@ import java.util.UUID
                 }){Text(stringResource(R.string.webdav_save))}
             }
         }
+    }
+
     }
 }
 @Composable internal fun configurationScopeLabel(scope:ConfigurationSyncScope)=stringResource(when(scope) {

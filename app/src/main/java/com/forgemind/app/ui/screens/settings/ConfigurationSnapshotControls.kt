@@ -20,6 +20,8 @@ import kotlinx.coroutines.*
 /** Cipher copies are immutable. Browsing/export needs neither a chat nor the original Keystore key. */
 @Composable
 fun ConfigurationSnapshotControls(manager:ConfigurationRecoveryManager,running:Boolean=false) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.configuration_owner_title), initiallyExpanded = false) {
+
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     var open by remember{mutableStateOf(false)};var busy by remember{mutableStateOf(false)}
     var failed by remember{mutableStateOf(false)};var exported by remember{mutableStateOf(false)}
@@ -75,5 +77,7 @@ fun ConfigurationSnapshotControls(manager:ConfigurationRecoveryManager,running:B
                 }
             }
         }
+    }
+
     }
 }

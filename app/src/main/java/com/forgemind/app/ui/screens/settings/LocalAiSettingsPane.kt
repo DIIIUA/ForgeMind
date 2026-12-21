@@ -150,7 +150,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
     }
 
     // 1. Built-in Local HTTP Endpoint card
-    ForgeCard(title = stringResource(R.string.local_ai_endpoint_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.local_ai_endpoint_title)) {
         Text(
             stringResource(R.string.local_ai_endpoint_desc),
             fontSize = ForgeType.Meta,
@@ -232,7 +232,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
     }
 
     // 2. Runtime & Acceleration card
-    ForgeCard(title = stringResource(R.string.local_ai_runtime_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.local_ai_runtime_title)) {
         Text(
             stringResource(R.string.local_ai_runtime_desc),
             fontSize = ForgeType.Meta,
@@ -326,7 +326,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
 
     // 3. Vision + Text models section
     val visionModels = state.entries.filter { it.spec.kind == LocalAiTaskKind.VISION }
-    ForgeCard(title = stringResource(R.string.local_ai_vision_section)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.local_ai_vision_section)) {
         Text(
             stringResource(R.string.local_ai_vision_section_desc),
             fontSize = ForgeType.Meta,
@@ -360,7 +360,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
 
     // 4. Text-only models section
     val textModels = state.entries.filter { it.spec.kind == LocalAiTaskKind.TEXT }
-    ForgeCard(title = stringResource(R.string.local_ai_text_section)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.local_ai_text_section)) {
         Text(
             stringResource(R.string.local_ai_text_section_desc),
             fontSize = ForgeType.Meta,
@@ -393,7 +393,7 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
     }
 
     // 5. Built-in quick verification card
-    ForgeCard(title = stringResource(R.string.local_ai_test_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.local_ai_test_title)) {
         OutlinedTextField(
             value = testImagePrompt,
             onValueChange = { testImagePrompt = it },
@@ -505,6 +505,8 @@ private fun LocalAiModelCardItem(
     onActivate: () -> Unit,
     onDelete: () -> Unit
 ) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = entry.spec.title) {
+
     val isActive = if (entry.spec.kind == LocalAiTaskKind.VISION) entry.isActiveForVision else entry.isActiveForText
     val deviceRamGb = if (deviceTotalRamBytes > 0L) (deviceTotalRamBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) else 0.0
     val exceedsDeviceRam = deviceTotalRamBytes > 0L &&
@@ -622,5 +624,7 @@ private fun LocalAiModelCardItem(
                 }
             }
         }
+    }
+
     }
 }

@@ -90,4 +90,35 @@ class ToolCatalogTests {
             assertEquals(long, history.last().content)
         }
     }
+
+    @Test fun areaAndTextSearchPagesNeverDropEntriesAtTheByteBudget() {
+        val many=(1..45).map {LlmToolSpec("file_read_$it","A matching file tool $it. "+"details ".repeat(200),schema)}
+        for (query in listOf("","matching")) {
+            var offset=0;val seen=mutableListOf<String>()
+            do {
+                val text=ToolCatalog.render(many,emptyMap(),area=if(query.isBlank()) "files" else "",query=query,limit=5,offset=offset)
+                assertTrue(text.length<ToolCatalog.DETAIL_BUDGET)
+                val page=json(text);val items=page["tools"]!!.jsonArray
+                assertTrue(items.size<=5);seen+=items.map {it.jsonObject["name"]!!.jsonPrimitive.content}
+                val next=page["next_offset"]?.jsonPrimitive?.int ?: break
+                assertTrue(next>offset);offset=next
+            } while(true)
+            assertEquals(many.map {it.name},seen)
+        }
+    }
+
+    @Test fun overviewPagesStayBelowConsumerLimitAndPreserveTheEntireRegistry() {
+        val many=(1..120).map {LlmToolSpec("tool_$it","Purpose $it. "+"x".repeat(500),schema)}
+        var offset=0;val seen=mutableListOf<String>()
+        do {
+            val text=ToolCatalog.render(many,emptyMap(),limit=100,offset=offset)
+            assertTrue(text.length<=ToolCatalog.OVERVIEW_BUDGET)
+            val page=json(text)
+            seen+=page["areas"]!!.jsonArray.flatMap {it.jsonObject["tools"]!!.jsonArray}.map {it.jsonPrimitive.content.substringBefore(":")}
+            val next=page["next_offset"]?.jsonPrimitive?.int ?: break
+            assertTrue(next>offset);offset=next
+        } while(true)
+        assertEquals(many.map {it.name},seen)
+    }
+
 }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">Lesen · %1$s</string>
+    <string name="tool_action_edit_fmt">Bearbeiten · %1$s</string>
+    <string name="tool_action_object_fmt">Aktionen · %1$s</string>
+    <string name="tool_action_progress_fmt">Abgeschlossen: %1$d von %2$d</string>
+    <string name="tool_action_errors_fmt">Fehler: %1$d</string>
+    <string name="tool_action_expand">Gruppe aufklappen</string>
+    <string name="tool_action_collapse">Gruppe zuklappen</string>
+</resources>

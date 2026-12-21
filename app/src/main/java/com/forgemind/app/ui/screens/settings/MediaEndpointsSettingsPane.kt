@@ -341,6 +341,8 @@ private fun MediaEndpointCard(
     onTest: () -> Unit,
     onDelete: () -> Unit
 ) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = endpoint.name) {
+
     val isLocal = endpoint.isLocalOrPrivate(providers)
     val isReady = endpoint.isReady(providers, localOnlyMode)
     val hasKey = endpoint.resolvedApiKey(providers).isNotBlank()
@@ -470,6 +472,8 @@ private fun MediaEndpointCard(
                 }
             }
         }
+    }
+
     }
 }
 

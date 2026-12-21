@@ -34,6 +34,8 @@ internal fun TermuxSetupCard(
     vm: MainViewModel,
     autoTriggerOnWizard: Boolean = false
 ) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_termux), initiallyExpanded = autoTriggerOnWizard) {
+
     val context = LocalContext.current
     val resume = resumeRevision()
     var revision by remember { mutableIntStateOf(0) }
@@ -213,6 +215,8 @@ internal fun TermuxSetupCard(
             }
         }
     }
+
+    }
 }
 
 @Composable
@@ -235,12 +239,7 @@ internal fun TermuxAndAdbSettingsPane(
         )
     }
 
-    Surface(
-        color = ForgeColors.SurfaceCard,
-        shape = ForgeRadius.ShapeS,
-        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_quick_help)) {
         Text(
             text = stringResource(R.string.termux_setup_pane_intro),
             fontSize = ForgeType.Caption,

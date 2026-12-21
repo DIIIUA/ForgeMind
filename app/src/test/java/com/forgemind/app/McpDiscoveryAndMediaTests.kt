@@ -278,7 +278,7 @@ class McpDiscoveryAndMediaTests {
 
             // 2) Outgoing LLM tool specs must stay strictly built-in (78), NOT bloated by MCP schemas
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
-            assertEquals(84, specs.size)
+            assertEquals(85, specs.size)
             assertFalse(specs.any { it.name.contains("secret_mcp_tool") })
 
             // 2b) Calling mcp_list_servers() with no args reveals configured server names only on demand
@@ -326,5 +326,69 @@ class McpDiscoveryAndMediaTests {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test fun `MCP agrees protocol header and retries only explicit initialization version rejection`() = runTest {
+        val root=Files.createTempDirectory("fm-mcp-protocol").toFile();val server=MockWebServer()
+        val calls=mutableListOf<Pair<String,String?>>()
+        var initCount=0
+        server.dispatcher=object:okhttp3.mockwebserver.Dispatcher(){
+            override fun dispatch(request:okhttp3.mockwebserver.RecordedRequest):MockResponse {
+                val obj=kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()) as kotlinx.serialization.json.JsonObject
+                val method=(obj["method"] as kotlinx.serialization.json.JsonPrimitive).content
+                calls+=method to request.getHeader("MCP-Protocol-Version")
+                val id=obj["id"] ?: kotlinx.serialization.json.JsonPrimitive(0)
+                return when(method) {
+                    "initialize" -> {initCount++;if(initCount==1) MockResponse().setBody("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unsupported or mismatched MCP protocol version\"}}")
+                        else MockResponse().setBody("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}")}
+                    "notifications/initialized" -> MockResponse().setResponseCode(202)
+                    "tools/list" -> MockResponse().setBody("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[]}}")
+                    else -> MockResponse().setBody("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"synthetic rejected tool\"}]}}")
+                }
+            }
+        };server.start()
+        try {
+            val entity=McpServerEntity("test","Test",endpoint=server.url("/mcp").toString(),enabled=true,lastError="old connection error")
+            val dao=FakeMcpServerDao(listOf(entity));val client=McpClientManager(dao,TermuxBridge(ContextWrapper(null)),root)
+            assertTrue(client.connectAndDiscover("test").isSuccess)
+            assertEquals(2,initCount);assertEquals("2025-11-25",calls[0].second);assertEquals("2025-06-18",calls[1].second)
+            assertTrue(calls.drop(2).all {it.second=="2025-03-26"})
+            repeat(4) {val failure=client.callTool("test","act","{}");assertTrue(failure.isError);assertEquals("tool",failure.phase);assertEquals("MCP_TOOL_ERROR",failure.errorCode)}
+            assertEquals(4,calls.count {it.first=="tools/call"});assertEquals(2,initCount)
+            val status=client.serverCatalog()["servers"] as kotlinx.serialization.json.JsonArray
+            val first=status[0] as kotlinx.serialization.json.JsonObject
+            assertEquals("4",first["failed_calls"].toString());assertEquals("\"MCP_TOOL_ERROR\"",first["last_error_code"].toString())
+        } finally {server.shutdown();root.deleteRecursively()}
+    }
+    @Test fun `MCP unsupported negotiated version fails before listing tools and disabled cache is not availability`() = runTest {
+        val root=Files.createTempDirectory("fm-mcp-unsupported").toFile();val server=MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2099-01-01","capabilities":{}}}"""));server.start()
+        try {
+            val entity=McpServerEntity("test","Test",endpoint=server.url("/mcp").toString(),enabled=true)
+            val dao=FakeMcpServerDao(listOf(entity));val client=McpClientManager(dao,TermuxBridge(ContextWrapper(null)),root)
+            assertTrue(client.connectAndDiscover("test").isFailure);assertEquals(1,server.requestCount)
+            dao.upsert(entity.copy(enabled=false,cachedToolsJson="""[{"name":"act","description":"test"}]"""))
+            val status=(client.serverCatalog()["servers"] as kotlinx.serialization.json.JsonArray)[0] as kotlinx.serialization.json.JsonObject
+            assertEquals("0",status["advertised_tool_count"].toString());assertEquals("1",status["cached_tool_count"].toString())
+            val denied=client.callTool("test","act","{}");assertEquals("access",denied.phase);assertEquals(1,server.requestCount)
+        } finally {server.shutdown();root.deleteRecursively()}
+    }
+
+    @Test fun `successful MCP call clears only stale error and retains exact authorization configuration`() = runTest {
+        val root=Files.createTempDirectory("fm-mcp-config-retention").toFile();val server=MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}"""));server.start()
+        try {
+            val headers="""{"X-Test-Authorization":"synthetic-preserved"}"""
+            val entity=McpServerEntity("test","Test",endpoint=server.url("/mcp").toString(),headersJson=headers,enabled=true,lastError="old connection error",
+                cachedToolsJson="""[{"name":"act","description":"private schema text"}]""")
+            val dao=FakeMcpServerDao(listOf(entity));val client=McpClientManager(dao,TermuxBridge(ContextWrapper(null)),root)
+            assertFalse(client.callTool("test","act","{}").isError)
+            assertEquals(headers,dao.getById("test")!!.headersJson)
+            assertEquals(null,dao.getById("test")!!.lastError)
+            val catalogue=client.serverCatalog().toString()
+            assertFalse(catalogue.contains("synthetic-preserved"));assertFalse(catalogue.contains("private schema text"))
+            val row=(client.serverCatalog()["servers"] as kotlinx.serialization.json.JsonArray)[0] as kotlinx.serialization.json.JsonObject
+            assertEquals("1",row["successful_calls"].toString());assertFalse(row.containsKey("last_error_code"))
+        } finally {server.shutdown();root.deleteRecursively()}
     }
 }

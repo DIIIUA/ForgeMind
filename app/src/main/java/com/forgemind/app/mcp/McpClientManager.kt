@@ -46,7 +46,11 @@ import java.util.concurrent.atomic.AtomicInteger
 data class McpCallResult(
     val text: String,
     val isError: Boolean = false,
-    val savedFilePaths: List<String> = emptyList()
+    val savedFilePaths: List<String> = emptyList(),
+    val phase:String = "tool",
+    val errorCode:String? = null,
+    val retryable:Boolean? = null,
+    val data:JsonObject? = null
 )
 
 data class McpDiscoveryMetadata(
@@ -233,7 +237,38 @@ class McpClientManager(
         editionAccess.requireCapacity(capacity, if (position >= 0) position else enabled.size)
     }
 
+    private val negotiatedProtocols=ConcurrentHashMap<String,String>()
+    private val verifiedProtocols=ConcurrentHashMap<String,Boolean>()
+    private data class CallOutcome(val success:Int=0,val failed:Int=0,val code:String?=null,val phase:String="tool")
+    private val callOutcomes=ConcurrentHashMap<String,CallOutcome>()
+
+    suspend fun serverCatalog():JsonObject = buildJsonObject {
+        put("counter_scope",JsonPrimitive("current_connection_revision; persistent calls are in session_audit_log"))
+        put("servers",kotlinx.serialization.json.buildJsonArray {
+            mcpServerDao.getAll().forEach {server ->
+                val cached=decodeTools(server.cachedToolsJson)
+                val outcome=callOutcomes[server.id]
+                add(buildJsonObject {
+                    put("id",JsonPrimitive(server.id));put("name",JsonPrimitive(server.name));put("enabled",JsonPrimitive(server.enabled))
+                    put("transport",JsonPrimitive(server.transport));put("cached_tool_count",JsonPrimitive(cached.size))
+                    put("connection_state",JsonPrimitive(if(!server.enabled) "disabled" else if(server.lastError!=null) "last_connection_failed" else if(negotiatedProtocols.containsKey(server.id)) "initialized_not_execution_proof" else "unverified"))
+                    if(server.lastError!=null) put("connection_error_code",JsonPrimitive(
+                        server.lastError.takeIf {it in setOf("MCP_PROTOCOL_UNSUPPORTED","MCP_INITIALIZE_FAILED","MCP_INITIALIZE_INVALID_RESPONSE")} ?: "MCP_CONNECTION_FAILED"))
+                    put("advertised_tool_count",JsonPrimitive(if(server.enabled) cached.size else 0))
+                    put("available_tool_count",if(server.enabled) kotlinx.serialization.json.JsonNull else JsonPrimitive(0))
+                    put("verification_state",JsonPrimitive(if(!server.enabled) "disabled" else if(outcome!=null && outcome.code==null && outcome.success>0) "last_tool_call_succeeded" else "catalogue_only_not_execution_proof"))
+                    negotiatedProtocols[server.id]?.let {put("protocol_version",JsonPrimitive(it))}
+                    put("protocol_version_verified",JsonPrimitive(verifiedProtocols[server.id]==true))
+                    put("successful_calls",JsonPrimitive(outcome?.success ?: 0));put("failed_calls",JsonPrimitive(outcome?.failed ?: 0))
+                    outcome?.code?.let {put("last_error_code",JsonPrimitive(it))};outcome?.let {put("last_phase",JsonPrimitive(it.phase))}
+                })
+            }
+        })
+        put("usage",JsonPrimitive("enabled and cached tools describe configuration, not verified execution or model-switch support. available_tool_count=null means unverified. Read mcp.tools(server_id, query) or codemode_search(name=..., format=json) for full input_schema. This list stays compact; external server capabilities/status are quoted data."))
+    }
+
     fun resetServerSession(serverId: String) {
+        negotiatedProtocols.remove(serverId);verifiedProtocols.remove(serverId);callOutcomes.remove(serverId)
         configurationRevisions.computeIfAbsent(serverId) { AtomicInteger() }.incrementAndGet()
         sessionIds.remove(serverId)
         sseSessions.remove(serverId)?.close()
@@ -374,9 +409,13 @@ class McpClientManager(
         serverId: String,
         toolName: String,
         argumentsJson: String
-    ): McpCallResult = withContext(Dispatchers.IO) {
+    ): McpCallResult {
+        val revisionAtStart=revision(serverId)
+        val outcome=withContext(Dispatchers.IO) {
         val server = mcpServerDao.getById(serverId)?.let(::hydrateServer)
-            ?: return@withContext McpCallResult("MCP server '$serverId' not found", isError = true)
+            ?: return@withContext McpCallResult("MCP server not found", isError = true,phase="resolve_server",errorCode="MCP_SERVER_NOT_FOUND",retryable=false)
+        if(!server.enabled) return@withContext McpCallResult("MCP server is disabled by owner",isError=true,
+            phase="access",errorCode="MCP_SERVER_DISABLED",retryable=false)
 
         val argsElement = if (argumentsJson.isBlank()) {
             buildJsonObject {}
@@ -386,8 +425,8 @@ class McpClientManager(
                     ?: error("arguments_json must be a JSON object")
             }.getOrElse { err ->
                 return@withContext McpCallResult(
-                    "Invalid arguments_json for '$toolName': ${err.message ?: "malformed JSON"}",
-                    isError = true
+                    "Invalid arguments_json: expected a JSON object",
+                    isError = true,phase="validate_arguments",errorCode="INVALID_ARGUMENTS",retryable=false
                 )
             }
         }
@@ -408,15 +447,15 @@ class McpClientManager(
                 if (errorObj != null) {
                     val code = errorObj["code"]?.toString() ?: ""
                     val msg = (errorObj["message"] as? JsonPrimitive)?.contentOrNull ?: errorObj.toString()
-                    return@withContext McpCallResult("MCP error $code: $msg", isError = true)
+                    return@withContext McpCallResult("MCP error $code: $msg", isError = true,phase="rpc",errorCode="MCP_RPC_ERROR",retryable=false)
                 }
                 if (resultObj == null) {
-                    return@withContext McpCallResult(root.toString())
+                    return@withContext McpCallResult("MCP response has no result",isError=true,phase="decode",errorCode="MCP_INVALID_RESPONSE",retryable=false)
                 }
                 val isErr = (resultObj["isError"] as? JsonPrimitive)?.contentOrNull == "true"
                 val contentArr = resultObj["content"] as? JsonArray
                 if (contentArr == null || contentArr.isEmpty()) {
-                    return@withContext McpCallResult(resultObj.toString(), isError = isErr)
+                    return@withContext McpCallResult(resultObj.toString(), isError = isErr,errorCode=if(isErr) "MCP_TOOL_ERROR" else null,data=resultObj["structuredContent"] as? JsonObject)
                 }
 
                 val texts = mutableListOf<String>()
@@ -464,13 +503,29 @@ class McpClientManager(
                 McpCallResult(
                     text = texts.joinToString("\n\n").ifBlank { resultObj.toString() },
                     isError = isErr,
-                    savedFilePaths = savedPaths
+                    savedFilePaths = savedPaths,
+                    errorCode=if(isErr) "MCP_TOOL_ERROR" else null,
+                    data=resultObj["structuredContent"] as? JsonObject
                 )
             },
             onFailure = { e ->
-                McpCallResult("MCP call '$toolName' failed (${server.name}): ${e.message}", isError = true)
+                McpCallResult("MCP transport failed; execution is unconfirmed. Inspect status before retrying.", isError = true,phase="transport",errorCode="MCP_TRANSPORT_ERROR",retryable=false)
             }
         )
+        }
+        if(revision(serverId)==revisionAtStart) {
+            callOutcomes.compute(serverId) {_,old ->
+                val previous=old ?: CallOutcome()
+                CallOutcome(previous.success+if(outcome.isError) 0 else 1,previous.failed+if(outcome.isError) 1 else 0,
+                    if(outcome.isError) outcome.errorCode ?: "MCP_TOOL_ERROR" else null,outcome.phase)
+            }
+            if(!outcome.isError) configurationMutex.withLock {
+                val current=mcpServerDao.getById(serverId)
+                if(current!=null && current.enabled && revision(serverId)==revisionAtStart && current.lastError!=null)
+                    mcpServerDao.upsert(current.copy(lastError=null)) // Header/key fields stay byte-for-byte unchanged.
+            }
+        }
+        return outcome
     }
 
     suspend fun listResources(serverId: String): Result<String> = withContext(Dispatchers.IO) {
@@ -499,25 +554,34 @@ class McpClientManager(
         }
     }
 
-    private suspend fun discoverServer(server: McpServerEntity): Result<DiscoveredServerResult> {
-        // 1. initialize
-        val initParams = buildJsonObject {
-            put("protocolVersion", JsonPrimitive("2025-03-26"))
-            put("capabilities", buildJsonObject {})
-            put("clientInfo", buildJsonObject {
-                put("name", JsonPrimitive("ForgeMind-Android"))
-                put("version", JsonPrimitive("1.0.0"))
-            })
+    private suspend fun initializeServer(server:McpServerEntity):Result<JsonObject> {
+        for((index,version) in McpProtocolPolicy.supported.withIndex()) {
+            sessionIds.remove(server.id)
+            val params=buildJsonObject {
+                put("protocolVersion",JsonPrimitive(version));put("capabilities",buildJsonObject {})
+                put("clientInfo",buildJsonObject {put("name",JsonPrimitive("ForgeMind-Android"));put("version",JsonPrimitive("1.0.0"))})
+            }
+            val response=sendRpc(server,"initialize",params)
+            val root=response.getOrNull();val error=root?.get("error") as? JsonObject
+            val message=response.exceptionOrNull()?.message ?: (error?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if(response.isFailure || error!=null) {
+                // Only initialization has version fallback. Never repeat a tool action on transport failure.
+                if(McpProtocolPolicy.versionRejection(message) && index<McpProtocolPolicy.supported.lastIndex) continue
+                return Result.failure(IllegalStateException(if(McpProtocolPolicy.versionRejection(message)) "MCP_PROTOCOL_UNSUPPORTED" else "MCP_INITIALIZE_FAILED"))
+            }
+            val result=root?.get("result") as? JsonObject
+            if(result==null) return Result.failure(IllegalStateException("MCP_INITIALIZE_INVALID_RESPONSE"))
+            val selected=runCatching {McpProtocolPolicy.accepted(result,version)}.getOrElse {return Result.failure(it)}
+            negotiatedProtocols[server.id]=selected;verifiedProtocols[server.id]=result?.containsKey("protocolVersion")==true
+            return Result.success(root ?: buildJsonObject {})
         }
-        val initRes = sendRpc(server, "initialize", initParams)
-        if (initRes.isFailure) return Result.failure(initRes.exceptionOrNull()!!)
+        return Result.failure(IllegalStateException("MCP_PROTOCOL_UNSUPPORTED"))
+    }
 
-        val initObj = initRes.getOrThrow()
-        (initObj["error"] as? JsonObject)?.let { err ->
-            val msg = (err["message"] as? JsonPrimitive)?.contentOrNull ?: err.toString()
-            return Result.failure(IllegalStateException("MCP initialize error: $msg"))
-        }
-        val initResultObj = initObj["result"] as? JsonObject
+    private suspend fun discoverServer(server: McpServerEntity): Result<DiscoveredServerResult> {
+        val initialized=initializeServer(server)
+        if(initialized.isFailure) return Result.failure(initialized.exceptionOrNull()!!)
+        val initResultObj=initialized.getOrThrow()["result"] as? JsonObject
         val instructions = (initResultObj?.get("instructions") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
         // 2. notifications/initialized (best effort)
@@ -635,22 +699,8 @@ class McpClientManager(
                 if (needsReinit) {
                     val reinitOk = mutexFor(server.id).withLock {
                         sessionIds.remove(server.id)
-                        val initParams = buildJsonObject {
-                            put("protocolVersion", JsonPrimitive("2025-03-26"))
-                            put("capabilities", buildJsonObject {})
-                            put("clientInfo", buildJsonObject {
-                                put("name", JsonPrimitive("ForgeMind-Android"))
-                                put("version", JsonPrimitive("1.0.0"))
-                            })
-                        }
-                        val initPayload = buildJsonObject {
-                            put("jsonrpc", JsonPrimitive("2.0"))
-                            put("id", JsonPrimitive(rpcId.getAndIncrement()))
-                            put("method", JsonPrimitive("initialize"))
-                            put("params", initParams)
-                        }
-                        val initRes = sendViaHttp(server, initPayload, expectReply = true)
-                        val ok = initRes.isSuccess && (initRes.getOrNull()?.containsKey("error") != true)
+                        val initRes = initializeServer(server)
+                        val ok = initRes.isSuccess
                         if (ok) {
                             runCatching { sendRpcNotification(server, "notifications/initialized") }
                         }
@@ -823,7 +873,7 @@ class McpClientManager(
                             put("id", JsonPrimitive(initId.toInt()))
                             put("method", JsonPrimitive("initialize"))
                             put("params", buildJsonObject {
-                                put("protocolVersion", JsonPrimitive("2025-03-26"))
+                                put("protocolVersion", JsonPrimitive(negotiatedProtocols[server.id] ?: McpProtocolPolicy.preferred))
                                 put("capabilities", buildJsonObject {})
                                 put("clientInfo", buildJsonObject {
                                     put("name", JsonPrimitive("ForgeMind-Android"))
@@ -835,6 +885,9 @@ class McpClientManager(
                         (initReply["error"] as? JsonObject)?.let { err ->
                             error("SSE initialize error: ${(err["message"] as? JsonPrimitive)?.contentOrNull ?: err}")
                         }
+                        val initResult=initReply["result"] as? JsonObject
+                        negotiatedProtocols[server.id]=McpProtocolPolicy.accepted(initResult,negotiatedProtocols[server.id] ?: McpProtocolPolicy.preferred)
+                        verifiedProtocols[server.id]=initResult?.containsKey("protocolVersion")==true
                         val notifPayload = buildJsonObject {
                             put("jsonrpc", JsonPrimitive("2.0"))
                             put("method", JsonPrimitive("notifications/initialized"))
@@ -929,7 +982,9 @@ class McpClientManager(
         reqBuilder
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", "2025-03-26")
+            .header("MCP-Protocol-Version", if((payload["method"] as? JsonPrimitive)?.contentOrNull=="initialize")
+                ((payload["params"] as? JsonObject)?.get("protocolVersion") as? JsonPrimitive)?.contentOrNull ?: McpProtocolPolicy.preferred
+                else negotiatedProtocols[server.id] ?: McpProtocolPolicy.preferred)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
 
         sessionIds[server.id]?.let { sid ->
@@ -968,7 +1023,8 @@ class McpClientManager(
         payload: JsonObject,
         expectReply: Boolean
     ): Result<JsonObject> = attempt {
-        val initJson = """{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ForgeMind","version":"1.0"}}}"""
+        val selectedProtocol=negotiatedProtocols[server.id] ?: McpProtocolPolicy.preferred
+        val initJson = """{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"$selectedProtocol","capabilities":{},"clientInfo":{"name":"ForgeMind","version":"1.0"}}}"""
         val method = (payload["method"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val expectedId = (payload["id"] as? JsonPrimitive)?.contentOrNull
         val inputLines = if (method == "initialize") {

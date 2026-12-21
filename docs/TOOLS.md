@@ -1,6 +1,6 @@
 # ForgeMind tool protocol
 
-The 0.2.37 source registers **84 built-in tools in 13 areas**. The running app is authoritative: `capabilities_catalog({})` gives the compact overview and connected MCP tools; Code Mode discovery returns current descriptions and schemas. The internal generated catalogue and architecture maps are maintained outside this repository.
+The app provides built-in tools for chat, files, terminal, browser and connected services. The running registry is authoritative: `capabilities_catalog({})` gives the compact overview; Code Mode discovery returns current descriptions and schemas. Use `codemode_search(format="json")` for structured results. `tools.raw` returns a nonthrowing result envelope; the shorter `tools.*` form returns documented data/text and throws a structured ToolError on failure. Internal function maps are maintained outside this repository.
 
 ## Calling tools
 
@@ -40,3 +40,13 @@ Demo and Full/Play have different Android application IDs. Edition limits are wo
 ### Saved MCP connections
 
 `mcp_connect` creates a new connection or reconnects using the saved name, endpoint and transport. For an existing connection, omit `headers_json` or use `{}` to reuse its saved authentication. The tool does not replace existing headers, rename the saved connection or redirect a saved name to another endpoint; edit saved settings deliberately in the app. An unavailable protected store fails without writing empty credentials.
+
+### Safe previews and discovery pages
+
+`file_delete(path=..., dry_run=true)` previews the selected object without deleting it. Real deletion rechecks the path and permissions. Unknown flags are rejected before execution for `file_write`, `file_edit`, `file_patch`, `file_append`, `file_move`, `archive_extract`, `transfer_file` and `snapshot_restore`. Use only the options described in each tool schema.
+
+`capabilities_catalog(area="files", limit=5, offset=0)` returns JSON with `tools`, `returned`, `total`, `has_more` and `next_offset`. Repeat the same filters with `offset=next_offset`. The compact overview also pages if necessary. `codemode_search(format="json")` returns iterable schemas; Markdown remains its default display format.
+
+`browser_agent_batch` accepts zero-based `index`, `element_index` or `tag`; `tap` maps to `click`. Conflicting aliases are rejected before any step executes. `wait_command_tasks` requires 1–8 explicit IDs; an empty list is a validation error, not a request to wait for other chats.
+
+Media endpoint readiness means configuration is present. Network reachability and a successful model switch are separate facts that depend on the server.

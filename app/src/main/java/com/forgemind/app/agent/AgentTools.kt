@@ -130,7 +130,8 @@ class AgentToolRegistry(
     private val skillRepository: com.forgemind.app.data.skills.SkillRepository? = null,
     private val storageAvailable: () -> Boolean = { true },
     private val capabilityAvailabilityOverride: (() -> LiveCapabilityAvailability)? = null,
-    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null
+    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null,
+    private val onReadCurrentInstructions: suspend (String, JsonObject) -> JsonObject = { _, _ -> error("Instruction reader unavailable") }
 ) {
     private val effectiveCodeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? by lazy {
         codeModeAuditStore ?: appContext?.let {
@@ -142,7 +143,9 @@ class AgentToolRegistry(
     private val dynamicServerIdentities = ConcurrentHashMap<String, String>()
     private val commandTasks by lazy { CommandTaskService(termuxBridge) }
     private val toolCalls by lazy { ToolCallRegistry(appContext?.filesDir?.let { File(it, "tool_calls") }) }
-    fun cancelToolCalls(sessionId: String?) { toolCalls.cancelForSession(sessionId) }
+    fun cancelToolCalls(sessionId: String?, preserveVoiceJobs: Boolean = false) {
+        toolCalls.cancelForSession(sessionId,if(preserveVoiceJobs) "voice-app-" else null)
+    }
     private val historySource by lazy { db?.let { com.forgemind.app.data.history.ChatHistorySource(it) } }
     private val historyIndex by lazy { appContext?.let { context -> historySource?.let {
         com.forgemind.app.data.history.HistoryRecallIndex(context,it,embedder=semanticSearch).also { idx ->
@@ -499,26 +502,28 @@ class AgentToolRegistry(
                 }
             }
         },
-        codeModeAuditStore = effectiveCodeModeAuditStore
+        codeModeAuditStore = effectiveCodeModeAuditStore,
+        onReadCurrentInstructions = onReadCurrentInstructions
     )
 
     /** Bounded catalog from current built-in specs only; MCP servers are queried strictly on demand. */
-    internal suspend fun capabilitiesCatalog(area: String = "", query: String = "", name: String = ""): String =
+    internal suspend fun capabilitiesCatalog(area: String = "", query: String = "", name: String = "", limit: Int? = null, offset: Int = 0): String =
         ToolCatalog.render(
             builtIns = builtInSpecs() + appLeverTools.specs(),
             servers = emptyMap(),
             area = area,
             query = query,
             name = name,
-            availability = liveCapabilityAvailability()
+            availability = liveCapabilityAvailability(),
+            limit = limit, offset = offset
         )
 
-    internal suspend fun searchCapabilities(area: String, query: String, mode: String, limit: Int, name: String = ""): String {
+    internal suspend fun searchCapabilities(area: String, query: String, mode: String, limit: Int?, name: String = "", offset: Int = 0): String {
         require(mode in setOf("auto", "semantic", "text")) { "mode: auto, semantic или text" }
-        if (name.isNotBlank() || query.isBlank()) return capabilitiesCatalog(area, "", name) // Overview, area or one tool.
+        if (name.isNotBlank() || query.isBlank()) return capabilitiesCatalog(area, "", name, limit, offset) // Overview, area or one tool.
         val engine = semanticSearch
         if (mode == "text" || mode == "auto" && engine?.ready?.value != true) {
-            val result = LlmHttpFactory.json.parseToJsonElement(capabilitiesCatalog(area,query)).jsonObject
+            val result = LlmHttpFactory.json.parseToJsonElement(capabilitiesCatalog(area, query, limit = limit, offset = offset)).jsonObject
             return JsonObject(result + mapOf("search_mode" to JsonPrimitive("text"), "search_note" to JsonPrimitive(if(mode == "text") "По словам" else "Модель локального поиска не загружена; использован поиск по словам"))).toString()
         }
         check(engine != null && engine.ready.value) { "Скачайте модель: меню чата → Память → Скачать модель поиска" }
@@ -529,20 +534,19 @@ class AgentToolRegistry(
         val byId = entries.associateBy { it.id }
         val ranked = try {
             engine.rank(query, entries.map { com.forgemind.app.data.memory.SemanticDocument(it.id, it.name + "\n" + it.description) })
-                .take(limit.coerceIn(1, 100))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (td: ThreadDeath) {
             throw td
         } catch (failure: Throwable) {
             if (mode == "semantic") throw failure
-            val fallback = LlmHttpFactory.json.parseToJsonElement(capabilitiesCatalog(area, query)).jsonObject
+            val fallback = LlmHttpFactory.json.parseToJsonElement(capabilitiesCatalog(area, query, limit = limit, offset = offset)).jsonObject
             return JsonObject(fallback + mapOf(
                 "search_mode" to JsonPrimitive("text"),
                 "search_note" to JsonPrimitive("Локальный поиск по смыслу временно недоступен; использован поиск по словам")
             )).toString()
         }
-        val result = LlmHttpFactory.json.parseToJsonElement(ToolCatalog.ranked(ranked.map { byId.getValue(it.id) to it.score }, entries.size)).jsonObject
+        val result = LlmHttpFactory.json.parseToJsonElement(ToolCatalog.ranked(ranked.map { byId.getValue(it.id) to it.score }, entries.size, limit ?: 12, offset)).jsonObject
         return JsonObject(result + mapOf(
             "search_mode" to JsonPrimitive("semantic_local"),
             "usage" to JsonPrimitive("Результаты ранжированы по локальным эмбеддингам. Все инструменты: capabilities_catalog({}); полная схема: name=<tool>.")
@@ -670,7 +674,7 @@ class AgentToolRegistry(
             if (termuxBridge.hasUnifiedTermux()) {
                 appendLine("  • Команды internal выполняются в Bash Termux, без SSH, в общей живой сессии forge. Рабочая папка — Домашняя ИИ; cd/export сохраняются между командами проекта. Python, пакеты и HOME общие с Termux. Каждая команда имеет отдельное окно; Стоп завершает только её. Для фонового процесса используй run_command_async. /system/bin/sh доступен отдельно как резервная ручная вкладка.")
             } else if (bridgeReady) {
-                appendLine("  • Прямой мост Termux активен: обычные run_command / run_command_async (без SSH и без указания target_env='termux_ssh') автоматически выполняются в Termux через мост (cwd=~ или указанный workdir), с доступом к установленным Termux-командам. Проверка probe_commands использует тот же маршрут.")
+                appendLine("  • Прямой мост Termux активен: обычные run_command / run_command_async (без SSH и без указания target_env='termux_ssh') автоматически выполняются в Termux через мост (cwd=~ или указанный workdir), с доступом к установленным Termux-командам. Проверка `check_environment_status(probe_commands=true)` использует тот же маршрут; probe_commands — параметр, не отдельный инструмент.")
                 appendLine("  • Встроенный физический терминал приложения (/system/bin/sh, $aiShellDesc) используется автоматически, если workdir или команда явно обращается к приватной папке 'internal' ($internalDir) в отдельном UID приложения.")
                 appendLine("  • Отсутствие команды во встроенном Android shell не означает её отсутствие через мост. Для rish/Shizuku проверяй фактический вывод rish -c id (включая stderr) и UID; один exit 0 не подтверждает ни вывод, ни выдачу разрешения.")
             } else {
@@ -1126,8 +1130,30 @@ class AgentToolRegistry(
             }
             JsonObject(normalized).toString()
         }.getOrDefault(arguments) else arguments
-        val failure=ToolArgumentValidator.validate(validationArguments, schema)
+        // Reject unsupported flags before any native file mutation, rather than silently
+        // treating dry_run/overwrite/other misspellings as permission for the real action.
+        val mutationSchema = if (name in setOf("file_write", "file_edit", "file_patch", "file_append", "file_delete",
+                "file_move", "archive_extract", "transfer_file", "snapshot_restore") && schema != null)
+            JsonObject(schema + ("additionalProperties" to JsonPrimitive(false))) else schema
+        val failure=ToolArgumentValidator.validate(validationArguments, mutationSchema)
         if (failure!=null) return failure
+        if (name == "browser_agent_batch") {
+            val values = LlmHttpFactory.json.parseToJsonElement(validationArguments).jsonObject
+            val steps = values["steps"] as? JsonArray ?: return "steps must be an array"
+            try { AppLeverTools.parseBrowserBatchSteps(steps) }
+            catch (error: IllegalArgumentException) { return error.message ?: "Invalid browser steps" }
+        }
+        if (name=="memory_propose") {
+            val values=LlmHttpFactory.json.parseToJsonElement(validationArguments).jsonObject
+            fun text(key:String)=(values[key] as? JsonPrimitive)?.contentOrNull
+            val action=text("action") ?: "create"
+            if(action !in setOf("create","update","delete")) return "action must be create, update or delete"
+            if(action!="delete" && text("title").isNullOrBlank()) return "title is required for action=$action"
+            if(action!="delete" && text("content").isNullOrBlank()) return "content is required for action=$action"
+            if(action!="create" && text("note_id").isNullOrBlank()) return "note_id is required for action=$action"
+            if((text("title")?.length ?: 0)>120) return "title must contain at most 120 characters"
+            if((text("content")?.length ?: 0)>8000) return "content must contain at most 8000 characters"
+        }
         if (name=="agent_team") {
             val values=LlmHttpFactory.json.parseToJsonElement(validationArguments).jsonObject
             when ((values["action"] as? JsonPrimitive)?.contentOrNull ?: "profiles") {
@@ -1238,6 +1264,7 @@ class AgentToolRegistry(
 
     /** Serializes Accessibility screen interactions across parallel chats so two agents never tap the shared screen at once. */
     private val screenActionMutex = kotlinx.coroutines.sync.Mutex()
+    private val resourceGate = ApplicationResourceGate()
 
     suspend fun execute(
         toolName: String,
@@ -1259,7 +1286,7 @@ class AgentToolRegistry(
                 agentSettings, searchSettings, userConfirmed, codeModeInnerInvoker, codeModeAllowedBuiltIns
             )
         }
-    } else {
+    } else resourceGate.edit(toolName,argsJson,defaultEnv.id,internalProject) {
         executeInternal(
             toolName, argsJson, defaultEnv, internalProject, sessionId, messageId,
             agentSettings, searchSettings, userConfirmed, codeModeInnerInvoker, codeModeAllowedBuiltIns
@@ -1289,7 +1316,8 @@ class AgentToolRegistry(
         val rawArgsText = argsJson.ifBlank { "{}" }
         validateArguments(toolName,rawArgsText)?.let { failure ->
             return ToolRunOutput("Invalid arguments for '$toolName': $failure. No action was executed." +
-                (paramsHint(toolName)?.let { "\nParameters: $it" } ?: ""), isError = true)
+                (paramsHint(toolName)?.let { "\nParameters: $it" } ?: ""), isError = true,
+                errorCode = "INVALID_ARGUMENTS", retryable = false)
         }
         val args = runCatching {
             val el = LlmHttpFactory.json.parseToJsonElement(rawArgsText)
@@ -1323,7 +1351,8 @@ class AgentToolRegistry(
                     discoverMcp = bool("discover_mcp", false),
                     mode = str("mode") ?: "auto",
                     limit = int("limit", 18),
-                    allowedBuiltInNames = codeModeAllowedBuiltIns
+                    allowedBuiltInNames = codeModeAllowedBuiltIns,
+                    structured = str("format")=="json"
                 )
                 return ToolRunOutput(outText)
             }
@@ -2131,6 +2160,8 @@ class AgentToolRegistry(
         return when (toolName) {
             "file_write" -> {
                 val content = str("content") ?: return ToolRunOutput("Отсутствует content", isError = true, errorCode = "MISSING_CONTENT")
+                if(!bool("overwrite",true) && !str("expected_sha256").isNullOrBlank() && str("expected_sha256")!="absent")
+                    return ToolRunOutput("overwrite=false is create-only and conflicts with an existing-file hash. Use expected_sha256=absent or explicitly allow replacement.",true,errorCode="CONFLICTING_ARGUMENTS",retryable=false)
                 val dry = bool("dry_run", false)
                 workspaceManager.writeFile(
                     env = env,
@@ -2142,7 +2173,7 @@ class AgentToolRegistry(
                     internalProject = internalProject,
                     sshServer = server,
                     dryRun = dry,
-                    expectedSha256 = str("expected_sha256")
+                    expectedSha256 = str("expected_sha256") ?: if(bool("overwrite",true)) null else "absent"
                 ).fold(
                     onSuccess = { finishWriteOrEdit(it, dry) },
                     onFailure = {
@@ -2248,15 +2279,19 @@ class AgentToolRegistry(
                 )
             }
             else -> {
-                workspaceManager.deleteFile(env, path, internalProject, sshServer = server, userConfirmed = userConfirmed).fold(
+                val dry = bool("dry_run", false)
+                workspaceManager.deleteFile(env, path, internalProject, sshServer = server, userConfirmed = userConfirmed, dryRun = dry).fold(
                     onSuccess = { msg ->
-                        val editorSync = syncEditorTabAfterFileMutation(env, path, internalProject, server, deleted = true)
+                        val editorSync = if (dry) null else syncEditorTabAfterFileMutation(env, path, internalProject, server, deleted = true)
                         ToolRunOutput(
                             text = msg,
                             structuredData = buildJsonObject {
                                 put("ok", JsonPrimitive(true))
                                 put("env", JsonPrimitive(env.id))
                                 put("path", JsonPrimitive(path))
+                                put("dry_run", JsonPrimitive(dry))
+                                put("operation", JsonPrimitive("delete"))
+                                put("deleted", JsonPrimitive(!dry))
                                 editorSync?.let { put("editor_sync", JsonPrimitive(it)) }
                             }
                         )
@@ -2405,7 +2440,7 @@ class AgentToolRegistry(
             "memory_search", "memory_propose" -> executeMemory(toolName, str, int, sessionId, messageId, agentSettings)
 
             "capabilities_catalog" -> {
-                ToolRunOutput(searchCapabilities(str("area")?.trim().orEmpty(), str("query")?.trim().orEmpty(), str("mode") ?: "auto", int("limit",12), str("name")?.trim().orEmpty()))
+                ToolRunOutput(searchCapabilities(str("area")?.trim().orEmpty(), str("query")?.trim().orEmpty(), str("mode") ?: "auto", (args["limit"] as? JsonPrimitive)?.intOrNull, str("name")?.trim().orEmpty(), int("offset", 0)))
             }
 
             "check_environment_status" -> {
@@ -3003,7 +3038,12 @@ class AgentToolRegistry(
                         ToolRunOutput(
                             text = ("Файл '${att.name}' прикреплён в чат: ${att.sizeBytes} байт, ${att.mimeType}" +
                                 (sha?.let { ", sha256 $it" } ?: "") + ". $caption").trim(),
-                            outgoingAttachments = listOf(att)
+                            outgoingAttachments = listOf(att),
+                            structuredData=buildJsonObject {
+                                put("source_env",JsonPrimitive(env.id));put("source_path",JsonPrimitive(path));put("source_project",JsonPrimitive(internalProject))
+                                put("attachment_id",JsonPrimitive(att.id));put("name",JsonPrimitive(att.name));put("copy_semantics",JsonPrimitive("snapshot_copy_original_unchanged"))
+                                sha?.let {put("sha256",JsonPrimitive(it))}
+                            }
                         )
                     },
                     onFailure = { ToolRunOutput("Ошибка send_file_to_chat: ${it.message}", isError = true) }
@@ -3466,7 +3506,8 @@ class AgentToolRegistry(
             "mcp_list_servers" -> {
                 val all = mcpManager.getAllServers()
                 if (all.isEmpty()) {
-                    ToolRunOutput("MCP-серверы ещё не добавлены. Вы можете подключить внешний MCP-сервер через mcp_connect.")
+                    val catalogue=mcpManager.serverCatalog()
+                    ToolRunOutput(catalogue.toString(),structuredData=catalogue)
                 } else {
                     val srvFilter = str("server")?.trim().orEmpty()
                     val query = str("query")?.trim().orEmpty()
@@ -3474,18 +3515,8 @@ class AgentToolRegistry(
                     val forceRefresh = bool("refresh", false)
                     val includeResources = bool("include_resources", false)
                     if (srvFilter.isBlank() && query.isBlank() && exactTool.isBlank() && !forceRefresh && !includeResources) {
-                        val out = buildString {
-                            appendLine("Настроенные MCP-серверы (${all.size}), включено: ${all.count { it.enabled }}. Кэш выключенного сервера не означает доступ к его инструментам:")
-                            for (srv in all) {
-                                val cachedCount = mcpManager.decodeTools(srv.cachedToolsJson).size
-                                val state = if (srv.enabled) "enabled" else "disabled"
-                                appendLine("- ${srv.name} (id=${srv.id}, $state, transport=${srv.transport}, cached_tools=$cachedCount)")
-                                appendLine("  endpoint: ${srv.endpoint}")
-                                if (!srv.lastError.isNullOrBlank()) appendLine("  lastError: ${srv.lastError}")
-                            }
-                            append("Чтобы получить инструкции и инструменты нужного сервера, вызови mcp_list_servers(server='<имя>', query?, tool_name?, refresh?, include_resources?), а для запуска — mcp_call_tool(server, tool_name, arguments_json).")
-                        }
-                        ToolRunOutput(out)
+                        val catalogue=mcpManager.serverCatalog()
+                        ToolRunOutput(catalogue.toString(),structuredData=catalogue)
                     } else {
                         val targets = if (srvFilter.isNotBlank()) {
                             val match = all.firstOrNull {
@@ -3609,7 +3640,9 @@ class AgentToolRegistry(
                             refreshToolSchemas = true
                         )
                     },
-                    onFailure = { ToolRunOutput("Не удалось подключиться к MCP: ${it.message}", isError = true) }
+                    onFailure = { ToolRunOutput("Не удалось подключиться к MCP: ${it.message}", isError = true,
+                        errorCode=it.message?.takeIf {code -> code in setOf("MCP_PROTOCOL_UNSUPPORTED","MCP_INITIALIZE_FAILED","MCP_INITIALIZE_INVALID_RESPONSE")} ?: "MCP_CONNECTION_FAILED",
+                        retryable=false,structuredData=buildJsonObject {put("phase",JsonPrimitive("initialize"))}) }
                 )
             }
 
@@ -3635,7 +3668,12 @@ class AgentToolRegistry(
                     res.text + note,
                     isError = res.isError,
                     mcpServerName = target.name,
-                    outgoingAttachments = imgs
+                    outgoingAttachments = imgs,
+                    errorCode=res.errorCode,retryable=res.retryable,
+                    structuredData=buildJsonObject {
+                        put("phase",JsonPrimitive(res.phase));put("server_id",JsonPrimitive(target.id));put("tool",JsonPrimitive(tName))
+                        res.data?.let {put("result",it)}
+                    }
                 )
                 }
                 if (bool("background", false)) {
@@ -3951,7 +3989,8 @@ class AgentToolRegistry(
                     "name" to strProp("Точное имя встроенного инструмента: полное описание и JSON-схема"),
                     "query" to strProp("Задача или смысл искомого инструмента"),
                     "mode" to strProp("auto (локальная модель, если загружена, иначе слова), semantic или text"),
-                    "limit" to intProp("Число результатов поиска по смыслу, 1–100, по умолчанию 12")
+                    "limit" to intProp("Максимум записей в любом списке, 1–100; область/поиск по умолчанию 12, обзор ограничен бюджетом"),
+                    "offset" to intProp("Смещение 0+; продолжать с next_offset при тех же area/query/mode")
                 ),
                 emptyList()
             )
@@ -4030,6 +4069,7 @@ class AgentToolRegistry(
                 mapOf(
                     "path" to strProp("Путь к файлу"),
                     "content" to strProp("Полное содержимое файла"),
+                    "overwrite" to boolProp("Explicitly allow replacing an existing file (default true for backwards compatibility). false means create-only, same as expected_sha256=absent. Prefer an observed SHA-256 for concurrent edits. Append uses file_append."),
                     "expected_sha256" to strProp("SHA-256 текущего содержимого (из file_info) или 'absent' для запрета перезаписи существующего файла"),
                     "dry_run" to boolProp("true — ничего не записывать, вернуть unified diff будущего изменения"),
                     "target_env" to envProp(),
@@ -4086,10 +4126,11 @@ class AgentToolRegistry(
         ),
         spec(
             "file_delete",
-            "Удалить файл или папку.",
+            "Удалить файл или папку. dry_run=true проверяет выбранный объект и ограничения пути без удаления, изменения редактора или отправки delete/rm. Предпросмотр не резервирует объект: при реальном удалении права и путь проверяются заново.",
             objSchema(
                 mapOf(
                     "path" to strProp("Путь к файлу или папке"),
+                    "dry_run" to boolProp("true — только предпросмотр, ничего не удалять; default false"),
                     "target_env" to envProp(),
                     "server" to strProp("Имя или ID SSH-сервера (для termux_ssh)")
                 ),
@@ -4397,7 +4438,7 @@ class AgentToolRegistry(
         ),
         spec(
             "wait_command_tasks",
-            "Подождать завершения 1–8 shell-задач или call_... tool/MCP-вызовов (mode=all или any, до30с). Это окно опроса, а не срок выполнения: незавершённые задачи не отменяются. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом. Полный результат фонового MCP читай через check_command_status(call_id).",
+            "task_ids обязателен и не может быть пустым; это не команда ожидания всех чатов. Подождать завершения 1–8 shell-задач или call_... tool/MCP-вызовов (mode=all или any, до30с). Это окно опроса, а не срок выполнения: незавершённые задачи не отменяются. timeout_seconds=0 только читает статус; UNKNOWN не считается успехом. Полный результат фонового MCP читай через check_command_status(call_id).",
             objSchema(mapOf(
                 "task_ids" to buildJsonObject {
                     put("type", JsonPrimitive("array"))

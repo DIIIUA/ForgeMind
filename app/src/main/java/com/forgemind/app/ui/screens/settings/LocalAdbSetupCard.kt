@@ -32,6 +32,8 @@ fun LocalAdbSetupCard(
     onGrantsUpdated: (() -> Unit)? = null
 ) {
     if (Build.VERSION.SDK_INT < 30) return
+
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.adb_title), initiallyExpanded = false) {
     val context = LocalContext.current
     val client = remember { LocalAdb.get(context) }
     val state by client.state.collectAsState()
@@ -284,5 +286,7 @@ fun LocalAdbSetupCard(
                 }
             }
         }
+    }
+
     }
 }

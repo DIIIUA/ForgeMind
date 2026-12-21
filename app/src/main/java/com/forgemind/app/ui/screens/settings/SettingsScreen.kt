@@ -108,6 +108,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -243,24 +244,18 @@ fun SettingsScreen(
     initialTabName: String? = null,
     pinnedMode: Boolean = false
 ) {
-    val config by vm.edgeWorkspaceConfig.collectAsState()
     var catalog by remember { mutableStateOf(false) }
-    androidx.compose.runtime.CompositionLocalProvider(
-        com.forgemind.app.quickcontrols.LocalQuickControlPin provides { id, title ->
-            vm.pinQuickControl(com.forgemind.app.data.model.QuickControlBinding(id), title)
-        },
-        com.forgemind.app.quickcontrols.LocalQuickControlPinnedIds provides config.triggers.mapNotNull { it.quickControl?.id }.toSet()
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { catalog = true }, modifier = Modifier.align(Alignment.End).height(36.dp)) {
-                Icon(FmIcons.Layers, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(com.forgemind.app.quickcontrols.quickText("Добавить быструю кнопку", "Add quick button"), fontSize = ForgeType.Caption)
-            }
-            Box(Modifier.weight(1f)) {
-                SettingsScreenBody(vm, onExportZip, onImportZip, onPickSafFolder, onLanguageChanged,
-                    onHideToDesktop, initialTabName, pinnedMode)
-            }
+    // Creating edge buttons is deliberate: only the catalog exposes the pin action.
+    // Do not enable inline pin icons beside every field and switch in this screen.
+    Column(Modifier.fillMaxSize()) {
+        TextButton(onClick = { catalog = true }, modifier = Modifier.align(Alignment.End).height(36.dp)) {
+            Icon(FmIcons.Layers, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(com.forgemind.app.quickcontrols.quickText("Добавить быструю кнопку", "Add quick button"), fontSize = ForgeType.Caption)
+        }
+        Box(Modifier.weight(1f)) {
+            SettingsScreenBody(vm, onExportZip, onImportZip, onPickSafFolder, onLanguageChanged,
+                onHideToDesktop, initialTabName, pinnedMode)
         }
         if (catalog) com.forgemind.app.quickcontrols.QuickControlPicker(vm, onDismiss = { catalog = false },
             onChoose = { binding, title -> vm.pinQuickControl(binding, title); catalog = false })
@@ -1034,6 +1029,14 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
+    if (orderedProviders.isEmpty()) {
+        ProviderTemplateLauncher(vm) { selectedProvId = it }
+        Text(stringResource(R.string.providers_empty_hint), color = ForgeColors.TextSecondary, fontSize = ForgeType.Body)
+        return
+    }
+
+    NewChatDefaultsCard(vm)
+
     val filteredProviders = remember(orderedProviders, categoryFilter) {
         if (categoryFilter == null) orderedProviders
         else orderedProviders.filter { it.effectiveCategory() == categoryFilter }
@@ -1090,17 +1093,6 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     val hasActiveCustomHeaders = headersParseResult.headers.isNotEmpty() || !headersParseResult.isValid
     val showHeadersInConnectionCard = !isBuiltInCloud || hasActiveCustomHeaders
 
-    var showAdvanced by remember(selectedProvId) {
-        mutableStateOf(
-            saved.wireProtocolOverride != null ||
-                saved.authMode != ProviderAuthMode.AUTO ||
-                saved.rawEndpointUrl ||
-                saved.modelsEndpointUrl.isNotBlank() ||
-                (saved.extraBodyJson.isNotBlank() && saved.extraBodyJson != "{}") ||
-                (saved.customHeadersJson.isNotBlank() && saved.customHeadersJson != "{}") ||
-                saved.allowInsecureSsl || saved.proxy.mode!=com.forgemind.app.data.model.ProviderProxyMode.SYSTEM
-        )
-    }
     var scanStatus by remember(selectedProvId) { mutableStateOf<String?>(null) }
     var scanIsError by remember(selectedProvId) { mutableStateOf(false) }
     var isScanning by remember(selectedProvId) { mutableStateOf(false) }
@@ -1200,6 +1192,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         onDismiss = { pendingProviderSwitch = null }
     )
 
+    ProviderTemplateLauncher(vm) { id -> guardProviderSwitch { selectedProvId = id } }
     // 1. Top Quick Action Bar: LAN Scanner + Add LAN + Add Custom External + Import JSON + Reset Defaults
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -1212,18 +1205,6 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
             accentColor = ForgeColors.AccentEmerald,
             active = true,
             onClick = { showLanScannerDialog = true }
-        )
-        ForgeActionPill(
-            text = stringResource(R.string.prov_btn_add_lan),
-            icon = FmIcons.Add,
-            accentColor = ForgeColors.AccentCyan,
-            onClick = { createDialogCategory = ProviderCategory.LOCAL_LAN }
-        )
-        ForgeActionPill(
-            text = stringResource(R.string.prov_btn_add_custom),
-            icon = FmIcons.Settings,
-            accentColor = ForgeColors.AccentAmber,
-            onClick = { createDialogCategory = ProviderCategory.CUSTOM }
         )
         ForgeActionPill(
             text = stringResource(R.string.prov_btn_import_json),
@@ -1243,6 +1224,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         )
     }
 
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_tab_providers)) {
     // 2. Category Filter Bar with live counts (All / Cloud / Local LAN / Custom)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -1342,6 +1324,8 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
     }
 
     com.forgemind.app.ui.components.UnsavedChangesBanner(visible = isProviderDirty)
+
+    }
 
     // 4. Selected Provider Summary Card + Active / Duplicate / Delete Controls
     val selectedHealth: Boolean? = when {
@@ -1658,6 +1642,7 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_connection)) {
     ProviderSectionCard(
         title = stringResource(R.string.prov_section_connection),
         icon = if (effCategory == ProviderCategory.LOCAL_LAN) FmIcons.Lan else FmIcons.Server,
@@ -1772,6 +1757,9 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
+    }
+
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_models)) {
     // 9..10. Structured Card: Model, Context Window & Generation Settings
     val triggerModelScan = {
         val draft = buildDraftConfig()
@@ -2074,108 +2062,63 @@ internal fun ProvidersSettingsPane(vm: MainViewModel) {
         }
     }
 
-    // 11. Advanced Custom External / Protocol / JSON / SSL Section
-    Surface(
-        color = ForgeColors.SurfaceCard,
-        shape = ForgeRadius.ShapeS,
-        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(ForgeRadius.ShapeS)
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showAdvanced = !showAdvanced },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        FmIcons.Settings,
-                        contentDescription = null,
-                        tint = ForgeColors.AccentAmber,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.prov_advanced_toggle),
-                        fontSize = ForgeType.Meta,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ForgeColors.TextPrimary
-                    )
-                }
-                Icon(
-                    if (showAdvanced) FmIcons.ChevronUp else FmIcons.ChevronDown,
-                    contentDescription = null,
-                    tint = ForgeColors.TextSecondary
-                )
-            }
+    }
 
-            AnimatedVisibility(visible = showAdvanced) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = ForgeColors.BorderSubtle)
-                    if (isBuiltInCloud) {
-                        ProtocolAndAuthFields()
-                        SwitchRow(
-                            title = stringResource(R.string.prov_raw_url_toggle),
-                            checked = rawEndpointUrl,
-                            subtitle = stringResource(R.string.prov_raw_url_sub),
-                            onCheckedChange = { rawEndpointUrl = it }
-                        )
-                    }
-
-                    ProviderProxyFields(proxyDraft,proxyPortText,{proxyPortText=it},{proxyDraft=it})
-                    ProviderPricingFields(modelId.trim().ifBlank { pType.defaultModel },modelPrices[modelId.trim().ifBlank { pType.defaultModel }]) { price ->
-                        val key=modelId.trim().ifBlank { pType.defaultModel }
-                        modelPrices=if(price==null) modelPrices-key else modelPrices+(key to price)
-                    }
-
-                    HorizontalDivider(color=ForgeColors.BorderSubtle)
-                    OutlinedTextField(
-                        value = modelsEndpointUrl,
-                        onValueChange = { modelsEndpointUrl = it },
-                        label = { Text(stringResource(R.string.prov_models_url_label)) },
-                        placeholder = { Text("https://api.example.com/v1/models") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    ExtraBodyJsonField(
-                        extraBodyJson = extraBodyJson,
-                        onExtraBodyJsonChange = { extraBodyJson = it }
-                    )
-
-                    if (!showHeadersInConnectionCard) {
-                        CustomHeadersEditorCard(
-                            headersJson = headersJson,
-                            onHeadersJsonChange = { headersJson = it },
-                            keySeed = selectedProvId,
-                            compact = true
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = timeoutSecText,
-                        onValueChange = { timeoutSecText = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text(stringResource(R.string.prov_timeout_sec_label)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    SwitchRow(
-                        title = stringResource(R.string.prov_insecure_ssl_toggle),
-                        checked = allowInsecureSsl,
-                        onCheckedChange = { allowInsecureSsl = it }
-                    )
-                }
-            }
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_advanced)) {
+        if (isBuiltInCloud) {
+            ProtocolAndAuthFields()
+            SwitchRow(
+                title = stringResource(R.string.prov_raw_url_toggle),
+                checked = rawEndpointUrl,
+                subtitle = stringResource(R.string.prov_raw_url_sub),
+                onCheckedChange = { rawEndpointUrl = it }
+            )
         }
+
+        ProviderProxyFields(proxyDraft,proxyPortText,{proxyPortText=it},{proxyDraft=it})
+        ProviderPricingFields(modelId.trim().ifBlank { pType.defaultModel },modelPrices[modelId.trim().ifBlank { pType.defaultModel }]) { price ->
+            val key=modelId.trim().ifBlank { pType.defaultModel }
+            modelPrices=if(price==null) modelPrices-key else modelPrices+(key to price)
+        }
+
+        HorizontalDivider(color=ForgeColors.BorderSubtle)
+        OutlinedTextField(
+            value = modelsEndpointUrl,
+            onValueChange = { modelsEndpointUrl = it },
+            label = { Text(stringResource(R.string.prov_models_url_label)) },
+            placeholder = { Text("https://api.example.com/v1/models") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        ExtraBodyJsonField(
+            extraBodyJson = extraBodyJson,
+            onExtraBodyJsonChange = { extraBodyJson = it }
+        )
+
+        if (!showHeadersInConnectionCard) {
+            CustomHeadersEditorCard(
+                headersJson = headersJson,
+                onHeadersJsonChange = { headersJson = it },
+                keySeed = selectedProvId,
+                compact = true
+            )
+        }
+
+        OutlinedTextField(
+            value = timeoutSecText,
+            onValueChange = { timeoutSecText = it.filter { c -> c.isDigit() }.take(4) },
+            label = { Text(stringResource(R.string.prov_timeout_sec_label)) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        SwitchRow(
+            title = stringResource(R.string.prov_insecure_ssl_toggle),
+            checked = allowInsecureSsl,
+            onCheckedChange = { allowInsecureSsl = it }
+        )
     }
 
     // 12. Live Connection Test + Save / Save & Activate Buttons
@@ -3090,905 +3033,8 @@ private fun AddCustomOrLanProviderDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsPane(vm: MainViewModel) {
-    val context = LocalContext.current
-    val saved by vm.voiceSettings.collectAsState()
-    val voices by vm.xttsVoices.collectAsState()
-    val defaultVoice by vm.xttsDefaultVoice.collectAsState()
-    val edgeVoices by vm.edgeTtsVoices.collectAsState()
-
-    var sttProvider by remember { mutableStateOf(saved.sttProvider) }
-    var sttBaseUrl by remember { mutableStateOf(saved.sttBaseUrl) }
-    var sttApiKey by remember { mutableStateOf(saved.sttApiKey) }
-    var showSttKey by remember { mutableStateOf(false) }
-    var sttModel by remember { mutableStateOf(saved.sttModel) }
-    var sttLanguage by remember { mutableStateOf(saved.sttLanguage) }
-    var autoSendVoice by remember { mutableStateOf(saved.autoSendAfterVoice) }
-    var voiceInterruptMode by remember { mutableStateOf(saved.voiceInterruptMode) }
-    var sttFallback by remember { mutableStateOf(saved.sttAutoFallback) }
-
-    var ttsProvider by remember { mutableStateOf(saved.ttsProvider) }
-    var edgeTtsVoice by remember { mutableStateOf(saved.edgeTtsVoice.ifBlank { "auto" }) }
-    var edgeTtsPitchHz by remember { mutableFloatStateOf(saved.edgeTtsPitchHz.toFloat()) }
-    var edgeVoicesStatus by remember { mutableStateOf<String?>(null) }
-    var edgeVoicesOk by remember { mutableStateOf<Boolean?>(null) }
-    var showEdgeVoicePicker by remember { mutableStateOf(false) }
-    var edgeVoiceQuery by remember { mutableStateOf("") }
-
-    var xttsBaseUrl by remember { mutableStateOf(saved.xttsBaseUrl) }
-    var xttsVoice by remember {
-        mutableStateOf(
-            saved.xttsVoice.takeUnless { it.equals("__default__", ignoreCase = true) } ?: ""
-        )
-    }
-    var xttsExternalUrl by remember { mutableStateOf(saved.xttsExternalUrl) }
-    var xttsExternalVoice by remember {
-        mutableStateOf(
-            saved.xttsExternalVoice.takeUnless { it.equals("__default__", ignoreCase = true) } ?: ""
-        )
-    }
-    var xttsPitch by remember { mutableFloatStateOf(saved.xttsPitch) }
-    var xttsKeepTempo by remember { mutableStateOf(saved.xttsKeepTempo) }
-    var ttsSpeed by remember { mutableFloatStateOf(saved.ttsSpeed) }
-    var xttsCfId by remember { mutableStateOf(saved.xttsCfClientId) }
-    var xttsCfSecret by remember { mutableStateOf(saved.xttsCfClientSecret) }
-    var showXttsCfSecret by remember { mutableStateOf(false) }
-    var xttsBearer by remember { mutableStateOf(saved.xttsBearerToken) }
-    var xttsExternalBearer by remember { mutableStateOf(saved.xttsExternalBearerToken) }
-    var showXttsBearer by remember { mutableStateOf(false) }
-    var openAiTtsUrl by remember { mutableStateOf(saved.openAiTtsUrl) }
-    var openAiTtsKey by remember { mutableStateOf(saved.openAiTtsKey) }
-    var showOpenAiTtsKey by remember { mutableStateOf(false) }
-    var openAiTtsModel by remember { mutableStateOf(saved.openAiTtsModel) }
-    var openAiTtsVoice by remember { mutableStateOf(saved.openAiTtsVoice) }
-    var xttsLanguage by remember { mutableStateOf(saved.xttsLanguage) }
-    var autoSpeakMode by remember { mutableStateOf(saved.autoSpeakMode()) }
-    var skipCode by remember { mutableStateOf(saved.skipCodeInTts) }
-    var xttsTestStatus by remember { mutableStateOf<String?>(null) }
-    var xttsTestOk by remember { mutableStateOf<Boolean?>(null) }
-    var showVoicePicker by remember { mutableStateOf(false) }
-    var voiceQuery by remember { mutableStateOf("") }
-
-    // Keep externally changed controls (Edge overlay toggles, default voice auto-fill, live speed)
-    // in sync without wiping unsaved text drafts the user is typing.
-    LaunchedEffect(saved.autoSpeakReplies, saved.streamSpeakReplies, saved.ttsSpeed, saved.xttsVoice, saved.xttsExternalVoice) {
-        autoSpeakMode = saved.autoSpeakMode()
-        ttsSpeed = saved.ttsSpeed
-        if (xttsVoice.isBlank() && saved.xttsVoice.isNotBlank() && !saved.xttsVoice.equals("__default__", ignoreCase = true)) {
-            xttsVoice = saved.xttsVoice
-        }
-        if (xttsExternalVoice.isBlank() && saved.xttsExternalVoice.isNotBlank() && !saved.xttsExternalVoice.equals("__default__", ignoreCase = true)) {
-            xttsExternalVoice = saved.xttsExternalVoice
-        }
-    }
-
-    fun currentDraft() = saved.copy(
-        sttProvider = sttProvider,
-        sttBaseUrl = sttBaseUrl,
-        sttApiKey = sttApiKey,
-        sttModel = sttModel,
-        sttLanguage = sttLanguage,
-        autoSendAfterVoice = autoSendVoice,
-        voiceInterruptMode = voiceInterruptMode,
-        sttAutoFallback = sttFallback,
-        ttsProvider = ttsProvider,
-        edgeTtsVoice = edgeTtsVoice.ifBlank { "auto" },
-        edgeTtsPitchHz = kotlin.math.round(edgeTtsPitchHz).toInt().coerceIn(-50, 50),
-        xttsBaseUrl = xttsBaseUrl,
-        xttsVoice = xttsVoice,
-        xttsLanguage = xttsLanguage.ifBlank { "en" },
-        xttsExternalUrl = xttsExternalUrl,
-        xttsExternalVoice = xttsExternalVoice,
-        xttsPitch = xttsPitch,
-        xttsKeepTempo = xttsKeepTempo,
-        ttsSpeed = ttsSpeed,
-        xttsCfClientId = xttsCfId,
-        xttsCfClientSecret = xttsCfSecret,
-        xttsBearerToken = xttsBearer,
-        xttsExternalBearerToken = xttsExternalBearer,
-        openAiTtsUrl = openAiTtsUrl,
-        openAiTtsKey = openAiTtsKey,
-        openAiTtsModel = openAiTtsModel,
-        openAiTtsVoice = openAiTtsVoice,
-        skipCodeInTts = skipCode
-    ).withAutoSpeakMode(autoSpeakMode)
-
-    SectionQuickGuideCard(
-        title = stringResource(R.string.guide_voice_title),
-        subtitle = stringResource(R.string.guide_voice_subtitle),
-        body = stringResource(R.string.guide_voice_body)
-    )
-
-    com.forgemind.app.ui.components.RealtimeVoiceSettingsCard(vm)
-
-    Text(stringResource(R.string.settings_stt_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.AccentBlue)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        SttProviderType.entries.forEach { s ->
-            FilterChip(
-                selected = sttProvider == s,
-                onClick = {
-                    sttProvider = s
-                    vm.saveVoiceSettings(currentDraft().copy(sttProvider = s))
-                },
-                label = { Text(s.localizedLabel(context).substringBefore(" ("), fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-
-    if (sttProvider != SttProviderType.ANDROID_SPEECH) {
-        OutlinedTextField(
-            value = sttApiKey,
-            onValueChange = { sttApiKey = it },
-            label = { Text(stringResource(R.string.settings_stt_api_key)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showSttKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showSttKey = !showSttKey }) {
-                    Icon(
-                        imageVector = if (showSttKey) FmIcons.LockOpen else FmIcons.Lock,
-                        contentDescription = stringResource(if (showSttKey) R.string.action_hide_secret else R.string.action_show_secret),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = sttBaseUrl,
-            onValueChange = { sttBaseUrl = it },
-            label = { Text(stringResource(R.string.settings_stt_base_url)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = sttModel,
-                onValueChange = { sttModel = it },
-                label = { Text(stringResource(R.string.settings_stt_model)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = sttLanguage,
-                onValueChange = { sttLanguage = it },
-                label = { Text(stringResource(R.string.settings_language_label)) },
-                singleLine = true,
-                modifier = Modifier.weight(0.55f)
-            )
-        }
-    } else {
-        OutlinedTextField(
-            value = sttLanguage,
-            onValueChange = { sttLanguage = it },
-            label = { Text(stringResource(R.string.settings_language_label)) },
-            placeholder = { Text("auto / en-US / ru-RU") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-    SwitchRow(stringResource(R.string.settings_auto_send_voice), autoSendVoice) {
-        autoSendVoice = it
-        vm.saveVoiceSettings(currentDraft().copy(autoSendAfterVoice = it))
-    }
-    Text(
-        stringResource(R.string.settings_voice_interrupt_title),
-        fontSize = ForgeType.Meta,
-        fontWeight = FontWeight.SemiBold,
-        color = ForgeColors.TextPrimary
-    )
-    Text(
-        stringResource(R.string.settings_voice_interrupt_desc),
-        fontSize = ForgeType.Caption,
-        color = ForgeColors.TextSecondary
-    )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        listOf(
-            VoiceInterruptMode.OFF to R.string.settings_voice_interrupt_off,
-            VoiceInterruptMode.CLASSIC_ONLY to R.string.settings_voice_interrupt_classic,
-            VoiceInterruptMode.WINDOWED_ONLY to R.string.settings_voice_interrupt_windowed,
-            VoiceInterruptMode.BOTH to R.string.settings_voice_interrupt_both
-        ).forEach { (mode, labelRes) ->
-            FilterChip(
-                selected = voiceInterruptMode == mode,
-                onClick = {
-                    voiceInterruptMode = mode
-                    vm.saveVoiceSettings(currentDraft().copy(voiceInterruptMode = mode))
-                },
-                label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-    SwitchRow(
-        stringResource(R.string.settings_stt_fallback),
-        sttFallback
-    ) {
-        sttFallback = it
-        vm.saveVoiceSettings(currentDraft().copy(sttAutoFallback = it))
-    }
-
-    HorizontalDivider(color = ForgeColors.BorderSubtle)
-
-    Text(stringResource(R.string.settings_tts_title), fontSize = ForgeType.Body, fontWeight = FontWeight.Bold, color = ForgeColors.AccentEmerald)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        TtsProviderType.entries.forEach { t ->
-            FilterChip(
-                selected = ttsProvider == t,
-                onClick = {
-                    ttsProvider = t
-                    xttsTestStatus = null
-                    vm.saveVoiceSettings(currentDraft().copy(ttsProvider = t))
-                },
-                label = { Text(t.localizedLabel(context).substringBefore(" ("), fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-
-    val ttsSamplePhrase = stringResource(R.string.settings_tts_sample_phrase)
-
-    if (ttsProvider == TtsProviderType.MICROSOFT_EDGE) {
-        Surface(
-            color = ForgeColors.AccentEmerald.copy(alpha = 0.12f),
-            shape = ForgeRadius.ShapeS,
-            border = BorderStroke(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = stringResource(R.string.edge_tts_free_info),
-                fontSize = ForgeType.Caption,
-                color = ForgeColors.TextPrimary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-            )
-        }
-
-        val quickPresets = listOf(
-            "auto" to stringResource(R.string.edge_tts_preset_auto),
-            "ru-RU-SvetlanaNeural" to stringResource(R.string.edge_tts_preset_svetlana),
-            "ru-RU-DmitryNeural" to stringResource(R.string.edge_tts_preset_dmitry),
-            "en-US-AvaMultilingualNeural" to "🌐 Ava Multi",
-            "en-US-AndrewMultilingualNeural" to "🌐 Andrew Multi",
-            "uk-UA-PolinaNeural" to stringResource(R.string.edge_tts_preset_polina)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            quickPresets.forEach { (voiceId, chipLabel) ->
-                FilterChip(
-                    selected = edgeTtsVoice.equals(voiceId, ignoreCase = true),
-                    onClick = {
-                        edgeTtsVoice = voiceId
-                        vm.saveVoiceSettings(currentDraft().copy(edgeTtsVoice = voiceId))
-                    },
-                    label = { Text(chipLabel, fontSize = ForgeType.Caption) }
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = edgeTtsVoice,
-            onValueChange = { edgeTtsVoice = it },
-            label = { Text(stringResource(R.string.edge_tts_voice_label)) },
-            placeholder = { Text("auto / ru-RU-SvetlanaNeural") },
-            singleLine = true,
-            trailingIcon = {
-                IconButton(onClick = { showEdgeVoicePicker = true }) {
-                    Icon(FmIcons.ChevronDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ForgeActionPill(
-                text = stringResource(R.string.edge_tts_load_all_btn, edgeVoices.size),
-                icon = FmIcons.Refresh,
-                onClick = {
-                    vm.loadEdgeTtsVoices(
-                        forceRefresh = true,
-                        onStatus = { msg, ok ->
-                            edgeVoicesStatus = msg
-                            edgeVoicesOk = ok
-                            if (ok) showEdgeVoicePicker = true
-                        }
-                    )
-                }
-            )
-            ForgeActionPill(
-                text = stringResource(R.string.action_test),
-                icon = FmIcons.Play,
-                accentColor = ForgeColors.AccentEmerald,
-                onClick = {
-                    vm.testVoiceSettings("test_edge_tts", ttsSamplePhrase, currentDraft())
-                }
-            )
-        }
-
-        edgeVoicesStatus?.let { st ->
-            Text(
-                text = st,
-                fontSize = ForgeType.Caption,
-                color = if (edgeVoicesOk == false) ForgeColors.DangerRed else ForgeColors.AccentEmerald
-            )
-        }
-
-        Text(
-            stringResource(R.string.edge_tts_pitch_fmt, kotlin.math.round(edgeTtsPitchHz).toInt()),
-            fontSize = ForgeType.Meta,
-            color = ForgeColors.TextPrimary
-        )
-        Slider(
-            value = edgeTtsPitchHz,
-            onValueChange = { edgeTtsPitchHz = kotlin.math.round(it) },
-            onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
-            valueRange = -30f..30f
-        )
-
-        if (showEdgeVoicePicker) {
-            val filteredEdgeVoices = remember(edgeVoices, edgeVoiceQuery) {
-                val q = edgeVoiceQuery.trim()
-                if (q.isBlank()) {
-                    edgeVoices
-                } else {
-                    edgeVoices.filter { v ->
-                        v.shortName.contains(q, ignoreCase = true) ||
-                            v.friendlyName.contains(q, ignoreCase = true) ||
-                            v.locale.contains(q, ignoreCase = true)
-                    }
-                }
-            }
-            AlertDialog(
-                onDismissRequest = { showEdgeVoicePicker = false },
-                title = { Text(stringResource(R.string.edge_tts_picker_title, filteredEdgeVoices.size)) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = edgeVoiceQuery,
-                            onValueChange = { edgeVoiceQuery = it },
-                            placeholder = { Text(stringResource(R.string.settings_search_voice)) },
-                            leadingIcon = { Icon(FmIcons.Search, null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 340.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            itemsIndexed(filteredEdgeVoices, key = { idx, v -> "$idx:${v.shortName}" }) { _, v ->
-                                val isSelected = v.shortName.equals(edgeTtsVoice, ignoreCase = true)
-                                Surface(
-                                    color = if (isSelected) ForgeColors.AccentEmerald.copy(alpha = 0.2f) else ForgeColors.SurfaceCard,
-                                    shape = ForgeRadius.ShapeS,
-                                    border = if (isSelected) BorderStroke(1.dp, ForgeColors.AccentEmerald) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            edgeTtsVoice = v.shortName
-                                            showEdgeVoicePicker = false
-                                            vm.saveVoiceSettings(currentDraft().copy(edgeTtsVoice = v.shortName))
-                                        }
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                                    ) {
-                                        Text(
-                                            text = v.displayLabel(),
-                                            color = ForgeColors.TextPrimary,
-                                            fontSize = ForgeType.Meta,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        if (v.shortName != "auto") {
-                                            Text(
-                                                text = "${v.locale} • ${v.friendlyName}",
-                                                color = ForgeColors.TextSecondary,
-                                                fontSize = ForgeType.Caption
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = {
-                                vm.loadEdgeTtsVoices(
-                                    forceRefresh = true,
-                                    onStatus = { msg, ok ->
-                                        edgeVoicesStatus = msg
-                                        edgeVoicesOk = ok
-                                    }
-                                )
-                            }
-                        ) {
-                            Text(stringResource(R.string.edge_tts_refresh_short))
-                        }
-                        TextButton(onClick = { showEdgeVoicePicker = false }) {
-                            Text(stringResource(R.string.action_close))
-                        }
-                    }
-                }
-            )
-        }
-    }
-
-    if (ttsProvider == TtsProviderType.OPENAI_TTS) {
-        OutlinedTextField(
-            value = openAiTtsUrl,
-            onValueChange = { openAiTtsUrl = it },
-            label = { Text(stringResource(R.string.settings_openai_tts_url)) },
-            placeholder = { Text("https://api.openai.com/v1/audio/speech") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = openAiTtsKey,
-            onValueChange = { openAiTtsKey = it },
-            label = { Text(stringResource(R.string.settings_openai_tts_key)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showOpenAiTtsKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showOpenAiTtsKey = !showOpenAiTtsKey }) {
-                    Icon(
-                        imageVector = if (showOpenAiTtsKey) FmIcons.LockOpen else FmIcons.Lock,
-                        contentDescription = stringResource(if (showOpenAiTtsKey) R.string.action_hide_secret else R.string.action_show_secret),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = openAiTtsModel,
-                onValueChange = { openAiTtsModel = it },
-                label = { Text(stringResource(R.string.settings_tts_model)) },
-                placeholder = { Text("gpt-4o-mini-tts") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = openAiTtsVoice,
-                onValueChange = { openAiTtsVoice = it },
-                label = { Text(stringResource(R.string.settings_tts_voice)) },
-                placeholder = { Text("nova") },
-                singleLine = true,
-                modifier = Modifier.width(120.dp)
-            )
-        }
-        OutlinedButton(
-            onClick = {
-                vm.testVoiceSettings("test_openai_tts", ttsSamplePhrase, currentDraft())
-            }
-        ) {
-            Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
-        }
-    }
-
-    if (ttsProvider == TtsProviderType.ANDROID_TTS) {
-        OutlinedButton(
-            onClick = {
-                vm.testVoiceSettings("test_android_tts", ttsSamplePhrase, currentDraft())
-            }
-        ) {
-            Icon(FmIcons.Play, null, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.action_test), fontSize = ForgeType.Caption)
-        }
-    }
-
-    if (ttsProvider == TtsProviderType.XTTS_V2 || ttsProvider == TtsProviderType.XTTS_EXTERNAL) {
-        val isExternal = ttsProvider == TtsProviderType.XTTS_EXTERNAL
-        val activeUrl = if (isExternal) xttsExternalUrl else xttsBaseUrl
-        val activeVoice = if (isExternal) xttsExternalVoice else xttsVoice
-        val activeBearer = if (isExternal) xttsExternalBearer else xttsBearer
-
-        fun setActiveUrl(v: String) {
-            if (isExternal) xttsExternalUrl = v else xttsBaseUrl = v
-        }
-        fun setActiveVoice(v: String) {
-            if (isExternal) xttsExternalVoice = v else xttsVoice = v
-        }
-        fun setActiveBearer(v: String) {
-            if (isExternal) xttsExternalBearer = v else xttsBearer = v
-        }
-
-        var lastLoadedXttsKey by remember { mutableStateOf<String?>(null) }
-        val activeXttsKey = "$isExternal|${activeUrl.trim()}"
-        val voicesMatchServer = lastLoadedXttsKey == activeXttsKey && voices.isNotEmpty()
-
-        LaunchedEffect(ttsProvider, saved.xttsBaseUrl, saved.xttsExternalUrl) {
-            val url = (if (isExternal) saved.xttsExternalUrl else saved.xttsBaseUrl).trim()
-            if (url.startsWith("http") && !voicesMatchServer) {
-                vm.testXttsAndLoadVoices(currentDraft()) { status ->
-                    lastLoadedXttsKey = "$isExternal|$url"
-                    xttsTestStatus = status.message
-                    xttsTestOk = status.ok
-                    val def = status.defaultVoice ?: status.voices.firstOrNull()
-                    if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
-                        setActiveVoice(def)
-                    }
-                }
-            }
-        }
-
-        OutlinedTextField(
-            value = activeUrl,
-            onValueChange = { setActiveUrl(it) },
-            label = {
-                Text(
-                    if (isExternal) stringResource(R.string.settings_xtts_ext_url)
-                    else stringResource(R.string.settings_xtts_loc_url)
-                )
-            },
-            placeholder = {
-                Text(if (isExternal) "https://....trycloudflare.com" else "http://192.168.1.100:8020")
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = activeVoice,
-            onValueChange = { setActiveVoice(it) },
-            label = {
-                Text(
-                    if (isExternal) stringResource(R.string.settings_xtts_voice_ext)
-                    else stringResource(R.string.settings_xtts_voice_loc)
-                )
-            },
-            placeholder = { Text(defaultVoice ?: stringResource(R.string.settings_voice_loading)) },
-            singleLine = true,
-            trailingIcon = {
-                IconButton(
-                    onClick = {
-                        if (!voicesMatchServer) {
-                            vm.testXttsAndLoadVoices(currentDraft()) { status ->
-                                lastLoadedXttsKey = activeXttsKey
-                                xttsTestStatus = status.message
-                                xttsTestOk = status.ok
-                                val def = status.defaultVoice ?: status.voices.firstOrNull()
-                                if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
-                                    setActiveVoice(def)
-                                }
-                                if (status.voices.isNotEmpty()) showVoicePicker = true
-                            }
-                        } else {
-                            showVoicePicker = true
-                        }
-                    }
-                ) {
-                    Icon(FmIcons.ChevronDown, contentDescription = stringResource(R.string.settings_pick_voice_desc))
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        val testPhrase = stringResource(R.string.settings_tts_sample_phrase)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ForgeActionPill(
-                text = stringResource(R.string.settings_check_xtts_fmt, if (voicesMatchServer) voices.size else 0),
-                icon = FmIcons.Refresh,
-                onClick = {
-                    val draft = currentDraft()
-                    vm.testXttsAndLoadVoices(draft) { status ->
-                        lastLoadedXttsKey = activeXttsKey
-                        xttsTestStatus = status.message
-                        xttsTestOk = status.ok
-                        val def = status.defaultVoice ?: status.voices.firstOrNull()
-                        if (def != null && (activeVoice.isBlank() || activeVoice.equals("__default__", ignoreCase = true))) {
-                            setActiveVoice(def)
-                        }
-                    }
-                }
-            )
-            ForgeActionPill(
-                text = stringResource(R.string.settings_list_short),
-                onClick = {
-                    if (!voicesMatchServer) {
-                        vm.testXttsAndLoadVoices(currentDraft()) { status ->
-                            lastLoadedXttsKey = activeXttsKey
-                            xttsTestStatus = status.message
-                            xttsTestOk = status.ok
-                            if (status.voices.isNotEmpty()) showVoicePicker = true
-                        }
-                    } else {
-                        showVoicePicker = true
-                    }
-                }
-            )
-            ForgeActionPill(
-                text = stringResource(R.string.action_test),
-                icon = FmIcons.Play,
-                accentColor = ForgeColors.AccentEmerald,
-                onClick = {
-                    vm.testVoiceSettings("test_xtts", testPhrase, currentDraft())
-                }
-            )
-        }
-
-        if (showVoicePicker) {
-            val filteredVoices = remember(voices, voiceQuery) {
-                val q = voiceQuery.trim()
-                voices.filter { v ->
-                    !v.equals("__default__", ignoreCase = true) &&
-                        (q.isBlank() || v.contains(q, ignoreCase = true))
-                }.distinct()
-            }
-            AlertDialog(
-                onDismissRequest = { showVoicePicker = false },
-                title = { Text(stringResource(R.string.settings_xtts_voices_title, filteredVoices.size)) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = voiceQuery,
-                            onValueChange = { voiceQuery = it },
-                            placeholder = { Text(stringResource(R.string.settings_search_voice)) },
-                            leadingIcon = { Icon(FmIcons.Search, null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            itemsIndexed(filteredVoices, key = { idx, vName -> "$idx:$vName" }) { _, vName ->
-                                val isSelected = vName.equals(activeVoice, ignoreCase = true)
-                                val isDefault = vName.equals(defaultVoice, ignoreCase = true)
-                                Surface(
-                                    color = if (isSelected) ForgeColors.AccentBlue.copy(alpha = 0.2f) else ForgeColors.SurfaceCard,
-                                    shape = ForgeRadius.ShapeS,
-                                    border = if (isSelected) BorderStroke(1.dp, ForgeColors.AccentBlue) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            setActiveVoice(vName)
-                                            showVoicePicker = false
-                                            val updated = if (isExternal) {
-                                                currentDraft().copy(xttsExternalVoice = vName)
-                                            } else {
-                                                currentDraft().copy(xttsVoice = vName)
-                                            }
-                                            vm.saveVoiceSettings(updated)
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = vName,
-                                            color = ForgeColors.TextPrimary,
-                                            fontSize = ForgeType.Meta,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isDefault) {
-                                            Text(
-                                                text = stringResource(R.string.label_default_tag),
-                                                color = ForgeColors.AccentEmerald,
-                                                fontSize = ForgeType.Caption,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showVoicePicker = false }) { Text(stringResource(R.string.action_close)) }
-                }
-            )
-        }
-        xttsTestStatus?.let { st ->
-            Text(
-                st,
-                fontSize = ForgeType.Caption,
-                color = if (xttsTestOk == false) ForgeColors.DangerRed else ForgeColors.AccentEmerald
-            )
-        }
-
-        Text(stringResource(R.string.settings_pitch_fmt, xttsPitch.toInt()), fontSize = ForgeType.Meta, color = ForgeColors.TextPrimary)
-        Slider(
-            value = xttsPitch,
-            onValueChange = { xttsPitch = it },
-            onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
-            valueRange = -6f..12f
-        )
-        SwitchRow(stringResource(R.string.settings_keep_tempo), xttsKeepTempo) {
-            xttsKeepTempo = it
-            vm.saveVoiceSettings(currentDraft().copy(xttsKeepTempo = it))
-        }
-
-        if (isExternal) {
-            OutlinedTextField(
-                value = xttsCfId,
-                onValueChange = { xttsCfId = it },
-                label = { Text(stringResource(R.string.settings_cf_id_tts)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = xttsCfSecret,
-                onValueChange = { xttsCfSecret = it },
-                label = { Text(stringResource(R.string.settings_cf_secret_tts)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = if (showXttsCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showXttsCfSecret = !showXttsCfSecret }) {
-                        Icon(
-                            imageVector = if (showXttsCfSecret) FmIcons.LockOpen else FmIcons.Lock,
-                            contentDescription = stringResource(if (showXttsCfSecret) R.string.action_hide_secret else R.string.action_show_secret),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        OutlinedTextField(
-            value = activeBearer,
-            onValueChange = { setActiveBearer(it) },
-            label = { Text(stringResource(R.string.settings_bearer_opt)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showXttsBearer) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showXttsBearer = !showXttsBearer }) {
-                    Icon(
-                        imageVector = if (showXttsBearer) FmIcons.LockOpen else FmIcons.Lock,
-                        contentDescription = stringResource(if (showXttsBearer) R.string.action_hide_secret else R.string.action_show_secret),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-
-    Text(
-        stringResource(R.string.settings_speech_rate_fmt, String.format(java.util.Locale.US, "%.2f", ttsSpeed)),
-        fontSize = ForgeType.Meta,
-        color = ForgeColors.TextPrimary
-    )
-    Slider(
-        value = ttsSpeed,
-        onValueChange = { raw ->
-            val snapped = ((raw * 20f + 0.5f).toInt() / 20f).coerceIn(0.6f, 2.0f)
-            ttsSpeed = snapped
-            vm.updateLiveTtsSpeed(snapped)
-        },
-        onValueChangeFinished = { vm.saveVoiceSettings(currentDraft()) },
-        valueRange = 0.6f..2.0f
-    )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        listOf(0.85f, 1.0f, 1.2f, 1.4f, 1.6f, 2.0f).forEach { preset ->
-            val selected = kotlin.math.abs(ttsSpeed - preset) < 0.03f
-            val label = if ((preset * 100f + 0.5f).toInt() % 10 == 0) {
-                String.format(java.util.Locale.US, "%.1fx", preset)
-            } else {
-                String.format(java.util.Locale.US, "%.2fx", preset)
-            }
-            FilterChip(
-                selected = selected,
-                onClick = {
-                    ttsSpeed = preset
-                    vm.updateLiveTtsSpeed(preset)
-                    vm.saveVoiceSettings(currentDraft().copy(ttsSpeed = preset))
-                },
-                label = { Text(label, fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-
-    if (ttsProvider == TtsProviderType.XTTS_V2 || ttsProvider == TtsProviderType.XTTS_EXTERNAL || ttsProvider == TtsProviderType.ANDROID_TTS) {
-        OutlinedTextField(
-            value = xttsLanguage,
-            onValueChange = { xttsLanguage = it.trim().lowercase() },
-            label = { Text(stringResource(R.string.tts_lang_label)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            listOf("ru", "en", "uk", "de", "es", "fr").forEach { code ->
-                FilterChip(
-                    selected = xttsLanguage.equals(code, ignoreCase = true),
-                    onClick = {
-                        xttsLanguage = code
-                        vm.saveVoiceSettings(currentDraft().copy(xttsLanguage = code))
-                    },
-                    label = { Text(code.uppercase(), fontSize = ForgeType.Caption) }
-                )
-            }
-        }
-    }
-
-    HorizontalDivider(color = ForgeColors.BorderSubtle)
-    Text(stringResource(R.string.tts_mode_title), fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        listOf(
-            com.forgemind.app.data.model.AutoSpeakMode.OFF to R.string.tts_mode_off,
-            com.forgemind.app.data.model.AutoSpeakMode.AFTER_REPLY to R.string.tts_mode_after,
-            com.forgemind.app.data.model.AutoSpeakMode.STREAMING to R.string.tts_mode_streaming
-        ).forEach { (mode, labelRes) ->
-            FilterChip(
-                selected = autoSpeakMode == mode,
-                onClick = {
-                    autoSpeakMode = mode
-                    if (mode == com.forgemind.app.data.model.AutoSpeakMode.OFF) vm.stopSpeaking()
-                    vm.saveVoiceSettings(currentDraft().withAutoSpeakMode(mode))
-                },
-                label = { Text(stringResource(labelRes), fontSize = ForgeType.Caption) }
-            )
-        }
-    }
-    Text(
-        stringResource(R.string.tts_mode_hint),
-        fontSize = ForgeType.Caption,
-        color = ForgeColors.TextSecondary
-    )
-    SwitchRow(stringResource(R.string.settings_skip_code_tts), skipCode) {
-        skipCode = it
-        vm.saveVoiceSettings(currentDraft().copy(skipCodeInTts = it))
-    }
-
-    val isVoiceDirty = currentDraft() != saved
-    com.forgemind.app.ui.components.UnsavedChangesBanner(visible = isVoiceDirty)
-    Button(
-        onClick = { vm.saveVoiceSettings(currentDraft()) },
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(stringResource(R.string.settings_save_voice))
-    }
-}
+internal fun VoiceSettingsPane(vm: MainViewModel) = UnifiedVoiceSettingsPane(vm)
 
 private enum class McpAuthMode(@StringRes val labelRes: Int) {
     NONE(R.string.auth_none),
@@ -4003,6 +3049,8 @@ private fun McpAuthMode.localizedAuthLabel(): String = stringResource(labelRes)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BuiltInMcpHostCard(vm: MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.mcp_host_title), initiallyExpanded = false) {
+
     val context = LocalContext.current
     val hostCfg by vm.mcpHostSettings.collectAsState()
     val runtime by vm.mcpHostRuntime.collectAsState()
@@ -4246,6 +3294,8 @@ internal fun BuiltInMcpHostCard(vm: MainViewModel) {
                 }
             }
         }
+    }
+
     }
 }
 
@@ -4735,139 +3785,144 @@ private fun McpServerEditorDialog(
                     }
                 } else {
                     HorizontalDivider(color = ForgeColors.BorderSubtle)
-                    Text(stringResource(R.string.mcp_auth_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        McpAuthMode.entries.forEach { m ->
-                            FilterChip(
-                                selected = authMode == m,
-                                onClick = { authMode = m },
-                                label = { Text(m.localizedAuthLabel(), fontSize = ForgeType.Caption) }
+                    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.mcp_auth_label)) {
+                        Text(stringResource(R.string.mcp_auth_label), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            McpAuthMode.entries.forEach { m ->
+                                FilterChip(
+                                    selected = authMode == m,
+                                    onClick = { authMode = m },
+                                    label = { Text(m.localizedAuthLabel(), fontSize = ForgeType.Caption) }
+                                )
+                            }
+                        }
+
+                        when (authMode) {
+                            McpAuthMode.NONE -> Unit
+                            McpAuthMode.BEARER -> {
+                                OutlinedTextField(
+                                    value = bearerToken,
+                                    onValueChange = { bearerToken = it },
+                                    label = { Text(stringResource(R.string.mcp_host_token_label)) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    visualTransformation = if (showBearer) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showBearer = !showBearer }) {
+                                            Icon(
+                                                imageVector = if (showBearer) FmIcons.LockOpen else FmIcons.Lock,
+                                                contentDescription = stringResource(if (showBearer) R.string.action_hide_secret else R.string.action_show_secret),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            McpAuthMode.BASIC -> {
+                                OutlinedTextField(
+                                    value = basicUser,
+                                    onValueChange = { basicUser = it },
+                                    label = { Text(stringResource(R.string.mcp_username_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = basicPass,
+                                    onValueChange = { basicPass = it },
+                                    label = { Text(stringResource(R.string.mcp_password_label)) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    visualTransformation = if (showBasicPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showBasicPass = !showBasicPass }) {
+                                            Icon(
+                                                imageVector = if (showBasicPass) FmIcons.LockOpen else FmIcons.Lock,
+                                                contentDescription = stringResource(if (showBasicPass) R.string.action_hide_secret else R.string.action_show_secret),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            McpAuthMode.API_KEY -> {
+                                OutlinedTextField(
+                                    value = apiKeyHeader,
+                                    onValueChange = { apiKeyHeader = it },
+                                    label = { Text(stringResource(R.string.mcp_header_name_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = apiKeyValue,
+                                    onValueChange = { apiKeyValue = it },
+                                    label = { Text(stringResource(R.string.mcp_token_value_label)) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                                            Icon(
+                                                imageVector = if (showApiKey) FmIcons.LockOpen else FmIcons.Lock,
+                                                contentDescription = stringResource(if (showApiKey) R.string.action_hide_secret else R.string.action_show_secret),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.mcp_cf_access_service_token)) {
+                        SwitchRow(stringResource(R.string.mcp_cf_access_service_token), useCfAccess) { useCfAccess = it }
+                        if (useCfAccess) {
+                            OutlinedTextField(
+                                value = cfId,
+                                onValueChange = { cfId = it },
+                                label = { Text("CF-Access-Client-Id") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = cfSecret,
+                                onValueChange = { cfSecret = it },
+                                label = { Text("CF-Access-Client-Secret") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                visualTransformation = if (showCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showCfSecret = !showCfSecret }) {
+                                        Icon(
+                                            imageVector = if (showCfSecret) FmIcons.LockOpen else FmIcons.Lock,
+                                            contentDescription = stringResource(if (showCfSecret) R.string.action_hide_secret else R.string.action_show_secret),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
-
-                    when (authMode) {
-                        McpAuthMode.NONE -> Unit
-                        McpAuthMode.BEARER -> {
-                            OutlinedTextField(
-                                value = bearerToken,
-                                onValueChange = { bearerToken = it },
-                                label = { Text(stringResource(R.string.mcp_host_token_label)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                visualTransformation = if (showBearer) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showBearer = !showBearer }) {
-                                        Icon(
-                                            imageVector = if (showBearer) FmIcons.LockOpen else FmIcons.Lock,
-                                            contentDescription = stringResource(if (showBearer) R.string.action_hide_secret else R.string.action_show_secret),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        McpAuthMode.BASIC -> {
-                            OutlinedTextField(
-                                value = basicUser,
-                                onValueChange = { basicUser = it },
-                                label = { Text(stringResource(R.string.mcp_username_label)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = basicPass,
-                                onValueChange = { basicPass = it },
-                                label = { Text(stringResource(R.string.mcp_password_label)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                visualTransformation = if (showBasicPass) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showBasicPass = !showBasicPass }) {
-                                        Icon(
-                                            imageVector = if (showBasicPass) FmIcons.LockOpen else FmIcons.Lock,
-                                            contentDescription = stringResource(if (showBasicPass) R.string.action_hide_secret else R.string.action_show_secret),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        McpAuthMode.API_KEY -> {
-                            OutlinedTextField(
-                                value = apiKeyHeader,
-                                onValueChange = { apiKeyHeader = it },
-                                label = { Text(stringResource(R.string.mcp_header_name_hint)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = apiKeyValue,
-                                onValueChange = { apiKeyValue = it },
-                                label = { Text(stringResource(R.string.mcp_token_value_label)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey }) {
-                                        Icon(
-                                            imageVector = if (showApiKey) FmIcons.LockOpen else FmIcons.Lock,
-                                            contentDescription = stringResource(if (showApiKey) R.string.action_hide_secret else R.string.action_show_secret),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    SwitchRow(stringResource(R.string.mcp_cf_access_service_token), useCfAccess) { useCfAccess = it }
-                    if (useCfAccess) {
+                    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.mcp_extra_headers)) {
                         OutlinedTextField(
-                            value = cfId,
-                            onValueChange = { cfId = it },
-                            label = { Text("CF-Access-Client-Id") },
-                            singleLine = true,
+                            value = extraHeadersJson,
+                            onValueChange = { extraHeadersJson = it },
+                            label = { Text(stringResource(R.string.mcp_extra_headers)) },
+                            isError = extraHeadersInvalid,
+                            supportingText = if (extraHeadersInvalid) {
+                                { Text(stringResource(R.string.mcp_err_invalid_headers_json), color = ForgeColors.DangerRed) }
+                            } else null,
+                            minLines = 2,
+                            maxLines = 4,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
-                            value = cfSecret,
-                            onValueChange = { cfSecret = it },
-                            label = { Text("CF-Access-Client-Secret") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = if (showCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showCfSecret = !showCfSecret }) {
-                                    Icon(
-                                        imageVector = if (showCfSecret) FmIcons.LockOpen else FmIcons.Lock,
-                                        contentDescription = stringResource(if (showCfSecret) R.string.action_hide_secret else R.string.action_show_secret),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
 
-                    OutlinedTextField(
-                        value = extraHeadersJson,
-                        onValueChange = { extraHeadersJson = it },
-                        label = { Text(stringResource(R.string.mcp_extra_headers)) },
-                        isError = extraHeadersInvalid,
-                        supportingText = if (extraHeadersInvalid) {
-                            { Text(stringResource(R.string.mcp_err_invalid_headers_json), color = ForgeColors.DangerRed) }
-                        } else null,
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
         },
@@ -4908,6 +3963,7 @@ internal fun EnvironmentsSettingsPane(
 
     var editingId by remember { mutableStateOf(defaultProfile.id) }
     var isCreatingNew by remember { mutableStateOf(false) }
+    var sshEditorReveal by remember { mutableIntStateOf(0) }
 
     val selectedProfile = remember(profiles, editingId, isCreatingNew) {
         if (isCreatingNew) {
@@ -5045,6 +4101,7 @@ internal fun EnvironmentsSettingsPane(
     )
     if (showLegacyBridge) com.forgemind.app.ui.components.TermuxBridgeCard(vm, onOpenTermuxSetup = onOpenTermuxSetup)
 
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.saf_card_title)) {
     // ---- Card 1: Android SAF Folder for AI ----
     Card(
         colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
@@ -5097,6 +4154,9 @@ internal fun EnvironmentsSettingsPane(
 
     HorizontalDivider(color = ForgeColors.BorderSubtle)
 
+    }
+
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.ssh_section_title)) {
     // ---- Card 2: SSH Servers list + Add button ----
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -5109,6 +4169,7 @@ internal fun EnvironmentsSettingsPane(
                 guardSshSwitch {
                     editingId = UUID.randomUUID().toString()
                     isCreatingNew = true
+                    sshEditorReveal++
                     testResult = null
                 }
             },
@@ -5185,6 +4246,7 @@ internal fun EnvironmentsSettingsPane(
                         text = if (isEditing) stringResource(R.string.ssh_editing_btn) else stringResource(R.string.action_configure),
                         active = isEditing,
                         onClick = {
+                            sshEditorReveal++
                             if (isCreatingNew || editingId != p.id) {
                                 guardSshSwitch {
                                     isCreatingNew = false
@@ -5210,6 +4272,9 @@ internal fun EnvironmentsSettingsPane(
         }
     }
 
+    }
+
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_ssh_editor), revealKey = sshEditorReveal.takeIf { it > 0 }) {
     // ---- Card 3: Manual SSH Server Editor ----
     Card(
         colors = CardDefaults.cardColors(containerColor = ForgeColors.SurfaceCard),
@@ -5514,6 +4579,8 @@ internal fun EnvironmentsSettingsPane(
             }
         }
     }
+
+    }
 }
 
 @Composable
@@ -5526,46 +4593,15 @@ private fun BackupsAndTransferPane(
     RecoveryArtifactsControls(vm)
     WebDavBackupControls(vm)
     HistorySyncControls(vm)
-
-    Surface(
-        color = ForgeColors.SurfaceCard,
-        shape = ForgeRadius.ShapeM,
-        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.settings_zip_archive_title), fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onExportZip,
-                    border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(stringResource(R.string.settings_export_zip), color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = onImportZip,
-                    border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(stringResource(R.string.settings_import_zip), color = ForgeColors.TextPrimary, maxLines = 1, softWrap = false)
-                }
-            }
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_zip_archive_title)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onExportZip, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.settings_export_zip), maxLines = 1) }
+            OutlinedButton(onClick = onImportZip, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.settings_import_zip), maxLines = 1) }
         }
     }
-
-    Surface(
-        color = ForgeColors.SurfaceCard,
-        shape = ForgeRadius.ShapeM,
-        border = BorderStroke(1.dp, ForgeColors.BorderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            SettingsTransferControls(vm)
-            SecretRecoveryControls((androidx.compose.ui.platform.LocalContext.current.applicationContext as com.forgemind.app.ForgeMindApp).container.settingsRepo,
-                running=vm.isAgentRunning.collectAsState().value)
-        }
-    }
+    SettingsTransferControls(vm)
+    SecretRecoveryControls((androidx.compose.ui.platform.LocalContext.current.applicationContext as com.forgemind.app.ForgeMindApp).container.settingsRepo,
+        running = vm.isAgentRunning.collectAsState().value)
 }
 
 @Composable
@@ -5587,7 +4623,7 @@ private fun SectionQuickGuideCard(
     onCopied: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    var expanded by remember { mutableStateOf(defaultExpanded) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(title) { mutableStateOf(defaultExpanded) }
 
     Surface(
         color = ForgeColors.SurfaceCard,
@@ -5616,7 +4652,7 @@ private fun SectionQuickGuideCard(
                     )
                     Column {
                         Text(title, fontSize = ForgeType.Meta, fontWeight = FontWeight.SemiBold, color = ForgeColors.TextPrimary)
-                        Text(subtitle, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
+                        Text(subtitle, fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Icon(
@@ -5975,6 +5011,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         vm.saveUiThemeSettings(updated)
     }
 
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_appearance)) {
     // 1. Visual Theme Gallery (2-column mini-UI cards)
     Text(
         text = stringResource(R.string.theme_section_presets),
@@ -6125,6 +5162,8 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         }
     }
 
+    }
+
     // 2. Live Preview Mini-Card (Real-time Background, Header Bar, Card, User Bubble, AI Bubble, Accent Button & Border)
     Surface(
         color = ForgeColors.BgDeep,
@@ -6269,6 +5308,7 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         }
     }
 
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_windows)) {
     // 3. Component Color & Opacity Designer
     Surface(
         color = ForgeColors.SurfaceCard,
@@ -6379,6 +5419,9 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         }
     }
 
+    }
+
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_section_terminal_colors)) {
     // 4. Terminal Colors Section
     Surface(
         color = ForgeColors.SurfaceCard,
@@ -6577,6 +5620,8 @@ internal fun ThemeSettingsPane(vm: MainViewModel) {
         }
     }
 
+    }
+
     // 5. Reset All Colors to Default
     OutlinedButton(
         border = BorderStroke(1.dp, ForgeColors.BorderHighlight),
@@ -6677,4 +5722,33 @@ private fun HexColorInputRow(
             }
         )
     }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderTemplateLauncher(vm: MainViewModel, selected: (String) -> Unit) {
+    var showCloud by remember { mutableStateOf(false) }
+    var category by remember { mutableStateOf<ProviderCategory?>(null) }
+    val configured by vm.providerConfigs.collectAsState()
+    val hidden by vm.hiddenBuiltInProviders.collectAsState()
+    OutlinedButton(onClick = { showCloud = true }) { Text(stringResource(R.string.providers_add_template)) }
+    if (showCloud) com.forgemind.app.ui.components.CompactFeatureDialog(stringResource(R.string.providers_add_template), { showCloud = false }) {
+        OutlinedButton(onClick = { showCloud = false; category = ProviderCategory.LOCAL_LAN }, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.prov_btn_add_lan))
+        }
+        OutlinedButton(onClick = { showCloud = false; category = ProviderCategory.CUSTOM }, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.prov_btn_add_custom))
+        }
+        ProviderType.entries.filter { it.category == ProviderCategory.CLOUD }.forEach { type ->
+            OutlinedButton(onClick = {
+                if (type.id !in configured || type.id.lowercase() in hidden) vm.saveProviderConfig(configured[type.id] ?: ProviderConfig(type.id,
+                    baseUrl = type.defaultBaseUrl, modelId = type.defaultModel, contextWindow = type.defaultContextWindow), makeActive = configured.isEmpty())
+                selected(type.id); showCloud = false
+            }, modifier = Modifier.fillMaxWidth()) { Text(type.displayName) }
+        }
+    }
+    category?.let { cat -> AddCustomOrLanProviderDialog(cat, { category = null }) { config, active ->
+        vm.saveProviderConfig(config, makeActive = active || configured.isEmpty()); selected(config.providerId); category = null
+    } }
 }

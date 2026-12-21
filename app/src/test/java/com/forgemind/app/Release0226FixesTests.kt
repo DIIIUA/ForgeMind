@@ -794,7 +794,7 @@ class Release0226FixesTests {
     }
 
     @Test
-    fun `catalog registers 84 tools across 13 areas with media permissions, sanitization, and availability gates`() = runBlocking {
+    fun `catalog registers 85 tools across 13 areas with media permissions, sanitization, and availability gates`() = runBlocking {
         val rawCfg = MediaGenerationSettings(
             endpoints = listOf(
                 MediaEndpointConfig.preset(MediaApiProtocol.OPENAI_IMAGES).copy(apiKey = "sk-top-secret")
@@ -814,7 +814,7 @@ class Release0226FixesTests {
                 webScraper = WebScraperEngine(ctx)
             )
             val specs = registry.buildToolSpecs(AgentSettings(autoApproveAll = true))
-            assertEquals(84, specs.size)
+            assertEquals(85, specs.size)
             assertEquals(13, AgentToolRegistry.AREA_TITLES.size)
             assertTrue("media" in AgentToolRegistry.AREA_TITLES)
             assertEquals("media", AgentToolRegistry.toolArea("media_endpoints"))
@@ -907,6 +907,9 @@ class Release0226FixesTests {
 
             // Verify buildEndpointsStatusJson reports each endpoint's individual max_images_per_request
             val summary = engine.buildEndpointsStatusJson()
+            assertEquals("configuration_only", summary["readiness_scope"]!!.jsonPrimitive.content)
+            assertEquals("not_probed", summary["network_reachability"]!!.jsonPrimitive.content)
+            assertTrue(summary["endpoints"]!!.jsonArray.all {it.jsonObject["network_reachability"]!!.jsonPrimitive.content == "not_probed"})
             val eps = summary["endpoints"]!!.jsonArray
             val byId = eps.associate {
                 it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject["max_images_per_request"]!!.jsonPrimitive.content.toIntOrNull()

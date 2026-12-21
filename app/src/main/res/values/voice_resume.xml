@@ -1,0 +1,4 @@
+<resources>
+    <string name="voice_resume_failed">Could not resume the voice connection. Start voice again; saved conversation and running tasks are preserved.</string>
+    <string name="voice_connection_lost">The voice connection closed. Start voice again. Saved conversation and running tasks are preserved; commands will not be replayed.</string>
+</resources>

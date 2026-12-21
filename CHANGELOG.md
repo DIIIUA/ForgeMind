@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.59-alpha / 0.2.59-alpha-demo (63) — 2026-12-21
+
+- File deletion supports a real `dry_run=true` preview. Unknown flags are rejected before dispatch for file_write, file_edit, file_patch, file_append, file_move, archive_extract, transfer_file and snapshot_restore.
+- Tool catalogs honor `limit` and `offset` with `next_offset`; browser batches preserve zero-based `tag` targets and reject conflicting indices.
+- Invalid memory proposals return validation errors; missing snapshots return `SNAPSHOT_NOT_FOUND`. Partial image/video availability no longer disables all media, and endpoint readiness explicitly describes configuration rather than network reachability.
+
+- Add independent Spark realtime conversations with typed input, provider/model identity boundaries, saved conversation context and shared application-tool access. Keep the bound hands-free mini-chat separate from user-authored instructions and visible task handoffs.
+- Expand saved TTS/STT/realtime connection setup, model and voice discovery, authorization fields and supported HTTP/WebSocket adapters. Preserve existing saved credentials and the established backup/recovery mechanisms.
+- Improve dictation controls, compact same-target action groups, cross-step image galleries, quick-button toggles and editors, and windowed chat navigation and lifetime handling.
+- Create ordinary task chats with an explicit text provider/model or configured new-chat defaults instead of inheriting a Spark Live model. Add registry-backed syntax adapters, structured Code Mode search and errors, partial results and budget receipts; negotiate supported MCP protocol versions and separate cached catalogues from verified execution.
+- Add basic voice-tool recipes and protect microphone capture against reads spanning pause/resume. The cause of the owner's intermittent device closure remains unconfirmed; hardware and live API acceptance are separate from JVM tests.
+- Keep existing Demo capacity limits, SF1 licensing and separate Android app IDs. Publish only the optimized Demo APK; Full is unlocked in place on the direct distribution. Google Play is unchanged by this release.
+
+
 ## 0.2.37-alpha / 0.2.37-alpha-demo (41) — 2026-12-15
 
 - Preserve saved MCP authentication and connection metadata when an agent reconnects with omitted or empty headers. Reject silent replacement of existing headers, transport changes and reusing a saved name for another endpoint. Deliberate edits and clearing in Settings remain available.

@@ -46,7 +46,7 @@ import org.junit.Test
  * 2. PDF provenance (`extraction_method`, `text_layer_present`, `ocr_used`, `page_count`, `empty_pages`, `warning`)
  *    accurately distinguishes text-layer PDFs, scanned/empty PDFs, and mixed multi-page PDFs.
  * 3. `AppLeverTools.parseFileInfoStructured` parses unified `termux_ssh` file & directory metadata identically to internal.
- * 4. `capabilities_catalog` (81 tools / 12 areas) and `ForgeMindApp.PROCESS_STARTED_AT_MS` expose updated 0.2.25 contracts.
+ * 4. `capabilities_catalog` (85 tools / 12 areas) and `ForgeMindApp.PROCESS_STARTED_AT_MS` expose updated 0.2.25 contracts.
  */
 class Release0225FixesTests {
 
@@ -297,7 +297,7 @@ class Release0225FixesTests {
     }
 
     @Test
-    fun `capabilities_catalog preserves 81 tools across 12 areas and advertises 0_2_25 runtime contracts`() = runBlocking {
+    fun `capabilities_catalog preserves 85 tools across 12 areas and advertises 0_2_25 runtime contracts`() = runBlocking {
         val tempDir = Files.createTempDirectory("fm_0225_catalog").toFile()
         try {
             val fakeCtx = object : ContextWrapper(null) {
@@ -330,7 +330,7 @@ class Release0225FixesTests {
             )
             val specs = registry.buildToolSpecs(AgentSettings(autoApproveAll = true))
             val distinctNames = specs.map { it.name }.distinct()
-            assertEquals("ForgeMind 0.2.26+ must expose exactly 84 built-in tools", 84, distinctNames.size)
+            assertEquals("Current registry must expose exactly 85 built-in tools", 85, distinctNames.size)
             val distinctAreas = distinctNames.map { AgentToolRegistry.toolArea(it) }.distinct()
             assertEquals("ForgeMind 0.2.26+ must expose exactly 13 tool areas", 13, distinctAreas.size)
 

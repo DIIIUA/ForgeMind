@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_catalog_paths_help">Списки всегда загружаются по HTTP GET, в том числе при подключении WebSocket. Введённые пути заменяют стандартные пути формата. Оставьте путь пустым, чтобы использовать выбранный формат.</string>
+    <string name="speech_catalog_defaults">Пути выбранного формата</string>
+    <string name="speech_catalog_keep_paths">Оставить свои пути</string>
+    <string name="speech_catalog_change_title">Настройки каталогов</string>
+    <string name="speech_catalog_change_help">Оставить введённые пути каталогов и поля JSON или сбросить их для выбранного формата? Авторизация и ключи сохранятся. Изменения применятся только после сохранения подключения.</string>
+    <string name="speech_catalog_http_error">Запрос каталога: HTTP %1$d.</string>
+    <string name="speech_catalog_denied">Доступ отклонён. Проверьте тип авторизации и правила доступа.</string>
+    <string name="speech_catalog_path_error">Маршрут каталога недоступен. Проверьте пути моделей и голосов.</string>
+    <string name="speech_catalog_redirect">Сервер перенаправил запрос. Переход заблокирован для защиты ключей; укажите конечный адрес API.</string>
+    <string name="speech_catalog_service_error">Сервер не смог выполнить запрос каталога.</string>
+    <string name="speech_catalog_dns">Не удалось найти сервер по имени. Проверьте адрес и сеть.</string>
+    <string name="speech_catalog_network">Не удалось подключиться к серверу. Проверьте сеть, порт и туннель.</string>
+    <string name="speech_catalog_timeout">Истекло время ожидания каталога.</string>
+    <string name="speech_catalog_tls">Не удалось установить доверенное защищённое соединение. Проверьте сертификат сервера и дату телефона.</string>
+    <string name="speech_catalog_json">Ответ сервера не является корректным JSON каталога. Возможно, это страница входа или проверки доступа.</string>
+    <string name="speech_catalog_config">Проверьте адрес подключения, поля авторизации и пути каталогов.</string>
+    <string name="speech_catalog_empty">Сервер ответил, но подходящих записей нет. Проверьте формат, поля JSON и выбранную модель.</string>
+    <string name="speech_catalog_partial">Каталог загружен частично. Полученные записи доступны для выбора.</string>
+    <string name="speech_catalog_no_route">Для выбранного списка у этого формата нет маршрута каталога. Укажите свой путь или введите ID вручную.</string>
+</resources>

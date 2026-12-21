@@ -25,6 +25,8 @@ import kotlinx.coroutines.*
 /** Independent owner recovery; plaintext and passwords never enter saveable state. */
 @Composable
 fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=false) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.protected_generation_title), initiallyExpanded = false) {
+
     val context=LocalContext.current;val container=(context.applicationContext as ForgeMindApp).container
     val manager=container.protectedStoreRecovery;val storage by container.databaseRecovery.state.collectAsState()
     val scope=rememberCoroutineScope();var busy by remember{mutableStateOf(false)};var errorRes by remember{mutableIntStateOf(0)}
@@ -104,5 +106,7 @@ fun ProtectedStoreRecoveryControls(settings:SettingsRepository,running:Boolean=f
                 if(!accepted)ready.close()
             }){Text(stringResource(R.string.protected_generation_apply))}},
             dismissButton={TextButton(enabled=!busy,onClick={preview=null;ready.close()}){Text(stringResource(R.string.action_cancel))}})
+    }
+
     }
 }

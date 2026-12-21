@@ -20,6 +20,9 @@ object AppShutdownCoordinator {
     private val inProgress = AtomicBoolean(false)
 
     private val NON_PRIMARY_RECOVERY_ACTIVITIES = setOf(
+        // The transparent workspace is an auxiliary task. Finishing it is not a swipe-away
+        // of the owner's app and must not shut down every service or an active agent.
+        "com.forgemind.app.edge.EdgeWorkspaceActivity",
         "com.forgemind.app.ui.recovery.StorageRestartActivity",
         "com.forgemind.app.ui.recovery.StorageRecoveryActivity"
     )
@@ -54,6 +57,7 @@ object AppShutdownCoordinator {
             // 2. Stop live agent runs, voice capture/TTS, preview HTTP server, and local MCP host.
             val app = appCtx as? ForgeMindApp
             if (app != null) {
+                runCatching { app.container.realtimeVoice.stopAll() }
                 runCatching { app.container.voiceCaptureCoordinator.stopHandsFree() }
                 runCatching { app.container.agentEngine.cancelRun() }
                 runCatching { app.container.ttsManager.shutdown() }

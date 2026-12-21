@@ -34,6 +34,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -281,7 +282,7 @@ class CodeModeEngineTests {
             assertEquals(listOf(CodeModeEngine.TOOL_SEARCH, CodeModeEngine.TOOL_EXECUTE), cmTools.map { it.name })
 
             val classicTools = registry.selectToolsForProvider(all, cfg, AgentSettings(codeModeTools = false))
-            assertEquals(84, classicTools.size)
+            assertEquals(85, classicTools.size)
         } finally {
             dir.deleteRecursively()
         }
@@ -314,7 +315,7 @@ class CodeModeEngineTests {
 
             // 1) Overview lists all areas and MCP slug
             val overview = registry.codeModeEngine.search()
-            assertTrue(overview.contains("Built-in tools: 84"))
+            assertTrue(overview.contains("Built-in tools: 85"))
             assertTrue(overview.contains("mcp.cloudflare_docs"))
             assertTrue(overview.contains("files"))
             assertTrue(overview.contains("terminal"))
@@ -469,7 +470,9 @@ class CodeModeEngineTests {
                 sessionId = "s1",
                 messageId = "m1",
                 agentSettings = AgentSettings(autoApproveAll = true),
-                searchSettings = SearchSettings()
+                searchSettings = SearchSettings(),
+                // Same complete native context used by Spark; the MCP Host read-only test below stays separate.
+                codeModeAllowedBuiltIns = registry.permissionToolSpecs().map {it.name}.toSet()
             )
             assertFalse("Unexpected error: ${okRes.text}", okRes.isError)
             assertTrue(okRes.text.contains("hello codemode"))
@@ -569,4 +572,239 @@ class CodeModeEngineTests {
         assertEquals("cloudflare_docs", CodeModeSandboxJs.toJsSlug("Cloudflare Docs!"))
         assertEquals("s_123_mcp", CodeModeSandboxJs.toJsSlug("123-mcp"))
     }
+
+    @Test fun `syntax adapters use actual file handler and retain canonical allowlist`() = runTest {
+        val dir=Files.createTempDirectory("fm-adapter-handler").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            val code="CALL tool-pos:writeFile [\"alias.txt\",\"unique content\"]\nCALL tool:functions.readFile {\"filePath\":\"alias.txt\"}"
+            val args=kotlinx.serialization.json.buildJsonObject {put("code",kotlinx.serialization.json.JsonPrimitive(code))}.toString()
+            val output=registry.execute(CodeModeEngine.TOOL_EXECUTE,args,WorkspaceEnvType.INTERNAL,"default","s1","m1",
+                AgentSettings(autoApproveAll=true),SearchSettings(),codeModeAllowedBuiltIns=registry.permissionToolSpecs().map {it.name}.toSet())
+            assertFalse(output.text,output.isError);assertTrue(output.text.contains("unique content"))
+            val denied=registry.execute(CodeModeEngine.TOOL_EXECUTE,args,WorkspaceEnvType.INTERNAL,"default","s1","m2",
+                AgentSettings(autoApproveAll=true),SearchSettings(),codeModeAllowedBuiltIns=setOf("file_read"))
+            assertTrue(denied.isError);assertTrue(denied.text.contains("file_write"));assertTrue(denied.text.contains("disabled"))
+        } finally {dir.deleteRecursively()}
+    }
+    @Test fun `conflicts and invented tool names never dispatch an inner action`() = runTest {
+        val dir=Files.createTempDirectory("fm-adapter-conflict").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir);var calls=0
+            for(code in listOf("CALL tool:writeFile {\"path\":\"a\",\"filePath\":\"b\",\"content\":\"x\"}","CALL tool:write {\"path\":\"a\",\"content\":\"x\"}")) {
+                val args=kotlinx.serialization.json.buildJsonObject {put("code",kotlinx.serialization.json.JsonPrimitive(code))}.toString()
+                val output=registry.execute(CodeModeEngine.TOOL_EXECUTE,args,WorkspaceEnvType.INTERNAL,"default","s1","m1",
+                    AgentSettings(autoApproveAll=true),SearchSettings(),codeModeInnerInvoker=CodeModeInnerToolInvoker {_,_->calls++;ToolRunOutput("unexpected")})
+                assertTrue(output.isError)
+            }
+            assertEquals(0,calls)
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `machine search exposes the same canonical schemas and budget without Markdown parsing`() = runTest {
+        val dir=Files.createTempDirectory("fm-machine-search").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            val result=Json.parseToJsonElement(registry.codeModeEngine.search(name="writeFile",structured=true)).jsonObject
+            val spec=result["tools"]!!.jsonArray.single().jsonObject
+            assertEquals("file_write",spec["name"]!!.jsonPrimitive.content)
+            assertTrue(spec["input_schema"]!!.jsonObject.containsKey("properties"))
+            val output=registry.execute(CodeModeEngine.TOOL_EXECUTE,"""{"code":"CALL tool:file_read {\"path\":\"missing.txt\"}"}""",WorkspaceEnvType.INTERNAL,"default","s1","m1",AgentSettings(autoApproveAll=true),SearchSettings())
+            assertTrue(output.isError);assertEquals(40,output.structuredData!!["max_calls"]!!.jsonPrimitive.int)
+            assertEquals(39,output.structuredData!!["remaining_calls"]!!.jsonPrimitive.int)
+            assertEquals(1,output.structuredData!!["failure_groups"]!!.jsonArray.size)
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `create-only write and outgoing file snapshot preserve user name and source`() = runTest {
+        val dir=Files.createTempDirectory("fm-file-contract").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            suspend fun invoke(name:String,args:String)=registry.execute(name,args,WorkspaceEnvType.INTERNAL,"default","s1","m1",AgentSettings(autoApproveAll=true),SearchSettings())
+            assertFalse(invoke("file_write","""{"path":"report.txt","content":"original","overwrite":false}""").isError)
+            assertTrue(invoke("file_write","""{"path":"report.txt","content":"lost","overwrite":false}""").isError)
+            val conflict=invoke("file_write","""{"path":"report.txt","content":"lost","overwrite":false,"expected_sha256":"observed-hash"}""")
+            assertEquals("CONFLICTING_ARGUMENTS",conflict.errorCode)
+            val sent=invoke("send_file_to_chat","""{"path":"report.txt"}""")
+            assertFalse(sent.text,sent.isError);assertEquals("report.txt",sent.outgoingAttachments.single().name)
+            assertEquals("report.txt",sent.structuredData!!["source_path"]!!.jsonPrimitive.content)
+            assertEquals("original",File(sent.outgoingAttachments.single().localPath).readText())
+            assertTrue(invoke("file_read","""{"path":"report.txt"}""").text.contains("original"))
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `ambiguous MCP server prefix never chooses an arbitrary endpoint`() = runTest {
+        val dir=Files.createTempDirectory("fm-mcp-ambiguous").toFile();val server=okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"should not run"}]}}"""));server.start()
+        try {
+            val (registry,_,dao)=createEnv(dir)
+            dao.upsert(McpServerEntity("a","Allsys One",endpoint=server.url("/one").toString(),enabled=true))
+            dao.upsert(McpServerEntity("b","Allsys Two",endpoint=server.url("/two").toString(),enabled=true))
+            val output=registry.execute(CodeModeEngine.TOOL_EXECUTE,"""{"code":"CALL mcp_call:Allsys:generate {}"}""",WorkspaceEnvType.INTERNAL,"default","s1","m1",AgentSettings(autoApproveAll=true),SearchSettings())
+            assertTrue(output.isError);assertEquals(0,server.requestCount)
+        } finally {server.shutdown();dir.deleteRecursively()}
+    }
+
+    @Test fun `MCP names containing hyphens receive valid JS bracket expressions and exact schemas`() = runTest {
+        val dir=Files.createTempDirectory("fm-mcp-member-syntax").toFile()
+        try {
+            val (registry,_,dao)=createEnv(dir)
+            dao.upsert(McpServerEntity("srv","Test",endpoint="http://127.0.0.1:1/unused",enabled=false,
+                cachedToolsJson="""[{"name":"generate-image","inputSchemaJson":"{\"type\":\"object\",\"properties\":{}}"}]"""))
+            val detail=Json.parseToJsonElement(registry.codeModeEngine.search(name="mcp.test.generate-image",structured=true)).jsonObject
+            val spec=detail["tools"]!!.jsonArray.single().jsonObject
+            assertEquals("mcp.test[\"generate-image\"]",spec["call"]!!.jsonPrimitive.content)
+            assertEquals("generate-image",spec["name"]!!.jsonPrimitive.content)
+            assertTrue(spec["input_schema"]!!.jsonObject.containsKey("properties"))
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `delete preview preserves an entire directory and explicit actual delete still works`() = runTest {
+        val dir = Files.createTempDirectory("fm-delete-preview").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            suspend fun call(name: String, args: String) = registry.execute(name, args, WorkspaceEnvType.INTERNAL,
+                "default", "s1", "m1", AgentSettings(autoApproveAll = true), SearchSettings())
+            assertFalse(call("file_write", """{"path":"_temp/probe/a.txt","content":"original A"}""").isError)
+            assertFalse(call("file_write", """{"path":"_temp/probe/nested/b.txt","content":"original B"}""").isError)
+            val preview = call("file_delete", """{"path":"_temp/probe","dry_run":true}""")
+            assertFalse(preview.text, preview.isError)
+            assertTrue(preview.structuredData!!["dry_run"]!!.jsonPrimitive.boolean)
+            assertFalse(preview.structuredData!!["deleted"]!!.jsonPrimitive.boolean)
+            assertTrue(call("file_read", """{"path":"_temp/probe/a.txt"}""").text.contains("original A"))
+            assertTrue(call("file_read", """{"path":"_temp/probe/nested/b.txt"}""").text.contains("original B"))
+            val actual = call("file_delete", """{"path":"_temp/probe","dry_run":false}""")
+            assertFalse(actual.text, actual.isError)
+            assertTrue(actual.structuredData!!["deleted"]!!.jsonPrimitive.boolean)
+            assertTrue(call("file_read", """{"path":"_temp/probe/a.txt"}""").isError)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `invalid or misspelled delete safety flags fail before touching the file`() = runTest {
+        val dir = Files.createTempDirectory("fm-delete-invalid-flags").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            suspend fun call(name: String, args: String) = registry.execute(name, args, WorkspaceEnvType.INTERNAL,
+                "default", "s1", "m1", AgentSettings(autoApproveAll = true), SearchSettings())
+            assertFalse(call("file_write", """{"path":"_temp/keep.txt","content":"keep me"}""").isError)
+            for (args in listOf(
+                """{"path":"_temp/keep.txt","dry_run":"true"}""",
+                """{"path":"_temp/keep.txt","dryRun":true}""",
+                """{"path":"_temp/keep.txt","dry_run_only":true}""")) {
+                val rejected = call("file_delete", args)
+                assertEquals("INVALID_ARGUMENTS", rejected.errorCode)
+                assertTrue(call("file_read", """{"path":"_temp/keep.txt"}""").text.contains("keep me"))
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `Code Mode normalizes camel case preview flags without deleting the target`() = runTest {
+        val dir = Files.createTempDirectory("fm-delete-codemode-preview").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            suspend fun call(name: String, args: String) = registry.execute(name, args, WorkspaceEnvType.INTERNAL,
+                "default", "s1", "m1", AgentSettings(autoApproveAll = true), SearchSettings())
+            assertFalse(call("file_write", """{"path":"_temp/keep.txt","content":"keep me"}""").isError)
+            val output = call(CodeModeEngine.TOOL_EXECUTE,
+                """{"code":"CALL tool:fileDelete {\"path\":\"_temp/keep.txt\",\"dryRun\":true}"}""")
+            assertFalse(output.text, output.isError)
+            assertTrue(call("file_read", """{"path":"_temp/keep.txt"}""").text.contains("keep me"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `unsupported previews of other mutations and environment root delete are rejected`() = runTest {
+        val dir = Files.createTempDirectory("fm-delete-fail-closed").toFile()
+        try {
+            val (registry, _, _) = createEnv(dir)
+            suspend fun call(name: String, args: String) = registry.execute(name, args, WorkspaceEnvType.INTERNAL,
+                "default", "s1", "m1", AgentSettings(autoApproveAll = true), SearchSettings())
+            assertFalse(call("file_write", """{"path":"_temp/keep.txt","content":"keep me"}""").isError)
+            for ((name, args) in listOf(
+                "file_append" to """{"path":"_temp/keep.txt","text":"changed","dry_run":true}""",
+                "file_move" to """{"source_path":"_temp/keep.txt","target_path":"_temp/moved.txt","dry_run":true}""",
+                "archive_extract" to """{"archive_path":"_temp/probe.zip","dry_run":true}""",
+                "transfer_file" to """{"source_env":"internal","source_path":"_temp/keep.txt","target_env":"internal","target_path":"_temp/moved.txt","move":true,"dry_run":true}""")) {
+                val rejected = call(name, args)
+                assertEquals(name, "INVALID_ARGUMENTS", rejected.errorCode)
+                assertTrue(rejected.text.contains("dry_run"))
+                assertTrue(call("file_read", """{"path":"_temp/keep.txt"}""").text.contains("keep me"))
+            }
+            for (path in listOf(".", "_temp/..", "../outside")) {
+                val args = kotlinx.serialization.json.buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive(path))
+                    put("dry_run", kotlinx.serialization.json.JsonPrimitive(true))
+                }.toString()
+                assertTrue(call("file_delete", args).isError)
+                assertTrue(call("file_read", """{"path":"_temp/keep.txt"}""").text.contains("keep me"))
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `invalid memory proposals and empty waits are validation results not internal failures`() = runTest {
+        val dir=Files.createTempDirectory("fm-boundary-validation").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            for ((name,args) in listOf(
+                "memory_propose" to """{"content":"note without title"}""",
+                "memory_propose" to """{"title":"note without content"}""",
+                "memory_propose" to """{"action":"delete"}""",
+                "wait_command_tasks" to """{"task_ids":[]}""")) {
+                val out=registry.execute(name,args,WorkspaceEnvType.INTERNAL,"default","s","m",AgentSettings(autoApproveAll=true),SearchSettings())
+                assertTrue(out.text,out.isError);assertEquals(name,"INVALID_ARGUMENTS",out.errorCode)
+                assertFalse(out.text.contains("Внутренняя ошибка"));assertEquals(false,out.retryable)
+            }
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `missing snapshot returns a stable visible code for preview and actual restore`() = runTest {
+        val dir=Files.createTempDirectory("fm-snapshot-missing").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            for (dry in listOf(true,false)) {
+                val out=registry.execute("snapshot_restore","""{"snapshot_id":"missing-id","dry_run":$dry}""",
+                    WorkspaceEnvType.INTERNAL,"default","s","m",AgentSettings(autoApproveAll=true),SearchSettings())
+                assertTrue(out.text,out.isError);assertEquals("SNAPSHOT_NOT_FOUND",out.errorCode)
+                assertTrue(out.text.contains("SNAPSHOT_NOT_FOUND"));assertEquals(false,out.retryable)
+                assertEquals("SNAPSHOT_NOT_FOUND",out.structuredData!!["error_code"]!!.jsonPrimitive.content)
+            }
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `catalog limit is honored through the real native dispatch and all pages remain readable`() = runTest {
+        val dir=Files.createTempDirectory("fm-catalog-paging").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            val names=mutableListOf<String>();var offset=0
+            do {
+                val out=registry.execute("capabilities_catalog","""{"area":"files","limit":5,"offset":$offset}""",
+                    WorkspaceEnvType.INTERNAL,"default","s","m",AgentSettings(autoApproveAll=true),SearchSettings())
+                assertFalse(out.text,out.isError);val page=Json.parseToJsonElement(out.text).jsonObject
+                val tools=page["tools"]!!.jsonArray;assertTrue(tools.size<=5)
+                names+=tools.map {it.jsonObject["name"]!!.jsonPrimitive.content}
+                val next=page["next_offset"]?.jsonPrimitive?.int
+                if(next==null) break
+                assertTrue(next>offset);offset=next
+            } while(true)
+            val expected=registry.permissionToolSpecs().filter {AgentToolRegistry.toolArea(it.name)=="files"}.map {it.name}
+            assertEquals(expected.sorted(),names.sorted());assertEquals(names.size,names.distinct().size)
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun `an unavailable video tool does not label working image configuration as unavailable media`() = runTest {
+        val dir=Files.createTempDirectory("fm-partial-media").toFile()
+        try {
+            val (registry,mcp,_)=createEnv(dir)
+            val engine=CodeModeEngine(builtInSpecsProvider={registry.permissionToolSpecs()},mcpManager=mcp,
+                jsRuntimeProvider={ScriptedTestJsRuntime()},capabilityAvailabilityProvider={
+                    com.forgemind.app.agent.LiveCapabilityAvailability(readyImageEndpoints=1,readyVideoEndpoints=0)
+                })
+            val text=engine.search(query="media_generate",mode="text",includeMcp=false)
+            assertTrue(text.contains("media_generate_image"))
+            assertFalse(text.contains("subsystems: media"))
+            val data=Json.parseToJsonElement(engine.search(query="media_generate",mode="text",includeMcp=false,structured=true)).jsonObject
+            val names=data["tools"]!!.jsonArray.map {it.jsonObject["name"]!!.jsonPrimitive.content}
+            assertTrue("media_generate_image" in names);assertFalse("media_generate_video" in names)
+        } finally {dir.deleteRecursively()}
+    }
+
 }

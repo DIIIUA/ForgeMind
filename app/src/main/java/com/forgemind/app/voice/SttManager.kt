@@ -3,6 +3,8 @@ package com.forgemind.app.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.media.AudioFormat
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -59,6 +61,9 @@ object SttFallbackPolicy {
         }
 }
 
+class AndroidSpeechFailure(val code: Int, message: String) : IllegalStateException(message)
+private class AndroidContinuousSpeechUnavailable : IllegalStateException("Continuous speech input unavailable")
+
 internal data class ResolvedSttTarget(
     val url: String,
     val apiKey: String,
@@ -85,10 +90,17 @@ class SttManager(
     private val recognizerLock = Any()
     private var activeRecognizer: SpeechRecognizer? = null
     private var activeDeferred: CompletableDeferred<Result<String>>? = null
+    private var activeSpeechProgress: AndroidSpeechProgress? = null
+    private var activeAudioSource: AndroidSpeechAudioSource? = null
+    @Volatile private var streamInputUnavailable = false
 
     fun stopAndroidSpeech() {
-        val sr = synchronized(recognizerLock) { activeRecognizer }
-        if (sr != null) {
+        val (sr, source) = synchronized(recognizerLock) {
+            activeSpeechProgress?.awaitFinal(userStopped = true)
+            activeRecognizer to activeAudioSource
+        }
+        if (source != null) source.requestStop()
+        else if (sr != null) {
             runCatching { sr.stopListening() }
         }
     }
@@ -96,12 +108,17 @@ class SttManager(
     fun cancelAndroidSpeech() {
         val sr: SpeechRecognizer?
         val def: CompletableDeferred<Result<String>>?
+        val source: AndroidSpeechAudioSource?
         synchronized(recognizerLock) {
             sr = activeRecognizer
             def = activeDeferred
+            source = activeAudioSource
             activeRecognizer = null
             activeDeferred = null
+            activeSpeechProgress = null
+            activeAudioSource = null
         }
+        source?.close()
         _isAndroidListening.value = false
         _androidRmsAmplitude.value = 0f
         def?.cancel()
@@ -131,6 +148,10 @@ class SttManager(
             }
             if (!audioFile.exists() || audioFile.length() < 512) {
                 error("Recording is too short or empty")
+            }
+            if (provider == SttProviderType.CUSTOM_HTTP) {
+                return@withContext Result.success(SpeechHttpTransport().transcribe(
+                    SpeechHttpRequest.endpoint(voice, com.forgemind.app.data.model.SpeechEndpointRole.STT), audioFile))
             }
             val target = resolveEndpointAndKey(voice, provider)
             secretsToRedact += target.apiKey
@@ -223,8 +244,18 @@ class SttManager(
         return last
     }
 
-    suspend fun recognizeWithAndroidSpeech(languageTag: String = "en-US"): Result<String> =
+    suspend fun recognizeWithAndroidSpeech(languageTag: String = "en-US", manualDictation: Boolean = false,
+        stopRequested: () -> Boolean = { false }): Result<String> {
+        val result = recognizeAndroidSpeechAttempt(languageTag, manualDictation, stopRequested)
+        // Retry only a rejected streaming setup, after that attempt's microphone/pipe have closed.
+        return if (result.exceptionOrNull() is AndroidContinuousSpeechUnavailable && !stopRequested())
+            recognizeAndroidSpeechAttempt(languageTag, manualDictation, stopRequested) else result
+    }
+
+    private suspend fun recognizeAndroidSpeechAttempt(languageTag: String, manualDictation: Boolean,
+        stopRequested: () -> Boolean): Result<String> =
         withContext(Dispatchers.Main) {
+            if (manualDictation && stopRequested()) return@withContext Result.success("")
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 return@withContext Result.failure(
                     IllegalStateException("Built-in SpeechRecognizer is unavailable on this device. Use Groq/OpenAI Whisper.")
@@ -237,18 +268,38 @@ class SttManager(
             }
             val destroyed = AtomicBoolean(false)
             val deferred = CompletableDeferred<Result<String>>()
+            val progress = if (manualDictation) AndroidSpeechProgress() else null
+            val attemptId = System.identityHashCode(deferred)
+            val startedAt = System.nanoTime()
+            var partialSeen = false
+            fun trace(event: String) {
+                // Event metadata only: never log recognized words, audio, settings or credentials.
+                if (manualDictation) android.util.Log.i("ForgeMindSTT",
+                    "attempt=$attemptId event=$event elapsed_ms=${(System.nanoTime() - startedAt) / 1_000_000L}")
+            }
             var sr: SpeechRecognizer? = null
+            var audioSource: AndroidSpeechAudioSource? = null
+            val readySeen = AtomicBoolean(false)
             fun cleanupRecognizer() {
                 if (destroyed.compareAndSet(false, true)) {
-                    synchronized(recognizerLock) {
+                    val owned = synchronized(recognizerLock) {
+                        val ownsCurrent = activeDeferred === deferred || activeDeferred == null
                         if (activeRecognizer === sr) activeRecognizer = null
-                        if (activeDeferred === deferred) activeDeferred = null
+                        if (activeDeferred === deferred) {
+                            activeDeferred = null
+                            activeSpeechProgress = null
+                            activeAudioSource = null
+                        }
+                        ownsCurrent
                     }
-                    _isAndroidListening.value = false
-                    _androidRmsAmplitude.value = 0f
+                    audioSource?.close()
+                    if (owned) {
+                        _isAndroidListening.value = false
+                        _androidRmsAmplitude.value = 0f
+                        focusController.abandonCaptureFocus()
+                    }
                     runCatching { sr?.cancel() }
                     runCatching { sr?.destroy() }
-                    focusController.abandonCaptureFocus()
                 }
             }
 
@@ -259,37 +310,94 @@ class SttManager(
                 synchronized(recognizerLock) {
                     activeRecognizer = recognizer
                     activeDeferred = deferred
+                    activeSpeechProgress = progress
+                }
+                // Only manual dictation opts in. Hands-free's established endpointing stays separate.
+                if (manualDictation && Build.VERSION.SDK_INT >= 33 && !streamInputUnavailable) {
+                    audioSource = runCatching {
+                        AndroidSpeechAudioSource.open(
+                            onFrame = { amplitude ->
+                                synchronized(recognizerLock) {
+                                    if (activeDeferred === deferred && !deferred.isCompleted) {
+                                        progress?.activity(); _androidRmsAmplitude.value = amplitude
+                                    }
+                                }
+                            },
+                            onFailure = {
+                                synchronized(recognizerLock) {
+                                    if (activeDeferred === deferred && !deferred.isCompleted) {
+                                        trace("stream_input_error")
+                                        if (!readySeen.get()) streamInputUnavailable = true
+                                        val saved = progress?.result(null).orEmpty()
+                                        deferred.complete(if (saved.isNotBlank()) Result.success(saved) else
+                                            Result.failure(if (!readySeen.get()) AndroidContinuousSpeechUnavailable() else
+                                                AndroidSpeechFailure(SpeechRecognizer.ERROR_AUDIO, "Continuous speech audio input failed")))
+                                    }
+                                }
+                            }
+                        )
+                    }.onFailure { streamInputUnavailable = true; trace("stream_setup_unavailable") }.getOrNull()
+                    synchronized(recognizerLock) { if (activeDeferred === deferred) activeAudioSource = audioSource }
                 }
                 _isAndroidListening.value = true
                 _androidRmsAmplitude.value = 0.08f
 
                 recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) = Unit
-                    override fun onBeginningOfSpeech() = Unit
+                    override fun onReadyForSpeech(params: Bundle?) { readySeen.set(true); progress?.activity(); trace("ready") }
+                    override fun onBeginningOfSpeech() { progress?.activity(); trace("speech_begin") }
                     override fun onRmsChanged(rmsdB: Float) {
                         _androidRmsAmplitude.value = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
+                        progress?.rms(rmsdB)
                     }
-                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) {
+                        if (buffer != null && buffer.isNotEmpty()) progress?.activity()
+                    }
                     override fun onEndOfSpeech() {
                         _androidRmsAmplitude.value = 0f
+                        if (audioSource == null) progress?.awaitFinal()
+                        trace("speech_end")
                     }
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        progress?.partial(text)
+                        if (!partialSeen && !text.isNullOrBlank()) { partialSeen = true; trace("partial_seen") }
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                     override fun onError(error: Int) {
                         if (!deferred.isCompleted) {
-                            deferred.complete(Result.failure(IllegalStateException(formatAndroidSpeechError(error))))
+                            trace("error_$error")
+                            val rejectedStream = audioSource != null && !readySeen.get() &&
+                                error in setOf(SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT)
+                            if (rejectedStream) streamInputUnavailable = true
+                            // A provider failure must not erase already committed segments or the latest partial.
+                            val saved = progress?.result(null).orEmpty()
+                            deferred.complete(if (saved.isNotBlank()) Result.success(saved)
+                                else Result.failure(if (rejectedStream) AndroidContinuousSpeechUnavailable() else
+                                    AndroidSpeechFailure(error, formatAndroidSpeechError(error))))
                         }
                     }
                     override fun onResults(results: Bundle?) {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val best = matches?.firstOrNull()?.trim().orEmpty()
+                        val best = progress?.result(matches?.firstOrNull()) ?: matches?.firstOrNull()?.trim().orEmpty()
                         if (!deferred.isCompleted) {
+                            trace(if (best.isBlank()) "empty_result" else "result")
                             if (best.isBlank()) {
-                                deferred.complete(Result.failure(IllegalStateException("No speech recognized")))
+                                deferred.complete(Result.failure(if (manualDictation)
+                                    AndroidSpeechFailure(SpeechRecognizer.ERROR_NO_MATCH, "No speech recognized")
+                                    else IllegalStateException("No speech recognized")))
                             } else {
                                 deferred.complete(Result.success(best))
                             }
                         }
+                    }
+                    override fun onSegmentResults(segmentResults: Bundle) {
+                        if (deferred.isCompleted) return
+                        progress?.segment(segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                        trace("segment")
+                    }
+                    override fun onEndOfSegmentedSession() {
+                        trace("segmented_end")
+                        if (!deferred.isCompleted) deferred.complete(Result.success(progress?.result(null).orEmpty()))
                     }
                 })
 
@@ -299,12 +407,45 @@ class SttManager(
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     }
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, manualDictation)
+                    if (Build.VERSION.SDK_INT >= 33) audioSource?.let { source ->
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, source.descriptor)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, AndroidSpeechAudioSource.SAMPLE_RATE)
+                        putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+                    }
                 }
+                trace(if (audioSource != null) "mode_continuous_pcm" else "mode_native")
+                trace("start")
                 recognizer.startListening(intent)
-                val res = withTimeoutOrNull(25_000L) { deferred.await() }
+                try { audioSource?.start() } catch (failure: Throwable) {
+                    streamInputUnavailable = true; trace("stream_start_unavailable")
+                    throw AndroidContinuousSpeechUnavailable()
+                }
+                val res = if (progress == null) withTimeoutOrNull(25_000L) { deferred.await() }
+                else {
+                    var ready: Result<String>? = null
+                    var stopSent = false
+                    while (ready == null) {
+                        if (stopRequested() && !stopSent) {
+                            trace("stop_requested")
+                            if (progress.awaitFinal(userStopped = true)) {
+                                val source = audioSource
+                                if (source != null) source.requestStop() else runCatching { recognizer.stopListening() }
+                            }
+                            stopSent = true
+                        }
+                        if (deferred.isCompleted) { ready = deferred.await(); break }
+                        val remaining = progress.remainingMs()
+                        if (remaining == 0L) break
+                        ready = withTimeoutOrNull(remaining.coerceAtMost(1_000L)) { deferred.await() }
+                    }
+                    if (ready == null) trace("watchdog_expired")
+                    ready ?: progress.result(null).takeIf(String::isNotBlank)?.let { Result.success(it) }
+                }
                 if (res == null) {
-                    Result.failure(IllegalStateException("Built-in speech recognition timed out"))
+                    Result.failure(AndroidSpeechFailure(SpeechRecognizer.ERROR_SPEECH_TIMEOUT, "Built-in speech recognition timed out"))
                 } else {
                     res
                 }
@@ -313,6 +454,7 @@ class SttManager(
             } catch (t: Throwable) {
                 Result.failure(t)
             } finally {
+                trace("cleanup")
                 cleanupRecognizer()
             }
         }
@@ -440,6 +582,7 @@ class SttManager(
                     )
                 }
 
+                SttProviderType.CUSTOM_HTTP -> ResolvedSttTarget(rawBase, voice.sttApiKey.trim(), rawModel)
                 SttProviderType.ANDROID_SPEECH -> ResolvedSttTarget("", "", "")
             }
         }

@@ -494,6 +494,7 @@ enum class ToolExecutionStatus {
     RUNNING, NEEDS_APPROVAL, SUCCESS, ERROR, DENIED
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class ToolExecutionCard(
     val callId: String,
@@ -505,7 +506,9 @@ data class ToolExecutionCard(
     val diffText: String? = null,
     val snapshotId: String? = null,
     val mcpServerName: String? = null,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val actionTarget: ToolActionTarget? = null
 )
 
 @Serializable
@@ -530,11 +533,12 @@ enum class SttProviderType(val id: String, val label: String) {
     GROQ_WHISPER("groq_whisper", "Groq Whisper (whisper-large-v3-turbo)"),
     OPENAI_WHISPER("openai_whisper", "OpenAI Whisper"),
     CUSTOM_WHISPER("custom_whisper", "Custom Whisper API"),
+    CUSTOM_HTTP("custom_http", "Speech endpoint"),
     ANDROID_SPEECH("android_speech", "Built-in Android STT (offline)");
 
     companion object {
         fun fromId(id: String?): SttProviderType =
-            entries.firstOrNull { it.id == id } ?: GROQ_WHISPER
+            entries.firstOrNull { it.id == id } ?: ANDROID_SPEECH
     }
 }
 
@@ -543,11 +547,12 @@ enum class TtsProviderType(val id: String, val label: String) {
     XTTS_V2("xtts_v2", "XTTS local (Wi-Fi / LAN)"),
     XTTS_EXTERNAL("xtts_external", "XTTS external (Cloudflare)"),
     OPENAI_TTS("openai_tts", "OpenAI / Compatible TTS"),
+    CUSTOM_HTTP("custom_http", "Speech endpoint"),
     ANDROID_TTS("android_tts", "Built-in Android TTS");
 
     companion object {
         fun fromId(id: String?): TtsProviderType =
-            entries.firstOrNull { it.id == id } ?: XTTS_V2
+            entries.firstOrNull { it.id == id } ?: MICROSOFT_EDGE
     }
 }
 
@@ -558,31 +563,54 @@ enum class AutoSpeakMode {
 }
 
 @Serializable
+enum class VoiceInputOrigin {
+    CLASSIC_CHAT, WINDOWED_CHAT, EDGE_MICROPHONE;
+
+    companion object {
+        fun chat(windowed: Boolean): VoiceInputOrigin = if (windowed) WINDOWED_CHAT else CLASSIC_CHAT
+    }
+}
+
+@Serializable
 enum class VoiceInterruptMode {
     OFF,
     CLASSIC_ONLY,
     WINDOWED_ONLY,
     BOTH;
 
-    fun shouldInterrupt(isWindowed: Boolean): Boolean = when (this) {
+    /** The saved WINDOWED_ONLY id means the separate screen/edge mic, never a mic inside a chat window. */
+    fun shouldInterrupt(origin: VoiceInputOrigin): Boolean = when (this) {
         OFF -> false
-        CLASSIC_ONLY -> !isWindowed
-        WINDOWED_ONLY -> isWindowed
+        CLASSIC_ONLY -> origin == VoiceInputOrigin.CLASSIC_CHAT
+        WINDOWED_ONLY -> origin == VoiceInputOrigin.EDGE_MICROPHONE
         BOTH -> true
     }
 }
 
 @Serializable
+enum class DictationMode { TAP_TO_RECORD, HOLD_TO_RECORD }
+
+@Serializable
 data class VoiceSettings(
-    val sttProvider: SttProviderType = SttProviderType.GROQ_WHISPER,
+    val speechConnections: List<SpeechConnection> = emptyList(),
+    val speechConnectionsVersion: Int = 0,
+    val activeSttConnectionId: String = "",
+    val activeTtsConnectionId: String = "",
+    val activeRealtimeConnectionId: String = "",
+    val sttProvider: SttProviderType = SttProviderType.ANDROID_SPEECH,
     val sttBaseUrl: String = "https://api.groq.com/openai/v1",
     val sttApiKey: String = "",
     val sttModel: String = "whisper-large-v3-turbo",
     val sttLanguage: String = "en",
     val sttAutoFallback: Boolean = false,
     val autoSendAfterVoice: Boolean = false,
+    val dictationMode: DictationMode = DictationMode.TAP_TO_RECORD,
+    val dictationTapAutoSend: Boolean? = null,
+    val dictationHoldAutoSend: Boolean? = null,
     val voiceInterruptMode: VoiceInterruptMode = VoiceInterruptMode.WINDOWED_ONLY,
-    val ttsProvider: TtsProviderType = TtsProviderType.XTTS_V2,
+    val ttsProvider: TtsProviderType = TtsProviderType.MICROSOFT_EDGE,
+    val sttHttp: SpeechHttpOptions = SpeechHttpOptions(),
+    val ttsHttp: SpeechHttpOptions = SpeechHttpOptions(),
     val edgeTtsVoice: String = "auto",
     val edgeTtsPitchHz: Int = 0,
     val xttsBaseUrl: String = "http://127.0.0.1:8020",
@@ -606,21 +634,24 @@ data class VoiceSettings(
     val skipCodeInTts: Boolean = true,
     val handsFreeBackend: HandsFreeBackend = HandsFreeBackend.STANDARD,
     val realtimeProvider: RealtimeVoiceProvider = RealtimeVoiceProvider.OPENAI,
-    val realtimeOpenAi: RealtimeVoiceProfile = RealtimeVoiceProfile(),
+    val realtimeOpenAi: RealtimeVoiceProfile = RealtimeVoiceProfile(credentialSource = RealtimeCredentialSource.INDEPENDENT),
     val realtimeGemini: RealtimeVoiceProfile = RealtimeVoiceProfile(
         protocol = RealtimeVoiceProtocol.GEMINI_LIVE,
         endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
-        model = "gemini-4-live", voice = "Puck", connectionId = "gemini", auth = RealtimeVoiceAuth.GOOGLE_KEY),
+        credentialSource = RealtimeCredentialSource.INDEPENDENT, model = "gemini-4-live", voice = "Puck", connectionId = "gemini", auth = RealtimeVoiceAuth.GOOGLE_KEY),
     val realtimeGrok: RealtimeVoiceProfile = RealtimeVoiceProfile(
         protocol = RealtimeVoiceProtocol.GROK_VOICE, endpoint = "wss://api.x.ai/v1/realtime",
-        model = "grok-voice-latest", voice = "eve", connectionId = "xai_grok"),
-    val realtimeCustom: RealtimeVoiceProfile = RealtimeVoiceProfile(endpoint = "", model = "", connectionId = "")
+        credentialSource = RealtimeCredentialSource.INDEPENDENT, model = "grok-voice-latest", voice = "eve", connectionId = "xai_grok"),
+    val realtimeCustom: RealtimeVoiceProfile = RealtimeVoiceProfile(endpoint = "", model = "", connectionId = "", credentialSource = RealtimeCredentialSource.INDEPENDENT)
 ) {
     fun autoSpeakMode(): AutoSpeakMode = when {
         !autoSpeakReplies -> AutoSpeakMode.OFF
         streamSpeakReplies -> AutoSpeakMode.STREAMING
         else -> AutoSpeakMode.AFTER_REPLY
     }
+
+    fun shouldAutoSendDictation(mode: DictationMode = dictationMode): Boolean =
+        (if (mode == DictationMode.HOLD_TO_RECORD) dictationHoldAutoSend else dictationTapAutoSend) ?: autoSendAfterVoice
 
     fun withAutoSpeakMode(mode: AutoSpeakMode): VoiceSettings = when (mode) {
         AutoSpeakMode.OFF -> copy(autoSpeakReplies = false, streamSpeakReplies = false)
@@ -731,7 +762,9 @@ data class AgentSettings(
     val teamParallelism: Int = 2,
     val teamTimeoutSeconds: Int = 180,
     val teamMaxModelTurnsPerRun: Int = 40,
-    val teamMaxToolCallsPerRun: Int = 60
+    val teamMaxToolCallsPerRun: Int = 60,
+    val newChatProviderId: String = "",
+    val newChatModelId: String = ""
 )
 
 @Serializable
@@ -780,7 +813,8 @@ data class PendingApproval(
     val fingerprint: String = "",
     val error: String? = null,
     val countdown: Int? = null,
-    val delaySeconds: Int = 0
+    val delaySeconds: Int = 0,
+    val actorRunId: String? = null
 )
 
 data class ModelInfo(

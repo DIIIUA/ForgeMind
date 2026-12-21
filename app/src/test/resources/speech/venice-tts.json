@@ -1,0 +1,539 @@
+{
+  "data": [
+    {
+      "created": 1742418046,
+      "id": "tts-kokoro",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 3.5,
+            "diem": 3.5
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3",
+          "opus",
+          "aac",
+          "flac",
+          "wav",
+          "pcm"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "af_alloy",
+          "af_aoede",
+          "af_bella",
+          "af_heart",
+          "af_jadzia",
+          "af_jessica",
+          "af_kore",
+          "af_nicole",
+          "af_nova",
+          "af_river",
+          "af_sarah",
+          "af_sky",
+          "am_adam",
+          "am_echo",
+          "am_eric",
+          "am_fenrir",
+          "am_liam",
+          "am_michael",
+          "am_onyx",
+          "am_puck",
+          "am_santa",
+          "bf_alice",
+          "bf_emma",
+          "bf_lily",
+          "bm_daniel",
+          "bm_fable",
+          "bm_george",
+          "bm_lewis",
+          "ef_dora",
+          "em_alex",
+          "em_santa",
+          "ff_siwis",
+          "hf_alpha",
+          "hf_beta",
+          "hm_omega",
+          "hm_psi",
+          "if_sara",
+          "im_nicola",
+          "jf_alpha",
+          "jf_gongitsune",
+          "jf_nezumi",
+          "jf_tebukuro",
+          "jm_kumo",
+          "pf_dora",
+          "pm_alex",
+          "pm_santa",
+          "zf_xiaobei",
+          "zf_xiaoni",
+          "zf_xiaoxiao",
+          "zf_xiaoyi",
+          "zm_yunjian",
+          "zm_yunxi",
+          "zm_yunxia",
+          "zm_yunyang"
+        ],
+        "description": "Kokoro is hexgrad's open-weight 82M-parameter text-to-speech model. It speaks in 54 voices across several languages and returns MP3, Opus, AAC, FLAC, WAV or PCM audio.",
+        "name": "Kokoro Text to Speech",
+        "modelSource": "https://huggingface.co/hexgrad/Kokoro-82M",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1773100800,
+      "id": "tts-qwen3-0-6b",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 87.5,
+            "diem": 87.5
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Aiden",
+          "Dylan",
+          "Eric",
+          "Ono_Anna",
+          "Ryan",
+          "Serena",
+          "Sohee",
+          "Uncle_Fu",
+          "Vivian"
+        ],
+        "description": "Qwen 3 TTS 0.6B is the smaller of Alibaba's two open-weight Qwen3-TTS models, built for fast, low-cost speech. It offers 9 voices and returns MP3 audio.",
+        "name": "Qwen 3 TTS 0.6B",
+        "modelSource": "https://huggingface.co/Qwen/Qwen3-TTS",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1773100800,
+      "id": "tts-qwen3-1-7b",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 112.5,
+            "diem": 112.5
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Aiden",
+          "Dylan",
+          "Eric",
+          "Ono_Anna",
+          "Ryan",
+          "Serena",
+          "Sohee",
+          "Uncle_Fu",
+          "Vivian"
+        ],
+        "description": "Qwen 3 TTS 1.7B is the larger of Alibaba's two open-weight Qwen3-TTS models, trading some speed for higher-quality speech. It offers 9 voices and returns MP3 audio.",
+        "name": "Qwen 3 TTS 1.7B",
+        "modelSource": "https://huggingface.co/Qwen/Qwen3-TTS",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-xai-v1",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 18.75,
+            "diem": 18.75
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3",
+          "wav",
+          "pcm"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "altair",
+          "ara",
+          "atlas",
+          "carina",
+          "castor",
+          "celeste",
+          "cosmo",
+          "eve",
+          "helios",
+          "helix",
+          "iris",
+          "kepler",
+          "leo",
+          "lumen",
+          "luna",
+          "lux",
+          "naksh",
+          "orion",
+          "perseus",
+          "rex",
+          "rigel",
+          "sal",
+          "sirius",
+          "ursa",
+          "zagan",
+          "zenith"
+        ],
+        "description": "xAI TTS v1 is xAI's text-to-speech model, made for narration, assistants and voice apps. It offers 26 voices and returns MP3, WAV or PCM audio.",
+        "name": "xAI TTS v1",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-inworld-1-5-max",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 12.5,
+            "diem": 12.5
+          }
+        },
+        "default_format": "wav",
+        "supported_formats": [
+          "wav"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Alex",
+          "Ashley",
+          "Craig",
+          "Edward",
+          "Elizabeth",
+          "Hades",
+          "Luna",
+          "Mark",
+          "Olivia",
+          "Pixie",
+          "Priya",
+          "Ronald",
+          "Sarah",
+          "Theodore"
+        ],
+        "description": "Inworld TTS-1.5 Max is the higher-quality tier of Inworld's TTS-1.5 speech model, made for expressive delivery in games, companions and voice agents. It offers 14 voices and returns WAV audio.",
+        "name": "Inworld TTS-1.5 Max",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-chatterbox-hd",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 50,
+            "diem": 50
+          }
+        },
+        "default_format": "wav",
+        "supported_formats": [
+          "wav"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Aurora",
+          "Blade",
+          "Britney",
+          "Carl",
+          "Cliff",
+          "Richard",
+          "Rico",
+          "Siobhan",
+          "Vicky"
+        ],
+        "voice_cloning": {
+          "mode": "zero_shot",
+          "accepted_formats": [
+            "mp3",
+            "wav",
+            "flac",
+            "mp4"
+          ],
+          "min_sample_seconds": 5,
+          "retention_days": 7
+        },
+        "description": "Chatterbox HD is Resemble AI's open-weight text-to-speech model, known for expressive, natural delivery. It offers 9 voices and returns WAV audio.",
+        "name": "Chatterbox HD (Resemble AI)",
+        "modelSource": "https://huggingface.co/ResembleAI/chatterbox",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-orpheus",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 62.5,
+            "diem": 62.5
+          }
+        },
+        "default_format": "wav",
+        "supported_formats": [
+          "wav"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "dan",
+          "jess",
+          "leah",
+          "leo",
+          "mia",
+          "tara",
+          "zac",
+          "zoe"
+        ],
+        "description": "Orpheus TTS is Canopy Labs' open-weight speech model, built on Llama 3B for natural, emotive delivery. It offers 8 voices and returns WAV audio.",
+        "name": "Orpheus TTS",
+        "modelSource": "https://huggingface.co/canopylabs/orpheus-3b-0.1-ft",
+        "offline": false,
+        "privacy": "private",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-elevenlabs-turbo-v2-5",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 62.5,
+            "diem": 62.5
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3"
+        ],
+        "supports_custom_voice_id": true,
+        "voices": [
+          "Alice",
+          "Aria",
+          "Bill",
+          "Brian",
+          "Callum",
+          "Charlie",
+          "Charlotte",
+          "Chris",
+          "Daniel",
+          "Eric",
+          "George",
+          "Jessica",
+          "Laura",
+          "Liam",
+          "Lily",
+          "Matilda",
+          "Rachel",
+          "River",
+          "Roger",
+          "Sarah",
+          "Will"
+        ],
+        "description": "ElevenLabs Turbo v2.5 is ElevenLabs' low-latency multilingual speech model, balancing quality and speed for real-time use. It offers 21 voices and returns MP3 audio.",
+        "name": "ElevenLabs Turbo v2.5",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776384000,
+      "id": "tts-minimax-speech-02-hd",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 125,
+            "diem": 125
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3",
+          "pcm",
+          "flac"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "CalmWoman",
+          "CasualGuy",
+          "DeepVoiceMan",
+          "DeterminedMan",
+          "ElegantMan",
+          "ExuberantGirl",
+          "FriendlyPerson",
+          "ImposingManner",
+          "InspirationalGirl",
+          "LivelyGirl",
+          "LovelyGirl",
+          "PatientMan",
+          "SweetGirl",
+          "WiseWoman",
+          "YoungKnight"
+        ],
+        "description": "Clone your voice from a short recording and generate natural speech in it across 30+ languages.",
+        "name": "MiniMax Speech-02 HD",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1776643200,
+      "id": "tts-gemini-3-1-flash",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 187.5,
+            "diem": 187.5
+          }
+        },
+        "default_format": "mp3",
+        "supported_formats": [
+          "mp3",
+          "opus",
+          "wav"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Achernar",
+          "Achird",
+          "Algenib",
+          "Algieba",
+          "Alnilam",
+          "Aoede",
+          "Autonoe",
+          "Callirrhoe",
+          "Charon",
+          "Despina",
+          "Enceladus",
+          "Erinome",
+          "Fenrir",
+          "Gacrux",
+          "Iapetus",
+          "Kore",
+          "Laomedeia",
+          "Leda",
+          "Orus",
+          "Puck",
+          "Pulcherrima",
+          "Rasalgethi",
+          "Sadachbia",
+          "Sadaltager",
+          "Schedar",
+          "Sulafat",
+          "Umbriel",
+          "Vindemiatrix",
+          "Zephyr",
+          "Zubenelgenubi"
+        ],
+        "description": "Gemini 3.1 Flash TTS is Google's Gemini-based speech model, which follows natural-language instructions for tone and pacing. It offers 30 voices and returns MP3, Opus or WAV audio.",
+        "name": "Gemini 3.1 Flash TTS",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    },
+    {
+      "created": 1780617600,
+      "id": "tts-gradium-v1",
+      "model_spec": {
+        "pricing": {
+          "input": {
+            "usd": 47.5,
+            "diem": 47.5
+          }
+        },
+        "default_format": "wav",
+        "supported_formats": [
+          "wav",
+          "pcm",
+          "opus"
+        ],
+        "supports_custom_voice_id": false,
+        "voices": [
+          "Alice",
+          "Davi",
+          "Elise",
+          "Emma",
+          "Eva",
+          "Jack",
+          "Kent",
+          "Leo",
+          "Maximilian",
+          "Mia",
+          "Sergio",
+          "Valentina"
+        ],
+        "description": "Gradium TTS is Gradium's text-to-speech model for natural, low-latency voice generation. It offers 12 voices and returns WAV, PCM or Opus audio.",
+        "name": "Gradium TTS",
+        "offline": false,
+        "privacy": "anonymized",
+        "traits": []
+      },
+      "object": "model",
+      "owned_by": "venice.ai",
+      "type": "tts"
+    }
+  ],
+  "object": "list",
+  "type": "tts"
+}

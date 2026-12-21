@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">展開済み</string>
+    <string name="settings_section_collapsed">折りたたみ済み</string>
+    <string name="settings_section_connection">接続とアクセス</string>
+    <string name="settings_section_models">モデルと生成</string>
+    <string name="settings_section_appearance">色と外観</string>
+    <string name="settings_section_windows">ウィンドウと配置</string>
+    <string name="settings_section_advanced">詳細設定</string>
+    <string name="settings_section_instructions">指示</string>
+    <string name="settings_section_termux">Termux の設定</string>
+    <string name="settings_section_chat_history">チャットのアーカイブと共有コンテキスト</string>
+    <string name="settings_section_terminal_colors">ターミナルの色</string>
+    <string name="settings_section_backup_recovery">バックアップの復元</string>
+    <string name="settings_section_sync_recovery">同期の復元</string>
+    <string name="settings_section_ssh_editor">SSH 接続の設定</string>
+    <string name="settings_section_android_permissions">Android の権限</string>
+    <string name="settings_section_quick_help">設定ガイド</string>
+</resources>

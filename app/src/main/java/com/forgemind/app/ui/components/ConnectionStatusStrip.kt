@@ -140,8 +140,12 @@ fun ConnectionStatusStrip(
     onTestSsh: (SshProfileEntity) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onAccessibilityDisclosureAccepted: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenSettingsTab: ((String) -> Unit)? = null
 ) {
+    val openContourSettings: (String) -> Unit = { target ->
+        if (onOpenSettingsTab != null) onOpenSettingsTab(target) else onOpenSettings()
+    }
     val setExpanded: (Boolean) -> Unit = { target ->
         onExpandedChange(target)
         if (target != expanded) {
@@ -362,14 +366,14 @@ fun ConnectionStatusStrip(
                                 label = mcpLabel,
                                 dotColor = mcpDotColor,
                                 icon = FmIcons.Mcp,
-                                onClick = { setExpanded(false) }
+                                onClick = { openContourSettings("MCP") }
                             )
                             if (isSharedTermux) {
                                 StatusIndicatorPill(
                                     label = sharedTermuxLabel,
                                     dotColor = sharedTermuxColor,
                                     icon = FmIcons.Terminal,
-                                    onClick = { setExpanded(false) }
+                                    onClick = { openContourSettings("TERMUX_SETUP") }
                                 )
                             }
                             if (!isSharedTermux || activeSsh != null) {
@@ -377,14 +381,14 @@ fun ConnectionStatusStrip(
                                     label = sshLabel,
                                     dotColor = sshDotColor,
                                     icon = FmIcons.Terminal,
-                                    onClick = { setExpanded(false) }
+                                    onClick = { openContourSettings(if (activeSsh == null && isTermuxIntentReady) "TERMUX_SETUP" else "ENVIRONMENTS") }
                                 )
                             }
                             StatusIndicatorPill(
                                 label = safLabel,
                                 dotColor = safDotColor,
                                 icon = FmIcons.FolderOpen,
-                                onClick = { setExpanded(false) }
+                                onClick = { openContourSettings("ENVIRONMENTS") }
                             )
                         }
 

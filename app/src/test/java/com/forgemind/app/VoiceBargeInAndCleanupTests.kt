@@ -3,6 +3,7 @@ package com.forgemind.app
 import com.forgemind.app.data.model.AutoSpeakMode
 import com.forgemind.app.data.model.TtsProviderType
 import com.forgemind.app.data.model.VoiceInterruptMode
+import com.forgemind.app.data.model.VoiceInputOrigin
 import com.forgemind.app.data.model.VoiceSettings
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.voice.cleanSpeechMarkdown
@@ -54,20 +55,16 @@ class VoiceBargeInAndCleanupTests {
     }
 
     @Test
-    fun `voiceInterruptMode matrix matches classic, windowed, both, and off modes`() {
+    fun `voiceInterruptMode matrix distinguishes chat layout from the separate screen mic`() {
         assertEquals(VoiceInterruptMode.WINDOWED_ONLY, VoiceSettings().voiceInterruptMode)
 
-        assertFalse(VoiceInterruptMode.OFF.shouldInterrupt(isWindowed = false))
-        assertFalse(VoiceInterruptMode.OFF.shouldInterrupt(isWindowed = true))
-
-        assertTrue(VoiceInterruptMode.CLASSIC_ONLY.shouldInterrupt(isWindowed = false))
-        assertFalse(VoiceInterruptMode.CLASSIC_ONLY.shouldInterrupt(isWindowed = true))
-
-        assertFalse(VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(isWindowed = false))
-        assertTrue(VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(isWindowed = true))
-
-        assertTrue(VoiceInterruptMode.BOTH.shouldInterrupt(isWindowed = false))
-        assertTrue(VoiceInterruptMode.BOTH.shouldInterrupt(isWindowed = true))
+        for (origin in VoiceInputOrigin.entries) {
+            assertFalse(VoiceInterruptMode.OFF.shouldInterrupt(origin))
+            assertEquals(origin == VoiceInputOrigin.CLASSIC_CHAT, VoiceInterruptMode.CLASSIC_ONLY.shouldInterrupt(origin))
+            assertEquals(origin == VoiceInputOrigin.EDGE_MICROPHONE, VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(origin))
+            assertTrue(VoiceInterruptMode.BOTH.shouldInterrupt(origin))
+        }
+        assertFalse(VoiceInterruptMode.WINDOWED_ONLY.shouldInterrupt(VoiceInputOrigin.chat(true)))
     }
 
     @Test

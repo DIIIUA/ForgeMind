@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 
 @Composable
 fun SettingsTransferControls(vm: MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.settings_transfer_title), initiallyExpanded = false) {
+
     val busy by vm.settingsTransferBusy.collectAsState()
     val preview by vm.configurationPreview.collectAsState()
     val running by vm.isAgentRunning.collectAsState()
@@ -116,5 +118,7 @@ fun SettingsTransferControls(vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.action_cancel)) } }
         )
+    }
+
     }
 }

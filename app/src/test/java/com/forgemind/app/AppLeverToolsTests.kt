@@ -67,7 +67,7 @@ class AppLeverToolsTests {
     }
 
     @Test
-    fun `tool registry exposes 81 unique built-in tools including local AI batch, clipboard, schedules, browser cookies, and workspace tools`() = runTest {
+    fun `tool registry exposes 85 unique built-in tools including local AI batch, clipboard, schedules, browser cookies, and workspace tools`() = runTest {
         val tempDir = Files.createTempDirectory("forgemind_tools_spec_test").toFile()
         try {
             val bridge = TermuxBridge(ContextWrapper(null))
@@ -83,6 +83,7 @@ class AppLeverToolsTests {
             val specs = registry.buildToolSpecs(AgentSettings(enableTools = true))
             val names = specs.map { it.name }
 
+            assertTrue("chat_read_instructions" in names)
             assertTrue("knowledge_search" in names && "knowledge_manage" in names)
             val autopilot = AgentSettings(autoApproveAll = true, allowedTools = listOf("knowledge_manage"))
             assertTrue(registry.requiresApproval("knowledge_manage", "{}", autopilot))
@@ -90,8 +91,8 @@ class AppLeverToolsTests {
             val safeHost = registry.buildHostServerToolSpecs(exposeShellAndWrite = false).map { it.name }
             assertTrue("knowledge_search" in safeHost)
             assertFalse("knowledge_manage" in safeHost)
-            assertEquals(84, names.size)
-            assertEquals(84, names.toSet().size)
+            assertEquals(85, names.size)
+            assertEquals(85, names.toSet().size)
             assertTrue("file_inspect_image" in names)
             assertTrue("local_ai_status" in names)
             assertTrue("local_analyze_image" in names)
@@ -110,7 +111,7 @@ class AppLeverToolsTests {
             )
             assertTrue("Expected inner calls in audit snippet: $snippet", snippet.contains("calls=[tool:local_ai_status, tool:list_files]"))
             val unassignedAreas = names.filter { AgentToolRegistry.toolArea(it) !in AgentToolRegistry.AREA_TITLES }
-            assertTrue("All 71 built-in tools must belong to a named area, unassigned=$unassignedAreas", unassignedAreas.isEmpty())
+            assertTrue("All built-in tools must belong to a named area, unassigned=$unassignedAreas", unassignedAreas.isEmpty())
             val fullOverview = com.forgemind.app.agent.ToolCatalog.render(specs, emptyMap())
             assertTrue("Catalog overview exceeded budget: ${fullOverview.length}", fullOverview.length <= com.forgemind.app.agent.ToolCatalog.OVERVIEW_BUDGET)
             for (areaKey in AgentToolRegistry.AREA_TITLES.keys) {

@@ -35,19 +35,26 @@ val LocalQuickControlPinnedIds = staticCompositionLocalOf<Set<String>> { emptySe
 @Composable internal fun quickText(ru: String, en: String) = if (quickRussian()) ru else en
 
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun QuickControlPinButton(id: String?, title: String) {
-    val pin = LocalQuickControlPin.current
-    if (id == null || pin == null) return
-    val pinned = id in LocalQuickControlPinnedIds.current
-    IconButton(onClick = { pin(id, title) }, modifier = Modifier.size(36.dp)) {
-        Icon(FmIcons.Layers, quickText("Добавить быструю кнопку", "Add quick button"), Modifier.size(17.dp),
-            tint = if (pinned) ForgeColors.AccentText else ForgeColors.TextTertiary)
-    }
+    // Creation belongs to the explicit button catalogue/editor, never inline in settings.
 }
 
 @Composable
 fun QuickControlTitle(binding: QuickControlBinding, vm: MainViewModel? = null): String {
     val ru = quickRussian()
+    SpeechQuickField.parse(binding.id)?.let { field ->
+        val voice=vm?.voiceSettings?.collectAsState()?.value
+        val name=voice?.speechConnections?.firstOrNull {it.id==field.connectionId}?.name
+            ?: return quickText("Подключение удалено","Connection removed")
+        val label=stringResource(when(field.field) {"model"->R.string.voice_model;"voice"->R.string.voice_voice;else->R.string.settings_language_label})
+        return "$name · $label"
+    }
+    val speechId = QuickControlActions.speechConnectionId(binding.id)
+    if(speechId != null && vm != null) {
+        val voice by vm.voiceSettings.collectAsState()
+        return voice.speechConnections.firstOrNull { it.id == speechId }?.name ?: quickText("Подключение удалено", "Connection removed")
+    }
     val mcpId = QuickControlActions.mcpServerId(binding.id)
     if (mcpId != null && vm != null) {
         val servers by vm.mcpServers.collectAsState(initial = emptyList())
@@ -78,10 +85,14 @@ fun QuickControlPicker(
     val session = vm?.currentSession?.collectAsState()?.value
     val providers = vm?.providerConfigs?.collectAsState()?.value.orEmpty()
     val servers = vm?.mcpServers?.collectAsState(initial = emptyList())?.value.orEmpty()
+    val voiceConnections = vm?.voiceSettings?.collectAsState()?.value?.speechConnections.orEmpty()
+    val fieldLabels=mapOf("model" to stringResource(R.string.voice_model),"voice" to stringResource(R.string.voice_voice),"language" to stringResource(R.string.settings_language_label))
+    val roleLabels=mapOf(SpeechConnectionKind.STT to stringResource(R.string.settings_stt_title),SpeechConnectionKind.TTS to stringResource(R.string.settings_tts_title),SpeechConnectionKind.REALTIME to stringResource(R.string.voice_handsfree_title))
     val activeProvider = vm?.activeProviderId?.collectAsState()?.value
     val providerNames = providers.values.associate { it.providerId to it.customDisplayName.ifBlank { ProviderType.fromId(it.providerId).displayName } }
     val settingsList = remember(query, ru) {
         QuickSettingSchema.fields.filter { spec ->
+            if(SpeechQuickField.legacyBinding(QuickControlBinding(spec.id))!=null) return@filter false
             val group = if (ru) spec.family.titleRu else spec.family.titleEn
             query.isBlank() || (QuickControlLabels.title(spec, ru) + " " + group).contains(query, true)
         }.groupBy { it.family }
@@ -94,6 +105,26 @@ fun QuickControlPicker(
                 "Switches change immediately. Other settings open their own editor."), fontSize = ForgeType.Caption, color = ForgeColors.TextSecondary)
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 310.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if(settings && voiceConnections.isNotEmpty()) {
+                item(key="speech-header") { Text(stringResource(R.string.speech_connections_title), color=ForgeColors.AccentText) }
+                items(voiceConnections.filter { connection ->
+                    (connection.name+" "+roleLabels[connection.kind]+" "+SpeechQuickField.available(connection).joinToString {fieldLabels[it.field].orEmpty()}).contains(query,true)
+                }, key={ "speech:${it.id}" }) { connection ->
+                    val expanded=query.isNotBlank() || expandedGroup=="speech:${connection.id}"
+                    ListItem(headlineContent={Text(connection.name)}, supportingContent={Text(roleLabels[connection.kind].orEmpty())},
+                        colors=ListItemDefaults.colors(containerColor=ForgeColors.SurfaceCard),
+                        trailingContent={IconButton(onClick={expandedGroup=if(expandedGroup=="speech:${connection.id}") null else "speech:${connection.id}"}) {
+                            Icon(FmIcons.ChevronDown,stringResource(R.string.speech_connection_edit),Modifier.size(18.dp))
+                        }},
+                        modifier=Modifier.clickable { onChoose(QuickControlBinding("speech:${connection.id}"),connection.name) })
+                    if(expanded) SpeechQuickField.available(connection).forEach { field ->
+                        val title=fieldLabels.getValue(field.field)
+                        TextButton(onClick={onChoose(QuickControlBinding(field.id),"${connection.name} · $title")},modifier=Modifier.fillMaxWidth()) {
+                            Text(title,Modifier.weight(1f));Icon(FmIcons.Add,null,Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
             if (settings && servers.isNotEmpty()) {
                 item(key = "mcp-header") { Text(quickText("Мои MCP", "My MCP servers"), color = ForgeColors.AccentText) }
                 items(servers.filter { it.name.contains(query, true) || "mcp".contains(query, true) }, key = { "mcp:${it.id}" }) { server ->
@@ -186,6 +217,7 @@ private fun QuickChoice(title: String, selected: String, options: List<Pair<Stri
 /** A live, isolated editor backed by the original saved settings and their serializer. */
 @Composable
 fun QuickSettingPane(binding: QuickControlBinding, vm: MainViewModel, modifier: Modifier = Modifier) {
+    SpeechQuickField.parse(binding.id)?.let { SpeechQuickFieldPane(it,vm,modifier);return }
     val spec = QuickSettingSchema.find(binding.id)
     if (spec == null) { Text(quickText("Эта настройка больше недоступна. Измените или удалите кнопку.", "This setting is unavailable. Edit or remove this button.")); return }
     val value by remember(vm, binding) { vm.observeQuickSetting(binding) }.collectAsState(initial = vm.quickSettingStore.read(binding))
@@ -247,19 +279,66 @@ fun QuickControlTile(binding: QuickControlBinding, vm: MainViewModel, onActivate
     val mcpId = QuickControlActions.mcpServerId(binding.id)
     val server = servers.firstOrNull { it.id == mcpId }
     val isMcp = mcpId != null
-    val available = if (isMcp) server != null else if (spec != null) value != null else QuickControlActions.isKnown(binding.id)
-    val active = if (isMcp) server?.enabled == true else settingOn
+    val voice by vm.voiceSettings.collectAsState()
+    val speechId = QuickControlActions.speechConnectionId(binding.id)
+    val speech = voice.speechConnections.firstOrNull { it.id == speechId }
+    val field = SpeechQuickField.parse(binding.id)
+    val available = if(field!=null) voice.speechConnections.any {it.id==field.connectionId} else if(speechId != null) speech != null else if (isMcp) server != null else if (spec != null) value != null else QuickControlActions.isKnown(binding.id)
+    val active = if(speechId != null) speech?.let { SpeechConnections.isSelected(voice,it) } == true else if (isMcp) server?.enabled == true else settingOn
     Surface(modifier.clickable(enabled = available, onClick = onActivate), shape = ForgeRadius.ShapeM,
         color = if (active) ForgeColors.AccentTint else ForgeColors.SurfaceElevated,
         border = BorderStroke(1.dp, if (active) ForgeColors.AccentText else ForgeColors.BorderSubtle)) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(server?.name ?: QuickControlTitle(binding), color = ForgeColors.TextPrimary, fontSize = ForgeType.Meta)
+            Text(speech?.name ?: server?.name ?: QuickControlTitle(binding, vm), color = ForgeColors.TextPrimary, fontSize = ForgeType.Meta)
             Text(when {
                 !available -> quickText("Недоступно", "Unavailable")
+                speechId != null -> stringResource(if(active) R.string.speech_connection_selected else R.string.speech_connection_use)
                 isMcp || spec?.kind == QuickSettingKind.BOOLEAN -> if (active) quickText("Включено", "On") else quickText("Выключено", "Off")
                 spec?.kind == QuickSettingKind.SECRET -> quickText("Защищённое поле", "Protected field")
                 else -> quickText("Открыть", "Open")
             }, color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
         }
+    }
+}
+
+@Composable
+private fun SpeechQuickFieldPane(field:SpeechQuickField,vm:MainViewModel,modifier:Modifier) {
+    val voice by vm.voiceSettings.collectAsState()
+    val entry=voice.speechConnections.firstOrNull {it.id==field.connectionId}
+    if(entry==null) {Text(stringResource(R.string.speech_connection_unavailable));return}
+    var draft by remember(entry) {mutableStateOf(field.read(entry))}
+    var saving by remember {mutableStateOf(false)}
+    var loading by remember {mutableStateOf(false)}
+    var catalog by remember(entry) {mutableStateOf(com.forgemind.app.voice.realtime.VoiceCatalogList())}
+    val scope=rememberCoroutineScope()
+    val label=stringResource(when(field.field) {"model"->R.string.voice_model;"voice"->R.string.voice_voice;else->R.string.settings_language_label})
+    Column(modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text(entry.name,color=ForgeColors.TextPrimary)
+        if(field.field=="language") OutlinedTextField(draft,{draft=it},label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true)
+        else {
+            VoiceCatalogField(label,draft,catalog,loading,voices=field.field=="voice",pinId=null,pinTitle=label) {draft=it}
+            OutlinedButton(enabled=!loading,onClick={ loading=true;scope.launch {
+                try {
+                    val state=SpeechConnections.apply(voice,entry,vm.speechConnectionCredentials(entry.id))
+                    catalog=if(entry.kind==SpeechConnectionKind.REALTIME) {
+                        val profile=state.realtimeProfile()
+                        val config=vm.realtimeConfig(state,vm.speechConnectionCredentials(entry.id).key)
+                        if(config==null) com.forgemind.app.voice.realtime.VoiceCatalogList(issue="connection_missing") else {
+                            val loaded=com.forgemind.app.voice.realtime.RealtimeVoiceCatalog().load(profile,config)
+                            if(field.field=="voice") loaded.second else loaded.first
+                        }
+                    } else com.forgemind.app.voice.SpeechHttpCatalog().load(com.forgemind.app.voice.SpeechHttpRequest.endpoint(state,
+                        if(entry.kind==SpeechConnectionKind.STT) SpeechEndpointRole.STT else SpeechEndpointRole.TTS),field.field=="voice")
+                } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+                catch(_:Exception) {catalog=com.forgemind.app.voice.realtime.VoiceCatalogList(issue="catalog_unavailable")}
+                finally { loading=false }
+            } }) {Text(stringResource(R.string.voice_catalog_refresh))}
+        }
+        Button(enabled=!saving && draft!=field.read(entry),onClick={
+            val current=vm.voiceSettings.value.speechConnections.firstOrNull {it.id==entry.id} ?: return@Button
+            saving=true
+            val keys=vm.speechConnectionCredentials(current.id)
+            vm.saveSpeechConnection(field.patch(current,draft),keys,false,before=current,beforeCredentials=keys) {saving=false}
+        },modifier=Modifier.align(Alignment.End)) {Text(stringResource(R.string.action_save))}
     }
 }

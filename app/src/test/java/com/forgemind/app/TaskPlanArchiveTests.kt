@@ -40,6 +40,6 @@ class TaskPlanArchiveTests {
         assertEquals("{}", ArchivePreviewReader.inspectDetailed(bytes("{}", 6).inputStream()).bundle.sessions.single().agentTaskJson)
     }
     @Test fun unknownFutureFormatIsNotSilentlyDowngraded() {
-        assertTrue(runCatching { ArchivePreviewReader.inspectDetailed(bytes("{}", 11).inputStream()) }.isFailure)
+        assertTrue(runCatching { ArchivePreviewReader.inspectDetailed(bytes("{}", 12).inputStream()) }.isFailure)
     }
 }

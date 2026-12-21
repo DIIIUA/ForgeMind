@@ -17,7 +17,7 @@ import java.io.OutputStream
 
 @Serializable
 data class ChatArchiveBundle(
-    val formatVersion: Int = 10,
+    val formatVersion: Int = 11,
     val exportedAt: Long = System.currentTimeMillis(),
     val folders: List<ChatFolderEntity> = emptyList(),
     val sessions: List<ChatSessionEntity> = emptyList(),

@@ -108,4 +108,17 @@ class ToolPermissionPolicyTests {
             Json.parseToJsonElement("""[{"action":"navigate","url":"https://example.org"},{"action":"wait_text","text":"Ready"}]""").jsonArray)
         assertEquals(listOf("navigate", "wait_text"), valid.map { it.action })
     }
+
+    @Test fun browserBatchPreservesZeroAndMissingTagsAndRejectsConflictingTargetsBeforeExecution() {
+        val parsed=com.forgemind.app.agent.AppLeverTools.parseBrowserBatchSteps(
+            Json.parseToJsonElement("""[{"action":"tap","tag":0},{"action":"tap","tag":99}]""").jsonArray)
+        assertEquals(listOf("click","click"),parsed.map {it.action})
+        assertEquals(listOf(0,99),parsed.map {it.index})
+        for(raw in listOf("""[{"action":"tap","tag":0,"index":99}]""",
+            """[{"action":"tap","tag":-1}]""", """[{"action":"tap","tag":"0"}]""")) {
+            val error=runCatching {com.forgemind.app.agent.AppLeverTools.parseBrowserBatchSteps(Json.parseToJsonElement(raw).jsonArray)}.exceptionOrNull()
+            assertTrue(error is IllegalArgumentException);assertTrue(error!!.message!!.contains("step 1"))
+        }
+    }
+
 }

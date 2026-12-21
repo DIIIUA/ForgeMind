@@ -7,6 +7,15 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.forgemind.app.accessibility.ForgeAccessibilityService
+import com.forgemind.app.data.model.preserveRealtimeFrom
+import com.forgemind.app.data.model.realtimeProfile
+import com.forgemind.app.data.model.SpeechConnections
+import com.forgemind.app.data.model.SpeechConnection
+import com.forgemind.app.data.model.SpeechConnectionKind
+import com.forgemind.app.data.model.SpeechConnectionCredentials
+import com.forgemind.app.data.model.RealtimeVoiceProvider
+import com.forgemind.app.data.model.credentialSlot
+import com.forgemind.app.data.model.resolveRealtimeConnection
 import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.ChatArchiveSettings
 import com.forgemind.app.data.model.MediaEndpointConfig
@@ -18,6 +27,7 @@ import com.forgemind.app.data.model.ProviderType
 import com.forgemind.app.data.model.SearchSettings
 import com.forgemind.app.data.model.UiThemeSettings
 import com.forgemind.app.data.model.VoiceSettings
+import com.forgemind.app.data.model.VoicePreferences
 import com.forgemind.app.localai.LocalAiSettings
 import com.forgemind.app.ui.theme.ForgeColors
 import java.security.SecureRandom
@@ -116,6 +126,54 @@ class SettingsRepository(private val context: Context,
         runCatching { secretPrefs.edit().remove("${Keys.MCP_HEADERS_PREFIX}$serverId").commit() }
     }
 
+    private val voiceSettingsMutex = Mutex()
+    @Volatile private var independentRealtimeKeys: Map<RealtimeVoiceProvider, String> = emptyMap()
+    @Volatile private var speechStateLoaded=false
+    @Volatile private var speechConnectionKeys: Map<String, SpeechConnectionCredentials> = emptyMap()
+    fun speechCredentials(id: String) = speechConnectionKeys[id] ?: SpeechConnectionCredentials()
+    private val _realtimeCredentialRevision = MutableStateFlow(0L)
+    val realtimeCredentialRevision: StateFlow<Long> = _realtimeCredentialRevision.asStateFlow()
+    fun realtimeOwnKey(provider: com.forgemind.app.data.model.RealtimeVoiceProvider): String =
+        independentRealtimeKeys[provider].orEmpty()
+    fun resolveRealtimeConfig(voice: VoiceSettings, independentKey: String? = null): ProviderConfig? =
+        resolveRealtimeConnection(voice, _providerConfigs.value, independentKey ?: if (voice.activeRealtimeConnectionId.isNotBlank()) speechCredentials(voice.activeRealtimeConnectionId).key else realtimeOwnKey(voice.realtimeProvider))
+
+    suspend fun resolveRealtimeSession(expected: VoiceSettings): ProviderConfig? = configurationGate.write {
+        voiceSettingsMutex.withLock {
+            val current = _voiceSettings.value
+            check(current.handsFreeBackend == expected.handsFreeBackend && current.realtimeProvider == expected.realtimeProvider &&
+                current.realtimeProfile() == expected.realtimeProfile() && current.activeRealtimeConnectionId == expected.activeRealtimeConnectionId) { "voice_settings_changed" }
+            resolveRealtimeConfig(current)
+        }
+    }
+    /** Quick controls patch their one public realtime preference against the latest state. */
+    suspend fun updateRealtimePreferences(change: (VoiceSettings) -> VoiceSettings) = configurationGate.write {
+        voiceSettingsMutex.withLock {
+            val candidate = change(_voiceSettings.value)
+            var merged = _voiceSettings.value.preserveRealtimeFrom(candidate)
+            val selected=merged.speechConnections.firstOrNull { it.id==merged.activeRealtimeConnectionId && it.kind==SpeechConnectionKind.REALTIME }
+            if(selected!=null && selected.realtimeProvider!=merged.realtimeProvider) {
+                val matching=merged.speechConnections.firstOrNull {it.kind==SpeechConnectionKind.REALTIME && it.realtimeProvider==merged.realtimeProvider}
+                    ?: error("voice_connection_missing")
+                val backend=merged.handsFreeBackend
+                merged=SpeechConnections.apply(merged,matching,speechCredentials(matching.id)).copy(handsFreeBackend=backend)
+            }
+            if(merged.handsFreeBackend == com.forgemind.app.data.model.HandsFreeBackend.REALTIME && merged.activeRealtimeConnectionId.isBlank()) {
+                val first=merged.speechConnections.firstOrNull { it.kind==SpeechConnectionKind.REALTIME } ?: error("voice_connection_missing")
+                merged=SpeechConnections.apply(merged,first,speechCredentials(first.id))
+            }
+            val active=merged.speechConnections.firstOrNull { it.id==merged.activeRealtimeConnectionId }
+            if(active!=null) merged=merged.copy(speechConnections=merged.speechConnections.map { if(it.id==active.id) SpeechConnections.capture(it.id,it.name,it.kind,merged) else it })
+            listOf(merged.realtimeOpenAi, merged.realtimeGemini, merged.realtimeGrok, merged.realtimeCustom).forEach { it.validateAddress() }
+            persistSpeechState(merged,speechConnectionKeys)
+        }
+    }
+    private suspend fun persistVoiceMetadata(settings: VoiceSettings) {
+        val sanitized = settings.copy(sttApiKey = "", xttsCfClientId = "", xttsCfClientSecret = "",
+            xttsBearerToken = "", xttsExternalBearerToken = "", openAiTtsKey = "")
+        dataStore.edit { it[Keys.VOICE_SETTINGS] = json.encodeToString(sanitized) }
+    }
+
     private val _providerConfigs = MutableStateFlow(defaultProviderConfigs())
     val providerConfigs: StateFlow<Map<String, ProviderConfig>> = _providerConfigs.asStateFlow()
 
@@ -159,7 +217,7 @@ class SettingsRepository(private val context: Context,
     private fun readSynchronouslyPersistedEdgeConfig(): EdgeWorkspaceConfig? {
         val raw = runCatching { edgePersistPrefs?.getString("edge_workspace_config_json", null) }.getOrNull()
             ?: return null
-        return runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
+        return runCatching { com.forgemind.app.quickcontrols.SpeechQuickField.migrateConfig(json.decodeFromString<EdgeWorkspaceConfig>(raw)).normalized() }.getOrNull()
     }
 
     private fun writeSynchronouslyPersistedEdgeConfig(encoded: String) {
@@ -214,7 +272,7 @@ class SettingsRepository(private val context: Context,
             if (!edgeConfigDirtyInProcess) {
                 val fromMirror = readSynchronouslyPersistedEdgeConfig()
                 val fromDataStore = prefs[Keys.EDGE_WORKSPACE_CONFIG]?.let { raw ->
-                    runCatching { json.decodeFromString<EdgeWorkspaceConfig>(raw).normalized() }.getOrNull()
+                    runCatching { com.forgemind.app.quickcontrols.SpeechQuickField.migrateConfig(json.decodeFromString<EdgeWorkspaceConfig>(raw)).normalized() }.getOrNull()
                 }
                 val resolved = fromMirror ?: fromDataStore ?: EdgeWorkspaceConfig()
                 _edgeWorkspaceConfig.value = resolved
@@ -241,6 +299,13 @@ class SettingsRepository(private val context: Context,
             val apiKey = secretPrefs.getString("api_key_$id", "") ?: cfg.apiKeysRaw
             merged[id] = cfg.copy(apiKeysRaw = apiKey)
         }
+        // A separately stored real key still represents an existing connection, even without public JSON.
+        ProviderType.entries.forEach { type ->
+            if (type.id !in merged && !secretPrefs.getString("api_key_${type.id}", "").isNullOrBlank()) {
+                merged[type.id] = ProviderConfig(type.id, baseUrl = type.defaultBaseUrl,
+                    modelId = type.defaultModel, contextWindow = type.defaultContextWindow)
+            }
+        }
         // Hydrate any keys stored independently
         merged.keys.forEach { id ->
             val sec = secretPrefs.getString("api_key_$id", null)
@@ -259,22 +324,34 @@ class SettingsRepository(private val context: Context,
             visible.firstOrNull()?.providerId ?: ProviderType.OPENROUTER.id
         }
 
-        val voiceBase = prefs[Keys.VOICE_SETTINGS]?.let { raw ->
-            runCatching { json.decodeFromString<VoiceSettings>(raw) }.getOrNull()
-        } ?: VoiceSettings()
-        val sanitizedVoice = voiceBase.xttsVoice.trim()
-        val sanitizedExtVoice = voiceBase.xttsExternalVoice.trim()
-        _voiceSettings.value = voiceBase.copy(
-            xttsVoice = sanitizedVoice,
-            xttsExternalVoice = sanitizedExtVoice,
-            sttApiKey = secretPrefs.getString("voice_stt_key", voiceBase.sttApiKey) ?: "",
-            xttsCfClientId = secretPrefs.getString("xtts_cf_id", voiceBase.xttsCfClientId) ?: "",
-            xttsCfClientSecret = secretPrefs.getString("xtts_cf_secret", voiceBase.xttsCfClientSecret) ?: "",
-            xttsBearerToken = secretPrefs.getString("xtts_bearer", voiceBase.xttsBearerToken) ?: "",
-            xttsExternalBearerToken = secretPrefs.getString("xtts_ext_bearer", voiceBase.xttsExternalBearerToken) ?: "",
-            openAiTtsKey = secretPrefs.getString("openai_tts_key", voiceBase.openAiTtsKey) ?: ""
-        )
+        voiceSettingsMutex.withLock {
+            speechStateLoaded=false
+            val voiceBase = VoicePreferences.decodeStored(prefs[Keys.VOICE_SETTINGS],json)
+            val sanitizedVoice = voiceBase.xttsVoice.trim()
+            val sanitizedExtVoice = voiceBase.xttsExternalVoice.trim()
+            val hydratedVoice = voiceBase.copy(
+                xttsVoice = sanitizedVoice,
+                xttsExternalVoice = sanitizedExtVoice,
+                sttApiKey = secretPrefs.getString("voice_stt_key", voiceBase.sttApiKey) ?: "",
+                xttsCfClientId = secretPrefs.getString("xtts_cf_id", voiceBase.xttsCfClientId) ?: "",
+                xttsCfClientSecret = secretPrefs.getString("xtts_cf_secret", voiceBase.xttsCfClientSecret) ?: "",
+                xttsBearerToken = secretPrefs.getString("xtts_bearer", voiceBase.xttsBearerToken) ?: "",
+                xttsExternalBearerToken = secretPrefs.getString("xtts_ext_bearer", voiceBase.xttsExternalBearerToken) ?: "",
+                openAiTtsKey = secretPrefs.getString("openai_tts_key", voiceBase.openAiTtsKey) ?: ""
+            )
 
+            val loadedRealtimeKeys = RealtimeVoiceProvider.entries.associateWith { secretPrefs.getString(it.credentialSlot(), "").orEmpty() }
+            val rawSpeechKeys = secretPrefs.getString(SpeechConnections.SECRET_SLOT, null)
+            val storedSpeechKeys = if (rawSpeechKeys.isNullOrBlank()) emptyMap() else json.decodeFromString<Map<String,SpeechConnectionCredentials>>(rawSpeechKeys)
+            val migration = SpeechConnections.migrate(hydratedVoice, loadedRealtimeKeys)
+            val loadedSpeechKeys = migration.second + storedSpeechKeys
+            val loadedVoice = SpeechConnections.hydrate(migration.first,loadedSpeechKeys)
+            independentRealtimeKeys = loadedRealtimeKeys
+            speechConnectionKeys = loadedSpeechKeys
+            _voiceSettings.value = loadedVoice
+            speechStateLoaded=true
+            _realtimeCredentialRevision.value += 1
+        }
         val searchBase = prefs[Keys.SEARCH_SETTINGS]?.let { raw ->
             runCatching { json.decodeFromString<SearchSettings>(raw) }.getOrNull()
         } ?: SearchSettings()
@@ -347,7 +424,7 @@ class SettingsRepository(private val context: Context,
         configurationGate.write { providerConfigMutex.withLock {
             require((providerIds+sshIds).all{it.isNotBlank() && it.length<=256 && it.none(Char::isISOControl)})
             val names=listOf("voice_stt_key","xtts_cf_id","xtts_cf_secret","xtts_bearer","xtts_ext_bearer","openai_tts_key",
-                "search_tavily","search_brave","search_gcse")+providerIds.map{"api_key_$it"}+
+                "search_tavily","search_brave","search_gcse",SpeechConnections.SECRET_SLOT)+com.forgemind.app.data.model.RealtimeVoiceProvider.entries.map { it.credentialSlot() }+providerIds.map{"api_key_$it"}+
                 sshIds.flatMap{listOf("ssh_pwd_$it","ssh_key_$it")}
             val values=names.mapNotNull{key->secretPrefs.getString(key,null)?.let{key to it}}.toMap()
             val proxies=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){proxySecrets.snapshot().filterKeys{it in providerIds}}
@@ -535,9 +612,7 @@ class SettingsRepository(private val context: Context,
         val cleanId = providerId.trim()
         if (cleanId.isEmpty()) return@withLock false
         val currentlyVisible = orderedProviderConfigs(_providerConfigs.value, _hiddenBuiltInProviders.value)
-        if (currentlyVisible.size <= 1 && currentlyVisible.firstOrNull()?.providerId.equals(cleanId, ignoreCase = true)) {
-            return@withLock false
-        }
+
 
         if(_providerConfigs.value[cleanId]?.proxy?.authEnabled==true)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.put(cleanId,null) }
@@ -583,7 +658,7 @@ class SettingsRepository(private val context: Context,
         val proxyIds=ProviderType.entries.map { it.id }.filter { updated[it]?.proxy?.authEnabled==true }.toSet()
         if(proxyIds.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { proxySecrets.remove(proxyIds) }
         val secEditor = secretPrefs.edit()
-        ProviderType.entries.forEach { type ->
+        ProviderType.entries.filter { it.id in updated }.forEach { type ->
             val keptKey = if (clearApiKeys) {
                 secEditor.remove("api_key_${type.id}")
                 ""
@@ -627,7 +702,7 @@ class SettingsRepository(private val context: Context,
 
     suspend fun saveEdgeWorkspaceConfig(config: EdgeWorkspaceConfig) = configurationGate.write {
         edgeConfigMutex.withLock {
-            val clean = config.normalized()
+            val clean = com.forgemind.app.quickcontrols.SpeechQuickField.migrateConfig(config).normalized()
             val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
             edgeConfigDirtyInProcess = true
             _edgeWorkspaceConfig.value = clean
@@ -642,7 +717,7 @@ class SettingsRepository(private val context: Context,
         transform: (EdgeWorkspaceConfig) -> EdgeWorkspaceConfig
     ): EdgeWorkspaceConfig = configurationGate.write {  edgeConfigMutex.withLock {
         val current = _edgeWorkspaceConfig.value
-        val clean = transform(current).normalized()
+        val clean = com.forgemind.app.quickcontrols.SpeechQuickField.migrateConfig(transform(current)).normalized()
         val encoded = json.encodeToString(EdgeWorkspaceConfig.serializer(), clean)
         edgeConfigDirtyInProcess = true
         _edgeWorkspaceConfig.value = clean
@@ -660,39 +735,146 @@ class SettingsRepository(private val context: Context,
         }
     }
 
-    suspend fun saveVoiceSettings(settings: VoiceSettings) = configurationGate.write {
-        secretPrefs.edit()
-            .putString("voice_stt_key", settings.sttApiKey)
-            .putString("xtts_cf_id", settings.xttsCfClientId)
-            .putString("xtts_cf_secret", settings.xttsCfClientSecret)
-            .putString("xtts_bearer", settings.xttsBearerToken)
-            .putString("xtts_ext_bearer", settings.xttsExternalBearerToken)
-            .putString("openai_tts_key", settings.openAiTtsKey)
-            .apply()
+    private suspend fun persistSpeechState(settings: VoiceSettings, credentials: Map<String,SpeechConnectionCredentials>) {
+        check(speechStateLoaded) { "voice_credentials_not_loaded" }
+        require(settings.speechConnections.size <= 200 && settings.speechConnections.distinctBy { it.id }.size == settings.speechConnections.size)
+        val active = mapOf("voice_stt_key" to settings.sttApiKey, "xtts_cf_id" to settings.xttsCfClientId,
+            "xtts_cf_secret" to settings.xttsCfClientSecret, "xtts_bearer" to settings.xttsBearerToken,
+            "xtts_ext_bearer" to settings.xttsExternalBearerToken, "openai_tts_key" to settings.openAiTtsKey,
+            SpeechConnections.SECRET_SLOT to json.encodeToString(credentials))
+        val before = active.keys.associateWith { secretPrefs.getString(it, null) }
+        try {
+            check(secretPrefs.edit().apply { active.forEach { (key,value) -> putString(key,value) } }.commit())
+            persistVoiceMetadata(settings)
+        } catch (error: Throwable) {
+            secretPrefs.edit().apply { before.forEach { (key,value) -> if(value==null) remove(key) else putString(key,value) } }.commit()
+            throw error
+        }
+        speechConnectionKeys = credentials
         _voiceSettings.value = settings
-        val sanitized = settings.copy(
-            sttApiKey = "",
-            xttsCfClientId = "",
-            xttsCfClientSecret = "",
-            xttsBearerToken = "",
-            xttsExternalBearerToken = "",
-            openAiTtsKey = ""
-        )
-        dataStore.edit {
-            it[Keys.VOICE_SETTINGS] = json.encodeToString(sanitized)
+        _realtimeCredentialRevision.value += 1
+    }
+    suspend fun saveSpeechConnection(connection: SpeechConnection, credentials: SpeechConnectionCredentials, select: Boolean,
+        before:SpeechConnection?=null,beforeCredentials:SpeechConnectionCredentials?=null) = configurationGate.write {
+        voiceSettingsMutex.withLock {
+            val current = _voiceSettings.value
+            val live=current.speechConnections.firstOrNull {it.id==connection.id}
+            val (record,keys)=if(before==null) connection to credentials else SpeechConnections.mergeEdit(
+                before,connection,live,requireNotNull(beforeCredentials),credentials,speechCredentials(connection.id))
+            SpeechConnections.validate(record)
+            require(current.speechConnections.none { it.id == record.id && it.kind != record.kind })
+            val list = current.speechConnections.filterNot { it.id==record.id } + record
+            var next = current.copy(speechConnections=list,speechConnectionsVersion=1)
+            if(select || SpeechConnections.selected(current,record.kind)==record.id) next=SpeechConnections.apply(next,record,keys)
+            persistSpeechState(next,speechConnectionKeys + (record.id to keys))
         }
     }
+    suspend fun selectSpeechConnection(id: String) = configurationGate.write { voiceSettingsMutex.withLock {
+        val current=_voiceSettings.value;val entry=current.speechConnections.single { it.id==id }
+        persistSpeechState(SpeechConnections.apply(current,entry,speechCredentials(id)),speechConnectionKeys)
+    } }
+    suspend fun selectSpeechBuiltin(kind: SpeechConnectionKind, builtin: String) = configurationGate.write { voiceSettingsMutex.withLock {
+        val current=_voiceSettings.value
+        val next=when(kind) {
+            SpeechConnectionKind.STT -> {require(builtin=="android");current.copy(sttProvider=com.forgemind.app.data.model.SttProviderType.ANDROID_SPEECH,activeSttConnectionId="")}
+            SpeechConnectionKind.TTS -> {require(builtin in setOf("android","edge"));current.copy(ttsProvider=if(builtin=="edge") com.forgemind.app.data.model.TtsProviderType.MICROSOFT_EDGE else com.forgemind.app.data.model.TtsProviderType.ANDROID_TTS,activeTtsConnectionId="")}
+            SpeechConnectionKind.REALTIME -> {require(builtin=="standard");current.copy(handsFreeBackend=com.forgemind.app.data.model.HandsFreeBackend.STANDARD)}
+        }
+        persistSpeechState(next,speechConnectionKeys)
+    } }
+    suspend fun deleteSpeechConnection(id: String) = configurationGate.write { voiceSettingsMutex.withLock {
+        val current=_voiceSettings.value;val removed=current.speechConnections.single { it.id==id }
+        var next=current.copy(speechConnections=current.speechConnections.filterNot { it.id==id })
+        if(SpeechConnections.selected(current,removed.kind)==id) next=when(removed.kind) {
+            SpeechConnectionKind.STT -> next.copy(sttProvider=com.forgemind.app.data.model.SttProviderType.ANDROID_SPEECH,activeSttConnectionId="")
+            SpeechConnectionKind.TTS -> next.copy(ttsProvider=com.forgemind.app.data.model.TtsProviderType.MICROSOFT_EDGE,activeTtsConnectionId="")
+            SpeechConnectionKind.REALTIME -> next.copy(handsFreeBackend=com.forgemind.app.data.model.HandsFreeBackend.STANDARD,activeRealtimeConnectionId="")
+        }
+        persistSpeechState(next,speechConnectionKeys-id)
+    } }
 
-    suspend fun saveRealtimeVoiceSettings(settings: VoiceSettings) = configurationGate.write {
-        val merged = _voiceSettings.value.copy(handsFreeBackend = settings.handsFreeBackend,
+    suspend fun saveVoiceSettings(requested: VoiceSettings) = configurationGate.write { voiceSettingsMutex.withLock {
+        saveVoiceSettingsLocked(requested)
+    } }
+    suspend fun saveVoicePreferences(before:VoiceSettings,draft:VoiceSettings) = configurationGate.write { voiceSettingsMutex.withLock {
+        saveVoiceSettingsLocked(VoicePreferences.patch(before,draft,_voiceSettings.value))
+    } }
+    private suspend fun saveVoiceSettingsLocked(requested:VoiceSettings) {
+        val current = _voiceSettings.value
+        var settings = requested.preserveRealtimeFrom(current).copy(speechConnections=current.speechConnections,
+            speechConnectionsVersion=current.speechConnectionsVersion,activeSttConnectionId=current.activeSttConnectionId,
+            activeTtsConnectionId=current.activeTtsConnectionId,activeRealtimeConnectionId=current.activeRealtimeConnectionId)
+        // Legacy engine quick controls select a configured record; they never revive an unbound flat slot.
+        if(settings.activeSttConnectionId.isBlank() && settings.sttProvider!=com.forgemind.app.data.model.SttProviderType.ANDROID_SPEECH) {
+            val candidates=settings.speechConnections.filter {it.kind==SpeechConnectionKind.STT && it.sttProvider==settings.sttProvider}
+            val selected=candidates.firstOrNull {it.url==settings.sttBaseUrl} ?: candidates.firstOrNull() ?: error("voice_connection_missing")
+            settings=SpeechConnections.apply(settings,selected,speechCredentials(selected.id))
+        }
+        if(settings.activeTtsConnectionId.isBlank() && settings.ttsProvider !in setOf(com.forgemind.app.data.model.TtsProviderType.ANDROID_TTS,com.forgemind.app.data.model.TtsProviderType.MICROSOFT_EDGE)) {
+            val candidates=settings.speechConnections.filter {it.kind==SpeechConnectionKind.TTS && it.ttsProvider==settings.ttsProvider}
+            val url=if(settings.ttsProvider in setOf(com.forgemind.app.data.model.TtsProviderType.XTTS_V2,com.forgemind.app.data.model.TtsProviderType.XTTS_EXTERNAL)) settings.activeXttsBaseUrl() else settings.openAiTtsUrl
+            val selected=candidates.firstOrNull {it.url==url} ?: candidates.firstOrNull() ?: error("voice_connection_missing")
+            settings=SpeechConnections.apply(settings,selected,speechCredentials(selected.id))
+        }
+        var keys=speechConnectionKeys
+        for(kind in listOf(SpeechConnectionKind.STT,SpeechConnectionKind.TTS)) {
+            val entry=settings.speechConnections.firstOrNull { it.id==SpeechConnections.selected(settings,kind) } ?: continue
+            // A Save from an older screen cannot replace a newly selected service or its key.
+            if(SpeechConnections.selected(requested,kind)!=entry.id) {
+                settings=SpeechConnections.apply(settings,entry,speechCredentials(entry.id))
+                continue
+            }
+            val same=if(kind==SpeechConnectionKind.STT) settings.sttProvider==entry.sttProvider else settings.ttsProvider==entry.ttsProvider
+            if(same) {
+                settings=settings.copy(speechConnections=settings.speechConnections.map { if(it.id==entry.id) SpeechConnections.capture(it.id,it.name,it.kind,settings) else it })
+                keys=keys+(entry.id to SpeechConnections.credentials(settings,kind))
+            }
+            else settings=if(kind==SpeechConnectionKind.STT) settings.copy(activeSttConnectionId="") else settings.copy(activeTtsConnectionId="")
+        }
+        com.forgemind.app.voice.SpeechHttpRequest.validateSettings(settings)
+        persistSpeechState(settings,keys)
+    }
+
+    suspend fun saveRealtimeVoiceSettings(settings: VoiceSettings, independentKeys: Map<com.forgemind.app.data.model.RealtimeVoiceProvider, String> = emptyMap()) = configurationGate.write { voiceSettingsMutex.withLock {
+        var merged = _voiceSettings.value.copy(handsFreeBackend = settings.handsFreeBackend,
             realtimeProvider = settings.realtimeProvider, realtimeOpenAi = settings.realtimeOpenAi,
             realtimeGemini = settings.realtimeGemini, realtimeGrok = settings.realtimeGrok, realtimeCustom = settings.realtimeCustom)
         listOf(merged.realtimeOpenAi, merged.realtimeGemini, merged.realtimeGrok, merged.realtimeCustom).forEach { it.validateAddress() }
-        val sanitized = merged.copy(sttApiKey = "", xttsCfClientId = "", xttsCfClientSecret = "",
-            xttsBearerToken = "", xttsExternalBearerToken = "", openAiTtsKey = "")
-        dataStore.edit { it[Keys.VOICE_SETTINGS] = json.encodeToString(sanitized) }
+        val active=merged.speechConnections.firstOrNull { it.id==merged.activeRealtimeConnectionId }
+        var credentialMap=speechConnectionKeys
+        if(active!=null) {
+            merged=merged.copy(speechConnections=merged.speechConnections.map { if(it.id==active.id) SpeechConnections.capture(it.id,it.name,it.kind,merged) else it })
+            independentKeys[settings.realtimeProvider]?.let { key -> credentialMap=credentialMap+(active.id to speechCredentials(active.id).copy(key=key)) }
+        }
+        val oldKeys = independentKeys.keys.associateWith { secretPrefs.getString(it.credentialSlot(), null) }
+        try {
+            if (independentKeys.isNotEmpty()) check(secretPrefs.edit().apply {
+                independentKeys.forEach { (provider, key) -> putString(provider.credentialSlot(), key) }
+            }.commit())
+            persistSpeechState(merged,credentialMap)
+        } catch (failure: Throwable) {
+            if (independentKeys.isNotEmpty()) secretPrefs.edit().apply {
+                oldKeys.forEach { (provider, key) -> if (key == null) remove(provider.credentialSlot()) else putString(provider.credentialSlot(), key) }
+            }.commit()
+            throw failure
+        }
+        independentRealtimeKeys = independentRealtimeKeys + independentKeys
         _voiceSettings.value = merged
-    }
+        _realtimeCredentialRevision.value += 1
+    } }
+
+    /** Microphone gestures are public preferences; changing them must never write credential stores. */
+    suspend fun saveDictationMode(mode: com.forgemind.app.data.model.DictationMode) = updateDictationPreferences(mode = mode)
+    suspend fun saveDictationAutoSend(mode: com.forgemind.app.data.model.DictationMode, enabled: Boolean) =
+        updateDictationPreferences(autoSendMode = mode, autoSend = enabled)
+    private suspend fun updateDictationPreferences(mode: com.forgemind.app.data.model.DictationMode? = null,
+        autoSendMode: com.forgemind.app.data.model.DictationMode? = null, autoSend: Boolean? = null) = configurationGate.write { voiceSettingsMutex.withLock {
+        val current = _voiceSettings.value
+        val merged = current.copy(dictationMode = mode ?: current.dictationMode,
+            dictationTapAutoSend = if (autoSendMode == com.forgemind.app.data.model.DictationMode.TAP_TO_RECORD) autoSend else current.dictationTapAutoSend,
+            dictationHoldAutoSend = if (autoSendMode == com.forgemind.app.data.model.DictationMode.HOLD_TO_RECORD) autoSend else current.dictationHoldAutoSend)
+        persistSpeechState(merged,speechConnectionKeys)
+    } }
 
     suspend fun saveSearchSettings(settings: SearchSettings) = configurationGate.write {
         secretPrefs.edit()
@@ -881,15 +1063,8 @@ class SettingsRepository(private val context: Context,
             }
         }
 
-        fun defaultProviderConfigs(): Map<String, ProviderConfig> =
-            ProviderType.entries.associate { type ->
-                type.id to ProviderConfig(
-                    providerId = type.id,
-                    baseUrl = type.defaultBaseUrl,
-                    modelId = type.defaultModel,
-                    contextWindow = type.defaultContextWindow
-                )
-            }
+        /** Templates are not configured connections. Fresh installs start with an empty catalog. */
+        fun defaultProviderConfigs(): Map<String, ProviderConfig> = emptyMap()
 
         fun orderedProviderConfigs(
             configs: Map<String, ProviderConfig>,
@@ -898,14 +1073,7 @@ class SettingsRepository(private val context: Context,
             val hiddenNormalized = hiddenBuiltIns.mapTo(HashSet()) { it.lowercase() }
             val builtIns = ProviderType.entries
                 .filter { it.id.lowercase() !in hiddenNormalized }
-                .map { type ->
-                    configs[type.id] ?: ProviderConfig(
-                        providerId = type.id,
-                        baseUrl = type.defaultBaseUrl,
-                        modelId = type.defaultModel,
-                        contextWindow = type.defaultContextWindow
-                    )
-                }
+                .mapNotNull { configs[it.id] }
             val builtInIds = ProviderType.entries.mapTo(HashSet()) { it.id.lowercase() }
             val userDefined = configs.values
                 .filter { it.providerId.lowercase() !in builtInIds }
@@ -913,18 +1081,7 @@ class SettingsRepository(private val context: Context,
                     compareBy<ProviderConfig> { it.effectiveCategory().ordinal }
                         .thenBy { it.customDisplayName.ifBlank { it.providerId }.lowercase() }
                 )
-            val result = builtIns + userDefined
-            return result.ifEmpty {
-                val fallbackType = ProviderType.OPENROUTER
-                listOf(
-                    configs[fallbackType.id] ?: ProviderConfig(
-                        providerId = fallbackType.id,
-                        baseUrl = fallbackType.defaultBaseUrl,
-                        modelId = fallbackType.defaultModel,
-                        contextWindow = fallbackType.defaultContextWindow
-                    )
-                )
-            }
+            return builtIns + userDefined
         }
     }
 }

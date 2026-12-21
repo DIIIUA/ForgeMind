@@ -17,7 +17,9 @@ import kotlin.math.sqrt
 /** PCM16 mono. AudioRecord and AudioTrack each have exactly one worker and one owner. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeAudio(context: Context, private val scope: CoroutineScope, private val inputRate: Int,
-    private val onAudio: (String) -> Unit, private val onFailure: () -> Unit) : AutoCloseable {
+    private val onAudio: (String) -> Unit, private val enabled: Boolean = true,
+    private val captureEnabled: Boolean = true,
+    private val onFailure: () -> Unit) : AutoCloseable {
     private val focus = VoiceAudioFocusController(context)
     private data class Packet(val version: Int, val pcm: ByteArray, val id: String, val contentIndex: Int, val sequence: Long)
     data class HeardPosition(val id: String, val contentIndex: Int, val milliseconds: Long)
@@ -36,6 +38,8 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var track: AudioTrack? = null
     @Volatile private var muted = false
+    private val captureReads = VoiceCaptureReadGate()
+    @Volatile private var outputFocusLost = false
     @Volatile private var closed = false
     private var echo: AcousticEchoCanceler? = null
     private var noise: NoiseSuppressor? = null
@@ -45,7 +49,11 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
 
     @SuppressLint("MissingPermission")
     fun start() {
-        check(!closed && recorder == null)
+        if (!enabled) return
+        check(!closed && recorder == null && playbackJob == null)
+        requestOutputFocus()
+        // Typed Live input still receives native speech. Opening a mic is a separate explicit action.
+        if (captureEnabled) {
         val min = AudioRecord.getMinBufferSize(inputRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { "voice_audio_unavailable" }
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inputRate,
@@ -54,15 +62,17 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "voice_audio_unavailable" }
         echo = runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
         noise = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
-        focus.requestPlaybackFocus(onTransientLoss = onFailure, onPermanentLoss = onFailure, onBecomingNoisy = onFailure)
         if (!muted) rec.startRecording()
         captureJob = scope.launch(Dispatchers.IO) {
             val samples = ShortArray(inputRate / 50) // 20 ms, never a whole utterance.
             try {
                 while (isActive && !closed) {
-                    if (muted) { _amplitude.value = 0f; delay(25); continue }
+                    val captureTicket = captureReads.beginRead()
+                    if (captureTicket == null || muted) { _amplitude.value = 0f; delay(25); continue }
                     val count = rec.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
-                    if (muted || closed) continue
+                    // stop/start may complete before this native read returns. Its old error/data
+                    // must not close the new session or be submitted as fresh microphone input.
+                    if (!captureReads.accepts(captureTicket) || muted || closed) continue
                     if (count < 0) error("voice_capture_failed")
                     if (count == 0 || muted) { _amplitude.value = 0f; continue }
                     var squares = 0.0
@@ -78,6 +88,7 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
             } catch (ce: CancellationException) { throw ce }
             catch (_: Exception) { if (!closed) onFailure() }
             finally { _amplitude.value = 0f }
+        }
         }
         playbackJob = scope.launch(Dispatchers.IO) {
             try {
@@ -116,8 +127,18 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
             finally { _speaking.value = false }
         }
     }
+    fun requestOutputFocus() {
+        if (!enabled || closed) return
+        if(outputFocusLost) focus.abandonPlaybackFocus()
+        outputFocusLost=false
+        val lost: () -> Unit = if(captureEnabled) onFailure else ({
+            outputFocusLost=true; interrupt() // Another chat/app may take sound without cancelling this Live dialogue.
+        })
+        focus.requestPlaybackFocus(onTransientLoss=lost,onPermanentLoss=lost,onBecomingNoisy=lost)
+    }
     fun play(base64: String, rate: Int, itemId: String = "", contentIndex: Int = 0) {
-        if (closed || muted) return
+        if (!enabled) return
+        if (closed || muted || outputFocusLost) return
         check(rate == 24000) { "voice_audio_format" }
         val pcm = Base64.decode(base64, Base64.DEFAULT)
         check(pcm.size <= 1024 * 1024 && pcm.size % 2 == 0) { "voice_audio_format" }
@@ -159,18 +180,29 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
     }
     fun setMuted(value: Boolean) {
         if (closed) return
-        muted = value
         if (value) {
+            muted = true
+            captureReads.pause {
+                runCatching { if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder?.stop() }
+            }
             interrupt()
-            runCatching { if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder?.stop() }
         } else {
-            runCatching { if (recorder?.state == AudioRecord.STATE_INITIALIZED && recorder?.recordingState != AudioRecord.RECORDSTATE_RECORDING) recorder?.startRecording() }
-                .onFailure { onFailure() }
+            runCatching {
+                // Keep capture muted until both playback and recording are ready. Unmuting
+                // first races the reader against startRecording and yields a fatal native error.
+                synchronized(outputLock) { if(!closed && !outputFocusLost) track?.play() }
+                val resumed = captureReads.resume {
+                    if (!closed && recorder?.state == AudioRecord.STATE_INITIALIZED &&
+                        recorder?.recordingState != AudioRecord.RECORDSTATE_RECORDING) recorder?.startRecording()
+                }
+                if (resumed && !closed) muted = false
+            }.onFailure { if (!closed) onFailure() }
         }
     }
     override fun close() {
         if (closed) return
         closed = true; muted = true
+        captureReads.close()
         captureJob?.cancel(); playbackJob?.cancel(); output.close()
         runCatching { recorder?.stop() }
         runCatching { track?.pause(); track?.flush() }

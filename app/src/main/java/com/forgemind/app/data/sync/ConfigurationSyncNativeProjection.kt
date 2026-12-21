@@ -28,7 +28,7 @@ import kotlinx.serialization.json.*
         {settings.copy(secrets=emptyMap(),proxySecrets=null)},{mcp to ssh},{_,_->error("Native public projection cannot read secrets")},{language})
     suspend fun wireState():ConfigurationSyncState=ConfigurationSyncCapture.capture(scopes,
         {settings.copy(secrets=emptyMap(),proxySecrets=null)},{mcp to ssh},{providerIds,sshIds->
-            val names=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+
+            val names=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+ConfigurationSyncPolicy.independentVoiceSecrets+
                 providerIds.map{"api_key_$it"}+sshIds.flatMap{listOf("ssh_pwd_$it","ssh_key_$it")}).toSet()
             PortableSettings(secrets=settings.secrets.filterKeys{it in names},proxySecrets=settings.proxySecrets.orEmpty().filterKeys{it in providerIds})
         },{language})
@@ -212,7 +212,7 @@ object ConfigurationSyncNativeProjection {
                 s.copy(password=text("password"),privateKeyPem=text("privateKeyPem"),keyPassphrase=text("keyPassphrase"),
                     cfAccessClientId=text("cfAccessClientId"),cfAccessClientSecret=text("cfAccessClientSecret"))}
             val knownProviderIds=oldProviders.keys+nextProviders.keys;val knownSshIds=before.ssh.map{it.id}+ssh.map{it.id}
-            val managed=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+
+            val managed=(ConfigurationSyncPolicy.voiceSecrets.values+ConfigurationSyncPolicy.searchSecrets.values+ConfigurationSyncPolicy.independentVoiceSecrets+
                 knownProviderIds.map{"api_key_$it"}+knownSshIds.flatMap{listOf("ssh_pwd_$it","ssh_key_$it")}).toSet()
             val secrets=(settings.secrets-managed)+incoming.filter{it.key.kind==ConfigurationSyncKind.SECRET}.associate{it.key.id to it.value.jsonPrimitive.content}
             val proxies=(settings.proxySecrets.orEmpty()-knownProviderIds)+incoming.filter{it.key.kind==ConfigurationSyncKind.PROXY}

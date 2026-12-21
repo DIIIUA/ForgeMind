@@ -190,6 +190,7 @@ class ForgeMindCoreTests {
     @Test
     fun `ttsManager builds xtts payload CF headers and sanitizes markdown`() {
         val settings = VoiceSettings(
+            ttsProvider = TtsProviderType.XTTS_V2,
             xttsBaseUrl = "https://tts.example.com",
             xttsVoice = "Claribel Dervla",
             xttsPitch = 3.0f,

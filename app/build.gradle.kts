@@ -43,8 +43,11 @@ android {
         require(!isDemoBuild || applicationId?.endsWith(".demo") == true) { "Demo must use a separate .demo application ID" }
         require(isDemoBuild || applicationId?.endsWith(".demo") != true) { "A .demo application ID requires forgemindDemo=true" }
         buildConfigField("boolean", "DEMO_BUILD", isDemoBuild.toString())
-        versionCode = 41
-        versionName = if (isDemoBuild) "0.2.37-alpha-demo" else "0.2.37-alpha"
+        // Opt-in private diagnostic APKs only. The trace accepts enums and numbers, never wire data.
+        buildConfigField("boolean", "SPEECH_CATALOG_DIAGNOSTICS",
+            providers.gradleProperty("forgemindSpeechDiagnostics").map { it.equals("true", true) }.getOrElse(false).toString())
+        versionCode = 63
+        versionName = if (isDemoBuild) "0.2.59-alpha-demo" else "0.2.59-alpha"
 
         testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"

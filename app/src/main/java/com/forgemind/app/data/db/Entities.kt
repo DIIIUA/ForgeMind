@@ -39,7 +39,9 @@ data class ChatSessionEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(defaultValue = "NULL") val assistantId: String? = null,
-    @androidx.room.ColumnInfo(defaultValue = "'{}'") val agentTaskJson: String = "{}"
+    @androidx.room.ColumnInfo(defaultValue = "'{}'") val agentTaskJson: String = "{}",
+    @androidx.room.ColumnInfo(defaultValue = "'chat'") val chatMode: String = "chat",
+    @androidx.room.ColumnInfo(defaultValue = "'{}'") val sparkConfigJson: String = "{}"
 )
 
 @Entity(

@@ -41,6 +41,12 @@ interface ChatFolderDao {
 
 @Dao
 interface ChatSessionDao {
+    @Query("UPDATE chat_sessions SET title = :name WHERE id = :id")
+    suspend fun renameById(id: String, name: String)
+
+    @Query("UPDATE chat_sessions SET sparkConfigJson = :config, providerId = :provider, modelId = :model, updatedAt = :now WHERE id = :id AND chatMode = 'spark'")
+    suspend fun updateSparkProfile(id: String, config: String, provider: String, model: String, now: Long)
+
     /** Explicit restore replaces task state; ordinary session edits preserve it. */
     @Transaction
     suspend fun upsertFromArchive(session: ChatSessionEntity) { upsert(session) }
@@ -119,7 +125,7 @@ interface ChatSessionDao {
         "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
             "CASE WHEN customSystemPrompt != '' OR EXISTS(SELECT 1 FROM large_text_fields WHERE ownerTable='chat_sessions' AND ownerId=chat_sessions.id AND fieldName='customSystemPrompt') THEN '1' ELSE '' END AS customSystemPrompt, " +
             "historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
-            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson, chatMode, sparkConfigJson " +
             "FROM chat_sessions WHERE isArchived = :archived " +
             "ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit"
     )
@@ -129,7 +135,7 @@ interface ChatSessionDao {
         "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
             "CASE WHEN customSystemPrompt != '' OR EXISTS(SELECT 1 FROM large_text_fields WHERE ownerTable='chat_sessions' AND ownerId=chat_sessions.id AND fieldName='customSystemPrompt') THEN '1' ELSE '' END AS customSystemPrompt, " +
             "historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
-            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson, chatMode, sparkConfigJson " +
             "FROM chat_sessions WHERE isArchived = 1 AND folderId = :folderId " +
             "ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit"
     )
@@ -144,7 +150,7 @@ interface ChatSessionDao {
     @Query(
         "SELECT id, title, folderId, isArchived, isPinned, providerId, modelId, workspaceEnv, workspacePath, " +
             "'' AS customSystemPrompt, historyMessageLimit, '' AS compactedSummary, compactedUpToOrder, estimatedContextTokens, " +
-            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson " +
+            "'{}' AS branchSelectionsJson, createdAt, updatedAt, assistantId, '{}' AS agentTaskJson, chatMode, sparkConfigJson " +
             "FROM chat_sessions ORDER BY isPinned DESC, updatedAt DESC"
     )
     suspend fun getLightAll(): List<ChatSessionEntity>

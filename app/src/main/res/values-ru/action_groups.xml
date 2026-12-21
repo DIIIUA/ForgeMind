@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">Чтение · %1$s</string>
+    <string name="tool_action_edit_fmt">Изменение · %1$s</string>
+    <string name="tool_action_object_fmt">Действия · %1$s</string>
+    <string name="tool_action_progress_fmt">Завершено %1$d из %2$d</string>
+    <string name="tool_action_errors_fmt">Ошибок: %1$d</string>
+    <string name="tool_action_expand">Развернуть группу</string>
+    <string name="tool_action_collapse">Свернуть группу</string>
+</resources>

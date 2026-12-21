@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="speech_ws_catalog_format">HTTP catalogue format</string>
+    <string name="speech_transport">Connection</string>
+    <string name="speech_websocket_path">WebSocket path</string>
+    <string name="speech_auth_auto">Service default</string>
+    <string name="speech_auth_none">No authorization</string>
+    <string name="speech_auth_header">Custom header</string>
+    <string name="speech_custom_tts">Custom speech server</string>
+    <string name="speech_custom_stt">Custom recognition server</string>
+    <string name="speech_server_format">Server format</string>
+    <string name="speech_ws_custom">Custom format</string>
+    <string name="speech_ws_help">Templates accept {{text}}, {{voice}}, {{model}}, {{language}}, {{speed}}, {{request_id}} and {{api_key}} from the protected key field. Catalogues use HTTP. An empty WebSocket path uses the full endpoint address. Audio: binary frames or JSON Base64.</string>
+    <string name="speech_ws_send">Connection and requests</string>
+    <string name="speech_ws_init">Initial message, JSON (optional)</string>
+    <string name="speech_ws_request">Speech request, JSON</string>
+    <string name="speech_ws_finish">Message after text, JSON (optional)</string>
+    <string name="speech_ws_ready_path">Ready event field</string>
+    <string name="speech_ws_ready_value">Ready value (empty: send immediately)</string>
+    <string name="speech_ws_audio">Receiving audio</string>
+    <string name="speech_ws_audio_format">Audio format</string>
+    <string name="speech_ws_base64">Base64 field in JSON (optional)</string>
+    <string name="speech_ws_rate">PCM sample rate, Hz</string>
+    <string name="speech_ws_rate_path">Sample rate field in response</string>
+    <string name="speech_ws_channels">Audio channels</string>
+    <string name="speech_ws_events">Completion and errors</string>
+    <string name="speech_ws_done_path">Completion field (alternatives: |)</string>
+    <string name="speech_ws_done_value">Completion value</string>
+    <string name="speech_ws_error_path">Error field</string>
+    <string name="speech_ws_error_value">Error value (empty: any nonempty error)</string>
+    <string name="speech_ws_close_done">Normal socket close completes audio</string>
+    <string name="speech_ws_header_key">Send key in HTTP handshake header</string>
+    <string name="speech_ws_timeout">Response timeout, seconds (0: unlimited)</string>
+    <string name="speech_ws_cancel">Cancellation message, JSON (optional)</string>
+    <string name="speech_ws_id_path">Response request ID field (optional)</string>
+</resources>

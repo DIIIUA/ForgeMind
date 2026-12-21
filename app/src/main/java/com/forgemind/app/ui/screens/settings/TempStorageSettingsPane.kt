@@ -81,7 +81,7 @@ internal fun TempStorageSettingsPane(vm: MainViewModel) {
         )
     }
 
-    ForgeCard(title = stringResource(R.string.storage_folder_card_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.storage_folder_card_title)) {
         Text(
             stringResource(R.string.storage_folder_desc),
             fontSize = ForgeType.Meta,
@@ -114,7 +114,7 @@ internal fun TempStorageSettingsPane(vm: MainViewModel) {
         )
     }
 
-    ForgeCard(title = stringResource(R.string.storage_categories_title)) {
+    com.forgemind.app.ui.components.SettingsDisclosureCard(title = stringResource(R.string.storage_categories_title)) {
         val current = report
         if (current == null) {
             Row(

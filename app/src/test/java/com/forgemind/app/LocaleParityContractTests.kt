@@ -131,7 +131,8 @@ class LocaleParityContractTests {
             "strings.xml",
             "setup_strings.xml",
             "redesign_strings.xml",
-            "adb_setup_strings.xml"
+            "adb_setup_strings.xml",
+            "settings_disclosure.xml"
         )
         private val PLACEHOLDER_REGEX = Regex("""%(?:\d+\$)?[-+# 0,(]*\d*(?:\.\d+)?[a-zA-Z%]""")
     }

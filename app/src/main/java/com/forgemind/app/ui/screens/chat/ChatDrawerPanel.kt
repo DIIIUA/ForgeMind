@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,8 @@ import com.forgemind.app.ui.MainViewModel
 import kotlinx.coroutines.flow.Flow
 import com.forgemind.app.ui.components.ForgeActionPill
 import com.forgemind.app.ui.components.ForgeIconButton
+import com.forgemind.app.ui.components.SparkCreateButton
+import com.forgemind.app.ui.components.sparkAccentColor
 import com.forgemind.app.ui.theme.FmIcons
 import com.forgemind.app.ui.theme.ForgeColors
 import com.forgemind.app.ui.theme.ForgeRadius
@@ -67,6 +70,7 @@ internal fun ChatDrawerPanel(
     currentSessionId: String?,
     onSearchQuery: (String) -> Unit,
     onNewChat: (String?) -> Unit,
+    onNewSpark: () -> Unit,
     onSelectSession: (String) -> Unit,
     onCreateFolder: (String, String?, String) -> Unit,
     onUpdateFolder: (String, String, String?, String) -> Unit,
@@ -262,6 +266,8 @@ internal fun ChatDrawerPanel(
                 }
             }
         }
+
+        if(!multiSelectMode) SparkCreateButton(onClick=onNewSpark)
 
         Spacer(Modifier.height(10.dp))
 
@@ -1148,14 +1154,21 @@ private fun DrawerSessionCard(
     var folderDialog by remember { mutableStateOf(false) }
 
     val purple = Color(0xFFA78BFA)
+    val isSpark=session.chatMode=="spark"
+    val sparkAccent=sparkAccentColor()
     val rowBg = when {
         multiSelectMode && isChecked -> ForgeColors.AccentBlue.copy(alpha = 0.22f)
+        isSpark && isSelected -> sparkAccent.copy(alpha=.14f)
         isSelected -> ForgeColors.AccentBlue.copy(alpha = 0.16f)
+        isSpark -> sparkAccent.copy(alpha=if(session.isArchived) .025f else .05f)
         session.isArchived -> ForgeColors.SurfaceCard.copy(alpha = 0.55f)
         else -> Color.Transparent
     }
+    val rowSurface=rowBg.compositeOver(ForgeColors.SurfaceDark)
     val borderColor = when {
         needsApproval -> ForgeColors.AccentAmber.copy(alpha = 0.65f)
+        isSpark -> ForgeColors.readableOn(sparkAccent.copy(alpha=if(isSelected) .85f else .5f).compositeOver(rowSurface),
+            listOf(rowSurface),minimum=3.0)
         isSelected -> ForgeColors.AccentBlue.copy(alpha = 0.45f)
         session.isArchived -> ForgeColors.BorderSubtle
         else -> Color.Transparent
@@ -1206,6 +1219,14 @@ private fun DrawerSessionCard(
                     Spacer(modifier = Modifier.width(5.dp))
                 }
 
+                if(isSpark) {
+                    Box(Modifier.padding(end=8.dp).size(28.dp).background(sparkAccent.copy(alpha=.12f),ForgeRadius.ShapeS),
+                        contentAlignment=Alignment.Center) {
+                        Icon(FmIcons.AiSpark,stringResource(R.string.spark_mode_badge),
+                            tint=ForgeColors.readableOn(sparkAccent,listOf(rowBg.compositeOver(ForgeColors.SurfaceDark))),modifier=Modifier.size(17.dp))
+                    }
+                }
+
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     val localizedTitle = if (DefaultChatTitles.isDefault(session.title)) {
                         stringResource(R.string.floating_new_chat)
@@ -1214,7 +1235,9 @@ private fun DrawerSessionCard(
                         text = localizedTitle,
                         fontSize = ForgeType.Meta,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (session.isArchived) ForgeColors.TextSecondary else ForgeColors.TextPrimary,
+                        color = if(isSpark) ForgeColors.readableOn(if(session.isArchived) ForgeColors.TextSecondary else ForgeColors.TextPrimary,
+                            listOf(rowBg.compositeOver(ForgeColors.SurfaceDark)))
+                            else if (session.isArchived) ForgeColors.TextSecondary else ForgeColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1234,6 +1257,7 @@ private fun DrawerSessionCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
+                        if(isSpark) MiniDrawerTag(text=stringResource(R.string.spark_mode_badge),color=sparkAccent)
                         Text(
                             text = session.modelId.substringAfterLast('/'),
                             fontSize = 11.sp,

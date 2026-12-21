@@ -1,0 +1,14 @@
+<resources>
+    <string name="speech_connections_title">Speech connections</string>
+    <string name="speech_connection_name">Connection name</string>
+    <string name="speech_connection_add">Add connection</string>
+    <string name="speech_connection_edit">Edit</string>
+    <string name="speech_connection_delete">Delete connection</string>
+    <string name="speech_connection_delete_confirm">Delete “%1$s”? Other connections will remain.</string>
+    <string name="speech_connection_use">Use this connection</string>
+    <string name="speech_connection_selected">Selected</string>
+    <string name="speech_connection_private">The key is stored separately in protected storage. Templates do not change saved connections.</string>
+    <string name="speech_connection_unavailable">Speech connection unavailable</string>
+    <string name="speech_connection_select_after_save">Select after saving</string>
+    <string name="speech_connection_conflict">This connection changed in another window. Close this editor and reopen it before saving.</string>
+</resources>

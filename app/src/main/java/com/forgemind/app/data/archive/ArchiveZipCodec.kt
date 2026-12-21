@@ -119,7 +119,8 @@ object ArchiveZipCodec {
         }
         val restored = scanned.manifest
         val observed = scanned.observed
-        require(restored.formatVersion in 1..10) { "Неподдерживаемая версия архива" }
+        require(restored.formatVersion>=11 || restored.sessions.all { it.chatMode=="chat" && it.sparkConfigJson=="{}" }) { "Spark requires archive format 11" }
+        require(restored.formatVersion in 1..11) { "Неподдерживаемая версия архива" }
         if (restored.formatVersion >= 6) require(scanned.verified) { "Нет индекса целостности архива" }
         fun unique(ids: List<String>) = require(ids.all { it.isNotBlank() } && ids.distinct().size == ids.size) { "Повторные или пустые ID в архиве" }
         unique(restored.sessions.map { it.id }); unique(restored.messages.map { it.id })

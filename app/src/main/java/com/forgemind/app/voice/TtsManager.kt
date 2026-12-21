@@ -265,9 +265,9 @@ class TtsManager(private val context: Context) {
         liveSpeed.set(clampTtsSpeed(settings.ttsSpeed))
         _lastError.value = null
 
-        val policy = SpeechBatchPolicy.forProvider(settings.ttsProvider)
-        val firstTarget = streamingFirstBatchLimitFor(settings.ttsProvider)
-        val nextTarget = streamingBatchLimitFor(settings.ttsProvider)
+        val policy = SpeechBatchPolicy.forSettings(settings)
+        val firstTarget = minOf(policy.firstChars,streamingFirstBatchLimitFor(settings.ttsProvider))
+        val nextTarget = minOf(policy.nextChars,streamingBatchLimitFor(settings.ttsProvider))
         val minNextChars = nextTarget / 2
 
         val launched = scope.launch {
@@ -569,8 +569,8 @@ class TtsManager(private val context: Context) {
 
         val chunks = splitIntoProgressiveChunks(
             text = clean,
-            firstMaxLen = firstChunkLimitFor(settings.ttsProvider),
-            nextMaxLen = fullChunkLimitFor(settings.ttsProvider)
+            firstMaxLen = SpeechBatchPolicy.forSettings(settings).firstChars,
+            nextMaxLen = SpeechBatchPolicy.forSettings(settings).nextChars
         )
         if (chunks.isEmpty()) {
             stop()
@@ -621,8 +621,10 @@ class TtsManager(private val context: Context) {
         )
         when (settings.ttsProvider) {
             TtsProviderType.MICROSOFT_EDGE -> playEdgeStream(chunkChannel, settings, token)
-            TtsProviderType.XTTS_V2, TtsProviderType.XTTS_EXTERNAL -> playXttsStream(chunkChannel, settings, token)
-            TtsProviderType.OPENAI_TTS -> playOpenAiStream(chunkChannel, settings, token)
+            TtsProviderType.XTTS_V2, TtsProviderType.XTTS_EXTERNAL ->
+                if (settings.ttsHttp.transport == com.forgemind.app.data.model.SpeechTransport.WEBSOCKET)
+                    playOpenAiStream(chunkChannel, settings, token) else playXttsStream(chunkChannel, settings, token)
+            TtsProviderType.OPENAI_TTS, TtsProviderType.CUSTOM_HTTP -> playOpenAiStream(chunkChannel, settings, token)
             TtsProviderType.ANDROID_TTS -> playAndroidStream(
                 chunkChannel,
                 settings.xttsLanguage.ifBlank { settings.sttLanguage },
@@ -1271,10 +1273,6 @@ class TtsManager(private val context: Context) {
         settings: VoiceSettings,
         token: Long
     ) = coroutineScope {
-        val url = settings.openAiTtsUrl.ifBlank { "https://api.openai.com/v1/audio/speech" }.trim()
-        val key = settings.openAiTtsKey.trim()
-        if (key.isBlank() && url.contains("openai.com")) error("Specify OpenAI TTS API key")
-
         val audioChannel = Channel<PreparedOpenAiChunk>(OPENAI_PREFETCH_CAPACITY)
 
         val producerJob = launch(Dispatchers.IO) {
@@ -1284,41 +1282,20 @@ class TtsManager(private val context: Context) {
                     if (activeSpeakToken.get() != token || !isActive) break
                     val chunk = item.text.trim()
                     if (chunk.isEmpty()) continue
-                    val reqSpeed = liveSpeed.get().coerceIn(0.25f, 4.0f)
-                    val body = buildOpenAiSpeechPayload(
-                        model = settings.openAiTtsModel.ifBlank { "gpt-4o-mini-tts" },
-                        input = chunk,
-                        voice = settings.openAiTtsVoice.ifBlank { "nova" },
-                        speed = reqSpeed
-                    )
-                    val req = Request.Builder()
-                        .url(url)
-                        .apply { if (key.isNotBlank()) header("Authorization", "Bearer $key") }
-                        .post(body.toString().toRequestBody("application/json".toMediaType()))
-                        .build()
-                    val tempFile = File(context.cacheDir, "tts_${token}_${idx++}_${System.currentTimeMillis()}.mp3")
-                    val call = client.newCall(req)
-                    activeCalls.add(call)
+                    val baseEndpoint = SpeechHttpRequest.endpoint(settings, com.forgemind.app.data.model.SpeechEndpointRole.TTS)
+                    val reqSpeed = if(SpeechHttpCatalog.isGroq(baseEndpoint)) 1f else liveSpeed.get().coerceIn(0.25f, 4.0f)
+                    val tempFile = File(context.cacheDir, "tts_${token}_${idx++}_${System.currentTimeMillis()}.audio")
                     try {
-                        call.execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                val safeErr = VoiceTempFileCleaner.redactSecrets(
-                                    resp.body?.string().orEmpty().take(300),
-                                    voiceSecrets(settings)
-                                )
-                                error("OpenAI TTS HTTP ${resp.code}: $safeErr")
-                            }
-                            resp.body?.byteStream()?.use { inp -> tempFile.outputStream().use { out -> inp.copyTo(out) } }
-                        }
-                        if (!tempFile.exists() || tempFile.length() == 0L) {
-                            error("OpenAI TTS returned empty audio")
+                        val endpoint = SpeechHttpRequest.endpoint(settings, com.forgemind.app.data.model.SpeechEndpointRole.TTS)
+                            .copy(speed = reqSpeed, options = if (settings.ttsProvider == TtsProviderType.OPENAI_TTS)
+                                com.forgemind.app.data.model.SpeechHttpOptions() else settings.ttsHttp)
+                        SpeechHttpTransport().synthesize(endpoint, chunk, tempFile) { call, active ->
+                            if (active) activeCalls.add(call) else activeCalls.remove(call)
                         }
                         audioChannel.send(PreparedOpenAiChunk(item.messageId, tempFile, reqSpeed))
                     } catch (e: Throwable) {
                         runCatching { tempFile.delete() }
                         throw e
-                    } finally {
-                        activeCalls.remove(call)
                     }
                 }
             } finally {
@@ -1926,18 +1903,8 @@ class TtsManager(private val context: Context) {
             return fallbackMatch
         }
         fun buildXttsRequestBuilder(url: String, settings: VoiceSettings): Request.Builder {
-            val b = Request.Builder().url(url)
-            if (settings.xttsCfClientId.isNotBlank()) {
-                b.header("CF-Access-Client-Id", settings.xttsCfClientId.trim())
-            }
-            if (settings.xttsCfClientSecret.isNotBlank()) {
-                b.header("CF-Access-Client-Secret", settings.xttsCfClientSecret.trim())
-            }
-            val bearer = settings.activeXttsBearerToken().trim()
-            if (bearer.isNotBlank()) {
-                b.header("Authorization", "Bearer $bearer")
-            }
-            return b
+            val endpoint = SpeechHttpRequest.endpoint(settings, com.forgemind.app.data.model.SpeechEndpointRole.TTS)
+            return SpeechHttpRequest.auth(Request.Builder().url(url), endpoint, SpeechHttpRequest.validateAddress(url))
         }
 
         const val XTTS_CHUNK_MAX_LEN = 220

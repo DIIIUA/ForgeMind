@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -172,7 +173,11 @@ class AndroidWebViewCodeModeRuntime(
         timeoutMs: Long,
         maxCalls: Int,
         dispatcher: CodeModeHostDispatcher
-    ): CodeModeRunResult {
+    ): CodeModeRunResult = execute(code,serverSlugs,timeoutMs,maxCalls,dispatcher,emptyMap())
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override suspend fun execute(code:String,serverSlugs:Map<String,String>,timeoutMs:Long,maxCalls:Int,
+        dispatcher:CodeModeHostDispatcher,toolBindings:Map<String,String>):CodeModeRunResult {
         val startedMs = System.currentTimeMillis()
         val runId = UUID.randomUUID().toString().replace("-", "").take(16)
         val traceList = Collections.synchronizedList(mutableListOf<CodeModeCallTrace>())
@@ -330,9 +335,10 @@ class AndroidWebViewCodeModeRuntime(
 
             val codeB64 = CodeModeSandboxJs.toBase64Utf8(code)
             val slugsB64 = CodeModeSandboxJs.toBase64Utf8(CodeModeSandboxJs.encodeServerSlugs(serverSlugs))
+            val bindingsB64 = CodeModeSandboxJs.toBase64Utf8(CodeModeSandboxJs.encodeServerSlugs(toolBindings))
             withContext(Dispatchers.Main) {
                 createdView.evaluateJavascript(
-                    "window.__fmRunCodeMode('$runId','$codeB64','$slugsB64');",
+                    "window.__fmRunCodeMode('$runId','$codeB64','$slugsB64','$bindingsB64');",
                     null
                 )
             }
@@ -444,6 +450,8 @@ class AndroidWebViewCodeModeRuntime(
             CodeModeRunResult(
                 ok = false,
                 errorMessage = errMsg,
+                errorDetails=obj["error_details"] as? JsonObject,
+                partialResults=(obj["partial_results"] as? JsonArray).orEmpty().mapNotNull {it as? JsonObject},
                 logs = logs,
                 trace = trace,
                 durationMs = durationMs

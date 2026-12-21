@@ -22,6 +22,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -939,13 +943,22 @@ fun FullscreenChatImageDialog(
     imageSource: String,
     title: String,
     onDismiss: () -> Unit,
-    onFeedback: (String) -> Unit
+    onFeedback: (String) -> Unit,
+    images: List<ChatImagePreview> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val coilModel = remember(imageSource) { ChatImageGalleryHelper.resolveCoilModel(imageSource) }
-    var scale by remember(imageSource) { mutableFloatStateOf(1f) }
-    var offset by remember(imageSource) { mutableStateOf(Offset.Zero) }
+    val gallery = images.ifEmpty { listOf(ChatImagePreview(imageSource, title)) }
+    val initialPage = remember(imageSource, title) {
+        gallery.indexOfFirst { it.source == imageSource && it.title == title }.coerceAtLeast(0)
+    }
+    val pager = rememberPagerState(initialPage = initialPage, pageCount = { gallery.size })
+    val currentImage = gallery[pager.currentPage.coerceIn(gallery.indices)]
+    var zoomedSource by remember { mutableStateOf<String?>(null) }
+    var displayedScale by remember { mutableFloatStateOf(1f) }
+    var resetZoom by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(pager.currentPage, currentImage.source) { zoomedSource = null; displayedScale = 1f }
     var showChrome by remember { mutableStateOf(true) }
 
     Dialog(
@@ -958,42 +971,48 @@ fun FullscreenChatImageDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(imageSource) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 6f)
-                        scale = nextScale
-                        offset = if (nextScale <= 1.02f) Offset.Zero else offset + pan
-                    }
-                }
-                .pointerInput(imageSource) {
-                    detectTapGestures(
-                        onTap = { showChrome = !showChrome },
-                        onDoubleTap = {
-                            if (scale > 1.2f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.8f
-                            }
-                        }
-                    )
-                },
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = coilModel,
-                contentDescription = title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y
+            HorizontalPager(
+                state = pager,
+                userScrollEnabled = zoomedSource != currentImage.source,
+                key = { page -> "$page:${gallery[page].source}" },
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val image = gallery[page]
+                var scale by remember(image.source) { mutableFloatStateOf(1f) }
+                var offset by remember(image.source) { mutableStateOf(Offset.Zero) }
+                LaunchedEffect(pager.currentPage, resetZoom) {
+                    scale = 1f; offset = Offset.Zero
+                    if(page == pager.currentPage) { displayedScale = 1f; zoomedSource = null }
+                }
+                val transform = rememberTransformableState { zoom, pan, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 6f)
+                    offset = if(scale <= 1.02f) Offset.Zero else offset + pan
+                    if(page == pager.currentPage) { displayedScale = scale; zoomedSource = image.source.takeIf { scale > 1.02f } }
+                }
+                AsyncImage(
+                    model = remember(image.source) { ChatImageGalleryHelper.resolveCoilModel(image.source) },
+                    contentDescription = image.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .transformable(state = transform, canPan = { scale > 1.02f })
+                        .pointerInput(image.source) {
+                            detectTapGestures(onTap = { showChrome = !showChrome }, onDoubleTap = {
+                                scale = if(scale > 1.2f) 1f else 2.8f
+                                offset = Offset.Zero
+                                displayedScale = scale
+                                zoomedSource = image.source.takeIf { scale > 1.02f }
+                            })
+                        }.graphicsLayer(
+                        scaleX = if (page == pager.currentPage) scale else 1f,
+                        scaleY = if (page == pager.currentPage) scale else 1f,
+                        translationX = if (page == pager.currentPage) offset.x else 0f,
+                        translationY = if (page == pager.currentPage) offset.y else 0f
                     )
-            )
+                )
+            }
 
             AnimatedVisibility(
                 visible = showChrome,
@@ -1010,13 +1029,18 @@ fun FullscreenChatImageDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = title.ifBlank { "Image" },
+                        text = currentImage.title.ifBlank { "Image" },
                         color = Color.White,
                         fontSize = ForgeType.Meta,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
+                    )
+                    if (gallery.size > 1) Text(
+                        stringResource(R.string.attachment_gallery_position, pager.currentPage + 1, gallery.size),
+                        color = Color.White,
+                        fontSize = ForgeType.Caption
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
@@ -1045,13 +1069,30 @@ fun FullscreenChatImageDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (scale > 1.05f) {
+                    if (gallery.size > 1) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            IconButton(
+                                enabled = pager.currentPage > 0,
+                                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }
+                            ) {
+                                Icon(FmIcons.ChevronLeft, stringResource(R.string.attachment_gallery_previous), tint = Color.White.copy(alpha = if (pager.currentPage > 0) 1f else .3f))
+                            }
+                            IconButton(
+                                enabled = pager.currentPage < gallery.lastIndex,
+                                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }
+                            ) {
+                                Icon(FmIcons.ChevronRight, stringResource(R.string.attachment_gallery_next), tint = Color.White.copy(alpha = if (pager.currentPage < gallery.lastIndex) 1f else .3f))
+                            }
+                        }
+                    }
+                    if (displayedScale > 1.05f) {
                         Surface(
                             color = Color.White.copy(alpha = 0.15f),
                             shape = ForgeRadius.ShapeM,
                             onClick = {
-                                scale = 1f
-                                offset = Offset.Zero
+                                resetZoom++
+                                displayedScale = 1f
+                                zoomedSource = null
                             }
                         ) {
                             Row(
@@ -1061,7 +1102,7 @@ fun FullscreenChatImageDialog(
                             ) {
                                 Icon(FmIcons.Refresh, null, tint = Color.White, modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = "${String.format(Locale.US, "%.1fx", scale)} • ${stringResource(R.string.viewer_zoom_reset)}",
+                                    text = "${String.format(Locale.US, "%.1fx", displayedScale)} • ${stringResource(R.string.viewer_zoom_reset)}",
                                     color = Color.White,
                                     fontSize = ForgeType.Caption
                                 )
@@ -1079,8 +1120,8 @@ fun FullscreenChatImageDialog(
                                 ChatImageGalleryHelper.triggerDownloadWithToast(
                                     context = context,
                                     scope = scope,
-                                    source = imageSource,
-                                    suggestedName = title,
+                                    source = currentImage.source,
+                                    suggestedName = currentImage.title,
                                     onFeedback = onFeedback
                                 )
                             },
@@ -1103,7 +1144,7 @@ fun FullscreenChatImageDialog(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    ChatImageGalleryHelper.materializeImage(context, imageSource, title).fold(
+                                    ChatImageGalleryHelper.materializeImage(context, currentImage.source, currentImage.title).fold(
                                         onSuccess = { img ->
                                             shareLocalFileExternally(context, img.file, img.mimeType, img.displayName, onFeedback)
                                         },
@@ -1123,7 +1164,7 @@ fun FullscreenChatImageDialog(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    ChatImageGalleryHelper.materializeImage(context, imageSource, title).fold(
+                                    ChatImageGalleryHelper.materializeImage(context, currentImage.source, currentImage.title).fold(
                                         onSuccess = { img ->
                                             openLocalFileExternally(context, img.file, img.mimeType, img.displayName, onFeedback)
                                         },

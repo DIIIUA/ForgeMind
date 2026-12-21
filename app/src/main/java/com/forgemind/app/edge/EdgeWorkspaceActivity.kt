@@ -420,6 +420,10 @@ class EdgeWorkspaceActivity : ComponentActivity() {
     }
 
     private fun executeQuickControl(binding: com.forgemind.app.data.model.QuickControlBinding) {
+        com.forgemind.app.quickcontrols.QuickControlActions.speechConnectionId(binding.id)?.let {
+            vm.selectSpeechConnection(it)
+            return
+        }
         val legacy = com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)
         val mcp = com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)
         val spec = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id)
@@ -431,13 +435,13 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                 openOrAddModuleWindow(EdgeModuleType.CHAT, getString(R.string.nav_chat))
                 vm.requestQuickChatAction(binding, windowed = true)
             }
-            spec != null -> {
+            spec != null || com.forgemind.app.quickcontrols.SpeechQuickField.parse(binding.id)!=null -> {
                 val existing = vm.edgeWorkspaceConfig.value.triggers.firstOrNull { it.quickControl == binding }
                 val trigger = existing ?: com.forgemind.app.quickcontrols.QuickControlActions.newTrigger(
-                    binding, com.forgemind.app.quickcontrols.QuickControlLabels.title(spec, resources.configuration.locales[0].language == "ru")
+                    binding, if(spec!=null) com.forgemind.app.quickcontrols.QuickControlLabels.title(spec, resources.configuration.locales[0].language == "ru") else getString(R.string.speech_connections_title)
                 ).copy(showEdgeButton = false)
                 if (existing == null) vm.updateEdgeWorkspaceConfig { it.copy(triggers = it.triggers + trigger) }
-                EdgeWorkspaceBridge.openTriggerWindow(this, trigger.id, vm.edgeWorkspaceConfig.value.allowMultiWindow)
+                EdgeWorkspaceBridge.toggleTriggerWindow(this, trigger.id, vm.edgeWorkspaceConfig.value.allowMultiWindow)
             }
             else -> vm.showToast("Кнопка недоступна. Измените её привязку.")
         }
@@ -1166,6 +1170,11 @@ class EdgeWorkspaceActivity : ComponentActivity() {
                         vm = vm,
                         isNew = isCreatingNew,
                         onDismiss = { editingTrigger = null },
+                        onDelete = if (!isCreatingNew && !target.isMasterDock()) ({
+                            vm.removeEdgeTrigger(target.id)
+                            EdgeWorkspaceBridge.closeTrigger(target.id)
+                            editingTrigger = null
+                        }) else null,
                         onSave = { saved ->
                             val clean = saved.normalized()
                             vm.updateEdgeWorkspaceConfig { cur ->

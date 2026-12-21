@@ -1,0 +1,18 @@
+<resources>
+    <string name="settings_section_expanded">펼침</string>
+    <string name="settings_section_collapsed">접힘</string>
+    <string name="settings_section_connection">연결 및 접근</string>
+    <string name="settings_section_models">모델 및 생성</string>
+    <string name="settings_section_appearance">색상 및 모양</string>
+    <string name="settings_section_windows">창 및 배치</string>
+    <string name="settings_section_advanced">고급 설정</string>
+    <string name="settings_section_instructions">지침</string>
+    <string name="settings_section_termux">Termux 설정</string>
+    <string name="settings_section_chat_history">채팅 보관 및 공유 컨텍스트</string>
+    <string name="settings_section_terminal_colors">터미널 색상</string>
+    <string name="settings_section_backup_recovery">백업 복구</string>
+    <string name="settings_section_sync_recovery">동기화 복구</string>
+    <string name="settings_section_ssh_editor">SSH 연결 설정</string>
+    <string name="settings_section_android_permissions">Android 권한</string>
+    <string name="settings_section_quick_help">설정 안내</string>
+</resources>

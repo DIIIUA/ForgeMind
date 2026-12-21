@@ -87,6 +87,7 @@ class AgentForegroundService : Service() {
             wantedRunning = false
             main.removeCallbacks(shutdown)
             runCatching {
+                (application as? ForgeMindApp)?.container?.realtimeVoice?.stopAll()
                 (application as? ForgeMindApp)?.container?.agentEngine?.cancelRun()
             }
             serviceReady = false
@@ -112,6 +113,7 @@ class AgentForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         runCatching {
+            (application as? ForgeMindApp)?.container?.realtimeVoice?.stopAll()
             (application as? ForgeMindApp)?.container?.agentEngine?.cancelRun()
         }
         stopSelf(startId)
@@ -151,6 +153,16 @@ class AgentForegroundService : Service() {
         private var activeService: AgentForegroundService?=null
         private var serviceReady=false
         private var wantedRunning=false
+        private val additionalOwners = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        suspend fun acquire(context: Context, owner: String) {
+            additionalOwners.add(owner)
+            try { startAndAwait(context) } catch (failure: Throwable) { additionalOwners.remove(owner); throw failure }
+        }
+        fun release(context: Context, owner: String) {
+            additionalOwners.remove(owner)
+            if (additionalOwners.isEmpty() &&
+                (context.applicationContext as? ForgeMindApp)?.container?.agentEngine?.isRunning?.value != true) stop(context)
+        }
         private val pendingReady=mutableListOf<CompletableDeferred<Unit>>()
         private val shutdown=Runnable {
             if(!wantedRunning) activeService?.let { service ->
@@ -206,7 +218,7 @@ class AgentForegroundService : Service() {
 
         fun stop(@Suppress("UNUSED_PARAMETER") context: Context) {
             runCatching {
-                main.post {wantedRunning=false;scheduleShutdown()}
+                main.post { if(additionalOwners.isEmpty()) {wantedRunning=false;scheduleShutdown()} }
             }
         }
     }

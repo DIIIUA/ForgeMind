@@ -16,6 +16,8 @@ import java.util.Date
 
 @Composable
 internal fun LocalBackupControls(vm: MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.local_backup_title), initiallyExpanded = false) {
+
     val config by vm.localBackupConfig.collectAsState()
     val status by vm.localBackupStatus.collectAsState()
     val copies by vm.localBackupCopies.collectAsState()
@@ -70,5 +72,7 @@ internal fun LocalBackupControls(vm: MainViewModel) {
             }
             if (saving || running || restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+    }
+
     }
 }

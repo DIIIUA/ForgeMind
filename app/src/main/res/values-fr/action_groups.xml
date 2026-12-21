@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">Lecture · %1$s</string>
+    <string name="tool_action_edit_fmt">Modification · %1$s</string>
+    <string name="tool_action_object_fmt">Actions · %1$s</string>
+    <string name="tool_action_progress_fmt">Terminées : %1$d sur %2$d</string>
+    <string name="tool_action_errors_fmt">Erreurs : %1$d</string>
+    <string name="tool_action_expand">Développer le groupe</string>
+    <string name="tool_action_collapse">Replier le groupe</string>
+</resources>

@@ -19,6 +19,8 @@ import java.util.Date
 
 @Composable
 internal fun WebDavBackupControls(vm: MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.webdav_title), initiallyExpanded = false) {
+
     val config by vm.webDavBackupConfig.collectAsState()
     val status by vm.webDavBackupStatus.collectAsState()
     val busy by vm.webDavSettingsBusy.collectAsState()
@@ -96,5 +98,7 @@ internal fun WebDavBackupControls(vm: MainViewModel) {
             TextButton(enabled = !busy && !running && draftTargetKey == savedTargetKey, onClick = vm::forgetWebDavPassword) { Text(stringResource(R.string.webdav_forget_password)) }
             if (busy || running || restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+    }
+
     }
 }

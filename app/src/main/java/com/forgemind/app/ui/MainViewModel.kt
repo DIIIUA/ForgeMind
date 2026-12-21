@@ -3,6 +3,12 @@ package com.forgemind.app.ui
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
+import com.forgemind.app.data.model.SparkChatConfig
+import com.forgemind.app.data.model.RealtimeContextSettings
+import com.forgemind.app.data.model.effectiveRealtimeProfile
+import com.forgemind.app.data.model.ChatDialogueMode
+import com.forgemind.app.data.model.SpeechConnectionKind
+import com.forgemind.app.data.model.isSparkDialogue
 
 import android.app.Application
 import android.content.Context
@@ -49,6 +55,7 @@ import com.forgemind.app.data.model.SttProviderType
 import com.forgemind.app.data.model.TtsProviderType
 import com.forgemind.app.data.model.UiThemeSettings
 import com.forgemind.app.data.model.VoiceSettings
+import com.forgemind.app.data.model.RealtimeVoiceProvider
 import com.forgemind.app.data.model.realtimeProfile
 import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.data.model.WorkspaceFileItem
@@ -356,6 +363,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun removeEdgeTrigger(triggerId: String) {
+        updateEdgeWorkspaceConfig { current ->
+            current.copy(triggers = current.triggers.filterNot { it.id == triggerId && !it.isMasterDock() })
+        }
+    }
+
     fun toggleAiTicker() {
         updateEdgeWorkspaceConfig { it.copy(tickerEnabled = !it.tickerEnabled) }
     }
@@ -498,7 +511,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val providerHealth: StateFlow<Map<String, Boolean?>> = _providerHealth.asStateFlow()
 
     val runningAgentSessionId = c.agentEngine.runningSessionId
-    val runningAgentSessionIds = c.agentEngine.runningSessionIds
+    val sparkStates = c.realtimeVoice.sparkStates
+    val voiceApplicationJobs = c.agentEngine.voiceApplicationJobs.state
+    val runningAgentSessionIds = combine(c.agentEngine.runningSessionIds,sparkStates,voiceApplicationJobs) { ordinary,sparks,jobs ->
+        ordinary + sparks.values.filter { it.active && (it.working || it.connecting) }.map { it.sessionId } +
+            jobs.values.filter { it.status !in com.forgemind.app.voice.realtime.VoiceApplicationJobs.TERMINAL }.map {it.ownerChatId}
+    }.stateIn(viewModelScope,SharingStarted.Eagerly,emptySet())
     val liveStreamingMessages = c.agentEngine.liveStreamingMessages
     val statusBannersBySession = c.agentEngine.statusBannersBySession
     val taskPauseStatesBySession = c.agentEngine.taskPauseStatesBySession
@@ -569,15 +587,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runningAgentSessionId.value?.let(::selectSession)
         selectSection(AppSection.CHAT)
     }
-    val isAgentRunning = c.agentEngine.isRunning
+    val isAgentRunning = runningAgentSessionIds.map {it.isNotEmpty()}.stateIn(viewModelScope,SharingStarted.Eagerly,false)
     val agentStatusBanner = c.agentEngine.statusBanner
     val pendingApprovals = c.agentEngine.pendingApprovals
     val pendingModelFallback = c.agentEngine.pendingModelFallback
 
     val isRecording: StateFlow<Boolean> = combine(
         c.audioRecorder.isRecording,
-        c.sttManager.isAndroidListening
-    ) { rec, listening -> rec || listening }
+        c.sttManager.isAndroidListening,
+        c.chatDictation.state
+    ) { rec, listening, dictation -> rec || listening || dictation?.transcribing == false }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val voiceAmplitude: StateFlow<Float> = combine(
@@ -589,6 +608,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val voiceCaptureBusy get() = c.voiceCaptureCoordinator.captureBusy
     val isTranscribingVoice: StateFlow<Boolean> = c.voiceCaptureCoordinator.isTranscribing
+    val chatDictation = c.chatDictation.state
     val isSpeakingTts = c.ttsManager.isSpeaking
     val isTtsPaused = c.ttsManager.isPaused
     val speakingMessageId = c.ttsManager.speakingMessageId
@@ -1069,11 +1089,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             check(providerConfigs.value.containsKey(profile.defaultProviderId)) { str(R.string.vm_err_profile_provider_deleted) }
         }
         if (newChat) {
-            val provider = c.settingsRepo.getActiveProviderConfig()
+            val choice = ordinaryNewChatModel(
+                if(useModel) profile?.defaultProviderId?.takeIf {it.isNotBlank()} else null,
+                if(useModel) profile?.defaultModelId?.takeIf {it.isNotBlank()} else null)
             val id = UUID.randomUUID().toString()
             c.db.sessionDao().upsert(ChatSessionEntity(id, profile?.name ?: str(R.string.floating_new_chat),
-                providerId = if (useModel && profile?.defaultProviderId?.isNotBlank() == true) profile.defaultProviderId else provider.providerId,
-                modelId = if (useModel && profile?.defaultModelId?.isNotBlank() == true) profile.defaultModelId else provider.modelId,
+                providerId = choice.providerId,
+                modelId = choice.modelId,
                 assistantId = profileId))
             selectSession(id)
         } else {
@@ -1715,6 +1737,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { drafts.error.collect { it?.let(::showToast) } }
         viewModelScope.launch {
+            var seen: Map<String, Long> = emptyMap()
+            drafts.revisions.collect { revisions ->
+                val previous = seen
+                seen = revisions
+                val sid = _currentSessionId.value ?: return@collect
+                if (previous[sid] == revisions[sid]) return@collect
+                val draft = drafts.get(sid)
+                // Edge dictation and background attachments use the same app-owned draft.
+                // Applying a store update must not write it back or start generation.
+                _composerText.value = draft.text
+                _draftAttachments.value = draft.attachments
+                _commandMode.value = draft.commandMode
+            }
+        }
+        viewModelScope.launch {
             c.agentEngine.liveProviderHealth.collect { (pid, healthy) ->
                 if (_providerHealth.value[pid] != healthy) {
                     _providerHealth.value = _providerHealth.value + (pid to healthy)
@@ -1848,16 +1885,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Chat Sessions & Folders ----
+    data class SparkEditorRequest(val sessionId: String? = null, val folderId: String? = null)
+    val sparkEditor = MutableStateFlow<SparkEditorRequest?>(null)
+    fun openSparkEditor(sessionId: String? = null, folderId: String? = null) {
+        sparkEditor.value=SparkEditorRequest(sessionId,folderId)
+    }
+    fun saveSparkContext(id: String, options: RealtimeContextSettings, reload: Boolean = false) {
+        viewModelScope.launch {
+            try {
+                val chat=c.db.sessionDao().getById(id)?.takeIf {it.isSparkDialogue()} ?: return@launch
+                val config=SparkChatConfig.decode(chat.sparkConfigJson).copy(context=options)
+                check(config.resolve(c.settingsRepo.voiceSettings.value,chat.modelId)!=null) {"voice_context_invalid"}
+                c.db.sessionDao().updateSparkProfile(id,config.encode(),chat.providerId,chat.modelId,System.currentTimeMillis())
+                if(reload && !c.realtimeVoice.reloadSparkContext(id)) showToast(str(R.string.live_context_busy))
+                else showToast(str(if(reload) R.string.live_context_reloaded else R.string.live_context_saved))
+            } catch(cancelled:CancellationException) {throw cancelled}
+            catch(_:Exception) {showToast(str(R.string.live_context_failed))}
+        }
+    }
+    fun saveSpark(title: String, connectionId: String, model: String, voice: String, context: RealtimeContextSettings? = null) {
+        val request=sparkEditor.value ?: return
+        val connection=c.settingsRepo.voiceSettings.value.speechConnections.firstOrNull {
+            it.id==connectionId && it.kind==SpeechConnectionKind.REALTIME
+        } ?: return
+        if(model.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val config=SparkChatConfig(connectionId,voice,context)
+                check(config.resolve(c.settingsRepo.voiceSettings.value,model)!=null) { "spark_connection_missing" }
+                val id=request.sessionId ?: UUID.randomUUID().toString()
+                if(request.sessionId==null) {
+                    val chat=ChatSessionEntity(id=id,title=title.trim().ifBlank { str(R.string.spark_name) },
+                        folderId=request.folderId,providerId=connection.id,modelId=model.trim(),
+                        workspaceEnv=WorkspaceEnvType.INTERNAL.id,workspacePath="default",
+                        chatMode=ChatDialogueMode.SPARK.id,sparkConfigJson=config.encode())
+                    withContext(Dispatchers.IO) { c.db.sessionDao().insertIgnore(chat) }
+                    selectSession(id)
+                } else {
+                    val previous=c.db.sessionDao().getById(id)
+                    val before=previous?.let {SparkChatConfig.decode(it.sparkConfigJson).resolve(c.settingsRepo.voiceSettings.value,it.modelId)?.effectiveRealtimeProfile()}
+                    val after=config.resolve(c.settingsRepo.voiceSettings.value,model)?.effectiveRealtimeProfile()
+                    if(before?.copy(context=after?.context ?: RealtimeContextSettings())!=after) c.realtimeVoice.stopSpark(id)
+                    withContext(Dispatchers.IO) {
+                        c.db.sessionDao().updateSparkProfile(id,config.encode(),connection.id,model.trim(),System.currentTimeMillis())
+                        c.db.sessionDao().renameById(id,title.trim().ifBlank { str(R.string.spark_name) })
+                    }
+                }
+                sparkEditor.value=null
+            } catch(cancelled:CancellationException) { throw cancelled }
+            catch(_:Exception) { showToast(str(R.string.spark_save_failed)) }
+        }
+    }
+
+    private fun ordinaryNewChatModel(providerId: String? = null, modelId: String? = null): com.forgemind.app.data.model.ChatModelChoice {
+        // Preserve the fresh-install empty chat; it remains configurable before a connection exists.
+        if(c.settingsRepo.providerConfigs.value.isEmpty()) {
+            val active=c.settingsRepo.getActiveProviderConfig()
+            return com.forgemind.app.data.model.ChatModelChoice(active.providerId,active.modelId)
+        }
+        return com.forgemind.app.data.model.NewChatModelPolicy.resolve(c.settingsRepo.providerConfigs.value,
+            c.settingsRepo.activeProviderId.value,c.settingsRepo.agentSettings.value,providerId=providerId,modelId=modelId)
+    }
+
     fun createNewSession(folderId: String? = null) {
         if (!sessionCreationGuard.tryAcquire()) return
-        val prov = c.settingsRepo.getActiveProviderConfig()
+        val choice = try { ordinaryNewChatModel() } catch(error:Exception) {
+            sessionCreationGuard.release();showToast(error.message ?: str(R.string.history_load_error));return
+        }
         val id = UUID.randomUUID().toString()
         val session = ChatSessionEntity(
             id = id,
             title = str(R.string.floating_new_chat),
             folderId = folderId,
-            providerId = prov.providerId,
-            modelId = prov.modelId,
+            providerId = choice.providerId,
+            modelId = choice.modelId,
+            chatMode = com.forgemind.app.data.model.ChatDialogueMode.CHAT.id,
+            sparkConfigJson = "{}",
             workspaceEnv = WorkspaceEnvType.INTERNAL.id,
             workspacePath = "default"
         )
@@ -1892,7 +1995,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_quickChatRequest.value?.sessionId != sessionId) _quickChatRequest.value = null
         fragmentBranches.select(sessionId)
         if (_currentSessionId.value != sessionId) {
-            if (_handsFreeState.value.active || c.realtimeVoice.state.value.let { it.active && it.sessionId == _currentSessionId.value }) stopHandsFreeVoice()
+            if (_handsFreeState.value.active || c.realtimeVoice.state.value.let { it.active && !it.ownDialogue && it.sessionId == _currentSessionId.value }) stopHandsFreeVoice()
             if (pendingCreatedSession.value?.id != sessionId) {
                 pendingCreatedSession.value = null
             }
@@ -1983,6 +2086,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
+            c.realtimeVoice.stopSpark(sessionId)
+            c.agentEngine.voiceApplicationJobs.state.value.values.filter {it.ownerChatId==sessionId}.forEach {c.agentEngine.voiceApplicationJobs.cancel(it.id)}
             if (c.agentEngine.isSessionRunning(sessionId)) {
                 if (_currentSessionId.value == sessionId) c.ttsManager.stop()
                 c.agentEngine.cancelRun(sessionId)
@@ -2383,6 +2488,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val modelSwitchSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun updateSessionModel(providerId: String, modelId: String) {
+        if(currentSession.value?.isSparkDialogue()==true) { openSparkEditor(_currentSessionId.value); return }
         val seq = modelSwitchSeq.incrementAndGet()
         modelSwitchJob?.cancel()
         modelSwitchJob = viewModelScope.launch {
@@ -2667,8 +2773,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Send the composer. While the agent is busy the message is not lost: [mode] decides whether it
      * waits for the run to finish ([QueuedInputMode.AFTER_RUN]) or reaches the model at its next step.
      */
-    fun sendMessage(overrideText: String? = null, mode: QueuedInputMode = QueuedInputMode.AFTER_RUN) {
+    fun sendMessage(overrideText: String? = null, mode: QueuedInputMode = QueuedInputMode.AFTER_RUN, consumeComposer: Boolean = false) {
         val sid = _currentSessionId.value ?: return
+        if (overrideText == null) c.chatDictation.state.value?.takeIf { it.sessionId == sid }?.let {
+            c.chatDictation.send(it.id)
+            return
+        }
         val rawText = overrideText ?: _composerText.value
         val text = rawText.trim()
         val atts = _draftAttachments.value
@@ -2683,6 +2793,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (command != null) { previewChatCommand(command, text); return }
 
+        if(currentSession.value?.takeIf { it.id==sid }?.isSparkDialogue()==true) {
+            viewModelScope.launch {
+                try {
+                    c.realtimeVoice.sendSparkText(sid,text,atts)
+                    if((overrideText==null || consumeComposer) && _currentSessionId.value==sid && _composerText.value==rawText) _composerText.value=""
+                    if(_currentSessionId.value==sid) _draftAttachments.value=emptyList()
+                    persistComposer()
+                } catch(cancelled:CancellationException) { throw cancelled }
+                catch(_:Exception) { showToast(str(R.string.spark_send_failed)) }
+            }
+            return
+        }
+
         val onReply: (String) -> Unit = { replyText ->
             if (_currentSessionId.value == sid || c.agentEngine.runningSessionIds.value.isEmpty()) {
                 c.ttsManager.speakAutoReply(null, replyText, c.settingsRepo.voiceSettings.value)
@@ -2695,10 +2818,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else mode
             if (runningHere) c.agentEngine.enqueueUserInput(sid, text, atts, effectiveMode, onReply)
             else c.agentEngine.sendUserTurn(sid, text, atts, onReply)
-            if (overrideText == null) _composerText.value = ""
+            if (overrideText == null || consumeComposer) _composerText.value = ""
             _draftAttachments.value = emptyList()
             persistComposer()
-        } catch (failure: Exception) { showToast(failure.message ?: str(R.string.vm_toast_send_failed_draft_kept)) }
+        } catch (failure: Exception) {
+            if (consumeComposer && overrideText != null) updateComposerText(overrideText)
+            showToast(failure.message ?: str(R.string.vm_toast_send_failed_draft_kept))
+        }
     }
 
     fun sendQueuedNow(id: String) {
@@ -3030,6 +3156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (sessionId == null || _currentSessionId.value == sessionId) {
             c.ttsManager.stop()
         }
+        if(sessionId==null) c.realtimeVoice.stopAll() else c.realtimeVoice.stopSpark(sessionId)
         c.agentEngine.cancelRun(sessionId)
     }
 
@@ -3175,7 +3302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _toastMessage.value = null
-        if (settings.voiceInterruptMode.shouldInterrupt(fromWindowed)) {
+        if (settings.voiceInterruptMode.shouldInterrupt(com.forgemind.app.data.model.VoiceInputOrigin.chat(fromWindowed))) {
             sendVoiceImmediately(recognized)
         } else if (settings.autoSendAfterVoice) {
             sendMessage(recognized)
@@ -3185,7 +3312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun sendVoiceImmediately(recognized: String) {
+    private fun sendVoiceImmediately(recognized: String, consumeComposer: Boolean = false) {
         val text = recognized.trim()
         if (text.isEmpty()) return
         val sid = _currentSessionId.value ?: run {
@@ -3200,6 +3327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val atts = _draftAttachments.value
+        if (consumeComposer) _composerText.value = ""
         _draftAttachments.value = emptyList()
         persistComposer()
         val onReply: (String) -> Unit = { replyText ->
@@ -3232,6 +3360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelVoiceRecording() {
+        if (c.chatDictation.cancel()) return
         if (c.sttManager.isAndroidListening.value) {
             c.sttManager.cancelAndroidSpeech()
         }
@@ -3244,7 +3373,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleVoiceRecording(isWindowed: Boolean = false) {
+        if (c.chatDictation.state.value != null) { finishChatDictation(); return }
         if (c.voiceCaptureCoordinator.routeHandsFreeAction()) return
+        if (!c.audioRecorder.isRecording.value && !c.sttManager.isAndroidListening.value) {
+            startChatDictation(isWindowed)
+            return
+        }
         val voiceSettings = c.settingsRepo.voiceSettings.value
         val hasMicPermission = androidx.core.content.ContextCompat.checkSelfPermission(
             getApplication(),
@@ -3361,8 +3495,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testVoiceSettings(messageId: String, text: String, draft: VoiceSettings) {
-        saveVoiceSettings(draft)
         c.ttsManager.speak(messageId, text, draft)
+    }
+
+    fun setDictationMode(mode: com.forgemind.app.data.model.DictationMode) {
+        viewModelScope.launch { c.settingsRepo.saveDictationMode(mode) }
+    }
+    fun setDictationAutoSend(mode: com.forgemind.app.data.model.DictationMode, enabled: Boolean) {
+        viewModelScope.launch {
+            c.settingsRepo.saveDictationAutoSend(mode, enabled)
+        }
+    }
+    fun finishChatDictation(id: String? = null) {
+        val owner = c.chatDictation.state.value?.takeIf { id == null || it.id == id } ?: return
+        c.chatDictation.finish(owner.id, if (c.settingsRepo.voiceSettings.value.shouldAutoSendDictation(owner.mode))
+            com.forgemind.app.voice.DictationDelivery.SEND else com.forgemind.app.voice.DictationDelivery.DRAFT)
+    }
+    fun cancelChatDictation(id: String) { c.chatDictation.cancel(id) }
+    fun toggleChatDictation(windowed: Boolean) {
+        if (c.chatDictation.state.value != null) { finishChatDictation(); return }
+        if (isRecording.value) { toggleVoiceRecording(windowed); return }
+        startChatDictation(windowed)
+    }
+    fun startChatDictation(windowed: Boolean): String? {
+        val sid = _currentSessionId.value ?: return null
+        if (androidx.core.content.ContextCompat.checkSelfPermission(getApplication(), android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) { showToast(str(R.string.perm_mic_required)); return null }
+        return c.chatDictation.start(sid, c.settingsRepo.voiceSettings.value.dictationMode, windowed,
+            onText = { owner, text ->
+                val visible = _currentSessionId.value == owner.sessionId && viewModelScope.coroutineContext[Job]?.isActive == true
+                if (visible && !_compactionBusy.value && owner.delivery == com.forgemind.app.voice.DictationDelivery.SEND) {
+                    val outgoing = listOf(_composerText.value, text).filter(String::isNotBlank).joinToString("\n")
+                    if (_commandMode.value) { updateComposerText(outgoing); previewChatCommand(outgoing, outgoing) }
+                    else if (c.settingsRepo.voiceSettings.value.voiceInterruptMode.shouldInterrupt(owner.origin))
+                        sendVoiceImmediately(outgoing, consumeComposer = true)
+                    else sendMessage(outgoing, consumeComposer = true)
+                } else {
+                    val draft = drafts.get(owner.sessionId)
+                    drafts.set(owner.sessionId, draft.copy(text = listOf(draft.text, text).filter(String::isNotBlank).joinToString("\n")))
+                    drafts.flushSoon()
+                    if (visible) {
+                        updateComposerText(drafts.get(owner.sessionId).text)
+                        if (owner.delivery == com.forgemind.app.voice.DictationDelivery.SEND) showToast(str(R.string.vm_toast_wait_or_cancel_compaction))
+                    }
+                    else showToast(str(R.string.dictation_saved_original_chat))
+                }
+            }, onError = { message -> showToast(if (message == "dictation_empty") str(R.string.toast_recording_empty)
+                else str(R.string.floating_stt_err, message)) })
     }
 
     fun setAutoSpeakMode(mode: com.forgemind.app.data.model.AutoSpeakMode) {
@@ -3434,6 +3613,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         code == "voice_foreground_unavailable" -> str(R.string.voice_error_foreground)
         code == "voice_audio_unavailable" -> str(R.string.voice_error_microphone)
         code == "voice_settings_changed" -> str(R.string.voice_error_settings)
+        code == "voice_resume_failed" -> str(R.string.voice_resume_failed)
+        code == "session_expiring" || code == "voice_connection_lost" || code.startsWith("voice_connection_closed") -> str(R.string.voice_connection_lost)
+        code == "voice_response_stalled" -> str(R.string.voice_response_stalled)
         code in setOf("http_401", "http_403", "invalid_api_key") -> str(R.string.voice_error_auth)
         code == "http_429" -> str(R.string.voice_error_limit)
         else -> str(R.string.voice_realtime_error_fmt, code)
@@ -3445,6 +3627,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             getApplication(), android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (!hasMicPermission) { _toastMessage.value = str(R.string.perm_mic_required); return }
+        if(currentSession.value?.isSparkDialogue()==true) {
+            viewModelScope.launch {
+                try { if(!c.realtimeVoice.startSparkVoice(sid)) showToast(str(R.string.voice_capture_busy)) }
+                catch(cancelled:CancellationException) { throw cancelled }
+                catch(_:Exception) { showToast(str(R.string.spark_connection_required)) }
+            }
+            return
+        }
         c.realtimeVoice.dismissInactiveError()
         if (c.settingsRepo.voiceSettings.value.handsFreeBackend == com.forgemind.app.data.model.HandsFreeBackend.REALTIME) {
             if (!c.realtimeVoice.start(sid)) _toastMessage.value = str(R.string.voice_capture_busy)
@@ -5016,17 +5206,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun speechConnectionCredentials(id: String) = c.settingsRepo.speechCredentials(id)
+    fun saveSpeechConnection(connection: com.forgemind.app.data.model.SpeechConnection,
+        credentials: com.forgemind.app.data.model.SpeechConnectionCredentials, select: Boolean,
+        before:com.forgemind.app.data.model.SpeechConnection?=null,
+        beforeCredentials:com.forgemind.app.data.model.SpeechConnectionCredentials?=null,done: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            try { c.settingsRepo.saveSpeechConnection(connection,credentials,select,before,beforeCredentials); done(true); _toastMessage.value=str(R.string.toast_voice_saved) }
+            catch(ce:CancellationException){throw ce}
+            catch(error:Exception){done(false);_toastMessage.value=str(if(error.message=="voice_connection_changed") R.string.speech_connection_conflict else R.string.voice_settings_save_failed)}
+        }
+    }
+    fun selectSpeechConnection(id: String) { viewModelScope.launch { try { c.settingsRepo.selectSpeechConnection(id) }
+        catch(ce:CancellationException){throw ce} catch(_:Exception){_toastMessage.value=str(R.string.voice_settings_save_failed)} } }
+    fun selectSpeechBuiltin(kind: com.forgemind.app.data.model.SpeechConnectionKind, builtin: String) { viewModelScope.launch {
+        try { c.settingsRepo.selectSpeechBuiltin(kind,builtin) } catch(ce:CancellationException){throw ce}
+        catch(_:Exception){_toastMessage.value=str(R.string.voice_settings_save_failed)} } }
+    fun deleteSpeechConnection(id: String) { viewModelScope.launch { try { c.settingsRepo.deleteSpeechConnection(id) }
+        catch(ce:CancellationException){throw ce} catch(_:Exception){_toastMessage.value=str(R.string.voice_settings_save_failed)} } }
+
+    fun saveVoicePreferences(before:VoiceSettings,draft:VoiceSettings) {
+        viewModelScope.launch {
+            try { c.settingsRepo.saveVoicePreferences(before,draft);_toastMessage.value=str(R.string.toast_voice_saved) }
+            catch(cancelled:CancellationException) {throw cancelled}
+            catch(_:Exception) {_toastMessage.value=str(R.string.voice_settings_save_failed)}
+        }
+    }
     fun saveVoiceSettings(settings: VoiceSettings) {
         viewModelScope.launch {
-            c.settingsRepo.saveVoiceSettings(settings)
-            _toastMessage.value = str(R.string.toast_voice_saved)
+            try {
+                c.settingsRepo.saveVoiceSettings(settings)
+                _toastMessage.value = str(R.string.toast_voice_saved)
+            } catch (ce: CancellationException) { throw ce }
+            catch (_: Exception) { _toastMessage.value = str(R.string.voice_settings_save_failed) }
         }
     }
 
-    fun saveRealtimeVoiceSettings(settings: VoiceSettings) {
+    val realtimeCredentialRevision get() = c.settingsRepo.realtimeCredentialRevision
+    fun realtimeOwnKey(provider: RealtimeVoiceProvider) = c.settingsRepo.realtimeOwnKey(provider)
+    fun realtimeConfig(settings: VoiceSettings, independentKey: String? = null) = c.settingsRepo.resolveRealtimeConfig(settings, independentKey)
+    fun saveRealtimeVoiceSettings(settings: VoiceSettings, independentKeys: Map<RealtimeVoiceProvider, String> = emptyMap()) {
         viewModelScope.launch {
             try {
-                c.settingsRepo.saveRealtimeVoiceSettings(settings)
+                c.settingsRepo.saveRealtimeVoiceSettings(settings, independentKeys)
                 _toastMessage.value = str(R.string.toast_voice_saved)
             } catch (ce: CancellationException) { throw ce }
             catch (_: Exception) { _toastMessage.value = str(R.string.voice_settings_save_failed) }
@@ -5035,9 +5257,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _realtimeVoiceCatalog = MutableStateFlow(RealtimeCatalogState())
     val realtimeVoiceCatalog: kotlinx.coroutines.flow.StateFlow<RealtimeCatalogState> = _realtimeVoiceCatalog
     private var realtimeVoiceCatalogJob: Job? = null
-    fun loadRealtimeVoiceCatalog(settings: VoiceSettings, force: Boolean = false) {
+    fun loadRealtimeVoiceCatalog(settings: VoiceSettings, force: Boolean = false, independentKey: String? = null) {
         val profile = settings.realtimeProfile()
-        val config = c.settingsRepo.providerConfigs.value[profile.connectionId]
+        val config = c.settingsRepo.resolveRealtimeConfig(settings, independentKey)
         val target = RealtimeVoiceCatalog.target(profile, config)
         if (!force && _realtimeVoiceCatalog.value.target == target) return
         realtimeVoiceCatalogJob?.cancel()
@@ -5057,12 +5279,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val realtimeConnectionTest = MutableStateFlow<String?>(null)
     private var realtimeConnectionTestJob: kotlinx.coroutines.Job? = null
     fun clearRealtimeVoiceTest() { realtimeConnectionTestJob?.cancel(); realtimeConnectionTest.value = null }
-    fun testRealtimeVoice(settings: VoiceSettings) {
+    fun testRealtimeVoice(settings: VoiceSettings, independentKey: String? = null) {
         realtimeConnectionTestJob?.cancel()
         realtimeConnectionTest.value = "…"
         realtimeConnectionTestJob = viewModelScope.launch {
             realtimeConnectionTest.value = try {
-                val model = c.realtimeVoice.checkConnection(settings)
+                val model = c.realtimeVoice.checkConnection(settings, independentKey)
                 str(R.string.voice_realtime_connected_fmt, model)
             } catch (ce: CancellationException) { throw ce }
             catch (_: Exception) { str(R.string.voice_realtime_test_failed) }

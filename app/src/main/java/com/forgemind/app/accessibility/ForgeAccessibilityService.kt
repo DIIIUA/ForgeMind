@@ -130,8 +130,10 @@ class ForgeAccessibilityService : AccessibilityService() {
         val ev = event ?: return
         if (ev.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = ev.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isEmpty() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
+        if (pkg.isEmpty() || pkg == "android" || pkg == "com.android.systemui") return
         if (pkg in knownImePackages) return
+        _foregroundPackage.value = pkg
+        if (pkg == packageName) return
         lastForegroundAppPkg = pkg
     }
 
@@ -1992,6 +1994,9 @@ class ForgeAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private val _foregroundPackage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        val foregroundPackage: kotlinx.coroutines.flow.StateFlow<String?> = _foregroundPackage
+
         const val MAX_BATCH_STEPS = 25
         internal const val MAX_DOM_DEPTH = 48
         internal const val MAX_DOM_VISITED = 4000

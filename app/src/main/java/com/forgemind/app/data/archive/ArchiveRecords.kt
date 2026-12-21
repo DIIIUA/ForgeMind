@@ -6,7 +6,7 @@ import com.forgemind.app.data.usage.UsageAttemptRecord
 import com.forgemind.app.scheduling.ScheduledPrompt
 import kotlinx.serialization.KSerializer
 
-data class ArchiveManifestMetadata(val formatVersion:Int=10,val exportedAt:Long=0,
+data class ArchiveManifestMetadata(val formatVersion:Int=11,val exportedAt:Long=0,
     val attachmentPaths:Map<String,String> = emptyMap(),val missingAttachments:List<MissingArchiveAttachment> = emptyList(),
     val missingKnowledgeSources:List<String> = emptyList())
 

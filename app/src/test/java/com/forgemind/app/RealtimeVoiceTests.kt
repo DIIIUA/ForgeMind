@@ -89,14 +89,16 @@ class RealtimeVoiceTests {
         assertNotNull(grok["audio"]); assertNull(grok["input_audio_format"])
         assertNull(grok["input_audio_transcription"])
     }
-    @Test fun `frontend exposes only delegated chat operations and cannot target another chat`() {
+    @Test fun `every provider exposes the same chat bound voice ecosystem`() {
         for (protocol in RealtimeVoiceProtocol.entries) {
             val setup = RealtimeWire(RealtimeVoiceProfile(protocol = protocol)).setup("voice")
             val tools = if (protocol == RealtimeVoiceProtocol.GEMINI_LIVE)
                 setup["setup"]!!.jsonObject["tools"]!!.jsonArray.single().jsonObject["functionDeclarations"]!!.jsonArray
                 else setup["session"]!!.jsonObject["tools"]!!.jsonArray
-            assertEquals(setOf("chat_agent_dispatch", "chat_agent_status", "chat_agent_cancel"), tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet())
-            assertFalse(tools.toString().contains("session_id")); assertFalse(tools.toString().contains("chat_id"))
+            assertEquals(VoiceAgentEnvironment.tools, tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet())
+            assertTrue(tools.toString().contains("session_id"))
+            val own=tools.single {it.jsonObject["name"]!!.jsonPrimitive.content=="voice_read_conversation"}.jsonObject
+            assertFalse(own.toString().contains("session_id"));assertFalse(own.toString().contains("chat_id"))
         }
     }
     @Test fun `audio and transcript protocols normalize both current and old realtime events`() {

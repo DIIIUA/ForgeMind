@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">पढ़ना · %1$s</string>
+    <string name="tool_action_edit_fmt">संपादन · %1$s</string>
+    <string name="tool_action_object_fmt">कार्रवाइयाँ · %1$s</string>
+    <string name="tool_action_progress_fmt">%2$d में से %1$d पूर्ण</string>
+    <string name="tool_action_errors_fmt">त्रुटियाँ: %1$d</string>
+    <string name="tool_action_expand">समूह खोलें</string>
+    <string name="tool_action_collapse">समूह समेटें</string>
+</resources>

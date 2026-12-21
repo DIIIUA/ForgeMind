@@ -14,6 +14,8 @@ import com.forgemind.app.ui.recovery.RecoveryArtifactsDialog
 
 @Composable
 internal fun RecoveryArtifactsControls(vm:MainViewModel) {
+    com.forgemind.app.ui.components.SettingsDisclosure(title = stringResource(R.string.recovery_artifacts_title), initiallyExpanded = false) {
+
     val context=LocalContext.current
     val recovery=remember(context){(context.applicationContext as ForgeMindApp).container.databaseRecovery}
     var open by remember{mutableStateOf(false)}
@@ -28,4 +30,6 @@ internal fun RecoveryArtifactsControls(vm:MainViewModel) {
     if(open)RecoveryArtifactsDialog(recovery,onDismiss={open=false},onRestore={token->
         open=false;vm.previewRecoveryArtifact(token)
     })
+
+    }
 }

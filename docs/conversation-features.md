@@ -1,4 +1,6 @@
-# Conversation features in 0.2.37-alpha
+# Conversation features in 0.2.59-alpha
+
+Spark conversations support realtime voice and typed input with their own provider/model, context settings and saved history. A voice assistant can discover application tools, create an ordinary task chat with a text-model selection, and inspect task status. A queued clarification is delivered on the next available agent step; it is not an immediate interruption. Task cancellation is explicit.
 
 The direct Demo and SF1-unlocked edition share these chat controls; workspace capacity limits still apply.
 

@@ -60,13 +60,11 @@ import com.forgemind.app.data.model.EdgeModuleType
 import com.forgemind.app.data.model.EdgeQuickAction
 import com.forgemind.app.data.model.EdgeTriggerConfig
 import com.forgemind.app.data.model.EdgeWorkspaceConfig
-import com.forgemind.app.data.model.SttProviderType
 import com.forgemind.app.data.model.TriggerCondition
 import com.forgemind.app.data.model.TriggerShape
 import com.forgemind.app.data.model.UiThemeSettings
 import com.forgemind.app.floating.FloatingChatService
 import com.forgemind.app.i18n.LocaleHelper
-import com.forgemind.app.voice.SttFallbackPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -81,11 +79,11 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import com.forgemind.app.data.model.AutoSpeakMode
+import com.forgemind.app.data.model.SpeechConnections
 
 /**
  * Always-on overlay service for ForgeMind's Edge Workspace mode & global AI Marquee Ticker:
@@ -133,7 +131,8 @@ class EdgeWorkspaceService : Service() {
         var touching: Boolean = false,
         /** A config change arrived while the button was busy; apply it once the gesture or snap ends. */
         var needsResync: Boolean = false,
-        var themeDirty: Boolean = false
+        var themeDirty: Boolean = false,
+        var cancelCaptureGesture: (() -> Unit)? = null
     ) {
         val busy: Boolean get() = touching || snapAnimator?.isRunning == true
     }
@@ -146,7 +145,7 @@ class EdgeWorkspaceService : Service() {
 
     private var currentConfig: EdgeWorkspaceConfig = EdgeWorkspaceConfig()
     private val activeSessionIdFlow = MutableStateFlow<String?>(null)
-    private var ownsVoiceRecording: Boolean = false
+    private var edgeDictation: com.forgemind.app.voice.EdgeDictationBridge? = null
     private var lastApprovalIds: Set<String> = emptySet()
     private val autoOpenedApprovalTriggerIds = mutableSetOf<String>()
     private var lastRunningFlag: Boolean = false
@@ -198,6 +197,7 @@ class EdgeWorkspaceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        android.util.Log.i("ForgeMindEdge", "lifecycle=create")
         activeInstance = this
         _isRunning.value = true
         ensureChannel()
@@ -221,6 +221,7 @@ class EdgeWorkspaceService : Service() {
                 observeTheme(app)
                 observeConfig(app)
                 observeOpenWindows()
+                observeExternalAppReturn()
                 observeTouchZones()
                 observeQuickActionStates(app)
                 observeAgentSignals(app)
@@ -230,6 +231,28 @@ class EdgeWorkspaceService : Service() {
                 }
                 pendingStorageIntents.toList().forEach(::handleStorageReadyIntent)
                 pendingStorageIntents.clear()
+            }
+        }
+    }
+
+    private fun observeExternalAppReturn() {
+        val tracker = EdgeExternalReturn()
+        val home = packageManager.resolveActivity(
+            android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME),
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        serviceScope.launch {
+            kotlinx.coroutines.flow.combine(
+                EdgeWorkspaceBridge.isStageVisible, EdgeWorkspaceBridge.openTriggerIds,
+                com.forgemind.app.accessibility.ForgeAccessibilityService.foregroundPackage
+            ) { visible, ids, foreground -> Triple(visible, ids, foreground) }.collect { (visible, ids, foreground) ->
+                if (tracker.observe(visible, ids.isNotEmpty(), foreground, packageName, home)) {
+                    val locked = (getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+                    if (!locked && storageReady) {
+                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            ids.lastOrNull()?.let { EdgeWorkspaceBridge.openTriggerWindow(this@EdgeWorkspaceService, it, currentConfig.allowMultiWindow) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -248,6 +271,15 @@ class EdgeWorkspaceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             rememberActive(this,false); EdgeWorkspaceBridge.closeAll(); stopSelf(); return START_NOT_STICKY
+        }
+        if (intent == null) {
+            val wasActive = getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
+            if (!EdgeServiceLifecyclePolicy.restoreNullStart(wasActive, Settings.canDrawOverlays(this))) {
+                android.util.Log.i("ForgeMindEdge", "lifecycle=restore_skipped")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            android.util.Log.i("ForgeMindEdge", "lifecycle=system_restore")
         }
         if (storageReady) handleStorageReadyIntent(intent)
         else if (intent != null) pendingStorageIntents += Intent(intent)
@@ -309,7 +341,7 @@ class EdgeWorkspaceService : Service() {
             rebindCallback = {
                 mainHandler.post {
                     if (activeInstance === this) {
-                        enterStorageForeground(withMicrophone = ownsVoiceRecording)
+                        enterStorageForeground(withMicrophone = isVoiceCaptureActive())
                     }
                 }
             }
@@ -353,11 +385,14 @@ class EdgeWorkspaceService : Service() {
             }.isSuccess)
         }
         if (!inForeground) {
+            android.util.Log.w("ForgeMindEdge", "lifecycle=foreground_start_failed")
             stopSelf()
             return START_NOT_STICKY
         }
         rememberActive(this, true)
-        return START_NOT_STICKY
+        // Restore the user-enabled overlay after ordinary process reclamation. Do not redeliver actions.
+        // This cannot override HyperOS LockScreenClean/force-stop: the OEM cleaner needs an exception.
+        return START_STICKY
     }
 
     /** Dynamically promotes/demotes FGS microphone type on API 34+ so background voice capture works cleanly. */
@@ -385,6 +420,7 @@ class EdgeWorkspaceService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        android.util.Log.w("ForgeMindEdge", "lifecycle=timeout type=$fgsType")
         // Defensive handler for Android 15+ FGS timeouts so the process is never force-crashed.
         stopSelf(startId)
     }
@@ -398,6 +434,7 @@ class EdgeWorkspaceService : Service() {
     }
 
     override fun onDestroy() {
+        android.util.Log.i("ForgeMindEdge", "lifecycle=destroy")
         val stillActive = com.forgemind.app.notifications.UnifiedStatusNotification.updateEdge(
             context = this,
             active = false,
@@ -411,13 +448,8 @@ class EdgeWorkspaceService : Service() {
         _isTickerOverlayVisible.value = false
         val app = application as? ForgeMindApp
         app?.container?.voiceCaptureCoordinator?.registerMicrophoneForegroundPromoter(null)
-        if (ownsVoiceRecording && app != null) {
-            ownsVoiceRecording = false
-            runCatching { app.container.audioRecorder.cancelRecording() }
-            runCatching { app.container.sttManager.cancelAndroidSpeech() }
-            runCatching { app.container.ttsManager.onUserMicFinished() }
-            app.container.voiceCaptureCoordinator.resetBusy()
-        }
+        edgeDictation?.cancelOwned()
+        edgeDictation = null
         cancelFlightAnimation(invokeCleanup = false)
         removeTickerOverlay()
         removeAllTriggers()
@@ -785,6 +817,8 @@ class EdgeWorkspaceService : Service() {
     private fun removeAllTriggers() {
         val wm = windowManager ?: return
         triggerHolders.values.toList().forEach { holder ->
+            holder.cancelCaptureGesture?.invoke()
+            holder.cancelCaptureGesture = null
             holder.pulseAnimator?.cancel()
             holder.needsResync = false
             stopSnap(holder)
@@ -1334,6 +1368,8 @@ class EdgeWorkspaceService : Service() {
     private fun removeTriggerHolder(id: String) {
         val wm = windowManager ?: return
         val holder = triggerHolders.remove(id) ?: return
+        holder.cancelCaptureGesture?.invoke()
+        holder.cancelCaptureGesture = null
         holder.pulseAnimator?.cancel()
         holder.needsResync = false
         stopSnap(holder)
@@ -1687,10 +1723,14 @@ class EdgeWorkspaceService : Service() {
             .start()
     }
 
+    private fun isVoiceTrigger(trig: EdgeTriggerConfig): Boolean = trig.quickControl?.let {
+        com.forgemind.app.quickcontrols.QuickControlActions.legacy(it.id) == EdgeQuickAction.VOICE_INPUT
+    } ?: (trig.quickAction == EdgeQuickAction.VOICE_INPUT)
+
     private fun isVoiceCaptureActive(): Boolean {
         val app = application as? ForgeMindApp ?: return false
-        return app.container.audioRecorder.isRecording.value ||
-            app.container.sttManager.isAndroidListening.value
+        return com.forgemind.app.voice.EdgeDictationPolicy.capturing(app.container.chatDictation.state.value,
+            app.container.audioRecorder.isRecording.value, app.container.sttManager.isAndroidListening.value)
     }
 
     /** Toggle buttons on the edge light up while their function is on, instead of showing a toast. */
@@ -1710,6 +1750,10 @@ class EdgeWorkspaceService : Service() {
     private var quickMcpEnabled: Map<String, Boolean> = emptyMap()
     private fun quickControlIsOn(binding: com.forgemind.app.data.model.QuickControlBinding?): Boolean {
         if (binding == null) return false
+        com.forgemind.app.quickcontrols.QuickControlActions.speechConnectionId(binding.id)?.let { id ->
+            val voice = (application as? ForgeMindApp)?.container?.settingsRepo?.voiceSettings?.value ?: return false
+            return voice.speechConnections.firstOrNull { it.id == id }?.let { SpeechConnections.isSelected(voice,it) } == true
+        }
         com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)?.let { return quickMcpEnabled[it] == true }
         com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)?.let { return quickActionIsOn(it) }
         val spec = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id) ?: return false
@@ -1721,6 +1765,10 @@ class EdgeWorkspaceService : Service() {
 
     private fun refreshQuickActionVisuals() {
         triggerHolders.entries.toList().forEach { (id, holder) ->
+            speechControlTitle(holder.config.quickControl)?.let { title ->
+                holder.visualView.findViewWithTag<TextView>("quick-speech-label")?.text=title
+                holder.view.contentDescription=title
+            }
             val on = if (holder.config.quickControl != null) quickControlIsOn(holder.config.quickControl)
                 else holder.config.quickAction?.let { quickActionIsOn(it) } ?: return@forEach
             if (litQuickActions[id] != on) {
@@ -1728,6 +1776,17 @@ class EdgeWorkspaceService : Service() {
                 updateTriggerActiveVisual(id, isOpen = EdgeWorkspaceBridge.isTriggerOpen(id))
             }
         }
+    }
+
+    private fun speechControlTitle(binding:com.forgemind.app.data.model.QuickControlBinding?):String? {
+        if(binding==null) return null
+        val field=com.forgemind.app.quickcontrols.SpeechQuickField.parse(binding.id)
+        val id=com.forgemind.app.quickcontrols.QuickControlActions.speechConnectionId(binding.id) ?: field?.connectionId ?: return null
+        val record=(application as? ForgeMindApp)?.container?.settingsRepo?.voiceSettings?.value?.speechConnections?.firstOrNull {it.id==id}
+            ?: return getString(R.string.speech_connection_unavailable)
+        if(field==null) return record.name
+        val label=getString(when(field.field) {"model"->R.string.voice_model;"voice"->R.string.voice_voice;else->R.string.settings_language_label})
+        return "${record.name} · $label"
     }
 
     private fun observeQuickActionStates(app: ForgeMindApp) {
@@ -1751,12 +1810,11 @@ class EdgeWorkspaceService : Service() {
                 app.container.browserController.turboModeEnabled,
                 app.container.settingsRepo.voiceSettings,
                 app.container.audioRecorder.isRecording,
-                app.container.sttManager.isAndroidListening
-            ) { _, _, audioRec, androidListening -> audioRec || androidListening }
-                .collectLatest { voiceActive ->
-                    if (!voiceActive) {
-                        ownsVoiceRecording = false
-                    }
+                app.container.sttManager.isAndroidListening,
+                app.container.chatDictation.state
+            ) { _, _, audioRec, androidListening, dictation ->
+                com.forgemind.app.voice.EdgeDictationPolicy.capturing(dictation, audioRec, androidListening)
+            }.collectLatest { voiceActive ->
                     promoteMicrophoneForeground(voiceActive)
                     refreshQuickActionVisuals()
                     updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, voiceActive)
@@ -1800,7 +1858,7 @@ class EdgeWorkspaceService : Service() {
 
     private fun updateTriggerPulseStates(running: Boolean, hasApprovals: Boolean, recording: Boolean) {
         triggerHolders.values.forEach { holder ->
-            val isVoiceTrigger = holder.config.quickAction == EdgeQuickAction.VOICE_INPUT
+            val isVoiceTrigger = isVoiceTrigger(holder.config)
             val isTickerTrigger = holder.config.quickAction == EdgeQuickAction.TOGGLE_TICKER
             val isApprovalRelevant = holder.config.autoShowCondition == TriggerCondition.ON_APPROVAL ||
                 (com.forgemind.app.quickcontrols.QuickControlActions.opensOwnWindow(holder.config) && !holder.config.isMasterDock() &&
@@ -2022,7 +2080,8 @@ class EdgeWorkspaceService : Service() {
                     })
                 }
                 badgeRow.addView(TextView(this).apply {
-                    text = trig.title
+                    tag = "quick-speech-label"
+                    text = speechControlTitle(trig.quickControl) ?: trig.title
                     setTextColor(palette.textPrimary)
                     textSize = 11.5f
                     typeface = Typeface.DEFAULT_BOLD
@@ -2121,8 +2180,16 @@ class EdgeWorkspaceService : Service() {
         var lifted = false
         var dragging = false
         var editingAtDown = false
+        var voiceHold = false
+        var voiceHoldToken: String? = null
 
         fun holder() = triggerHolders[triggerId]
+
+        if (holder()?.config?.let(::isVoiceTrigger) == true) {
+            view.contentDescription = getString(R.string.chat_voice_input_desc)
+            // Accessibility click uses a latched start/stop even when touch is hold-to-talk.
+            view.setOnClickListener { holder()?.config?.let(::onTriggerActivated) }
+        }
 
         val liftRunnable = Runnable {
             if (moved) return@Runnable
@@ -2167,10 +2234,21 @@ class EdgeWorkspaceService : Service() {
                     lifted = false
                     dragging = false
                     editingAtDown = editMode
-                    mainHandler.postDelayed(liftRunnable, LIFT_DELAY_MS)
+                    val mode = (application as? ForgeMindApp)?.container?.settingsRepo?.voiceSettings?.value?.dictationMode
+                        ?: com.forgemind.app.data.model.DictationMode.TAP_TO_RECORD
+                    voiceHold = com.forgemind.app.voice.EdgeDictationPolicy.holdGesture(mode, !editMode, isVoiceTrigger(trig))
+                    if (voiceHold) {
+                        performHaptic()
+                        voiceHoldToken = startEdgeHoldDictation()
+                        holder()?.cancelCaptureGesture = {
+                            voiceHoldToken?.let { edgeDictation?.releaseHold(it, cancelled = true) }
+                            voiceHoldToken = null
+                        }
+                    } else mainHandler.postDelayed(liftRunnable, LIFT_DELAY_MS)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (voiceHold) return@setOnTouchListener true
                     val dx = ev.rawX - startRawX
                     val dy = ev.rawY - startRawY
                     if (!moved && hypot(dx.toDouble(), dy.toDouble()) > dragSlop) {
@@ -2199,6 +2277,14 @@ class EdgeWorkspaceService : Service() {
                     mainHandler.removeCallbacks(liftRunnable)
                     val cancelled = ev.actionMasked == MotionEvent.ACTION_CANCEL
                     holder()?.touching = false
+                    if (voiceHold) {
+                        voiceHoldToken?.let { edgeDictation?.releaseHold(it, cancelled) }
+                        voiceHoldToken = null
+                        voiceHold = false
+                        holder()?.cancelCaptureGesture = null
+                        finishGesture()
+                        return@setOnTouchListener true
+                    }
                     when {
                         dragging -> {
                             if (lifted) settleVisual()
@@ -2361,9 +2447,15 @@ class EdgeWorkspaceService : Service() {
         trig.quickControl?.let { binding ->
             val app = application as? ForgeMindApp ?: return
             val legacy = com.forgemind.app.quickcontrols.QuickControlActions.legacy(binding.id)
+            val speech = com.forgemind.app.quickcontrols.QuickControlActions.speechConnectionId(binding.id)
             val mcp = com.forgemind.app.quickcontrols.QuickControlActions.mcpServerId(binding.id)
             val setting = com.forgemind.app.quickcontrols.QuickSettingSchema.find(binding.id)
             when {
+                speech != null -> serviceScope.launch {
+                    try { app.container.settingsRepo.selectSpeechConnection(speech) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { showShortToast(getString(R.string.speech_connection_unavailable)) }
+                }
                 legacy != null -> executeQuickAction(legacy)
                 mcp != null -> serviceScope.launch {
                     try { app.container.quickSettings.setMcpServer(mcp) }
@@ -2376,7 +2468,8 @@ class EdgeWorkspaceService : Service() {
                     catch (_: Exception) { showShortToast("Настройка недоступна") }
                 }
                 com.forgemind.app.quickcontrols.QuickChatAction.fromId(binding.id) != null -> EdgeWorkspaceBridge.requestControl(this, binding)
-                setting != null -> EdgeWorkspaceBridge.openTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
+                com.forgemind.app.quickcontrols.SpeechQuickField.parse(binding.id) != null -> EdgeWorkspaceBridge.toggleTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
+                setting != null -> EdgeWorkspaceBridge.toggleTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
                 else -> showShortToast("Измените или удалите недоступную кнопку")
             }
             return
@@ -2505,178 +2598,75 @@ class EdgeWorkspaceService : Service() {
         }
     }
 
+    private fun edgeDictationBridge(app: ForgeMindApp): com.forgemind.app.voice.EdgeDictationBridge =
+        edgeDictation ?: com.forgemind.app.voice.EdgeDictationBridge(app.container.chatDictation, serviceScope,
+            resolveChat = {
+                val repo = app.container.settingsRepo
+                val db = app.container.db
+                val requested = repo.getActiveSessionId()?.takeIf(String::isNotBlank) ?: activeSessionIdFlow.value
+                val existing = requested?.let { db.sessionDao().getById(it) } ?: db.sessionDao().getAll().firstOrNull()
+                val sid = existing?.id ?: run {
+                    val provider = repo.getProviderConfig(repo.activeProviderId.value)
+                    val session = com.forgemind.app.data.db.ChatSessionEntity(java.util.UUID.randomUUID().toString(),
+                        getString(R.string.floating_new_chat), providerId = provider.providerId, modelId = provider.modelId)
+                    db.sessionDao().upsert(session); repo.setActiveSessionId(session.id); session.id
+                }
+                activeSessionIdFlow.value = sid
+                sid
+            }, settings = { app.container.settingsRepo.voiceSettings.value },
+            onText = { owner, text -> deliverEdgeDictation(app, owner, text) },
+            onError = { message ->
+                showShortToast(when (message) {
+                    "dictation_empty" -> getString(R.string.toast_recording_empty)
+                    "voice_capture_busy" -> getString(R.string.voice_capture_busy)
+                    else -> getString(R.string.floating_stt_err, message)
+                })
+            }).also { edgeDictation = it }
+
     private fun toggleVoiceInput(app: ForgeMindApp) {
-        val recorder = app.container.audioRecorder
-        val stt = app.container.sttManager
-        val coord = app.container.voiceCaptureCoordinator
-        val voice = app.container.settingsRepo.voiceSettings.value
-        when (
-            com.forgemind.app.voice.VoiceCaptureCoordinator.decideToggleAction(
-                isAndroidListening = stt.isAndroidListening.value,
-                isAudioRecording = recorder.isRecording.value,
-                isTranscribing = coord.isTranscribing.value,
-                hasRecordAudioPermission = hasRecordAudioPermission(),
-                sttProvider = voice.sttProvider
-            )
-        ) {
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_ANDROID_SPEECH -> {
-                stt.stopAndroidSpeech()
-            }
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.STOP_AUDIO_AND_TRANSCRIBE -> {
-                if (!coord.captureBusy.compareAndSet(false, true)) return
-                ownsVoiceRecording = false
-                coord.setTranscribing(true)
-                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, false)
-                serviceScope.launch(Dispatchers.IO) {
-                    var file: File? = null
-                    var micReleased = false
-                    try {
-                        file = recorder.stopRecording()
-                        withContext(Dispatchers.Main) { promoteMicrophoneForeground(false) }
-                        val wav = file
-                        if (wav != null && wav.exists() && wav.length() > 512) {
-                            val primary = stt.transcribeAudioFile(wav, voice)
-                            val result = if (primary.isFailure && SttFallbackPolicy.shouldTryAndroidFallback(voice.sttProvider, voice.sttAutoFallback)) {
-                                withContext(Dispatchers.Main) { showShortToast(getString(R.string.edge_voice_listening)) }
-                                stt.recognizeWithAndroidSpeech(voice.sttLanguage)
-                            } else primary
-                            app.container.ttsManager.onUserMicFinished()
-                            micReleased = true
-                            deliverRecognizedVoiceResult(app, result)
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                showShortToast(getString(R.string.toast_recording_empty))
-                            }
-                        }
-                    } finally {
-                        runCatching { file?.delete() }
-                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
-                        coord.resetBusy()
-                        withContext(Dispatchers.Main) {
-                            promoteMicrophoneForeground(false)
-                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
-                        }
-                    }
-                }
-            }
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.IGNORE_BUSY -> return
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.REQUIRE_PERMISSION -> {
-                showShortToast(getString(R.string.perm_mic_required))
-            }
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_ANDROID_SPEECH -> {
-                if (!coord.captureBusy.compareAndSet(false, true)) return
-                ownsVoiceRecording = true
-                promoteMicrophoneForeground(true)
-                app.container.ttsManager.onUserMicStarted()
-                updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
-                showShortToast(getString(R.string.edge_voice_listening))
-                serviceScope.launch(Dispatchers.IO) {
-                    var micReleased = false
-                    try {
-                        val result = stt.recognizeWithAndroidSpeech(voice.sttLanguage)
-                        app.container.ttsManager.onUserMicFinished()
-                        micReleased = true
-                        deliverRecognizedVoiceResult(app, result)
-                    } finally {
-                        ownsVoiceRecording = false
-                        if (!micReleased) app.container.ttsManager.onUserMicFinished()
-                        coord.resetBusy()
-                        withContext(Dispatchers.Main) {
-                            promoteMicrophoneForeground(false)
-                            updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, isVoiceCaptureActive())
-                        }
-                    }
-                }
-            }
-            com.forgemind.app.voice.VoiceCaptureCoordinator.ToggleAction.START_AUDIO_RECORDING -> {
-                if (!coord.captureBusy.compareAndSet(false, true)) return
-                promoteMicrophoneForeground(true)
-                app.container.ttsManager.onUserMicStarted()
-                val file = File(cacheDir, "edge_voice_${System.currentTimeMillis()}.wav")
-                val startRes = recorder.startRecording(file)
-                if (startRes.isSuccess) {
-                    ownsVoiceRecording = true
-                    updateTriggerPulseStates(lastRunningFlag, lastApprovalFlag, true)
-                    showShortToast(getString(R.string.edge_voice_listening))
-                } else {
-                    promoteMicrophoneForeground(false)
-                    app.container.ttsManager.onUserMicFinished()
-                    val reason = startRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                    showShortToast(reason ?: getString(R.string.floating_mic_err))
-                }
-                coord.captureBusy.set(false)
-            }
+        if (app.container.voiceCaptureCoordinator.routeHandsFreeAction()) return
+        if (app.container.chatDictation.state.value == null && !hasRecordAudioPermission()) {
+            showShortToast(getString(R.string.perm_mic_required)); return
         }
+        edgeDictationBridge(app).toggle()
     }
 
-    private suspend fun deliverRecognizedVoiceResult(app: ForgeMindApp, result: Result<String>) {
-        result.onSuccess { raw ->
-            val cleaned = com.forgemind.app.voice.SttHallucinationFilter.clean(raw)
-            if (cleaned.isBlank()) {
-                withContext(Dispatchers.Main) { showShortToast(getString(R.string.toast_recording_empty)) }
+    private fun startEdgeHoldDictation(): String? {
+        val app = application as? ForgeMindApp ?: return null
+        if (app.container.chatDictation.state.value == null && !hasRecordAudioPermission()) {
+            showShortToast(getString(R.string.perm_mic_required)); return null
+        }
+        return edgeDictationBridge(app).pressHold()
+    }
+
+    private suspend fun deliverEdgeDictation(app: ForgeMindApp, owner: com.forgemind.app.voice.ChatDictationState, text: String) {
+        val c = app.container
+        fun saveDraft() {
+            val draft = c.chatDrafts.get(owner.sessionId)
+            c.chatDrafts.set(owner.sessionId, draft.copy(text = listOf(draft.text, text).filter(String::isNotBlank).joinToString("\n")))
+            c.chatDrafts.flushSoon()
+        }
+        try {
+            val selected = c.settingsRepo.getActiveSessionId()?.takeIf(String::isNotBlank) ?: activeSessionIdFlow.value
+            if (com.forgemind.app.voice.EdgeDictationPolicy.saveAsDraft(owner, selected, c.chatDrafts.get(owner.sessionId).commandMode)) {
+                saveDraft()
+                if (selected != owner.sessionId) showShortToast(getString(R.string.dictation_saved_original_chat))
                 return
             }
-            val sid = app.container.settingsRepo.getActiveSessionId()?.takeIf { it.isNotBlank() }
-                ?: activeSessionIdFlow.value
-                ?: app.container.db.sessionDao().getAll().firstOrNull()?.id
-                ?: run {
-                    val provId = app.container.settingsRepo.activeProviderId.value
-                    val prov = app.container.settingsRepo.getProviderConfig(provId)
-                    val newSession = com.forgemind.app.data.db.ChatSessionEntity(
-                        id = java.util.UUID.randomUUID().toString(),
-                        title = cleaned.take(42),
-                        providerId = prov.providerId,
-                        modelId = prov.modelId
-                    )
-                    app.container.db.sessionDao().upsert(newSession)
-                    app.container.settingsRepo.setActiveSessionId(newSession.id)
-                    activeSessionIdFlow.value = newSession.id
-                    newSession.id
-                }
-            if (sid.isNotBlank()) {
-                activeSessionIdFlow.value = sid
-                val latestVoice = app.container.settingsRepo.voiceSettings.value
-                val shouldInterrupt = latestVoice.voiceInterruptMode.shouldInterrupt(isWindowed = true)
-                val onReply: (String) -> Unit = { reply ->
-                    app.container.ttsManager.speakAutoReply(null, reply, app.container.settingsRepo.voiceSettings.value)
-                }
-                if (shouldInterrupt) {
-                    try {
-                        val sent = app.container.agentEngine.sendUserTurnImmediately(
-                            sessionId = sid,
-                            text = cleaned,
-                            attachments = emptyList(),
-                            onReplyComplete = onReply
-                        )
-                        withContext(Dispatchers.Main) {
-                            showShortToast(if (sent) cleaned.take(48) else getString(R.string.floating_send_stopped))
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        withContext(Dispatchers.Main) {
-                            showShortToast(err.message ?: getString(R.string.floating_msg_not_sent))
-                        }
-                    }
-                } else if (!latestVoice.autoSendAfterVoice) {
-                    val existingDraft = app.container.chatDrafts.get(sid)
-                    val merged = listOf(existingDraft.text.trim(), cleaned).filter { it.isNotBlank() }.joinToString(" ")
-                    app.container.chatDrafts.set(sid, existingDraft.copy(text = merged))
-                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
-                } else {
-                    app.container.agentEngine.sendUserTurn(
-                        sessionId = sid,
-                        userText = cleaned,
-                        attachments = emptyList(),
-                        onReplyComplete = onReply
-                    )
-                    withContext(Dispatchers.Main) { showShortToast(cleaned.take(48)) }
-                }
+            if(c.db.sessionDao().getById(owner.sessionId)?.chatMode=="spark") {
+                if(c.settingsRepo.voiceSettings.value.voiceInterruptMode.shouldInterrupt(owner.origin)) c.realtimeVoice.interruptSpark(owner.sessionId)
+                c.realtimeVoice.sendSparkText(owner.sessionId,text)
+                return
             }
-        }.onFailure { err ->
-            withContext(Dispatchers.Main) {
-                showShortToast(err.message?.takeIf { it.isNotBlank() } ?: getString(R.string.floating_stt_err))
-            }
+            val onReply: (String) -> Unit = { reply -> c.ttsManager.speakAutoReply(null, reply, c.settingsRepo.voiceSettings.value) }
+            if (c.settingsRepo.voiceSettings.value.voiceInterruptMode.shouldInterrupt(owner.origin)) {
+                if (!c.agentEngine.sendUserTurnImmediately(owner.sessionId, text, emptyList(), onReplyComplete = onReply)) {
+                    saveDraft(); showShortToast(getString(R.string.floating_send_stopped))
+                }
+            } else c.agentEngine.sendUserTurn(owner.sessionId, text, emptyList(), onReplyComplete = onReply)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { saveDraft(); throw cancelled }
+        catch (failure: Exception) {
+            saveDraft(); showShortToast(failure.message ?: getString(R.string.floating_msg_not_sent))
         }
     }
 

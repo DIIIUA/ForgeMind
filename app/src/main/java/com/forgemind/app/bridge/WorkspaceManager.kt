@@ -1004,6 +1004,8 @@ class WorkspaceManager(
         }
     }
 
+    class SnapshotNotFoundException(val snapshotId: String) : IllegalStateException("Snapshot not found: $snapshotId")
+
     class SnapshotRestoreConflictException(
         val snapshotId: String,
         val filePath: String,
@@ -1185,7 +1187,7 @@ class WorkspaceManager(
         requiredSessionId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found: $snapshotId")
+            val snap = snapshotDao.getById(snapshotId) ?: throw SnapshotNotFoundException(snapshotId)
             if (requiredSessionId != null && snap.sessionId != requiredSessionId) {
                 error("Snapshot '$snapshotId' does not belong to the active chat session")
             }
@@ -1281,7 +1283,7 @@ class WorkspaceManager(
     ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val snap = snapshotDao.getById(snapshotId) ?: error("Snapshot not found")
+                val snap = snapshotDao.getById(snapshotId) ?: throw SnapshotNotFoundException(snapshotId)
                 if (requiredSessionId != null && snap.sessionId != requiredSessionId) {
                     error("Snapshot '$snapshotId' does not belong to the active chat session")
                 }
@@ -1763,23 +1765,31 @@ class WorkspaceManager(
         path: String,
         internalProject: String = "default",
         sshServer: String? = null,
-        userConfirmed: Boolean = false
+        userConfirmed: Boolean = false,
+        dryRun: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            if (env == WorkspaceEnvType.TERMUX_SSH) require(userConfirmed) { "Deletion in Termux requires explicit user confirmation" }
+            val clean = path.trim()
+            if (clean.isEmpty() || clean == "." || clean == "./" || clean == "/" || clean == "~") {
+                error("Cannot delete the environment root directory ('$path')")
+            }
+            if (env == WorkspaceEnvType.TERMUX_SSH && !dryRun) require(userConfirmed) { "Deletion in Termux requires explicit user confirmation" }
             if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesRemoteBridge(sshServer) && termuxBridge.remote.available()) {
+                if (dryRun) {
+                    val info = termuxBridge.remote.files("stat", termuxBridge.remotePath(path, sshServer))
+                    check(info.getBoolean("exists")) { "Object not found: $path" }
+                    return@runCatching "Dry run: would delete in Termux: $path. No files were deleted."
+                }
                 termuxBridge.remote.files("delete", termuxBridge.remotePath(path, sshServer), confirmed = userConfirmed)
                 return@runCatching "Deleted in Termux: $path"
             }
             if (env == WorkspaceEnvType.TERMUX_SSH && termuxBridge.usesSharedTerminal(sshServer)) {
                 val file = directTermuxFile(path)
                 requireMutableTermuxItem(file)
-                check(file.exists() && file.deleteRecursively()) { "Could not delete: $path" }
+                check(file.exists()) { "Object not found: $path" }
+                if (dryRun) return@runCatching "Dry run: would delete in Termux: $path. No files were deleted."
+                check(file.deleteRecursively()) { "Could not delete: $path" }
                 return@runCatching "Deleted in Termux: $path"
-            }
-            val clean = path.trim()
-            if (clean.isEmpty() || clean == "." || clean == "./" || clean == "/" || clean == "~") {
-                error("Cannot delete the environment root directory ('$path')")
             }
             when (env) {
                 WorkspaceEnvType.INTERNAL -> {
@@ -1787,6 +1797,7 @@ class WorkspaceManager(
                     val target = resolveSafeInternal(root, clean)
                     if (target.canonicalFile == root.canonicalFile) error("Cannot delete workspace root")
                     if (!target.exists()) error("File or folder not found: $path")
+                    if (dryRun) return@runCatching "Dry run: would delete ${if (target.isDirectory) "folder and its contents" else "file"}: $path. No files were deleted."
                     if (!target.deleteRecursively()) error("Failed to delete: $path")
                     "Deleted: $path"
                 }
@@ -1795,17 +1806,23 @@ class WorkspaceManager(
                     val target = resolveSafeDeviceStorage(clean)
                     if (target.canonicalFile == root.canonicalFile) error("Cannot delete Phone Storage root")
                     if (!target.exists()) error("File or folder not found in Phone Storage: $path")
+                    if (dryRun) return@runCatching "Dry run: would delete in Phone Storage: $path. No files were deleted."
                     if (!target.deleteRecursively()) error("Failed to delete in Phone Storage: $path")
                     "Deleted in Phone Storage: $path"
                 }
                 WorkspaceEnvType.TERMUX_SSH -> {
-                    val remote = termuxBridge.withSftp(sshServer) { _, baseDir ->
+                    val remote = termuxBridge.withSftp(sshServer) { channel, baseDir ->
                         val resolved = resolveRemotePath(baseDir, clean)
                         if (resolved.trimEnd('/') == baseDir.trimEnd('/') || resolved.trimEnd('/') == "/") {
                             error("Cannot delete SSH project root: $resolved")
                         }
+                        if (dryRun) {
+                            // SFTP metadata only. Never send rm or a delete RPC during a preview.
+                            channel.lstat(resolved)
+                        }
                         resolved
                     }
+                    if (dryRun) return@runCatching "Dry run: would delete in Termux/SSH: $remote. No files were deleted."
                     val res = termuxBridge.runCommand("rm -rf ${TermuxBridge.shellSingleQuote(remote)}", serverHint = sshServer)
                     if (res.error != null || res.exitCode != 0) {
                         error(res.stderr.ifBlank { res.error ?: "Delete failed" })
@@ -1817,6 +1834,7 @@ class WorkspaceManager(
                     if (normPath.isBlank()) error("Cannot delete the SAF root folder")
                     val doc = resolveSafDocument(normPath, createDirs = false) ?: error("Not found: $path")
                     if (doc.uri == safRootUri) error("Cannot delete the SAF root folder")
+                    if (dryRun) return@runCatching "Dry run: would delete SAF item: $normPath. No files were deleted."
                     if (!doc.delete()) error("Failed to delete SAF item: $path")
                     "Deleted in SAF: $normPath"
                 }

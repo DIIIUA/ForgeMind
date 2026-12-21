@@ -1,0 +1,9 @@
+<resources>
+    <string name="tool_action_read_fmt">Читання · %1$s</string>
+    <string name="tool_action_edit_fmt">Зміни · %1$s</string>
+    <string name="tool_action_object_fmt">Дії · %1$s</string>
+    <string name="tool_action_progress_fmt">Завершено %1$d із %2$d</string>
+    <string name="tool_action_errors_fmt">Помилок: %1$d</string>
+    <string name="tool_action_expand">Розгорнути групу</string>
+    <string name="tool_action_collapse">Згорнути групу</string>
+</resources>

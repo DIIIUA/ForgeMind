@@ -16,6 +16,7 @@ import com.forgemind.app.data.model.WorkspaceEnvType
 import com.forgemind.app.data.prefs.SettingsRepository
 import com.forgemind.app.llm.LlmToolSpec
 import com.forgemind.app.data.model.ConversationBranching
+import com.forgemind.app.data.model.NewChatModelPolicy
 import kotlinx.serialization.json.put
 import com.forgemind.app.voice.TtsManager
 import com.forgemind.app.web.AgentBrowserController
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -90,7 +92,8 @@ internal class AppLeverTools(
     private val mcpManager: com.forgemind.app.mcp.McpClientManager? = null,
     private val termuxPackageInventory: com.forgemind.app.bridge.TermuxPackageInventoryManager? = null,
     private val summarizeCommandTasks: suspend (Int) -> List<String> = { emptyList() },
-    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null
+    private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null,
+    private val onReadCurrentInstructions: suspend (String, JsonObject) -> JsonObject = { _, _ -> error("Instruction reader unavailable") }
 ) {
 
     private suspend fun reconcileOpenTabsWithDisk(internalProject: String): List<EditorTabSnapshot> {
@@ -167,6 +170,10 @@ internal class AppLeverTools(
     fun safeApprovalTools(): Set<String> = setOf("file_move", "snapshot_restore", "terminal_send", "browser_agent_eval_js")
 
     fun specs(): List<LlmToolSpec> = listOf(
+        spec("chat_read_instructions", "Reread the current application, model, global, assistant-profile and calling-chat instructions directly from live settings. Use when the user asks to reread instructions or reports an edit. Read all pages of this revision; apply updated editable sections instead of old copies. History and memory are not instructions. Does not run another model.",
+            objSchema(mapOf("offset_char" to intProp("UTF-16 offset, default 0"),
+                "limit_chars" to intProp("Page characters: 2..12000"),
+                "expected_revision" to strProp("Pass the revision from next_cursor; if it changed, restart pagination")))),
         spec("schedule_manage", "List or manage scheduled prompts in existing chats. Uses Android WorkManager with NetworkType.CONNECTED + 30s backoff: if the device is offline or in Doze at scheduled time, the task is deferred and runs once network returns (not skipped, and unknown outcomes after interruption are not auto-duplicated). Writes always require owner confirmation.",
             objSchema(mapOf(
                 "action" to strProp("list/create/update/pause/enable/delete/run_now"),
@@ -374,7 +381,7 @@ internal class AppLeverTools(
                         put("type", JsonPrimitive("array"))
                         put(
                             "description",
-                            JsonPrimitive("Array of up to ${AgentBrowserController.BATCH_STEP_LIMIT} steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
+                            JsonPrimitive("Array of up to ${AgentBrowserController.BATCH_STEP_LIMIT} steps: [{action: 'navigate'|'switch_tab'|'click'|'type'|'fill_form'|'select'|'press_enter'|'scroll'|'wait_selector'|'wait_text'|'wait'|'eval_js'|'extract_markdown'|'screenshot', tab_id?, new_tab?, url?, index?/element_index?/tag?, selector?, text?, value?, fields?, submit?, timeout_ms?, filename?}]")
                         )
                         put("items", buildJsonObject { put("type", JsonPrimitive("object")) })
                     },
@@ -510,7 +517,9 @@ internal class AppLeverTools(
             "Organize chats/folders and user-enabled task plans across the current chat, its main/root chat, branches, siblings, and child chats. Ordinary chat is not a planned task. plan_list_family inspects the whole chat tree (root, branches, siblings, children) and their task plan states; plan_get reads state/revision of any session; plan_enable/plan_reset request fresh owner approval with goal on the current chat or any branch/child/sibling/main chat (optional expected_revision/reset_completed when starting fresh over an inactive completed plan); once planning_enabled=true on that target session, plan_set/plan_step edit its plan. Completed steps of an active plan must remain recorded. create_session creates a linked child or sibling chat by default (link_to_parent=true) so tasks can be assigned to it immediately. handoff_get reads a saved model handoff, not user profile notes or the entire chat history.",
             objSchema(
                 mapOf(
-                    "action" to strProp("create_session | rename_session | create_folder | update_folder | assign_folder | pin | unpin | plan_list_family | plan_get | plan_enable | plan_reset | plan_set | plan_step | handoff_get"),
+                    "action" to strProp("model_options | create_session | rename_session | create_folder | update_folder | assign_folder | pin | unpin | plan_list_family | plan_get | plan_enable | plan_reset | plan_set | plan_step | handoff_get"),
+                    "provider_id" to strProp("For create_session: configured text AI provider ID from model_options. Omit to use new-chat defaults or the ordinary parent. A Spark never passes its realtime connection to an ordinary child chat."),
+                    "model_id" to strProp("For create_session: explicit text/agent model ID on the selected provider. Omit to use that provider's selected model or new-chat defaults. The new session always has chat_mode=chat."),
                     "goal" to strProp("For plan_enable / plan_reset: the user's explicit task goal. Requires fresh owner approval."),
                     "reset_completed" to boolProp("For plan_enable: reset previous completed steps to start a fresh plan in the target chat (auto-true when starting a new goal over an inactive completed plan)."),
                     "session_id" to strProp("Target session ID (defaults to current session; can target main/root chat, branches, siblings, or child chats)"),
@@ -741,7 +750,7 @@ internal class AppLeverTools(
                 val singleId = str("snapshot_id")?.trim()?.takeIf { it.isNotEmpty() }
                 val targetIds = if (batchIds.isNotEmpty()) batchIds else listOfNotNull(singleId)
                 if (targetIds.isEmpty()) {
-                    return ToolRunOutput("Missing required parameter: snapshot_id or snapshot_ids", isError = true)
+                    return ToolRunOutput("Missing required parameter: snapshot_id or snapshot_ids", isError = true, errorCode = "INVALID_ARGUMENTS", retryable = false)
                 }
                 val result = if (targetIds.size == 1) {
                     if (dryRun) {
@@ -803,7 +812,13 @@ internal class AppLeverTools(
                                 }
                             )
                         } else {
-                            ToolRunOutput("snapshot_restore error: ${err.message}", isError = true, errorCode = "SNAPSHOT_RESTORE_FAILED")
+                            val code = if (err is WorkspaceManager.SnapshotNotFoundException) "SNAPSHOT_NOT_FOUND" else "SNAPSHOT_RESTORE_FAILED"
+                            ToolRunOutput("snapshot_restore [$code]: ${err.message}", isError = true, errorCode = code, retryable = false,
+                                structuredData = buildJsonObject {
+                                    put("ok", false); put("error_code", code); put("tool", "snapshot_restore")
+                                    put("dry_run", dryRun)
+                                    put("snapshot_ids", buildJsonArray {targetIds.forEach {add(JsonPrimitive(it))}})
+                                })
                         }
                     }
                 )
@@ -2042,6 +2057,8 @@ internal class AppLeverTools(
                     allBranches=bool("all_branches",false)).toString())
             }
 
+            "chat_read_instructions" -> ToolRunOutput(onReadCurrentInstructions(sessionId, args).toString())
+
             "chat_manage" -> handleChatManage(args, sessionId, userConfirmed, ::str, ::int, ::bool)
 
             "chat_export_markdown" -> {
@@ -2301,12 +2318,31 @@ internal class AppLeverTools(
         val act = str("action")?.lowercase() ?: return ToolRunOutput("Missing required parameter: action", isError = true)
         val targetSid = ChatHistoryReadPolicy.target(str("session_id"),sessionId)
         if (targetSid == com.forgemind.app.mcp.ForgeMcpHostServer.MCP_HOST_SESSION_ID &&
-            act !in setOf("create_folder", "update_folder", "create_session")
+            act !in setOf("create_folder", "update_folder", "create_session", "model_options")
         ) {
             return com.forgemind.app.mcp.ForgeMcpHostServer.missingSessionContextOutput("chat_manage")
         }
         val database = db ?: return ToolRunOutput("Database is unavailable", isError = true)
         return when (act) {
+            "model_options" -> {
+                val settings=settingsRepo ?: return ToolRunOutput("Provider settings unavailable",isError=true)
+                val configs=settings.providerConfigs.value
+                val favorites=com.forgemind.app.agent.FallbackModel.fromFavorites(settings.favoriteModels.value,configs,settings.agentSettings.value.localOnlyMode)
+                val defaults=settings.agentSettings.value
+                val data=buildJsonObject {
+                    put("active_provider_id",settings.activeProviderId.value)
+                    put("default_provider_id",defaults.newChatProviderId);put("default_model_id",defaults.newChatModelId)
+                    put("providers",buildJsonArray {configs.values.forEach { cfg -> add(buildJsonObject {
+                        put("provider_id",cfg.providerId)
+                        put("name",cfg.customDisplayName.ifBlank {com.forgemind.app.data.model.ProviderType.findById(cfg.providerId)?.displayName ?: cfg.providerId})
+                        put("selected_model_id",cfg.modelId)
+                        put("known_models",buildJsonArray {(listOf(cfg.modelId)+cfg.savedModels+favorites.filter {it.providerId==cfg.providerId}.map {it.modelId})
+                            .filter {it.isNotBlank()}.distinct().forEach {add(JsonPrimitive(it))}})
+                    })}})
+                    put("usage","Choose provider_id and model_id for create_session. known_models is a saved list, not an exhaustive live catalog. Ordinary sessions use text/agent models, never the calling Spark's Live model. Existing failure rotation uses favorite models; no new rotation engine is needed.")
+                }
+                ToolRunOutput(data.toString(),structuredData=data)
+            }
             "handoff_get" -> {
                 val chat = database.sessionDao().getById(targetSid)
                     ?: return ToolRunOutput("Chat not found", isError = true)
@@ -2421,6 +2457,11 @@ internal class AppLeverTools(
             "create_session" -> {
                 val title = str("title")?.trim()?.ifBlank { "New Chat" } ?: "New Chat"
                 val cur = database.sessionDao().getById(sessionId)
+                val settings=settingsRepo ?: return ToolRunOutput("Provider settings unavailable",isError=true)
+                val choice=try { NewChatModelPolicy.resolve(settings.providerConfigs.value,settings.activeProviderId.value,
+                    settings.agentSettings.value,cur,str("provider_id"),str("model_id")) }
+                    catch(_:IllegalStateException) {return ToolRunOutput("Choose a configured text provider using chat_manage(action=model_options), then supply provider_id and model_id. No session was created.",isError=true)}
+                    catch(_:IllegalArgumentException) {return ToolRunOutput("The chosen new-chat model is unavailable under current settings. No session was created.",isError=true)}
                 val folderId = str("folder_id")?.takeIf { it.isNotBlank() } ?: cur?.folderId
                 val relationArg = str("relation")?.trim()?.lowercase().orEmpty()
                 val linkToParent = if (relationArg == "standalone") false else bool("link_to_parent", true)
@@ -2438,17 +2479,15 @@ internal class AppLeverTools(
                 }
                 val parentSess = resolvedParentId?.let { database.sessionDao().getById(it) }
                 val now = System.currentTimeMillis()
-                val newSess = ChatSessionEntity(
+                val newSess = NewChatModelPolicy.ordinary(ChatSessionEntity(
                     id = UUID.randomUUID().toString(),
                     title = title,
                     folderId = folderId,
-                    providerId = cur?.providerId ?: settingsRepo?.activeProviderId?.value ?: "openrouter",
-                    modelId = cur?.modelId ?: "",
                     workspaceEnv = cur?.workspaceEnv ?: "internal",
                     workspacePath = cur?.workspacePath ?: "default",
                     createdAt = now,
                     updatedAt = now
-                )
+                ),choice)
                 database.withTransaction {
                     database.sessionDao().upsert(newSess)
                     if (resolvedParentId != null && parentSess != null) {
@@ -2469,13 +2508,15 @@ internal class AppLeverTools(
                     put("ok", JsonPrimitive(true))
                     put("session_id", JsonPrimitive(newSess.id))
                     put("title", JsonPrimitive(title))
+                    put("provider_id",newSess.providerId);put("model_id",newSess.modelId);put("chat_mode",newSess.chatMode)
                     put("linked_to_family", JsonPrimitive(resolvedParentId != null))
                     resolvedParentId?.let { put("parent_session_id", JsonPrimitive(it)) }
                     put("root_session_id", JsonPrimitive(rootId))
                 }
                 ToolRunOutput(
                     text = "Created session \"$title\" (session_id=${newSess.id}" +
-                        (resolvedParentId?.let { ", parent_session_id=$it, root_session_id=$rootId" } ?: "") + ").",
+                        (resolvedParentId?.let { ", parent_session_id=$it, root_session_id=$rootId" } ?: "") + "). " +
+                        "chat_mode=chat, provider_id=${newSess.providerId}, model_id=${newSess.modelId}.",
                     structuredData = data
                 )
             }
@@ -2972,14 +3013,24 @@ internal class AppLeverTools(
         internal fun parseBrowserBatchSteps(stepsArr: JsonArray): List<BrowserBatchStep> {
             val out = mutableListOf<BrowserBatchStep>()
             for ((index, item) in stepsArr.withIndex()) {
-                val o = item as? JsonObject ?: error("Browser step ${index + 1} must be an object; no steps were executed")
+                val o = item as? JsonObject ?: throw IllegalArgumentException("Browser step ${index + 1} must be an object; no steps were executed")
                 val actionValue = o["action"] as? JsonPrimitive
                 require(actionValue != null && actionValue.isString && actionValue.content.isNotBlank()) {
                     "Browser step ${index + 1} requires a non-empty action; no steps were executed"
                 }
-                val act = actionValue.content.trim()
-                val idx = (o["index"] as? JsonPrimitive)?.intOrNull
-                    ?: (o["element_index"] as? JsonPrimitive)?.intOrNull
+                val requestedAction = actionValue.content.trim().lowercase()
+                val act = if (requestedAction == "tap") "click" else requestedAction
+                val indices = listOf("index", "element_index", "tag").filter { o.containsKey(it) }.map { key ->
+                    val value = o[key] as? JsonPrimitive
+                    require(value != null && !value.isString && value.intOrNull != null && value.int >= 0) {
+                        "Browser step ${index + 1}: $key must be a non-negative integer (0 is valid); no steps were executed"
+                    }
+                    value.int
+                }
+                require(indices.distinct().size <= 1) {
+                    "Browser step ${index + 1}: conflicting index/element_index/tag; no steps were executed"
+                }
+                val idx = indices.firstOrNull()
                 val fieldsObj = o["fields"] as? JsonObject
                 val fieldsMap = fieldsObj?.entries?.associate { (k, v) ->
                     k to ((v as? JsonPrimitive)?.contentOrNull ?: v.toString())
