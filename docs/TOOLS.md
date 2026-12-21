@@ -8,11 +8,17 @@ Use native provider tool calling where supported. Text-only models can use the e
 
 Code Mode exposes `codemode_search` and `codemode_execute`; each inner call obeys the current chat's permissions and edition capacity. Human confirmation waits inside `codemode_execute` pause the JS execution countdown and use a separate approval wait budget (`approval_wait_ms`, `execution_ms`, `max_approval_wait_ms`). An omitted chat ID means the calling chat, never the chat that happens to be visible in another window. An explicit ID selects another stored chat.
 
+`agent_workspace_status(sections=["approvals"])` is a fast, read-only view of the calling chat's `pending_approvals`. It reports tool identity, redacted argument metadata, request/expiry times, elapsed/remaining wait and `mutation_started=false`. Do not repeat a pending mutation. Ordinary approval waits expire after five minutes with `APPROVAL_TIMEOUT`; Code Mode retains its separate bounded approval wait. Late decisions do not dispatch a tool. `session_audit_log(category="approval")` reports approval lifecycle events and wait duration separately from execution results; prompts, file paths and credentials are excluded from this diagnostic lane.
+
+For existing schedules, `schedule_manage` mutations require the `expected_revision` returned by `action="list"`. Validation runs before approval, the revision is rechecked after approval, and the saved change is atomic. A stale record returns `SCHEDULE_REVISION_CONFLICT`; reread it before requesting a fresh approval.
+
 `file_read` on PDF files reports extraction provenance (`extraction_method`, `text_layer_present`, `ocr_used`, `page_count`, `empty_pages`, and scanned/empty-page warnings). `file_info` returns unified `Type`, `Size`, `SHA-256`, `Lines`, `Items inside`, and `Modified` fields across internal workspaces and `termux_ssh`. `agent_workspace_status` exposes ForgeMind process identity (`app_pid`, `app_started_at_ms`) alongside Termux helper identity.
 
 API media generation endpoints configured in Settings → Image & Video API are callable directly by the chat text model via `media_endpoints` (`action="list"|"discover"` for live auto-tracing and image/video model capability analysis), `media_generate_image`, and `media_generate_video` (saving outputs to `internal/_temp/media/` and attaching to chat by default, honoring `localOnlyMode`), and via authenticated local loopback HTTP (`/api/media/endpoints`, `/api/media/discover`, `/api/media/generate-image`, `/api/media/generate-video`, `/v1/images/generations`) when the built-in MCP Host is enabled. Overlapping scheduled tasks enter a persistent FIFO queue (`QUEUED` with live `queuePosition`/`queuedCount`) and execute automatically once the active run finishes.
 
 ## Browsing several pages
+
+`browser_agent_screenshot` captures the loaded viewport, including background tabs, with bounded dimensions and waiting. Protected input fields are masked; capture failures return an error instead of a successful placeholder. Page loading, unsupported surfaces and provider/network behavior remain separate from a successful capture.
 
 - `browser_agent_tabs(action="open_parallel", urls=[...], tab_ids=[...])` loads pages concurrently. Full allows at most 20 live AI tabs and up to 20 concurrent loads. Existing IDs are reused. A capacity failure creates no tabs and never silently closes an existing page. Demo keeps its own lower capacity.
 - `browser_agent_tabs(action="inspect_all"|"markdown_all", tab_ids?)` reads all or selected pages.

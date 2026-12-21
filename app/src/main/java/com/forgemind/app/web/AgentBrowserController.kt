@@ -310,7 +310,6 @@ class AgentBrowserController(
     private val cookieMetaLock = Any()
     private val cookieMetaMap = LinkedHashMap<String, BrowserCookieEntry>()
 
-    private val visualFrameCounter = AtomicLong(1L)
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     init {
@@ -2890,51 +2889,41 @@ class AgentBrowserController(
             wv.settings.blockNetworkImage = false
             wv.settings.loadsImagesAutomatically = true
             layoutIfDetached(wv)
-            wv.invalidate()
-            awaitVisualFrameOnMain(wv, timeoutMs = 450L)
-            val protectedRects=runCatching {
-                Json.parseToJsonElement(evalJsOnSession(session,CredentialBrowserScripts.protectedRects,protectOutput=false).getOrThrow()).jsonArray
-            }.getOrElse { error("Could not verify screenshot credential masking") }
-            val w = if (wv.width > 0) wv.width else 1080
-            val h = if (wv.height > 0) wv.height else 1920
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            try {
-                fun drawFrameIntoBitmap(targetBmp: Bitmap) {
-                    val canvas = Canvas(targetBmp)
-                    canvas.drawColor(Color.WHITE)
-                    canvas.save()
-                    canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
-                    wv.draw(canvas)
-                    canvas.restore()
-                }
-                drawFrameIntoBitmap(bmp)
-                // Guard against first-frame white raster race on newly JS-injected / about:blank pages.
-                if (isSolidColorBitmap(bmp)) {
-                    val hasVisibleDom = runCatching {
-                        evalJsOnSession(
-                            session,
-                            "Boolean((document.body && (document.body.innerText || '').trim().length > 0) || document.images.length > 0)",
-                            protectOutput = false
-                        ).getOrNull()?.trim() == "true"
-                    }.getOrDefault(false)
-                    if (hasVisibleDom) {
-                        wv.invalidate()
-                        delay(220L)
-                        awaitVisualFrameOnMain(wv, timeoutMs = 600L)
-                        drawFrameIntoBitmap(bmp)
+            val generation=session.navGeneration.get()
+            var captured:Bitmap?=null
+            repeat(2) { attempt ->
+                if(captured==null) try {
+                    captured=BrowserScreenshotRenderer.capture(wv) { bitmap ->
+                        if(session.webView!==wv || session.navGeneration.get()!=generation)
+                            throw BrowserScreenshotException("BROWSER_SCREENSHOT_INTERRUPTED","The browser tab changed during capture; retry the screenshot.")
+                        if(isSolidColorBitmap(bitmap)) {
+                            val visible=evalJsOnSession(session,SCREENSHOT_VISIBLE_CONTENT_JS,protectOutput=false).getOrThrow().trim()=="true"
+                            if(visible)throw BrowserScreenshotException("BROWSER_SCREENSHOT_EMPTY_FRAME",
+                                "The page has visible content but its rendered frame is blank; no screenshot was saved.")
+                        }
+                        val protectedRects=runCatching {
+                            Json.parseToJsonElement(evalJsOnSession(session,CredentialBrowserScripts.protectedRects,protectOutput=false).getOrThrow()).jsonArray
+                        }.getOrElse {error("Could not verify screenshot credential masking")}
+                        val canvas=Canvas(bitmap)
+                        val paint=android.graphics.Paint().apply {color=Color.BLACK}
+                        protectedRects.forEach {raw ->
+                            val rect=raw.jsonArray.mapNotNull {it.jsonPrimitive.content.toFloatOrNull()}
+                            if(rect.size>=5 && rect[4]>0f) {
+                                val scale=bitmap.width/rect[4]
+                                canvas.drawRect(rect[0]*scale,rect[1]*scale,rect[2]*scale,rect[3]*scale,paint)
+                            }
+                        }
                     }
+                } catch(failure:BrowserScreenshotException) {
+                    if(failure.code!="BROWSER_SCREENSHOT_EMPTY_FRAME" || attempt==1)throw failure
+                    delay(160L)
                 }
-                val canvas = Canvas(bmp)
-                val privacyPaint=android.graphics.Paint().apply { color=Color.BLACK }
-                protectedRects.forEach { raw ->
-                    val rect=raw.jsonArray.mapNotNull { it.jsonPrimitive.content.toFloatOrNull() }
-                    if (rect.size < 5 || rect[4] <= 0f) return@forEach
-                    val scale=w/rect[4]
-                    canvas.drawRect(rect[0]*scale,rect[1]*scale,rect[2]*scale,rect[3]*scale,privacyPaint)
-                }
+            }
+            val bmp=checkNotNull(captured)
+            try {
                 outFile.parentFile?.mkdirs()
                 FileOutputStream(outFile).use { fos ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                    check(bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {"Browser PNG encoding failed"}
                     fos.flush()
                 }
             } finally {
@@ -2944,36 +2933,15 @@ class AgentBrowserController(
         }
     }
 
-    private suspend fun awaitVisualFrameOnMain(wv: WebView, timeoutMs: Long = 450L) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val reqId = visualFrameCounter.getAndIncrement()
-            withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    wv.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
-                        override fun onComplete(requestId: Long) {
-                            if (cont.isActive) cont.resume(Unit)
-                        }
-                    })
-                }
-            }
-        }
-    }
-
     internal fun isSolidColorBitmap(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
         if (w <= 0 || h <= 0) return true
-        val first = bmp.getPixel(0, 0)
-        val stepX = (w / 16).coerceAtLeast(1)
-        val stepY = (h / 16).coerceAtLeast(1)
-        var y = 0
-        while (y < h) {
-            var x = 0
-            while (x < w) {
-                if (bmp.getPixel(x, y) != first) return false
-                x += stepX
-            }
-            y += stepY
+        val first=bmp.getPixel(0,0)
+        val row=IntArray(w)
+        for(y in 0 until h) {
+            bmp.getPixels(row,0,w,0,y,w,1)
+            if(row.any {it!=first})return false
         }
         return true
     }
@@ -3604,6 +3572,27 @@ class AgentBrowserController(
             }
             return false
         }
+
+        // Inspect geometry only; no text, field values, credentials or screenshots leave the page in this probe.
+        private val SCREENSHOT_VISIBLE_CONTENT_JS = """
+            (function(){
+              if(!document.body)return false;
+              var w=innerWidth,h=innerHeight;
+              function onscreen(r){return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<w&&r.top<h;}
+              var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),n,count=0;
+              while((n=walker.nextNode())&&count++<500){
+                if(!(n.textContent||'').trim())continue;
+                var p=n.parentElement,s=p&&getComputedStyle(p);
+                if(!s||s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;
+                var range=document.createRange();range.selectNodeContents(n);
+                var rects=range.getClientRects();
+                for(var i=0;i<rects.length;i++)if(onscreen(rects[i]))return true;
+              }
+              var media=document.querySelectorAll('img,canvas,svg,video');
+              for(var j=0;j<media.length;j++)if(onscreen(media[j].getBoundingClientRect()))return true;
+              return false;
+            })()
+        """.trimIndent()
 
         internal fun ensureSlowWholeDocumentDraw() {
             if (wholeDocumentDrawEnabled.compareAndSet(false, true)) {

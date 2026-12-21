@@ -40,6 +40,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -139,7 +140,7 @@ class CodeModeEngineTests {
         }
     }
 
-    private fun createEnv(tempDir: File): Triple<AgentToolRegistry, McpClientManager, InMemoryMcpDao> {
+    private fun createEnv(tempDir: File, validateSchedule: (kotlinx.serialization.json.JsonObject) -> com.forgemind.app.scheduling.ScheduleToolProblem? = {null}): Triple<AgentToolRegistry, McpClientManager, InMemoryMcpDao> {
         val fakeCtx = object : ContextWrapper(null) {
             override fun getFilesDir(): File = tempDir
             override fun getApplicationContext() = this
@@ -154,7 +155,8 @@ class CodeModeEngineTests {
             termuxBridge = bridge,
             mcpManager = mcpManager,
             webScraper = WebScraperEngine(fakeCtx),
-            codeModeJsRuntime = ScriptedTestJsRuntime()
+            codeModeJsRuntime = ScriptedTestJsRuntime(),
+            onValidateSchedule = validateSchedule
         )
         return Triple(registry, mcpManager, dao)
     }
@@ -804,6 +806,47 @@ class CodeModeEngineTests {
             val data=Json.parseToJsonElement(engine.search(query="media_generate",mode="text",includeMcp=false,structured=true)).jsonObject
             val names=data["tools"]!!.jsonArray.map {it.jsonObject["name"]!!.jsonPrimitive.content}
             assertTrue("media_generate_image" in names);assertFalse("media_generate_video" in names)
+        } finally {dir.deleteRecursively()}
+    }
+
+
+    @Test fun `approval-only workspace projection is live read-only and scoped to the calling chat`() = runTest {
+        val dir=Files.createTempDirectory("fm-approval-projection").toFile()
+        try {
+            val (registry,_,_)=createEnv(dir)
+            var pending=listOf(com.forgemind.app.data.model.PendingApproval("one","knowledge_manage","","",sessionId="s1",
+                argumentsJson="""{"action":"index","path":"PRIVATE_PATH"}"""),
+                com.forgemind.app.data.model.PendingApproval("foreign","knowledge_manage","","",sessionId="other"))
+            registry.bindApprovalDiagnostics {pending}
+            suspend fun call(args:String)=registry.execute("agent_workspace_status",args,WorkspaceEnvType.INTERNAL,
+                "default","s1","m",AgentSettings(autoApproveAll=true),SearchSettings())
+            val first=call("""{"sections":["approvals"]}""")
+            assertFalse(first.text,first.isError);val rows=first.structuredData!!["pending_approvals"]!!.jsonArray
+            assertEquals(1,rows.size);assertEquals("one",rows.single().jsonObject["approval_id"]!!.jsonPrimitive.content)
+            assertFalse(first.text.contains("PRIVATE_PATH"));assertFalse(first.text.contains("foreign"))
+            pending=emptyList()
+            assertTrue(call("""{"sections":["approvals"]}""").structuredData!!["pending_approvals"]!!.jsonArray.isEmpty())
+            assertEquals("INVALID_ARGUMENTS",call("""{"sections":["approvals"],"cleanup_scope":"all_temp"}""").errorCode)
+        } finally {dir.deleteRecursively()}
+    }
+    @Test fun `knowledge prerequisites and schedule conflicts fail before an owner wait or mutation`() = runTest {
+        val dir=Files.createTempDirectory("fm-approval-preflight").toFile()
+        try {
+            var task=com.forgemind.app.scheduling.ScheduledPrompt("task","s1","Test","Synthetic",dateTime="2050-01-01T10:00:00Z",enabled=false,revision=4)
+            val (registry,_,_)=createEnv(dir) {args->com.forgemind.app.scheduling.ScheduleToolPolicy.validate(args,listOf(task))}
+            for(args in listOf("""{"action":"remove","document_id":"doc"}""", """{"action":"index"}""",
+                """{"action":"index","path":"x","document_id":"doc"}"""))
+                assertEquals("INVALID_ARGUMENTS",registry.validateForExecution("knowledge_manage",args)!!.errorCode)
+            val args="""{"action":"update","id":"task","expected_revision":4,"prompt":"approved change"}"""
+            assertNull(registry.validateForExecution("schedule_manage",args))
+            task=task.copy(revision=5,prompt="new owner change")
+            val out=registry.execute("schedule_manage",args,WorkspaceEnvType.INTERNAL,"default","s1","m",
+                AgentSettings(autoApproveAll=true),SearchSettings(),userConfirmed=true)
+            assertEquals("SCHEDULE_REVISION_CONFLICT",out.errorCode);assertEquals(5L,out.structuredData!!["current_revision"]!!.jsonPrimitive.content.toLong())
+            val schema=registry.permissionToolSpecs().single {it.name=="knowledge_manage"}.parametersSchema
+            assertTrue(schema.toString().contains("expected_revision"))
+            assertTrue(registry.requiresUnrememberedApproval("knowledge_manage","""{"action":"index","path":"x"}""",
+                AgentSettings(autoApproveAll=true),WorkspaceEnvType.INTERNAL))
         } finally {dir.deleteRecursively()}
     }
 

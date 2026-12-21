@@ -22,7 +22,12 @@ data class CodeModeAuditEvent(
     @SerialName("duration_ms") val durationMs: Long = 0L,
     @SerialName("created_at") val createdAt: Long = System.currentTimeMillis(),
     @SerialName("snapshot_id") val snapshotId: String? = null,
-    val preview: String = ""
+    val preview: String = "",
+    val kind: String = "tool",
+    @SerialName("approval_id") val approvalId: String? = null,
+    @SerialName("approval_status") val approvalStatus: String? = null,
+    @SerialName("requested_at_ms") val requestedAtMs: Long? = null,
+    @SerialName("expires_at_ms") val expiresAtMs: Long? = null
 )
 
 data class CodeModeAuditPage(
@@ -32,7 +37,7 @@ data class CodeModeAuditPage(
 )
 
 /**
- * Lightweight per-session JSONL store for inner tool calls executed inside `codemode_execute`.
+ * Bounded per-session JSONL store for Code Mode calls and redacted approval lifecycle metadata.
  * Keeps Room schema untouched (v17) while allowing `session_audit_log(category=files|browser|...)`
  * to index, filter, and paginate the actual inner tools invoked by Code Mode scripts.
  */
@@ -73,7 +78,9 @@ class CodeModeAuditStore(private val directory: File) {
         onlyErrors: Boolean = false,
         limit: Int = 40,
         parentExecutionId: String? = null,
-        beforeChildId: String? = null
+        beforeChildId: String? = null,
+        includeApprovals: Boolean = true,
+        includeToolCalls: Boolean = true
     ): CodeModeAuditPage {
         if (sessionId.isBlank()) return CodeModeAuditPage(emptyList(), hasMore = false, totalMatched = 0)
         val file = sessionFile(sessionId)
@@ -98,6 +105,7 @@ class CodeModeAuditStore(private val directory: File) {
                 ?: continue
             if (ev.sessionId != sessionId) continue
             allSessionEvents += ev
+            if (ev.kind == "approval" && !includeApprovals || ev.kind != "approval" && !includeToolCalls) continue
             if (normCategory != "all" && ev.category != normCategory) continue
             if (onlyErrors && !ev.isError) continue
             if (!parentExecutionId.isNullOrBlank() && ev.parentExecutionId != parentExecutionId) continue

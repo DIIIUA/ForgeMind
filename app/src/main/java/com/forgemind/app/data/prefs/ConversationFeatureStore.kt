@@ -110,6 +110,28 @@ class ConversationFeatureStore(
     @Synchronized fun canRunSchedule(id:String):Boolean = !historySyncScheduleGate.frozen &&
         state.schedules.filter{it.enabled}.sortedBy{it.id}
             .take(editionAccess.limit(com.forgemind.app.license.WorkspaceCapacity.ACTIVE_SCHEDULES)).any{it.id==id}
+    @Synchronized fun createScheduleIfAbsent(task: com.forgemind.app.scheduling.ScheduledPrompt): Boolean {
+        if (state.schedules.any { it.id == task.id }) return false
+        saveSchedule(task); return true
+    }
+    @Synchronized fun removeScheduleIfRevision(id: String, expectedRevision: Long): Boolean {
+        if (state.schedules.none { it.id == id && it.revision == expectedRevision }) return false
+        removeSchedule(id); return true
+    }
+    /** Queue, run receipt and schedule status are committed together after the final CAS check. */
+    @Synchronized fun enqueueReviewedScheduleRun(item: com.forgemind.app.scheduling.PendingScheduledRun,
+        run: com.forgemind.app.scheduling.ScheduledRun): Int? {
+        val task=state.schedules.firstOrNull {it.id==item.taskId && it.revision==item.revision} ?: return null
+        val existing=state.pendingScheduleQueue.indexOfFirst {it.occurrenceId==item.occurrenceId}
+        if(existing>=0) return existing+1
+        require(state.pendingScheduleQueue.size<200) { "Schedule queue is full" }
+        val queue=state.pendingScheduleQueue+item
+        val runs=(state.runs.filterNot {it.id==run.id}+run).takeLast(1000)
+        val updated=task.copy(lastRunId=run.id,blockedReason=run.blockedReason,lastStatus=run.status)
+        save(state.copy(pendingScheduleQueue=queue,runs=runs,
+            schedules=state.schedules.map {if(it.id==task.id) updated else it}))
+        return queue.size
+    }
     @Synchronized fun replaceSchedule(task: com.forgemind.app.scheduling.ScheduledPrompt, expectedRevision: Long): Boolean {
         if (state.schedules.none { it.id == task.id && it.revision == expectedRevision }) return false
         saveSchedule(task)

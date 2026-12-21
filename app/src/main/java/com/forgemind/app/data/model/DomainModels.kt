@@ -814,8 +814,12 @@ data class PendingApproval(
     val error: String? = null,
     val countdown: Int? = null,
     val delaySeconds: Int = 0,
-    val actorRunId: String? = null
-)
+    val actorRunId: String? = null,
+    val requestedAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = requestedAtMs + DEFAULT_MAX_APPROVAL_WAIT_MS
+) {
+    companion object { const val DEFAULT_MAX_APPROVAL_WAIT_MS = 300_000L }
+}
 
 data class ModelInfo(
     val id: String,

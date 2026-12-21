@@ -1,4 +1,4 @@
-# Conversation features in 0.2.59-alpha
+# Conversation features in 0.2.60-alpha
 
 Spark conversations support realtime voice and typed input with their own provider/model, context settings and saved history. A voice assistant can discover application tools, create an ordinary task chat with a text-model selection, and inspect task status. A queued clarification is delivered on the next available agent step; it is not an immediate interruption. Task cancellation is explicit.
 
@@ -21,6 +21,10 @@ The direct Demo and SF1-unlocked edition share these chat controls; workspace ca
 | Generation preset | Chat overflow → assistant profiles → create/edit; blank parameter fields inherit provider values |
 | Tool grants | Approval card → allow for this chat; chat overflow → “Разрешения инструментов” revokes grants |
 | Compare archive before import | ZIP import opens a comparison dialog; applying it produces a report |
+
+## Approval visibility
+
+`agent_workspace_status(sections=["approvals"])` shows only pending approvals in the calling chat, with redacted arguments and elapsed/remaining wait. `session_audit_log(category="approval")` records the decision lifecycle separately from execution results. Normal waits expire after five minutes; Code Mode keeps its existing separate budget. Scheduled-record mutations require the revision returned by `schedule_manage(action="list")` and recheck it after owner approval.
 
 ## Behavior
 

@@ -19,6 +19,8 @@ class ScheduleService(
 ) {
     private val drainScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val draining = AtomicBoolean(false)
+    fun preflight(args: kotlinx.serialization.json.JsonObject): ScheduleToolProblem? =
+        ScheduleToolPolicy.validate(args, store.schedules.value)
     suspend fun manage(sessionId: String, args: kotlinx.serialization.json.JsonObject): String {
         fun text(key: String) = (args[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
         val action = text("action").lowercase().ifBlank { "list" }
@@ -79,14 +81,20 @@ class ScheduleService(
                 }
             }.toString()
         }
-        val old = store.schedules.value.firstOrNull { it.id == text("id") }
+        val reviewed = store.schedules.value
+        ScheduleToolPolicy.validate(args, reviewed)?.let { throw ScheduleToolException(it) }
+        val old = if (action == "create") null else reviewed.firstOrNull { it.id == text("id") }
         if (action != "create") require(old != null) { "Расписание не найдено" }
         when (action) {
-            "delete" -> delete(old!!.id)
-            "pause" -> save(old!!.copy(enabled = false))
+            "delete" -> {
+                if (!store.removeScheduleIfRevision(old!!.id, old.revision)) throw ScheduleToolException(
+                    ScheduleToolPolicy.conflict(old.revision, store.schedules.value.firstOrNull {it.id==old.id}?.revision))
+                WorkManager.getInstance(context).cancelAllWorkByTag(tag(old.id))
+            }
+            "pause" -> save(old!!.copy(enabled = false), expectedRevision=old.revision)
             "enable" -> {
                 require(db.sessionDao().getById(old!!.sessionId) != null) { "Укажите существующий чат" }
-                save(old.copy(enabled = true))
+                save(old.copy(enabled = true), expectedRevision=old.revision)
             }
             "run_now" -> {
                 require(db.sessionDao().getById(old!!.sessionId) != null) { "Укажите существующий чат" }
@@ -118,39 +126,30 @@ class ScheduleService(
             "create", "update" -> {
                 val target = text("session_id").ifBlank { old?.sessionId ?: sessionId }
                 require(db.sessionDao().getById(target) != null) { "Укажите существующий чат" }
-                val keepEnabled = if (action == "update") (old?.enabled ?: true) else true
-                save(
-                    ScheduledPrompt(
-                        id = old?.id ?: java.util.UUID.randomUUID().toString(),
-                        sessionId = target,
-                        name = text("name").ifBlank { old?.name.orEmpty() },
-                        prompt = text("prompt").ifBlank { old?.prompt.orEmpty() },
-                        kind = text("kind").ifBlank { old?.kind ?: "once" },
-                        dateTime = text("date_time").ifBlank { old?.dateTime.orEmpty() },
-                        timeZone = text("time_zone").ifBlank { old?.timeZone ?: java.time.ZoneId.systemDefault().id },
-                        enabled = keepEnabled,
-                        revision = old?.revision ?: 1
-                    )
-                )
+                save(ScheduleToolPolicy.proposal(sessionId, args, old).copy(sessionId=target),
+                    expectedRevision=old?.revision, createOnly=action=="create")
             }
             else -> error("action: list/create/update/pause/enable/delete/run_now")
         }
         return "Расписание изменено: $action. Android может отложить запуск из-за сети или энергосбережения."
     }
 
-    fun save(task: ScheduledPrompt) {
+    fun save(task: ScheduledPrompt, expectedRevision: Long? = null, createOnly: Boolean = false) {
         val clean = SchedulePolicy.normalize(task)
         SchedulePolicy.validate(clean)
         val current = store.schedules.value.firstOrNull { it.id == clean.id }
-        check(current == null || current.revision == clean.revision) { "Расписание изменилось. Откройте его заново." }
+        if ((expectedRevision != null && current?.revision != expectedRevision) ||
+            (createOnly && current != null) || (current != null && current.revision != clean.revision))
+            throw ScheduleToolException(ScheduleToolPolicy.conflict(expectedRevision ?: clean.revision,current?.revision))
         val next = clean.copy(
-            revision = (current?.revision ?: 0) + 1,
+            revision = Math.addExact(current?.revision ?: 0, 1),
             nextRunAt = if (clean.enabled) SchedulePolicy.next(clean, System.currentTimeMillis()) else 0,
             lastStatus = if (clean.enabled) SchedulePolicy.STATUS_WAITING else SchedulePolicy.STATUS_DISABLED,
             lastError = ""
         )
-        val saved = if (current == null) { store.saveSchedule(next); true } else store.replaceSchedule(next, current.revision)
-        check(saved) { "Расписание изменилось" }
+        val saved = if (current == null) store.createScheduleIfAbsent(next) else store.replaceSchedule(next, clean.revision)
+        if (!saved) throw ScheduleToolException(ScheduleToolPolicy.conflict(clean.revision,
+            store.schedules.value.firstOrNull {it.id==clean.id}?.revision))
         store.removePendingScheduleRunsForTask(clean.id)
         WorkManager.getInstance(context).cancelAllWorkByTag(tag(clean.id))
         if (next.enabled) enqueue(next)
@@ -208,32 +207,12 @@ class ScheduleService(
         val runId = "${task.id}:now:$nonce"
         val agentBusy = runCatching { isAgentRunningProvider() }.getOrDefault(false)
         val reason = if (agentBusy) SchedulePolicy.REASON_QUEUED_AFTER_ACTIVE_RUN else "queued_waiting_workmanager"
-        store.enqueuePendingScheduleRun(
-            PendingScheduledRun(
-                occurrenceId = runId,
-                taskId = task.id,
-                revision = task.revision,
-                dueAt = task.nextRunAt,
-                isRunNow = true
-            )
-        )
-        store.upsertRunMeta(
-            ScheduledRun(
-                id = runId,
-                taskId = task.id,
-                status = SchedulePolicy.STATUS_QUEUED,
-                blockedReason = reason,
-                resultSessionId = task.sessionId,
-                isRunNow = true
-            )
-        )
-        store.updateScheduleObservability(
-            taskId = task.id,
-            expectedRevision = task.revision,
-            lastRunId = runId,
-            blockedReason = reason,
-            lastStatus = SchedulePolicy.STATUS_QUEUED
-        )
+        val queued = store.enqueueReviewedScheduleRun(
+            PendingScheduledRun(runId,task.id,task.revision,task.nextRunAt,isRunNow=true),
+            ScheduledRun(id=runId,taskId=task.id,status=SchedulePolicy.STATUS_QUEUED,
+                blockedReason=reason,resultSessionId=task.sessionId,isRunNow=true))
+        if (queued == null) throw ScheduleToolException(ScheduleToolPolicy.conflict(task.revision,
+            store.schedules.value.firstOrNull {it.id==task.id}?.revision))
         val request = OneTimeWorkRequestBuilder<ScheduledPromptWorker>()
             .setInputData(
                 workDataOf(

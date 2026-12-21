@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.60-alpha / 0.2.60-alpha-demo (64) — 2026-12-21
+
+- Capture the live agent-browser viewport in foreground and background tabs instead of returning a gray placeholder. Preserve the scrolled viewport, bound capture size and waiting, restore the original WebView parent, release private-display resources and mask protected input fields. Failed capture returns a specific error.
+- Expose chat-scoped `pending_approvals` in `agent_workspace_status`, including a fast `sections=["approvals"]` view, redacted arguments and remaining wait time. Record requested/approved/denied/expired/cancelled states in the `approval` audit category without recording secrets or message text. Waiting for approval does not mean the operation completed.
+- Bound ordinary approval waits to five minutes and reject late decisions; retain Code Mode's existing separate approval budget. Validate knowledge and schedule mutations before asking the owner. Existing schedule changes require `expected_revision`, checked again after approval and atomically on commit.
+- Retain Demo capacity limits, SF1 licensing, application IDs, Room schema and backup formats. External media-server/tunnel availability remains separate from configured endpoint readiness. Google Play is unchanged.
+
 ## 0.2.59-alpha / 0.2.59-alpha-demo (63) — 2026-12-21
 
 - File deletion supports a real `dry_run=true` preview. Unknown flags are rejected before dispatch for file_write, file_edit, file_patch, file_append, file_move, archive_extract, transfer_file and snapshot_restore.

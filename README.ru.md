@@ -2,13 +2,13 @@
 
 **Рабочая среда ИИ на Android: чат, ассистенты, память, инструменты, терминал, файлы и браузер.**
 
-[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.59-alpha-demo/ForgeMind-0.2.59-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.59-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
+[English](README.md) · [Сайт](https://silentfish.dev/ru) · [Скачать демо](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.60-alpha-demo/ForgeMind-0.2.60-alpha-demo.apk) · [Релиз](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.60-alpha-demo) · [Установка](docs/INSTALL.md) · [Изменения](CHANGELOG.md)
 
 ForgeMind — нативное приложение на Kotlin / Jetpack Compose для Android 10+. Подключай свои облачные API, серверы или совместимые модели внутри телефона. Аккаунт модели, личные пресеты и оплаченные API-запросы в сборку не входят.
 
 ## Установка и активация
 
-- **Прямое демо: 0.2.59-alpha-demo, код 63.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.59-alpha-demo/ForgeMind-0.2.59-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.59-alpha-demo).
+- **Прямое демо: 0.2.60-alpha-demo, код 64.** В релизе один подписанный оптимизированный Demo APK. [Скачать](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.60-alpha-demo/ForgeMind-0.2.60-alpha-demo.apk) · [Описание релиза](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.60-alpha-demo).
 - **Закрытая альфа Google Play.** [Участие в тесте](https://play.google.com/apps/testing/com.forgemind.app) / [магазин](https://play.google.com/store/apps/details?id=com.forgemind.app). Это отдельный канал.
 - Прямой **SF1-ключ снимает ограничения демо в той же установке**, сохраняя чаты и настройки. Покупка и промокод Google Play этот APK не активируют. [Прямая лицензия](https://silentfish.dev/ru/buy).
 
@@ -32,7 +32,13 @@ ForgeMind — нативное приложение на Kotlin / Jetpack Compos
 
 [Протокол инструментов](docs/TOOLS.md) · [Настройка Termux](docs/TERMUX_SETUP.md) · [Функции чата](docs/conversation-features.md) · [Управление содержимым](docs/chat-content-controls.md).
 
-## В версии 0.2.59 — Спарк, голосовые подключения и инструменты
+## В версии 0.2.60 — скриншоты браузера и статусы подтверждений
+
+- Скриншоты браузера агента показывают текущую страницу, в том числе в фоновой вкладке, сохраняют прокрутку и скрывают защищённые поля ввода.
+- Статус рабочего пространства показывает ожидающие подтверждения текущего чата и оставшееся время. События подтверждений отделены от результатов команд; просроченное разрешение не запускает действие.
+- Изменения расписаний проверяют ревизию до и после подтверждения. Лимиты демо и SF1-лицензирование сохранены.
+
+## Начиная с 0.2.59 — Спарк, голосовые подключения и инструменты
 
 - Спарк — отдельные разговоры с realtime-моделью: голос, текстовые сообщения, управление контекстом и инструменты приложения. Модель сохраняет свою идентичность, умеет создавать обычные рабочие чаты с выбранными провайдером и моделью и наблюдать за их работой.
 - Сохранённые подключения речи поддерживают загрузку моделей и голосов, выбор авторизации и формата ответа, HTTP и поддерживаемые WebSocket-адаптеры. Совместимость зависит от фактического API сервера.

@@ -447,7 +447,7 @@ class Wave44FixesTests {
                     val tracker = currentCoroutineContext()[CodeModeApprovalTracker]
                     val bridgeScope = CodeModeBridgeLifecycle.create(currentCoroutineContext())
                     val innerJob = bridgeScope.launch {
-                        dispatcher.dispatch("tool:knowledge_manage", """{"action":"index"}""")
+                        dispatcher.dispatch("tool:knowledge_manage", """{"action":"index","path":"_temp/approval-probe.txt"}""")
                     }
                     // Fail immediately if fixture dispatch is rejected before it reaches approval.
                     innerJob.invokeOnCompletion { failure ->
@@ -472,7 +472,7 @@ class Wave44FixesTests {
             )
 
             val out = engine.execute(
-                code = "await tools.knowledge_manage({ action: 'index' });",
+                code = "await tools.knowledge_manage({ action: 'index', path: '_temp/approval-probe.txt' });",
                 timeoutSeconds = 5,
                 innerToolInvoker = CodeModeInnerToolInvoker { toolName, _ ->
                     val tracker = currentCoroutineContext()[CodeModeApprovalTracker]

@@ -32,7 +32,7 @@ class CodeModeApprovalTracker(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CodeModeApprovalTracker> {
-        const val DEFAULT_MAX_APPROVAL_WAIT_MS = 300_000L
+        const val DEFAULT_MAX_APPROVAL_WAIT_MS = com.forgemind.app.data.model.PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS
     }
 
     private data class ActiveApproval(
@@ -69,6 +69,8 @@ class CodeModeApprovalTracker(
             }
         }
     }
+
+    fun deadlineFor(approvalId: String): Long? = active[approvalId]?.expiresAtMs
 
     fun unregister(approvalId: String) {
         val now = clockMs()

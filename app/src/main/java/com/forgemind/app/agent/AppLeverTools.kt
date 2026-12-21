@@ -34,6 +34,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.text.SimpleDateFormat
@@ -93,7 +94,8 @@ internal class AppLeverTools(
     private val termuxPackageInventory: com.forgemind.app.bridge.TermuxPackageInventoryManager? = null,
     private val summarizeCommandTasks: suspend (Int) -> List<String> = { emptyList() },
     private val codeModeAuditStore: com.forgemind.app.agent.codemode.CodeModeAuditStore? = null,
-    private val onReadCurrentInstructions: suspend (String, JsonObject) -> JsonObject = { _, _ -> error("Instruction reader unavailable") }
+    private val onReadCurrentInstructions: suspend (String, JsonObject) -> JsonObject = { _, _ -> error("Instruction reader unavailable") },
+    private val pendingApprovalsProvider: (String) -> JsonArray = { buildJsonArray {} }
 ) {
 
     private suspend fun reconcileOpenTabsWithDisk(internalProject: String): List<EditorTabSnapshot> {
@@ -174,7 +176,7 @@ internal class AppLeverTools(
             objSchema(mapOf("offset_char" to intProp("UTF-16 offset, default 0"),
                 "limit_chars" to intProp("Page characters: 2..12000"),
                 "expected_revision" to strProp("Pass the revision from next_cursor; if it changed, restart pagination")))),
-        spec("schedule_manage", "List or manage scheduled prompts in existing chats. Uses Android WorkManager with NetworkType.CONNECTED + 30s backoff: if the device is offline or in Doze at scheduled time, the task is deferred and runs once network returns (not skipped, and unknown outcomes after interruption are not auto-duplicated). Writes always require owner confirmation.",
+        spec("schedule_manage", "List or manage scheduled prompts in existing chats. Uses Android WorkManager with NetworkType.CONNECTED + 30s backoff: if the device is offline or in Doze at scheduled time, the task is deferred and runs once network returns (not skipped, and unknown outcomes after interruption are not auto-duplicated). Writes always require fresh owner confirmation. Read revision with list; every existing-record mutation requires expected_revision, rechecked after approval.",
             objSchema(mapOf(
                 "action" to strProp("list/create/update/pause/enable/delete/run_now"),
                 "id" to strProp("Schedule ID for update/pause/enable/delete/run_now"),
@@ -182,7 +184,8 @@ internal class AppLeverTools(
                 "name" to strProp("Schedule title"), "prompt" to strProp("User task to execute"),
                 "kind" to strProp("once or daily"),
                 "date_time" to strProp("ISO date-time for once; HH:mm for daily"),
-                "time_zone" to strProp("IANA timezone such as Europe/London")),listOf("action"))),
+                "time_zone" to strProp("IANA timezone such as Europe/London"),
+                "expected_revision" to intProp("Required for update/pause/enable/delete/run_now: exact revision returned by list; rechecked after owner approval")),listOf("action"))),
         spec(
             "file_info",
             "Get detailed metadata for a file or folder (type, size, SHA-256 up to 32 MB, logical line count for text files, items inside for directories, last modified time) in a unified structured format across internal, device_storage, saf, and termux_ssh.",
@@ -609,7 +612,7 @@ internal class AppLeverTools(
             objSchema(
                 mapOf(
                     "compact" to boolProp("Compact projection: prints only the active browser tab (with total count) and trims tasks/snapshots lists (default false)"),
-                    "sections" to strArrayProp("Optional subset of sections to include: runtime, terminal, tasks, editor, browser, preview, snapshots, mcp (omit for all)"),
+                    "sections" to strArrayProp("Optional subset of sections to include: runtime, terminal, tasks, editor, browser, preview, snapshots, mcp, approvals (omit for all); sections=[approvals] is a fast read-only view without helper/network probes"),
                     "max_tasks" to intProp("Maximum saved async command tasks to include (0..50; default 10, or 3 when compact=true)"),
                     "max_snapshots" to intProp("Maximum session snapshots to include (0..50; default 8, or 3 when compact=true)"),
                     "include_editor_content" to boolProp("Include short text snippets of open editor buffers (default false)"),
@@ -623,14 +626,15 @@ internal class AppLeverTools(
         ),
         spec(
             "session_audit_log",
-            "Chronological audit log of persisted TOOL results, inner Code Mode tool calls (indexed by their true category such as files/browser/commands/local_ai with readable event_id, parent_execution_id and snapshot links), and file rollback snapshots in the calling chat. Supports full pagination across both top-level tools and Code Mode child events via next_cursor (before_message_id / before_child_id).",
+            "Chronological audit log of persisted TOOL results, inner Code Mode tool calls (indexed by their true category such as files/browser/commands/local_ai with readable event_id, parent_execution_id and snapshot links), redacted approval lifecycle events (category=approval), and file rollback snapshots in the calling chat. Supports full pagination across both top-level tools and Code Mode child events via next_cursor (before_message_id / before_child_id).",
             objSchema(
                 mapOf(
                     "session_id" to strProp("Optional; omitted or current means the calling chat"),
                     "limit" to intProp("Maximum audit entries to show (1..100, default 40)"),
-                    "category" to strProp("all | files | commands | browser | codemode | local_ai | media | other | snapshots (default all)"),
+                    "category" to strProp("all | files | commands | browser | codemode | local_ai | media | other | approval | snapshots (default all)"),
                     "only_errors" to boolProp("Return only failed tool calls including handled inner Code Mode errors (default false)"),
                     "include_tools" to boolProp("Include top-level Room TOOL messages on this page (default true; next_cursor sets false when only child events remain)"),
+                    "include_approvals" to boolProp("Include redacted approval lifecycle metadata from this chat (default true on first page)"),
                     "include_codemode_children" to boolProp("Include inner tool calls executed inside codemode_execute (default true)"),
                     "before_message_id" to strProp("Continue older top-level TOOL results using next_cursor.before_message_id. Must name a TOOL result in this chat"),
                     "before_child_id" to strProp("Continue older inner Code Mode child events using next_cursor.before_child_id. Must name a child event in this chat"),
@@ -671,7 +675,17 @@ internal class AppLeverTools(
                 } else {
                     runCatching { onManageSchedule(sessionId, args) }.fold(
                         onSuccess = { ToolRunOutput(it) },
-                        onFailure = { ToolRunOutput(it.message.orEmpty(), isError = true) }
+                        onFailure = { err ->
+                        if(err is kotlinx.coroutines.CancellationException) throw err
+                        val p=(err as? com.forgemind.app.scheduling.ScheduleToolException)?.problem
+                        val code=p?.code ?: "SCHEDULE_OPERATION_FAILED"
+                        ToolRunOutput("$code: ${p?.message ?: "Schedule operation failed; inspect list before retrying"}",true,
+                            errorCode=code,retryable=false,structuredData=buildJsonObject {
+                                put("ok",false);put("error_code",code)
+                                p?.expectedRevision?.let {put("expected_revision",it)}
+                                p?.currentRevision?.let {put("current_revision",it)}
+                            })
+                    }
                     )
                 }
             }
@@ -1633,7 +1647,11 @@ internal class AppLeverTools(
                             outgoingAttachments = atts
                         )
                     },
-                    onFailure = { ToolRunOutput("browser_agent_screenshot error: ${it.message}", isError = true) }
+                    onFailure = {
+                        val code=(it as? com.forgemind.app.web.BrowserScreenshotException)?.code ?: "BROWSER_SCREENSHOT_FAILED"
+                        ToolRunOutput("browser_agent_screenshot error: ${it.message}",isError=true,errorCode=code,retryable=false,
+                            structuredData=buildJsonObject {put("error_code",code);put("screenshot_saved",false)})
+                    }
                 )
             }
 
@@ -2173,6 +2191,7 @@ internal class AppLeverTools(
                 val includeTools = bool("include_tools", true)
                 val includeSnapshots = !hasContinuation && bool("include_snapshots",true)
                 val includeCodeModeChildren = bool("include_codemode_children", before == null || beforeChild != null)
+                val includeApprovals = bool("include_approvals", !hasContinuation || beforeChild != null)
                 require(category in com.forgemind.app.data.history.ActionJournalSql.categories || category=="snapshots") { "Unknown audit category '$category'" }
                 require(category!="snapshots" || !hasContinuation) { "before_message_id/before_child_id continues tool/child results, not snapshots" }
                 val store=com.forgemind.app.data.history.RoomActionJournalStore(database)
@@ -2199,19 +2218,38 @@ internal class AppLeverTools(
                         put("preview", JsonPrimitive(snippet))
                     }
                 }
-                val childPage = if (includeCodeModeChildren && category != "snapshots" && codeModeAuditStore != null) {
+                val childPage = if ((includeCodeModeChildren || includeApprovals) && category != "snapshots" && codeModeAuditStore != null) {
                     codeModeAuditStore.queryPage(
                         sessionId = targetSid,
                         category = category,
                         onlyErrors = onlyErrors,
                         limit = limit,
-                        beforeChildId = beforeChild
+                        beforeChildId = beforeChild,
+                        includeApprovals = includeApprovals,
+                        includeToolCalls = includeCodeModeChildren
                     )
                 } else null
+                val pendingApprovalIds=pendingApprovalsProvider(targetSid).mapNotNull {
+                    it.jsonObject["approval_id"]?.jsonPrimitive?.contentOrNull}.toSet()
                 val childIdsOnPage = HashSet<String>()
                 if (childPage != null) {
                     for (ev in childPage.events) {
                         childIdsOnPage += ev.id
+                        if (ev.kind == "approval") {
+                            val line="[${fmt.format(Date(ev.createdAt))}] [approval/${ev.approvalStatus}] ${ev.toolName} approval_id=${ev.approvalId} wait_ms=${ev.durationMs}"
+                            events += com.forgemind.app.data.history.ActionAuditEntry(ev.createdAt,1_000_000+ev.callIndex,ev.id,line,null)
+                            structuredById[ev.id]=buildJsonObject {
+                                put("kind","approval");put("category","approval");put("event_id",ev.id);put("tool",ev.toolName)
+                                put("approval_id",ev.approvalId ?: "");put("status",ev.approvalStatus ?: "unknown")
+                                put("created_at",ev.createdAt);put("wait_ms",ev.durationMs);put("is_error",ev.isError)
+                                ev.requestedAtMs?.let {put("requested_at_ms",it)}
+                                ev.expiresAtMs?.let {put("expires_at_ms",it)}
+                                ev.errorCode?.let {put("error_code",it)}
+                                put("pending_now",ev.approvalId in pendingApprovalIds)
+                                put("execution_result_included",false)
+                            }
+                            continue
+                        }
                         val snapPart = ev.snapshotId?.let { " snapshot=$it" }.orEmpty()
                         val errPart = ev.errorCode?.let { " error_code=$it" }.orEmpty()
                         val line = "[${fmt.format(Date(ev.createdAt))}] [codemode-child/${ev.category}/${if (ev.isError) "ERR" else "OK"}] ${ev.toolName} event_id=${ev.id} parent=${ev.parentExecutionId} call=#${ev.callIndex} (${ev.durationMs}ms)$snapPart$errPart -> ${ev.preview}"
@@ -2275,7 +2313,8 @@ internal class AppLeverTools(
                 val next=if(!hasMoreTools && !hasMoreChildren) null else buildJsonObject {
                     put("session_id",targetSid);put("category",category);put("limit",limit);put("include_snapshots",false)
                     put("include_tools", hasMoreTools)
-                    put("include_codemode_children", hasMoreChildren)
+                    put("include_codemode_children", hasMoreChildren && includeCodeModeChildren)
+                    put("include_approvals", hasMoreChildren && includeApprovals)
                     if (onlyErrors) put("only_errors", true)
                     nextBeforeMessageId?.let { put("before_message_id", it) }
                     nextBeforeChildId?.let { put("before_child_id", it) }
@@ -2297,7 +2336,7 @@ internal class AppLeverTools(
                     appendLine("=== SESSION AUDIT LOG (session_id=$targetSid, category=$category, entries=${sorted.size}) ===")
                     if(sorted.isEmpty()) appendLine("No stored entries on this page.")
                     sorted.forEach {appendLine(it.text)}
-                    appendLine("Results are previews. Read a full result with chat_read_session(session_id='$targetSid', message_id=..., field='content').")
+                    appendLine("Tool results are previews; approval entries are lifecycle metadata, not chat messages or completed actions. Read a full tool result with chat_read_session(session_id='$targetSid', message_id=..., field='content').")
                     if(next!=null) appendLine("next_cursor=$next")
                     if(includeSnapshots) appendLine("Rollback snapshots are limited to the latest saved entries; continuation reads older tool/child events only.")
                 }.trimEnd(), structuredData = structured)
@@ -2573,6 +2612,18 @@ internal class AppLeverTools(
         val resetBrowser = bool("reset_browser_tabs", false)
         val closeTerminalIds = parseStringListArg(args["close_terminal_tab_ids"])
         val cleanupDryRun = bool("cleanup_dry_run", false)
+        if (rawSections == setOf("approvals")) {
+            if(cleanupScope!=null || stopPreview || resetBrowser || closeTerminalIds.isNotEmpty()) return ToolRunOutput(
+                "The approvals projection is read-only; use a separate explicit cleanup request.",true,errorCode="INVALID_ARGUMENTS",retryable=false)
+            val pending=pendingApprovalsProvider(sessionId)
+            val data=buildJsonObject {
+                put("pending_approvals",pending);put("pending_approvals_scope","calling_chat")
+                put("captured_at_ms",System.currentTimeMillis())
+                put("approval_wait_limit_ms",com.forgemind.app.data.model.PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS)
+                put("counts",buildJsonObject {put("pending_approvals",pending.size)})
+            }
+            return ToolRunOutput(data.toString(),structuredData=data)
+        }
         val cleanupNotes = mutableListOf<String>()
         var removedTempEntries = 0
         var previewStopped = false
@@ -2682,7 +2733,10 @@ internal class AppLeverTools(
         val savedTasks = if (includeSection("tasks") && maxTasks > 0) runCatching { summarizeCommandTasks(maxTasks) }.getOrDefault(emptyList()) else emptyList()
         val mcpServers = if (includeSection("mcp")) runCatching { mcpManager?.getAllServers().orEmpty() }.getOrDefault(emptyList()) else emptyList()
         val a11yActive = com.forgemind.app.accessibility.ForgeAccessibilityService.isConnected.value
+        val pending=pendingApprovalsProvider(sessionId)
         val out = buildString {
+            appendLine("Pending owner approvals (calling chat, read-only, arguments redacted): $pending")
+            appendLine("Approval wait is separate from execution. Do not repeat a pending mutation; CODEMODE_APPROVAL_TIMEOUT / APPROVAL_TIMEOUT expire the request before dispatch.")
             if (cleanupNotes.isNotEmpty()) {
                 appendLine("=== WORKSPACE CLEANUP (${if (cleanupDryRun) "DRY RUN" else "APPLIED"}) ===")
                 cleanupNotes.forEach { appendLine("- $it") }
@@ -2818,6 +2872,9 @@ internal class AppLeverTools(
                 if (rawSections.isNotEmpty()) {
                     put("sections", buildJsonArray { rawSections.sorted().forEach { add(JsonPrimitive(it)) } })
                 }
+                put("pending_approvals", pending)
+                put("pending_approvals_scope", "calling_chat")
+                put("approval_wait_limit_ms", com.forgemind.app.data.model.PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS)
                 put("counts", buildJsonObject {
                     put("editor_tabs", JsonPrimitive(tabs.size))
                     put("saved_tasks", JsonPrimitive(savedTasks.size))

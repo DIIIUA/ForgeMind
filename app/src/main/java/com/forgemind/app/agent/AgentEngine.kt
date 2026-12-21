@@ -99,7 +99,8 @@ class AgentEngine(
     private val onRunStarting: ((String) -> Unit)? = null,
     private val onRunBecameIdle: (() -> Unit)? = null,
     private val onSessionRunFinished: ((String) -> Unit)? = null,
-    private val messageTransaction: suspend (suspend () -> Unit) -> Unit = { it() }
+    private val messageTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
+    private val ownerApprovalWaitMs: Long = PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val voiceApplicationJobs by lazy { com.forgemind.app.voice.realtime.VoiceApplicationJobs(scope,
@@ -197,32 +198,24 @@ class AgentEngine(
         if(name !in setOf(CodeModeEngine.TOOL_EXECUTE,"skill_manage"))
             voiceApplicationJobs.observeTarget(jobId,ToolActionTargets.forTool(name,raw,chat.workspaceEnv,chat.workspacePath,target))
         toolRegistry.unavailableReasonForCall(name,raw,env)?.let { return ToolRunOutput(it,true) }
-        toolRegistry.validateArguments(name,raw)?.let {
-            // Return schema guidance, never submitted argument values or exception contents.
-            return ToolRunOutput("Invalid tool arguments. No action was executed. Fetch the full schema using " +
-                "app_tool_catalog(names=[$name]) and correct the call. Parameters: ${toolRegistry.paramsHint(name).orEmpty()}",
-                true,errorCode="invalid_arguments",retryable=true)
-        }
+        toolRegistry.validateForExecution(name,raw)?.let {return it}
         val live=effectivePermissions(target)
         val fingerprint=chat.workspaceEnv+"\n"+chat.workspacePath+"\n"+toolRegistry.approvalFingerprint(name,raw)
         val mandatory=toolRegistry.requiresUnrememberedApproval(name,raw,live,env)
         val remembered=!mandatory && conversationFeatures?.allowed(target,name,fingerprint)==true
         val decision=if(!remembered && toolRegistry.requiresExecutionApproval(name,raw,live,env)) {
             val id=UUID.randomUUID().toString(); val waiter=CompletableDeferred<ToolDecision>()
-            synchronized(runStateLock) {
-                approvalWaiters[id]=waiter
-                _pendingApprovals.update { it+PendingApproval(id=id,toolName=name,title="${source.modelId} · $name",
-                    details=raw,sessionId=target,argumentsJson=raw,canRemember=!mandatory,fingerprint=fingerprint,
-                    delaySeconds=if(toolRegistry.isDestructive(name,raw)) 3 else 0,actorRunId=jobId) }
-            }
+            val pending=registerApproval(PendingApproval(id=id,toolName=name,title="${source.modelId} · $name",
+                details=raw,sessionId=target,argumentsJson=raw,canRemember=!mandatory,fingerprint=fingerprint,
+                delaySeconds=if(toolRegistry.isDestructive(name,raw)) 3 else 0,actorRunId=jobId),waiter)
             voiceApplicationJobs.update(jobId,"approval_required")
-            try { awaitApprovalDecision(id,target,waiter,raw,env) }
+            try { awaitApprovalDecision(pending,waiter,raw,env) }
             finally { synchronized(runStateLock) {
                 approvalWaiters.remove(id); approvalJobs.remove(id)?.cancel()
                 _pendingApprovals.update { it.filterNot { pending -> pending.id==id } }
             } }
         } else ToolDecision(raw,true,remembered)
-        if(!decision.approved) return ToolRunOutput("Tool execution denied by owner",true,errorCode="denied")
+        if(!decision.approved) return approvalFailure(name,decision)
         voiceApplicationJobs.update(jobId,"running")
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         modelToolAccessError(name,settingsRepo.agentSettings.value)?.let { return ToolRunOutput(it,true) }
@@ -332,12 +325,34 @@ class AgentEngine(
     private val _liveProviderHealth = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
     val liveProviderHealth: SharedFlow<Pair<String, Boolean>> = _liveProviderHealth.asSharedFlow()
 
-    private val _pendingApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
+    private val runStateLock = Any()
+    private val approvalLifecycle=ApprovalLifecycle<ToolDecision>(runStateLock,ownerApprovalWaitMs,
+        record=toolRegistry::recordApprovalState)
+    private val _pendingApprovals = approvalLifecycle.pending
     val pendingApprovals: StateFlow<List<PendingApproval>> = _pendingApprovals.asStateFlow()
+    data class ToolDecision(val arguments: String, val approved: Boolean, val userConfirmed: Boolean,
+        val skippedForPause: Boolean = false, val failureCode: String? = null, val approvalId: String? = null,
+        val approvalWaitMs: Long = 0L)
+    private val approvalWaiters = approvalLifecycle.waiters
+    private val approvalJobs = approvalLifecycle.jobs
+    init { toolRegistry.bindApprovalDiagnostics { sid -> _pendingApprovals.value.filter {it.sessionId==sid} } }
 
-    data class ToolDecision(val arguments: String, val approved: Boolean, val userConfirmed: Boolean, val skippedForPause: Boolean = false)
-    private val approvalWaiters = ConcurrentHashMap<String, CompletableDeferred<ToolDecision>>()
-    private val approvalJobs = ConcurrentHashMap<String, Job>()
+    private fun approvalFailure(tool: String, decision: ToolDecision): ToolRunOutput {
+        val code=decision.failureCode ?: if(decision.skippedForPause) "TOOL_SKIPPED_FOR_PAUSE" else "APPROVAL_DENIED"
+        val text=when(code) {
+            "APPROVAL_TIMEOUT" -> "APPROVAL_TIMEOUT: Owner confirmation expired. This action was not dispatched; a late approval cannot execute it. Do not retry automatically."
+            "TOOL_SKIPPED_FOR_PAUSE" -> context.getString(R.string.task_tool_skipped)
+            else -> ToolResultFormatter.denied(tool)
+        }
+        return ToolRunOutput(text,true,errorCode=code,retryable=false,structuredData=buildJsonObject {
+            put("error_code",code);put("mutation_started",false);put("approval_wait_ms",decision.approvalWaitMs)
+            decision.approvalId?.let {put("approval_id",it)}
+        })
+    }
+
+    private suspend fun registerApproval(p: PendingApproval, waiter: CompletableDeferred<ToolDecision>,
+        checkRun: () -> Unit = {}): PendingApproval = approvalLifecycle.register(p,waiter,checkRun)
+
     private val fallbackApproval = ModelFallbackApproval()
     val pendingModelFallback = fallbackApproval.pending
     fun resolveModelFallback(id: String, allow: Boolean) {
@@ -363,7 +378,6 @@ class AgentEngine(
         @Volatile var scheduledRunId: String? = null
     )
 
-    private val runStateLock = Any()
     private val voiceTranscriptWrites = HashSet<String>()
     private val compactionMutex = Mutex()
     val compactionFailures by lazy {com.forgemind.app.llm.AndroidCompactionFailures.create(context)}
@@ -931,14 +945,16 @@ class AgentEngine(
 
     fun resolveApproval(approvalId: String, allow: Boolean, remember: Boolean = false) = synchronized(runStateLock) {
         val pending = _pendingApprovals.value.firstOrNull { it.id == approvalId } ?: return
+        fun expired()=ToolDecision(pending.editedArguments,false,false,failureCode="APPROVAL_TIMEOUT")
+        if (System.currentTimeMillis()>=pending.expiresAtMs) {
+            approvalLifecycle.complete(approvalId,::expired,::expired);return
+        }
         if (!allow) {
-            approvalJobs.remove(approvalId)?.cancel()
-            approvalWaiters.remove(approvalId)?.complete(ToolDecision(pending.editedArguments, false, false))
-            _pendingApprovals.update { it.filterNot { p -> p.id == approvalId } }
+            approvalLifecycle.complete(approvalId,::expired) {ToolDecision(pending.editedArguments,false,false)}
             return
         }
         if (pending.countdown != null) return
-        val failure = toolRegistry.validateArguments(pending.toolName, pending.editedArguments)
+        val failure = toolRegistry.validateForExecution(pending.toolName, pending.editedArguments)?.text
         if (failure != null) {
             _pendingApprovals.update { list -> list.map { if (it.id == approvalId) it.copy(error = failure) else it } }
             return
@@ -959,13 +975,12 @@ class AgentEngine(
                 envFromFp
             )
             synchronized(runStateLock) {
-            val waiter = approvalWaiters.remove(approvalId) ?: return@synchronized
+            approvalLifecycle.complete(approvalId,::expired) {
             try {
                 if (remember && pending.canRemember && !stillUnrememberable) conversationFeatures?.grant(
                     com.forgemind.app.data.prefs.ToolGrant(pending.sessionId, pending.toolName, pending.fingerprint))
-                waiter.complete(ToolDecision(pending.editedArguments, true, true))
+                ToolDecision(pending.editedArguments, true, true)
             } catch (failure: Exception) {
-                waiter.complete(ToolDecision(pending.editedArguments, false, false))
                 updateSessionBanner(
                     pending.sessionId,
                     uiStr(
@@ -974,9 +989,9 @@ class AgentEngine(
                         fallback = "Permission was not saved: ${failure.message}"
                     )
                 )
+                ToolDecision(pending.editedArguments,false,false)
             }
-            _pendingApprovals.update { it.filterNot { p -> p.id == approvalId } }
-            approvalJobs.remove(approvalId)
+            }
             }
         }
     }
@@ -1033,28 +1048,41 @@ class AgentEngine(
         return gate.awaitDecisionOrPause(waiter) { ToolDecision(arguments, false, false, skippedForPause = true) }
     }
 
-    private suspend fun awaitApprovalDecision(id: String, sessionId: String, waiter: CompletableDeferred<ToolDecision>,
+    private suspend fun awaitApprovalDecision(p: PendingApproval, waiter: CompletableDeferred<ToolDecision>,
         arguments: String, env: WorkspaceEnvType): ToolDecision = coroutineScope {
         val watcher = launch {
             combine(settingsRepo.agentSettings,
                 conversationFeatures?.permissionPolicies?.policies
                     ?: flowOf(emptyMap<String,com.forgemind.app.data.model.ToolApprovalOverride>())) {settings,_ ->
-                effectivePermissions(sessionId,settings)
+                effectivePermissions(p.sessionId,settings)
             }.collect { settings ->
-                val pending = _pendingApprovals.value.firstOrNull { it.id == id } ?: return@collect
+                val pending = _pendingApprovals.value.firstOrNull { it.id == p.id } ?: return@collect
                 if (pending.countdown != null || pending.editedArguments != pending.argumentsJson) return@collect
                 val args = pending.editedArguments
                 // Recovery describes a past outcome. It must never revoke current permissions.
                 if (!toolRegistry.requiresExecutionApproval(pending.toolName, args, settings, env) &&
                     toolRegistry.validateArguments(pending.toolName, args) == null) {
                     synchronized(runStateLock) {
-                        if ((activeRuns.containsKey(sessionId) || pending.actorRunId != null) && approvalWaiters[id] === waiter)
-                            waiter.complete(ToolDecision(args, approved = true, userConfirmed = false))
+                        if ((activeRuns.containsKey(p.sessionId) || pending.actorRunId != null) && approvalWaiters[p.id] === waiter)
+                            approvalLifecycle.complete(p.id,
+                                onExpired={ToolDecision(args,false,false,failureCode="APPROVAL_TIMEOUT")}) {
+                                ToolDecision(args,approved=true,userConfirmed=false)
+                            }
                     }
                 }
             }
         }
-        try { awaitTaskDecision(waiter, arguments) } finally { watcher.cancel() }
+        try {
+            approvalLifecycle.await(p,wait={awaitTaskDecision(waiter,arguments)},
+                onTimeout={ToolDecision(arguments,false,false,failureCode="APPROVAL_TIMEOUT")},
+                outcome={result -> when {
+                    result.failureCode=="APPROVAL_TIMEOUT" -> "expired"
+                    result.skippedForPause -> "cancelled_for_pause"
+                    result.approved && result.userConfirmed -> "approved"
+                    result.approved -> "allowed_by_policy"
+                    else -> "denied"
+                }}).copy(approvalId=p.id,approvalWaitMs=(System.currentTimeMillis()-p.requestedAtMs).coerceAtLeast(0))
+        } finally {watcher.cancel()}
     }
 
     private suspend fun pendingToolSkippedForPause(): Boolean =
@@ -3424,7 +3452,8 @@ class AgentEngine(
         val remembered = !mandatory && features?.allowed(session.id, tc.name, fingerprint) == true
         val needsApprove = (!remembered && toolRegistry.requiresExecutionApproval(tc.name, tc.argumentsJson, livePermissions, defaultEnv))
         if (needsApprove) {
-            val validationError = toolRegistry.validateArguments(tc.name, tc.argumentsJson)
+            val validationOutput = toolRegistry.validateForExecution(tc.name, tc.argumentsJson)
+            val validationError = validationOutput?.text
             if (validationError != null) {
                 val errText = buildString {
                     append("Неверные аргументы для ${tc.name}: $validationError")
@@ -3435,7 +3464,7 @@ class AgentEngine(
                     resultPreview = errText.take(800)
                 )
                 messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
-                return tc to ToolRunOutput(errText, isError = true)
+                return tc to validationOutput!!
             }
         }
         val decision = if (needsApprove) {
@@ -3446,10 +3475,7 @@ class AgentEngine(
 
             val waiter = CompletableDeferred<ToolDecision>()
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            synchronized(runStateLock) {
-            check(activeRuns.containsKey(session.id)) { "Ход остановлен" }
-            approvalWaiters[appId] = waiter
-            _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
+            val pending=registerApproval(PendingApproval(
                 id = appId,
                 toolName = tc.name,
                 title = uiStr(R.string.agent_approval_title_fmt, tc.name, fallback = "Allow ${tc.name}?"),
@@ -3459,9 +3485,8 @@ class AgentEngine(
                 canRemember = !mandatory,
                 fingerprint = fingerprint,
                 delaySeconds = if (toolRegistry.isDestructive(tc.name, tc.argumentsJson)) 3 else 0
-            )
-            }
-            try { awaitApprovalDecision(appId, session.id, waiter, tc.argumentsJson, defaultEnv) } finally {
+            ),waiter) { check(activeRuns.containsKey(session.id)) { "Ход остановлен" } }
+            try { awaitApprovalDecision(pending, waiter, tc.argumentsJson, defaultEnv) } finally {
                 approvalWaiters.remove(appId)
                 approvalJobs.remove(appId)?.cancel()
                 _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
@@ -3472,11 +3497,10 @@ class AgentEngine(
         if (!decision.approved) {
             cards[idx] = cards[idx].copy(
                 status = ToolExecutionStatus.DENIED,
-                resultPreview = if (decision.skippedForPause) context.getString(R.string.task_tool_skipped)
-                    else uiStr(R.string.agent_tool_denied_user, fallback = "Denied by user")
+                resultPreview = approvalFailure(tc.name,decision).text.take(800)
             )
             messageDao.upsert(assistantMsg.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
-            return tc to ToolRunOutput(if (decision.skippedForPause) context.getString(R.string.task_tool_skipped) else ToolResultFormatter.denied(tc.name), isError = true)
+            return tc to approvalFailure(tc.name,decision)
         }
 
         val freshAssistant = messageDao.getMessage(session.id, assistantMsg.id) ?: assistantMsg
@@ -3574,13 +3598,14 @@ class AgentEngine(
         val remembered = !mandatory && features?.allowed(session.id, innerToolName, fingerprint) == true
         val needsApprove = (!remembered && toolRegistry.requiresExecutionApproval(innerToolName, rawInnerArgs, livePermissions, defaultEnv))
         if (needsApprove) {
-            val validationError = toolRegistry.validateArguments(innerToolName, rawInnerArgs)
+            val validationOutput = toolRegistry.validateForExecution(innerToolName, rawInnerArgs)
+            val validationError = validationOutput?.text
             if (validationError != null) {
                 val errText = buildString {
                     append("Неверные аргументы для $innerToolName: $validationError")
                     toolRegistry.paramsHint(innerToolName)?.let { append("\nПараметры $innerToolName: $it") }
                 }
-                return ToolRunOutput(errText, isError = true)
+                return validationOutput!!
             }
         }
 
@@ -3605,12 +3630,7 @@ class AgentEngine(
                 messageDao.upsert(actualAssistant.copy(toolCardsJson = LlmHttpFactory.json.encodeToString(cards)))
 
                 val waiter = CompletableDeferred<ToolDecision>()
-                val approvalTracker = kotlinx.coroutines.currentCoroutineContext()[com.forgemind.app.agent.codemode.CodeModeApprovalTracker]
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                synchronized(runStateLock) {
-                    check(activeRuns.containsKey(session.id)) { "Ход остановлен" }
-                    approvalWaiters[appId] = waiter
-                    _pendingApprovals.value = _pendingApprovals.value + PendingApproval(
+                val pending=registerApproval(PendingApproval(
                         id = appId,
                         toolName = innerToolName,
                         title = uiStr(
@@ -3624,19 +3644,10 @@ class AgentEngine(
                         canRemember = !freshMandatory,
                         fingerprint = fingerprint,
                         delaySeconds = if (toolRegistry.isDestructive(innerToolName, rawInnerArgs)) 3 else 0
-                    )
-                }
-                approvalTracker?.register(appId, innerToolName) { reason ->
-                    synchronized(runStateLock) {
-                        approvalWaiters.remove(appId)?.cancel(CancellationException("Code Mode approval $reason"))
-                        approvalJobs.remove(appId)?.cancel()
-                        _pendingApprovals.update { it.filterNot { p -> p.id == appId } }
-                    }
-                }
+                    ),waiter) { check(activeRuns.containsKey(session.id)) { "Ход остановлен" } }
                 try {
-                    awaitApprovalDecision(appId, session.id, waiter, rawInnerArgs, defaultEnv)
+                    awaitApprovalDecision(pending, waiter, rawInnerArgs, defaultEnv)
                 } finally {
-                    approvalTracker?.unregister(appId)
                     synchronized(runStateLock) {
                         approvalWaiters.remove(appId)
                         approvalJobs.remove(appId)?.cancel()
@@ -3657,8 +3668,7 @@ class AgentEngine(
         onActionTarget?.invoke(ToolActionTargets.forTool(innerToolName, decision.arguments,
             defaultEnv.id, session.workspacePath, session.id))
         if (!decision.approved) {
-            return ToolRunOutput(if (decision.skippedForPause) context.getString(R.string.task_tool_skipped)
-                else ToolResultFormatter.denied(innerToolName), isError = true)
+            return approvalFailure(innerToolName,decision)
         }
 
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -3768,6 +3778,7 @@ class AgentEngine(
             return AgentTeamToolExecution(tool,ToolRunOutput("Invalid arguments: $it. No action was executed.",isError=true))
         }
         check(settingsRepo.agentSettings.value.enableTools) { "Tools disabled by owner" }
+        toolRegistry.validateForExecution(tool.name,tool.argumentsJson)?.let {return AgentTeamToolExecution(tool,it)}
         val live=effectivePermissions(owner)
         val fingerprint=chat.workspaceEnv+"\n"+chat.workspacePath+"\n"+toolRegistry.approvalFingerprint(tool.name,tool.argumentsJson)
         val mandatory=toolRegistry.requiresUnrememberedApproval(tool.name,tool.argumentsJson,live,env)
@@ -3775,22 +3786,17 @@ class AgentEngine(
         val decision=if(!remembered && toolRegistry.requiresExecutionApproval(tool.name,tool.argumentsJson,live,env)) {
             taskPlans?.checkpoint(chat.id,AgentTeamPolicy.runId(child.record),TaskPhase.APPROVAL,child.record.answerMessageId)
             val id=UUID.randomUUID().toString();val waiter=CompletableDeferred<ToolDecision>()
-            synchronized(runStateLock) {
-                check(activeRuns[owner]?.pauseGate === run.gate) { "Parent run stopped" }
-                approvalWaiters[id]=waiter
-                _pendingApprovals.update { it+PendingApproval(id=id,toolName=tool.name,
+            val pending=registerApproval(PendingApproval(id=id,toolName=tool.name,
                     title=context.getString(R.string.agent_team_tool_approval,tool.name,call.record.role),
                     details=tool.argumentsJson,sessionId=owner,argumentsJson=tool.argumentsJson,canRemember=!mandatory,
-                    fingerprint=fingerprint,delaySeconds=if(toolRegistry.isDestructive(tool.name,tool.argumentsJson)) 3 else 0) }
-            }
-            try { awaitApprovalDecision(id,owner,waiter,tool.argumentsJson,env) } finally {
+                    fingerprint=fingerprint,delaySeconds=if(toolRegistry.isDestructive(tool.name,tool.argumentsJson)) 3 else 0),waiter) { check(activeRuns[owner]?.pauseGate === run.gate) { "Parent run stopped" } }
+            try { awaitApprovalDecision(pending,waiter,tool.argumentsJson,env) } finally {
                 approvalWaiters.remove(id);approvalJobs.remove(id)?.cancel()
                 _pendingApprovals.update { it.filterNot { p -> p.id==id } }
             }
         } else ToolDecision(tool.argumentsJson,true,remembered)
         val actual=tool.copy(argumentsJson=decision.arguments)
-        if(!decision.approved) return AgentTeamToolExecution(actual,ToolRunOutput(
-            if(decision.skippedForPause) context.getString(R.string.task_tool_skipped) else ToolResultFormatter.denied(tool.name),isError=true))
+        if(!decision.approved) return AgentTeamToolExecution(actual,approvalFailure(tool.name,decision))
         checkOwner()
         if(run.gate.shouldSkipPendingTool()) return AgentTeamToolExecution(actual,ToolRunOutput(context.getString(R.string.task_tool_skipped),isError=true))
         check(settingsRepo.agentSettings.value.enableTools) { "Tools disabled by owner" }
@@ -5059,6 +5065,7 @@ class AgentEngine(
             appendLine("   - Во вкладке «Браузер» есть два независимых WebView: «Обычный» (личный браузер пользователя) и «Агентный (Live)» (твой фоновый браузер). Пользователь может в любой момент нажать «Агентный (Live)», чтобы наблюдать за твоей работой изнутри.")
             appendLine("   - `screen_read_windows` всегда скрывает собственные окна ForgeMind, но видит все остальные окна Android — включая split-screen, плавающие окна других приложений и клавиатуру. Запрещено без прямой просьбы перехватывать экран пользователя: `app_navigate(section)` вызывай ТОЛЬКО по явному текстовому запросу пользователя в чате («открой терминал», «перейди в настройки» и т.п.).")
             appendLine("   - Единый живой снимок твоей изолированной среды за 1 ход: `agent_workspace_status(include_editor_content?)` читает реальное состояние в момент вызова (НЕ кэшируется) — вкладки терминала/редактора/браузера, пути `internal` и `_temp/`, фоновые задачи, HTTP preview + reverse-proxy, снэпшоты, подключённые MCP-серверы и статус Window-Tag DOM. (Для проверки PATH-команд используется `check_environment_status(probe_commands=true)`, его кэш 10 мин сбрасывается через `refresh=true`.)")
+            appendLine("   - Ожидание владельца: agent_workspace_status(sections=['approvals']) быстро показывает pending_approvals текущего чата: tool, безопасные параметры, requested_at_ms, expires_at_ms, remaining_ms. category='approval' в session_audit_log содержит requested/approved/denied/expired и wait_ms. Это не результат выполнения. Не повторяй ожидающую мутацию. В Code Mode лимит ожидания владельца 5 минут отделён от исполнения (CODEMODE_APPROVAL_TIMEOUT); обычные/голосовые/дочерние вызовы используют APPROVAL_TIMEOUT. ForgeMind намеренно скрыт из screen_read_windows; это не доказательство отсутствия подтверждения.")
             appendLine()
             appendLine("2. Мультиоконный Агентный браузер высокой скорости (до 20 живых фоновых окон), Cookies (JSON/Netscape), общий режим ⚡ Turbo и скрапер сайтов в Markdown:")
             appendLine("   - ПАРАЛЛЕЛЬНЫЙ МУЛЬТИОКОННЫЙ РЕЖИМ (`browser_agent_tabs` + `tab_id`): у тебя есть собственный пул до 20 одновременно работающих живых фоновых WebView-окон (`[tab_1]..[tab_20]` или твои имена `['docs','repo','pricing']`), которые не усыпляются в фоне и не трогают личный браузер пользователя.")

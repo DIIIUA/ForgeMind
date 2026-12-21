@@ -46,7 +46,7 @@ class SessionActionJournal(private val store:ActionJournalStore) {
 
 /** Fixed SQL fragments; values and cursor components are always bound, never interpolated. */
 object ActionJournalSql {
-    val categories=setOf("all","files","commands","browser","codemode","local_ai","other")
+    val categories=setOf("all","files","commands","browser","codemode","local_ai","other","approval")
     const val CATEGORY="""CASE WHEN toolName GLOB 'codemode_*' THEN 'codemode'
         WHEN toolName GLOB 'local_*' THEN 'local_ai'
         WHEN toolName GLOB 'file_*' OR toolName GLOB 'archive_*' OR toolName GLOB 'snapshot_*'

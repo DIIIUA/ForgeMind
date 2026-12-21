@@ -447,7 +447,8 @@ class AppContainer(app: Application) {
             },
             onPreviewPortChanged = { port -> previewPort.value = port },
             onCompactContext = { sid, mode, keep -> agentEngine.compactSessionForTool(sid, mode, keep) },
-            onManageSchedule = { sid, args -> schedules.manage(sid, args) }
+            onManageSchedule = { sid, args -> schedules.manage(sid, args) },
+            onValidateSchedule = { args -> schedules.preflight(args) }
         )
     }
     val taskPlans by lazy { com.forgemind.app.agent.tasks.TaskPlanRepository(com.forgemind.app.agent.tasks.RoomTaskPlanStorage(db)) }

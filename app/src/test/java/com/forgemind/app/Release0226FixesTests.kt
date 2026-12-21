@@ -343,6 +343,17 @@ class Release0226FixesTests {
                 }
             )
 
+            // The tool reviewed a record which another writer removed before the commit.
+            // Reject before WorkManager/Room, and never resurrect that deleted schedule.
+            val removed=taskA.copy(id="removed-before-save",enabled=false)
+            store.saveSchedule(removed);store.removeSchedule(removed.id)
+            val deletedConflict=runCatching { service.save(removed,expectedRevision=removed.revision) }.exceptionOrNull()
+            assertTrue(deletedConflict is com.forgemind.app.scheduling.ScheduleToolException)
+            assertEquals("SCHEDULE_REVISION_CONFLICT",(deletedConflict as com.forgemind.app.scheduling.ScheduleToolException).problem.code)
+            assertTrue(store.schedules.value.none {it.id==removed.id})
+            val createConflict=runCatching {service.save(taskA,createOnly=true)}.exceptionOrNull()
+            assertTrue(createConflict is com.forgemind.app.scheduling.ScheduleToolException)
+
             val occA = SchedulePolicy.occurrence(taskA)
             val occB = SchedulePolicy.occurrence(taskB)
             val occC = SchedulePolicy.occurrence(taskC)
@@ -936,4 +947,28 @@ class Release0226FixesTests {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test fun `reviewed schedule CAS never overwrites deletes or queues against a changed revision`() {
+        val dir=Files.createTempDirectory("fm-schedule-review-cas").toFile()
+        try {
+            val context=fakeContext(dir);val store=ConversationFeatureStore(context)
+            val old=com.forgemind.app.scheduling.ScheduledPrompt("review-cas","s","Test","old",dateTime="2050-01-01T10:00:00Z",enabled=false,revision=4)
+            store.saveSchedule(old)
+            val current=old.copy(prompt="new",revision=5)
+            assertTrue(store.replaceSchedule(current,4))
+            assertFalse(store.createScheduleIfAbsent(old));assertFalse(store.replaceSchedule(old.copy(prompt="lost"),4))
+            store.enqueuePendingScheduleRun(com.forgemind.app.scheduling.PendingScheduledRun("existing",old.id,5,0))
+            assertFalse(store.removeScheduleIfRevision(old.id,4));assertEquals(1,store.pendingScheduleQueueSnapshot().size)
+            val stale=com.forgemind.app.scheduling.PendingScheduledRun("stale",old.id,4,0,isRunNow=true)
+            val run=com.forgemind.app.scheduling.ScheduledRun("stale",old.id,isRunNow=true)
+            assertNull(store.enqueueReviewedScheduleRun(stale,run));assertTrue(store.runsForTask(old.id).isEmpty())
+            val fresh=stale.copy(occurrenceId="fresh",revision=5)
+            assertEquals(2,store.enqueueReviewedScheduleRun(fresh,run.copy(id="fresh")))
+            val loaded=ConversationFeatureStore(context)
+            assertEquals("new",loaded.schedules.value.single().prompt);assertEquals(5L,loaded.schedules.value.single().revision)
+            assertEquals(2,loaded.pendingScheduleQueueSnapshot().size);assertEquals("fresh",loaded.runsForTask(old.id).single().id)
+            assertTrue(store.removeScheduleIfRevision(old.id,5));assertTrue(store.schedules.value.isEmpty());assertTrue(store.pendingScheduleQueueSnapshot().isEmpty())
+        } finally {dir.deleteRecursively()}
+    }
+
 }

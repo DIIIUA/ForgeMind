@@ -46,8 +46,8 @@ android {
         // Opt-in private diagnostic APKs only. The trace accepts enums and numbers, never wire data.
         buildConfigField("boolean", "SPEECH_CATALOG_DIAGNOSTICS",
             providers.gradleProperty("forgemindSpeechDiagnostics").map { it.equals("true", true) }.getOrElse(false).toString())
-        versionCode = 63
-        versionName = if (isDemoBuild) "0.2.59-alpha-demo" else "0.2.59-alpha"
+        versionCode = 64
+        versionName = if (isDemoBuild) "0.2.60-alpha-demo" else "0.2.60-alpha"
 
         testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"
