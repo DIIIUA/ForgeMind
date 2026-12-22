@@ -18,11 +18,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Configurable JSON/binary WebSocket speech wire. No provider/model names in transport logic. */
 class SpeechWebSocketTransport {
-    suspend fun synthesize(endpoint: SpeechHttpEndpoint, text: String, file: File) = withContext(Dispatchers.IO) {
+    suspend fun synthesize(endpoint: SpeechHttpEndpoint, text: String, file: File) = receive(endpoint,text,file,null,null,0)
+    suspend fun stream(endpoint: SpeechHttpEndpoint, text: String, pipe: SpeechAudioPipe,
+        trace: SpeechPlaybackTrace, chunk: Int) = receive(endpoint,text,null,pipe,trace,chunk)
+    private suspend fun receive(endpoint: SpeechHttpEndpoint, text: String, file: File?,
+        pipe: SpeechAudioPipe?, trace: SpeechPlaybackTrace?, chunk: Int) = withContext(Dispatchers.IO) {
         require(endpoint.role == SpeechEndpointRole.TTS && text.isNotBlank())
         val config = endpoint.options.webSocket
         require(config.sampleRate in 8000..192000 && config.channels in 1..2 && config.timeoutMs >= 0)
         val requestId = UUID.randomUUID().toString()
+        val spokenText = text
         val variables = variables(endpoint, text, requestId)
         // Validate all templates before opening a socket; errors never quote payloads or keys.
         val init = render(config.initJson, variables)
@@ -38,17 +43,32 @@ class SpeechWebSocketTransport {
         val completed = CompletableDeferred<Pair<Int, ByteArray>>()
         val sent = AtomicBoolean(false)
         val pcm = ByteArrayOutputStream()
+        var audioBytes = 0L
+        var pipeStarted = false
         var rate = config.sampleRate
         var socket: WebSocket? = null
         fun fail() { completed.completeExceptionally(IOException("Speech WebSocket protocol or connection failed")) }
         fun complete() {
-            require(sent.get() && pcm.size() > 0)
-            if (config.audioFormat == SpeechSocketAudio.PCM16) require(pcm.size() % (2 * config.channels) == 0)
+            require(sent.get() && audioBytes > 0)
+            if (config.audioFormat == SpeechSocketAudio.PCM16) require(audioBytes % (2 * config.channels) == 0L)
             completed.complete(rate to pcm.toByteArray())
         }
         fun append(bytes: ByteArray) {
-            require(sent.get() && pcm.size().toLong() + bytes.size <= MAX_AUDIO_BYTES)
-            pcm.write(bytes)
+            require(sent.get())
+            if (bytes.isEmpty()) return
+            if (pipe == null) {
+                require(audioBytes + bytes.size <= MAX_AUDIO_BYTES); pcm.write(bytes)
+            } else {
+                if (!pipeStarted) {
+                    pipe.begin(SpeechAudioFormat(config.audioFormat,rate,config.channels,
+                        if(config.requestJson.contains("{{speed}}")) endpoint.speed else 1f))
+                    pipeStarted = true
+                    trace?.event(chunk,"first_byte",text.length)
+                }
+                pipe.writeAudio(bytes)
+                if(audioBytes==0L) trace?.event(chunk,"audio_ready",text.length,bytes.size.toLong(),pipe.bufferedBytes())
+            }
+            audioBytes += bytes.size
         }
         fun sendText(webSocket: WebSocket) {
             if (sent.compareAndSet(false, true)) {
@@ -69,6 +89,10 @@ class SpeechWebSocketTransport {
                     try {
                         require(text.length <= MAX_AUDIO_BYTES * 4 / 3 + 65536)
                         val event = Json.parseToJsonElement(text)
+                        if (pipe != null) {
+                            val marks = SpeechTimings.parse(event, spokenText, endpoint.options.responseTimingsPath)
+                            if (marks.isNotEmpty()) pipe.timings = (pipe.timings + marks).distinct().sortedBy { it.startUs }
+                        }
                         if (config.responseIdPath.isNotBlank()) {
                             val id = valueAt(event, config.responseIdPath)?.jsonPrimitive?.contentOrNull
                             if (id != null && id != requestId) return
@@ -76,7 +100,7 @@ class SpeechWebSocketTransport {
                         if (matches(event, config.errorPath, config.errorValue)) { fail(); webSocket.cancel(); return }
                         val nextRate = valueAt(event, config.sampleRatePath)?.let { (it as? JsonPrimitive)?.intOrNull }
                         if (nextRate != null && config.audioFormat == SpeechSocketAudio.PCM16) {
-                            require(nextRate in 8000..192000 && (pcm.size() == 0 || rate == nextRate))
+                            require(nextRate in 8000..192000 && (audioBytes == 0L || rate == nextRate))
                             rate = nextRate
                         }
                         if (config.readyValue.isNotBlank() && matches(event, config.readyPath, config.readyValue)) sendText(webSocket)
@@ -106,11 +130,14 @@ class SpeechWebSocketTransport {
             })
             val (sampleRate, data) = if (config.timeoutMs == 0L) completed.await() else withTimeout(config.timeoutMs) { completed.await() }
             currentCoroutineContext().ensureActive()
-            file.outputStream().use { output ->
+            file?.outputStream()?.use { output ->
                 if (config.audioFormat == SpeechSocketAudio.PCM16) output.write(wavHeader(data.size, sampleRate, config.channels))
                 output.write(data)
             }
-        } catch (failure: Throwable) { file.delete(); throw failure }
+            pipe?.finish(); trace?.event(chunk,"request_end",text.length,audioBytes)
+        } catch (failure: Throwable) {
+            file?.delete(); pipe?.fail(IOException("Speech WebSocket stream failed")); throw failure
+        }
         finally {
             if (!completed.isCompleted && cancel != null) socket?.send(cancel)
             socket?.cancel()

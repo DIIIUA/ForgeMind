@@ -72,8 +72,8 @@ class VoiceBargeInAndCleanupTests {
         assertTrue(TtsManager.XTTS_CHUNK_MAX_LEN >= 220)
         assertTrue(TtsManager.EDGE_CHUNK_MAX_LEN in 240..640)
         assertTrue(TtsManager.ANDROID_TTS_CHUNK_MAX_LEN >= 1000)
-        assertEquals(TtsManager.EDGE_CHUNK_MAX_LEN, TtsManager.streamingBatchLimitFor(TtsProviderType.MICROSOFT_EDGE))
-        assertEquals(TtsManager.XTTS_CHUNK_MAX_LEN, TtsManager.streamingBatchLimitFor(TtsProviderType.XTTS_V2))
+        assertEquals(Int.MAX_VALUE, TtsManager.streamingBatchLimitFor(TtsProviderType.MICROSOFT_EDGE))
+        assertEquals(Int.MAX_VALUE, TtsManager.streamingBatchLimitFor(TtsProviderType.XTTS_V2))
 
         val normalRussianSentence =
             "Это полноценное длинное русское предложение, в котором около двухсот символов с запятыми и уточнениями, и раньше оно разрывалось пополам на полуслове прямо во время озвучки."

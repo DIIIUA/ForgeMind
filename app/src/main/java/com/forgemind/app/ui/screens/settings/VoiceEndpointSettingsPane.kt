@@ -143,6 +143,45 @@ internal fun SpeechEndpointEditor(settings: VoiceSettings, role: SpeechEndpointR
             options(options.copy(transport = SpeechTransport.valueOf(it)))
         }
         if(options.transport == SpeechTransport.WEBSOCKET) SpeechSocketEditor(options, allowPublicPresets = !xtts) { options(it) }
+        SettingsDisclosure(stringResource(R.string.voice_stream_settings)) {
+            Text(stringResource(R.string.voice_stream_help), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
+            var limitDraft by remember(options.maxInputChars) {mutableStateOf(options.maxInputChars.takeIf {it!=0}?.toString().orEmpty())}
+            SpeechField(stringResource(R.string.voice_stream_limit), limitDraft) {
+                limitDraft=it
+                options(options.copy(maxInputChars = if(it.isBlank()) 0 else it.toIntOrNull() ?: -1))
+            }
+            if(options.transport == SpeechTransport.HTTP && !xtts) {
+                SpeechField(stringResource(R.string.voice_stream_url), options.streamingUrl) { options(options.copy(streamingUrl = it)) }
+                VoiceChoice(stringResource(R.string.voice_stream_format), options.audioFormat?.name ?: "AUTO",
+                    listOf("AUTO" to stringResource(R.string.voice_stream_auto)) + SpeechSocketAudio.entries.map { it.name to it.name }) {
+                    options(options.copy(audioFormat = if(it=="AUTO") null else SpeechSocketAudio.valueOf(it)))
+                }
+                if(options.audioFormat == SpeechSocketAudio.PCM16) {
+                    var rateDraft by remember(options.pcmSampleRate) {mutableStateOf(options.pcmSampleRate.toString())}
+                    SpeechField(stringResource(R.string.voice_stream_rate), rateDraft) { value ->
+                        rateDraft=value
+                        options(options.copy(pcmSampleRate = value.toIntOrNull() ?: 0))
+                    }
+                    VoiceChoice(stringResource(R.string.voice_stream_channels), options.pcmChannels.toString(), listOf("1" to "1", "2" to "2")) {
+                        options(options.copy(pcmChannels = it.toInt()))
+                    }
+                }
+                if(options.protocol != SpeechHttpProtocol.AZURE) {
+                    SpeechField(stringResource(R.string.voice_stream_extra), options.requestExtraJson) { options(options.copy(requestExtraJson = it)) }
+                }
+                VoiceChoice(stringResource(R.string.voice_stream_timings), options.requestTimings?.toString() ?: "default", listOf(
+                    "default" to stringResource(R.string.voice_stream_default), "true" to stringResource(R.string.voice_stream_timings_on),
+                    "false" to stringResource(R.string.voice_stream_timings_off))) {
+                    options(options.copy(requestTimings = it.toBooleanStrictOrNull()))
+                }
+                if(options.requestTimings != null) {
+                    SpeechField(stringResource(R.string.voice_stream_parameter), options.timingParameter) { options(options.copy(timingParameter = it)) }
+                    Row { Switch(checked = options.timingParameterInQuery, onCheckedChange = {options(options.copy(timingParameterInQuery = it))})
+                        Text(stringResource(R.string.voice_stream_query), modifier = Modifier.weight(1f), color = ForgeColors.TextPrimary) }
+                }
+                SpeechField(stringResource(R.string.voice_stream_timing_path), options.responseTimingsPath) { options(options.copy(responseTimingsPath = it)) }
+            }
+        }
     }
     VoiceChoice(stringResource(R.string.voice_auth), options.auth.name,
         SpeechHttpAuth.entries.filter { !stt || it != SpeechHttpAuth.CLOUDFLARE_ACCESS }.map { mode -> mode.name to when(mode) {

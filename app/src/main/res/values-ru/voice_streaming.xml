@@ -1,0 +1,22 @@
+<resources>
+    <string name="voice_stream_settings">Поток звука и синхронизация</string>
+    <string name="voice_stream_url">Адрес потока (необязательно, тот же сервер)</string>
+    <string name="voice_stream_format">Формат звука</string>
+    <string name="voice_stream_auto">Определять контейнер автоматически</string>
+    <string name="voice_stream_rate">Частота PCM (Гц)</string>
+    <string name="voice_stream_channels">Каналы PCM (1 или 2)</string>
+    <string name="voice_stream_limit">Лимит сервиса (символы; 0 — без лимита приложения)</string>
+    <string name="voice_stream_help">Готовый ответ отправляется целиком. Во время генерации отправляется весь накопившийся текст. Деление — только по реальным лимитам сервиса. Адрес потока используется, только если вы его укажете. JSON/Base64 по-прежнему требует готового ответа.</string>
+    <string name="voice_stream_extra">Дополнительные поля запроса JSON (без ключей)</string>
+    <string name="voice_stream_timings">Запрашивать метки текста</string>
+    <string name="voice_stream_default">Оставить поведение сервиса</string>
+    <string name="voice_stream_timings_on">Запрашивать метки</string>
+    <string name="voice_stream_timings_off">Запрашивать звук без меток</string>
+    <string name="voice_stream_parameter">Имя параметра меток из API сервиса</string>
+    <string name="voice_stream_query">Передавать параметр меток в строке запроса URL</string>
+    <string name="voice_stream_timing_path">Поле меток в ответе (необязательно)</string>
+    <string name="voice_phase_preparing">Подготавливаю озвучку…</string>
+    <string name="voice_phase_requesting">Ожидаю сервис озвучки…</string>
+    <string name="voice_phase_receiving">Получаю звук…</string>
+    <string name="voice_phase_buffering">Буферизация звука…</string>
+</resources>

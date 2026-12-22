@@ -402,6 +402,14 @@ object MicrosoftEdgeTtsClient {
 
     fun hasSpeakableContent(raw: String): Boolean = raw.any { it.isLetterOrDigit() }
 
+    fun splitForRequest(text:String, voice:String, speed:Float=1f, pitchHz:Int=0):List<String> {
+        val header="X-RequestId:${"0".repeat(32)}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${jsUtcDateString()}\r\nPath:ssml\r\n\r\n"
+        return SpeechRequestFrames.split(text,64*1024) {part ->
+            header.toByteArray(Charsets.UTF_8).size + buildSsml(voice,sanitizeAndEscapeForSsml(part),
+                formatRatePercent(speed),formatPitchHz(pitchHz)).toByteArray(Charsets.UTF_8).size
+        }
+    }
+
     internal fun stripNonSpeakableSymbols(raw: String): String {
         val sb = StringBuilder(raw.length)
         for (ch in raw) {
@@ -422,7 +430,8 @@ object MicrosoftEdgeTtsClient {
         pitchHz: Int = 0,
         onWebSocketOpened: (WebSocket) -> Unit = {},
         onWebSocketClosed: (WebSocket) -> Unit = {},
-        isStillActive: () -> Boolean = { true }
+        isStillActive: () -> Boolean = { true },
+        onAudioChunk: ((ByteArray) -> Unit)? = null
     ): ByteArray = withContext(Dispatchers.IO) {
         if (!hasSpeakableContent(text)) return@withContext ByteArray(0)
         var currentText = text
@@ -432,8 +441,10 @@ object MicrosoftEdgeTtsClient {
         var lastError: Throwable? = null
         var cleanedRetryDone = false
         var timeoutRetries = 0
+        val forwarded = AtomicBoolean(false)
         val backoffsMs = longArrayOf(250L, 600L, 1100L)
         for (attempt in 0..3) {
+            if(forwarded.get()) throw java.io.IOException("Speech stream failed after partial audio; it was not replayed")
             if (!isStillActive()) return@withContext ByteArray(0)
             try {
                 return@withContext synthesizeSingleAttempt(
@@ -445,7 +456,8 @@ object MicrosoftEdgeTtsClient {
                     allowSkewRetry = (attempt < 2),
                     onWebSocketOpened = onWebSocketOpened,
                     onWebSocketClosed = onWebSocketClosed,
-                    isStillActive = isStillActive
+                    isStillActive = isStillActive,
+                    onAudioChunk = onAudioChunk?.let {receive -> {bytes: ByteArray -> forwarded.set(true);receive(bytes)}}
                 )
             } catch (cancelled: CancellationException) {
                 if (!isStillActive()) return@withContext ByteArray(0)
@@ -520,7 +532,8 @@ object MicrosoftEdgeTtsClient {
         allowSkewRetry: Boolean,
         onWebSocketOpened: (WebSocket) -> Unit,
         onWebSocketClosed: (WebSocket) -> Unit,
-        isStillActive: () -> Boolean
+        isStillActive: () -> Boolean,
+        onAudioChunk: ((ByteArray) -> Unit)?
     ): ByteArray {
         val connId = randomConnectId()
         val url = "$WSS_BASE_URL&ConnectionId=$connId&Sec-MS-GEC=${generateSecMsGecV2()}&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION"
@@ -539,6 +552,7 @@ object MicrosoftEdgeTtsClient {
         val startedAtMs = System.currentTimeMillis()
         val lastActivityAtMs = AtomicLong(startedAtMs)
         val receivedAnyAudio = AtomicBoolean(false)
+        val consumerBlocked = AtomicBoolean(false)
 
         val ws = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -578,7 +592,7 @@ object MicrosoftEdgeTtsClient {
                 val headerBlock = if (headerEnd >= 0) text.substring(0, headerEnd) else text
                 if (headerBlock.lines().any { it.trim().equals("Path:turn.end", ignoreCase = true) }) {
                     val bytes = synchronized(out) { out.toByteArray() }
-                    if (bytes.isEmpty()) {
+                    if (!receivedAnyAudio.get()) {
                         resultDeferred.completeExceptionally(
                             EdgeEmptyAudioException("Microsoft TTS returned empty audio for $voice")
                         )
@@ -618,9 +632,13 @@ object MicrosoftEdgeTtsClient {
                 val payloadLen = raw.size - audioOffset
                 if (isAudioPath && isMpeg && payloadLen > 0) {
                     receivedAnyAudio.set(true)
-                    synchronized(out) {
-                        out.write(raw, audioOffset, payloadLen)
-                    }
+                    if(onAudioChunk==null) synchronized(out) {out.write(raw,audioOffset,payloadLen)}
+                    else try {
+                        consumerBlocked.set(true)
+                        onAudioChunk(raw.copyOfRange(audioOffset,audioOffset+payloadLen))
+                    } catch(_:Exception) {
+                        resultDeferred.completeExceptionally(java.io.IOException("Speech audio consumer closed"));webSocket.cancel()
+                    } finally {consumerBlocked.set(false);lastActivityAtMs.set(System.currentTimeMillis())}
                 }
             }
 
@@ -660,7 +678,7 @@ object MicrosoftEdgeTtsClient {
             return ByteArray(0)
         }
         try {
-            return withTimeout(WS_SYNTH_TIMEOUT_MS) {
+            val waitForCompletion: suspend () -> ByteArray = {
                 coroutineScope {
                     val watchdog = launch {
                         while (isActive && !resultDeferred.isCompleted) {
@@ -671,6 +689,7 @@ object MicrosoftEdgeTtsClient {
                                 break
                             }
                             val now = System.currentTimeMillis()
+                            if(consumerBlocked.get()) {lastActivityAtMs.set(now);continue}
                             if (!receivedAnyAudio.get() && now - startedAtMs >= WS_FIRST_AUDIO_TIMEOUT_MS) {
                                 resultDeferred.completeExceptionally(
                                     EdgeTimeoutException("Microsoft Edge TTS timed out waiting for first audio (${WS_FIRST_AUDIO_TIMEOUT_MS / 1000}s)")
@@ -694,6 +713,7 @@ object MicrosoftEdgeTtsClient {
                     }
                 }
             }
+            return if(onAudioChunk==null) withTimeout(WS_SYNTH_TIMEOUT_MS) {waitForCompletion()} else waitForCompletion()
         } finally {
             onWebSocketClosed(ws)
             runCatching { ws.cancel() }

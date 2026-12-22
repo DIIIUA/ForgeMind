@@ -2,9 +2,6 @@ package com.forgemind.app.voice
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
-import android.media.MediaPlayer
 import android.net.Uri
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -84,6 +81,7 @@ internal data class XttsPcmChunk(
     val synthesizedSpeed: Float
 )
 
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class TtsManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val focusController = VoiceAudioFocusController(context)
@@ -104,6 +102,8 @@ class TtsManager(private val context: Context) {
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
     private val _firstAudioLatencyMs = MutableStateFlow<Long?>(null)
     val firstAudioLatencyMs: StateFlow<Long?> = _firstAudioLatencyMs.asStateFlow()
+    private val _playbackProgress = MutableStateFlow(SpeechPlaybackProgress())
+    val playbackProgress: StateFlow<SpeechPlaybackProgress> = _playbackProgress.asStateFlow()
     private var timedSpeechToken = -1L
     private var speechStartedNanos = 0L
 
@@ -111,9 +111,11 @@ class TtsManager(private val context: Context) {
         timedSpeechToken = token
         speechStartedNanos = System.nanoTime()
         _firstAudioLatencyMs.value = null
+        _playbackProgress.value = SpeechPlaybackProgress(phase=SpeechPlaybackPhase.PREPARING)
     }
 
     private fun recordMediaPlaybackStarted(token: Long) = synchronized(playbackLock) {
+        if(activeSpeakToken.get()==token && !_isPaused.value) _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.PLAYING)
         if (activeSpeakToken.get() == token && timedSpeechToken == token && _firstAudioLatencyMs.value == null) {
             val latency = (System.nanoTime() - speechStartedNanos) / 1_000_000L
             _firstAudioLatencyMs.value = latency
@@ -131,12 +133,8 @@ class TtsManager(private val context: Context) {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private var speakJob: Job? = null
-    @Volatile
-    private var activeAudioTrack: AudioTrack? = null
-    @Volatile
-    private var activeMediaPlayer: MediaPlayer? = null
-    @Volatile
-    private var activeMediaSynthSpeed: Float = 1.0f
+    @Volatile private var activeSpeechPlayer: SpeechStreamingPlayer? = null
+    @Volatile private var activeSpeechSynthSpeed: Float = 1f
     @Volatile
     private var androidTts: TextToSpeech? = null
     @Volatile
@@ -178,25 +176,11 @@ class TtsManager(private val context: Context) {
         focusController.abandonPlaybackFocus()
     }
 
-    private fun applyLiveSpeedToMediaPlayer(mp: MediaPlayer) {
-        val ratio = (liveSpeed.get() / activeMediaSynthSpeed).coerceIn(0.5f, 2.0f)
-        runCatching {
-            mp.playbackParams = mp.playbackParams.setSpeed(ratio)
-        }
-    }
-
     fun updateLiveSpeed(speed: Float) {
         val clamped = clampTtsSpeed(speed)
         liveSpeed.set(clamped)
         synchronized(playbackLock) {
-            if (_isPaused.value) return
-            runCatching {
-                activeMediaPlayer?.let { mp ->
-                    if (mp.isPlaying) {
-                        applyLiveSpeedToMediaPlayer(mp)
-                    }
-                }
-            }
+            activeSpeechPlayer?.speed((clamped / activeSpeechSynthSpeed).coerceIn(.25f,4f))
         }
     }
 
@@ -272,7 +256,7 @@ class TtsManager(private val context: Context) {
 
         val launched = scope.launch {
             val rawQueue = Channel<Pair<String, String>>(STREAM_RAW_QUEUE_CAPACITY)
-            val chunkChannel = Channel<SpeechTextChunk>(2)
+            val chunkChannel = Channel<SpeechTextChunk>(Channel.UNLIMITED)
             try {
                 coroutineScope {
                     // Decoupled from AgentEngine.stream.collect: coalesces live text snapshots off the
@@ -291,9 +275,7 @@ class TtsManager(private val context: Context) {
                         suspend fun processSnapshot(msgId: String, fullText: String) {
                             if (activeMsgId != null && activeMsgId != msgId) {
                                 val prevId = activeMsgId!!
-                                for (tail in sentenceBuffer.append("", finish = true)) {
-                                    rawQueue.send(prevId to tail)
-                                }
+                                sentenceBuffer.appendReady("",finish=true).takeIf {it.isNotBlank()}?.let {rawQueue.send(prevId to it)}
                                 consumedText = ""
                                 sentenceBuffer = StreamingSpeechText(
                                     firstChunkChars = firstTarget,
@@ -305,7 +287,8 @@ class TtsManager(private val context: Context) {
                             val (delta, nextConsumed) = computeStreamingDelta(consumedText, fullText)
                             consumedText = nextConsumed
                             if (delta.isNotEmpty()) {
-                                for (sentence in sentenceBuffer.append(delta)) {
+                                val sentence = sentenceBuffer.appendReady(delta)
+                                if(sentence.isNotBlank()) {
                                     lastEmissionNanos = System.nanoTime()
                                     rawQueue.send(msgId to sentence)
                                 }
@@ -342,9 +325,8 @@ class TtsManager(private val context: Context) {
                                 val closed = if (sig != null) drainSnapshots() else false
                                 if ((System.nanoTime() - lastEmissionNanos) / 1_000_000 >= policy.partialWaitMs) {
                                     activeMsgId?.let { id ->
-                                        val parts = sentenceBuffer.append("", flushPartial = true)
-                                        for (part in parts) rawQueue.send(id to part)
-                                        if (parts.isNotEmpty()) lastEmissionNanos = System.nanoTime()
+                                        val ready = sentenceBuffer.appendReady("",flushPartial=true)
+                                        if(ready.isNotBlank()) {rawQueue.send(id to ready);lastEmissionNanos=System.nanoTime()}
                                     }
                                 }
                                 if (closed || sig?.isClosed == true) break
@@ -353,9 +335,7 @@ class TtsManager(private val context: Context) {
                                 drainSnapshots()
                                 val finalId = activeMsgId
                                 if (finalId != null) {
-                                    for (tail in sentenceBuffer.append("", finish = true)) {
-                                        rawQueue.send(finalId to tail)
-                                    }
+                                    sentenceBuffer.appendReady("",finish=true).takeIf {it.isNotBlank()}?.let {rawQueue.send(finalId to it)}
                                 }
                             }
                         } finally {
@@ -467,6 +447,7 @@ class TtsManager(private val context: Context) {
                     activeStreamingToken.set(0L)
                 }
                 if (activeSpeakToken.get() == token) {
+                    _playbackProgress.value=_playbackProgress.value.copy(phase=if(_lastError.value==null) SpeechPlaybackPhase.FINISHED else SpeechPlaybackPhase.FAILED, currentWord="", word=null)
                     _isSpeaking.value = false
                     _isPaused.value = false
                     _speakingMessageId.value = null
@@ -488,12 +469,8 @@ class TtsManager(private val context: Context) {
         synchronized(playbackLock) {
             if (!_isSpeaking.value || _isPaused.value) return
             _isPaused.value = true
-            runCatching { activeAudioTrack?.pause() }
-            runCatching {
-                activeMediaPlayer?.let { mp ->
-                    if (mp.isPlaying) mp.pause()
-                }
-            }
+            _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.PAUSED)
+            activeSpeechPlayer?.pause()
             runCatching { androidTts?.stop() }
             utteranceWaiters.values.forEach { it.cancel() }
             utteranceWaiters.clear()
@@ -504,15 +481,9 @@ class TtsManager(private val context: Context) {
         synchronized(playbackLock) {
             if (!_isSpeaking.value || !_isPaused.value) return
             _isPaused.value = false
-            runCatching { activeAudioTrack?.play() }
-            runCatching {
-                activeMediaPlayer?.let { mp ->
-                    if (!mp.isPlaying) {
-                        mp.start()
-                        applyLiveSpeedToMediaPlayer(mp)
-                    }
-                }
-            }
+            _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.BUFFERING)
+            activeSpeechPlayer?.resume()
+
         }
     }
 
@@ -597,6 +568,7 @@ class TtsManager(private val context: Context) {
                 }
             } finally {
                 if (activeSpeakToken.get() == token) {
+                    _playbackProgress.value=_playbackProgress.value.copy(phase=if(_lastError.value==null) SpeechPlaybackPhase.FINISHED else SpeechPlaybackPhase.FAILED, currentWord="", word=null)
                     _isSpeaking.value = false
                     _isPaused.value = false
                     _speakingMessageId.value = null
@@ -620,11 +592,11 @@ class TtsManager(private val context: Context) {
             onBecomingNoisy = { pause() }
         )
         when (settings.ttsProvider) {
-            TtsProviderType.MICROSOFT_EDGE -> playEdgeStream(chunkChannel, settings, token)
+            TtsProviderType.MICROSOFT_EDGE -> playNetworkSpeechStream(chunkChannel, settings, token)
             TtsProviderType.XTTS_V2, TtsProviderType.XTTS_EXTERNAL ->
                 if (settings.ttsHttp.transport == com.forgemind.app.data.model.SpeechTransport.WEBSOCKET)
-                    playOpenAiStream(chunkChannel, settings, token) else playXttsStream(chunkChannel, settings, token)
-            TtsProviderType.OPENAI_TTS, TtsProviderType.CUSTOM_HTTP -> playOpenAiStream(chunkChannel, settings, token)
+                    playNetworkSpeechStream(chunkChannel, settings, token) else playNetworkSpeechStream(chunkChannel, settings, token, nativeXtts = true)
+            TtsProviderType.OPENAI_TTS, TtsProviderType.CUSTOM_HTTP -> playNetworkSpeechStream(chunkChannel, settings, token)
             TtsProviderType.ANDROID_TTS -> playAndroidStream(
                 chunkChannel,
                 settings.xttsLanguage.ifBlank { settings.sttLanguage },
@@ -669,17 +641,11 @@ class TtsManager(private val context: Context) {
     private fun cancelPlayback(resetState: Boolean): Long {
         val nextToken = activeSpeakToken.incrementAndGet()
         val oldSpeakJob: Job?
-        val oldAudioTrack: AudioTrack?
-        val oldMediaPlayer: MediaPlayer?
         val oldAndroidTts: TextToSpeech?
         synchronized(playbackLock) {
+            activeSpeechPlayer?.stop(); activeSpeechPlayer = null; activeSpeechSynthSpeed = 1f
             oldSpeakJob = speakJob
             speakJob = null
-            oldAudioTrack = activeAudioTrack
-            activeAudioTrack = null
-            oldMediaPlayer = activeMediaPlayer
-            activeMediaPlayer = null
-            activeMediaSynthSpeed = 1.0f
             oldAndroidTts = androidTts
         }
         oldSpeakJob?.cancel()
@@ -688,21 +654,12 @@ class TtsManager(private val context: Context) {
         utteranceWaiters.clear()
         _isPaused.value = false
         if (resetState) {
+            _playbackProgress.value=SpeechPlaybackProgress(phase=SpeechPlaybackPhase.CANCELLED)
             _isSpeaking.value = false
             _speakingMessageId.value = null
             focusController.abandonPlaybackFocus()
         }
-        if (oldAudioTrack != null || oldMediaPlayer != null || oldAndroidTts != null) {
-            // Release native audio resources asynchronously on IO so Stop / barge-in / startStreaming
-            // never block the UI thread or the LLM SSE reader.
-            // AudioTrack is only paused/flushed here; playXttsStream's finally owns AudioTrack.release()
-            // so concurrent write() + release() can never race in native audioflinger.
-            scope.launch(Dispatchers.IO) {
-                runCatching { oldAudioTrack?.pause(); oldAudioTrack?.flush() }
-                runCatching { oldMediaPlayer?.stop(); oldMediaPlayer?.release() }
-                runCatching { oldAndroidTts?.stop() }
-            }
-        }
+        if (oldAndroidTts != null) scope.launch(Dispatchers.IO) { runCatching {oldAndroidTts.stop()} }
         return nextToken
     }
 
@@ -790,201 +747,6 @@ class TtsManager(private val context: Context) {
             }
         }
 
-    private data class PreparedXttsChunk(
-        val messageId: String?,
-        val chunk: XttsPcmChunk
-    )
-
-    private suspend fun playXttsStream(
-        chunkChannel: ReceiveChannel<SpeechTextChunk>,
-        settings: VoiceSettings,
-        token: Long
-    ) = coroutineScope {
-        val base = settings.activeXttsBaseUrl().trim().trimEnd('/')
-        if (base.isBlank()) error("XTTS-v2 server URL is not configured")
-        cleanupLegacySpeakerCache()
-
-        val lang = settings.xttsLanguage.ifBlank { Locale.getDefault().language.ifBlank { "en" } }
-        val audioChannel = Channel<PreparedXttsChunk>(XTTS_PREFETCH_CAPACITY)
-
-        // Sequential producer avoids overloading single-GPU XTTS servers while keeping up to 3 chunks prefetched ahead.
-        val producerJob = launch(Dispatchers.IO) {
-            try {
-                var latents: LoadedSpeakerLatents? = null
-                for (item in chunkChannel) {
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val text = item.text.trim()
-                    if (text.isEmpty()) continue
-                    val spk = latents ?: getCachedOrFetchSingleSpeaker(base, settings).also { latents = it }
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val speedAtRequest = liveSpeed.get()
-                    val reqJson = buildXttsStreamPayload(
-                        text = text,
-                        language = lang,
-                        speakerEmbedding = spk.speakerEmbedding,
-                        gptCondLatent = spk.gptCondLatent,
-                        pitch = settings.xttsPitch,
-                        keepTempo = settings.xttsKeepTempo,
-                        speed = speedAtRequest
-                    )
-                    val pcmChunk = requestXttsChunk(
-                        httpClient = client,
-                        url = "$base/tts_stream",
-                        reqJson = reqJson,
-                        settings = settings,
-                        synthesizedSpeed = speedAtRequest,
-                        maxAttempts = 2,
-                        onCallStarted = { activeCalls.add(it) },
-                        onCallEnded = { activeCalls.remove(it) },
-                        isStillActive = { activeSpeakToken.get() == token && isActive }
-                    )
-                    if (pcmChunk.pcm.isNotEmpty() && activeSpeakToken.get() == token && isActive) {
-                        audioChannel.send(PreparedXttsChunk(item.messageId, pcmChunk))
-                    }
-                }
-            } finally {
-                audioChannel.close()
-            }
-        }
-
-        var track: AudioTrack? = null
-        var writtenFrames = 0L
-        var appliedTrackSpeed = 1.0f
-        var startedPlayback = false
-
-        try {
-            for (prepared in audioChannel) {
-                if (activeSpeakToken.get() != token || !isActive) break
-                val currentChunk = prepared.chunk
-                val pcm = trimPcm16Silence(currentChunk.pcm)
-                if (pcm.isEmpty()) continue
-
-                if (prepared.messageId != null && activeSpeakToken.get() == token) {
-                    _speakingMessageId.value = prepared.messageId
-                }
-                awaitIfPaused(token)
-                if (activeSpeakToken.get() != token || !isActive) break
-
-                val activeTrack = track ?: run {
-                    val sampleRate = 24_000
-                    val minBuf = AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT
-                    ).coerceAtLeast(9600)
-                    val created = AudioTrack.Builder()
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setSampleRate(sampleRate)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .build()
-                        )
-                        .setBufferSizeInBytes(minBuf * 4)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build()
-                    val registered = synchronized(playbackLock) {
-                        if (activeSpeakToken.get() != token || !isActive) {
-                            false
-                        } else {
-                            track = created
-                            activeAudioTrack = created
-                            true
-                        }
-                    }
-                    if (!registered) {
-                        runCatching { created.release() }
-                        break
-                    }
-                    created
-                }
-
-                if (!startedPlayback) {
-                    activeTrack.play()
-                    recordMediaPlaybackStarted(token)
-                    startedPlayback = true
-                }
-
-                var offset = 0
-                val writeSlice = 4800
-                while (offset < pcm.size && activeSpeakToken.get() == token && isActive) {
-                    if (_isPaused.value) {
-                        runCatching { activeTrack.pause() }
-                        awaitIfPaused(token)
-                        if (activeSpeakToken.get() != token || !isActive) break
-                        runCatching { activeTrack.play() }
-                    }
-                    val targetSpeed = computeTrackPlaybackSpeed(
-                        liveSpeed = liveSpeed.get(),
-                        synthesizedSpeed = currentChunk.synthesizedSpeed,
-                        serverAppliedSpeed = currentChunk.serverAppliedSpeed
-                    )
-                    if (abs(targetSpeed - appliedTrackSpeed) > 0.02f) {
-                        runCatching {
-                            activeTrack.playbackParams = activeTrack.playbackParams.setSpeed(targetSpeed)
-                            appliedTrackSpeed = targetSpeed
-                        }
-                    }
-                    val count = minOf(writeSlice, pcm.size - offset)
-                    val written = activeTrack.write(pcm, offset, count, AudioTrack.WRITE_NON_BLOCKING)
-                    if (written < 0) error("AudioTrack write error: $written")
-                    if (written == 0) {
-                        if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING && !_isPaused.value) {
-                            break
-                        }
-                        delay(15)
-                        continue
-                    }
-                    offset += written
-                    writtenFrames += (written / 2)
-                }
-            }
-
-            val drainTrack = track
-            if (drainTrack != null && startedPlayback && writtenFrames > 0L && activeSpeakToken.get() == token && isActive) {
-                val targetFrames = writtenFrames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                val initialHead = runCatching { drainTrack.playbackHeadPosition }.getOrDefault(targetFrames)
-                val remainFrames = (targetFrames - initialHead).coerceAtLeast(0)
-                val speed = appliedTrackSpeed.coerceAtLeast(0.5f)
-                val drainTimeoutMs = ((remainFrames.toDouble() / 24.0) / speed + 1_800.0)
-                    .toLong()
-                    .coerceIn(2_500L, 15_000L)
-                var drainStart = System.currentTimeMillis()
-                while (activeSpeakToken.get() == token && isActive) {
-                    if (_isPaused.value) {
-                        awaitIfPaused(token)
-                        drainStart = System.currentTimeMillis()
-                        continue
-                    }
-                    val head = runCatching { drainTrack.playbackHeadPosition }.getOrDefault(targetFrames)
-                    if (head >= targetFrames) break
-                    if (System.currentTimeMillis() - drainStart > drainTimeoutMs) break
-                    delay(40)
-                }
-            }
-            producerJob.join()
-        } finally {
-            producerJob.cancel()
-            audioChannel.cancel()
-            track?.let { t ->
-                synchronized(playbackLock) {
-                    if (activeAudioTrack === t) activeAudioTrack = null
-                }
-                runCatching {
-                    t.pause()
-                    t.flush()
-                    t.release()
-                }
-            }
-        }
-    }
-
     suspend fun loadMicrosoftEdgeVoices(forceRefresh: Boolean = false): Result<List<EdgeNeuralVoice>> =
         withContext(Dispatchers.IO) {
             try {
@@ -996,391 +758,155 @@ class TtsManager(private val context: Context) {
             }
         }
 
-    private suspend fun awaitMediaPlayerCompletion(
-        mp: MediaPlayer,
-        done: CompletableDeferred<Unit>,
-        token: Long
-    ) {
-        val rawDurationMs = runCatching { mp.duration.toLong() }.getOrDefault(0L)
-        val expectedMs = if (rawDurationMs > 0L) {
-            (rawDurationMs * 2L + 8_000L).coerceIn(10_000L, 180_000L)
-        } else {
-            90_000L
-        }
-        var activePlayMs = 0L
-        var lastTick = System.currentTimeMillis()
-        while (!done.isCompleted && activeSpeakToken.get() == token && currentCoroutineContext().isActive) {
-            val finished = withTimeoutOrNull(250L) { done.await() }
-            if (finished != null || done.isCompleted) break
-            val now = System.currentTimeMillis()
-            val dt = (now - lastTick).coerceIn(0L, 1_000L)
-            lastTick = now
-            if (!_isPaused.value) {
-                activePlayMs += dt
-                if (activePlayMs >= expectedMs) {
-                    android.util.Log.w("ForgeMindTts", "MediaPlayer completion watchdog triggered after ${activePlayMs}ms (dur=${rawDurationMs}ms)")
-                    break
-                }
-            }
-        }
-        if (done.isCompleted) {
-            // Re-throw any playback exception reported by OnErrorListener.
-            done.await()
-        }
-    }
 
-    private data class PreparedEdgeChunk(
-        val messageId: String?,
-        val bytes: ByteArray,
-        val synthesizedSpeed: Float
-    )
-
-    private suspend fun playEdgeStream(
-        chunkChannel: ReceiveChannel<SpeechTextChunk>,
-        settings: VoiceSettings,
-        token: Long
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private suspend fun playNetworkSpeechStream(
+        chunkChannel: ReceiveChannel<SpeechTextChunk>, settings: VoiceSettings, token: Long,
+        nativeXtts: Boolean = false
     ) = coroutineScope {
-        val audioChannel = Channel<PreparedEdgeChunk>(EDGE_PREFETCH_CAPACITY)
-        val fallbackLock = Any()
-        var edgeFailure: Exception? = null
-        val fallbackPending = ArrayList<SpeechTextChunk>()
-
-        // Keep up to 3 MP3 segments prefetched ahead sequentially with gentle pacing so
-        // transient Edge WebSocket retries never introduce multi-second pauses between sentences.
+        data class Prepared(val item: SpeechTextChunk, val audio: SpeechAudioPipe, val index: Int)
+        val trace = SpeechPlaybackTrace(emit = { e ->
+            android.util.Log.i("ForgeMindVoice", "id=${e.operationId} chunk=${e.chunk} event=${e.event} elapsed_ms=${e.elapsedMs} chars=${e.chars} bytes=${e.bytes} buffered_bytes=${e.bufferedBytes}")
+            if(activeSpeakToken.get()==token && activeSpeechPlayer==null && !_isPaused.value) {
+                val phase=when(e.event) {"request_start"->SpeechPlaybackPhase.REQUESTING;"first_byte"->SpeechPlaybackPhase.RECEIVING;else->null}
+                if(phase!=null) _playbackProgress.value=_playbackProgress.value.copy(phase=phase,operationId=e.operationId,chunk=e.chunk)
+            }
+        })
+        val audioChannel = Channel<Prepared>(2)
+        val allPipes = java.util.Collections.synchronizedSet(mutableSetOf<SpeechAudioPipe>())
         val producerJob = launch(Dispatchers.IO) {
-            var carryItem: SpeechTextChunk? = null
-            var currentSentenceChunk: SpeechTextChunk? = null
+            val carry = java.util.ArrayDeque<SpeechTextChunk>()
+            var index = 0
+            var latents: LoadedSpeakerLatents? = null
+            var edgeUnavailable = false
+            var lastEdgeRequestAt = 0L
             try {
-                val fallbackLang = settings.sttLanguage.ifBlank { settings.xttsLanguage }
-                var isFirstSynthesized = true
-                var lastRequestAtMs = 0L
-
                 while (activeSpeakToken.get() == token && isActive) {
-                    val first = carryItem ?: chunkChannel.receiveCatching().getOrNull() ?: break
-                    carryItem = null
-                    val initialText = first.text.trim()
-                    if (!MicrosoftEdgeTtsClient.hasSpeakableContent(initialText)) continue
-
-                    val msgId = first.messageId
-                    val requestLimit = edgeRequestLimit(isFirstSynthesized)
-                    val resolvedVoice = MicrosoftEdgeTtsClient.resolveVoiceForText(
-                        selectedVoice = settings.edgeTtsVoice,
-                        text = initialText,
-                        fallbackLanguage = fallbackLang
-                    )
-                    val combined = StringBuilder(initialText)
-
-                    fun tryMergeCandidate(candidate: SpeechTextChunk): Boolean {
-                        val ct = candidate.text.trim()
-                        if (!MicrosoftEdgeTtsClient.hasSpeakableContent(ct)) return true
-                        if (candidate.messageId != msgId) return false
-                        val candidateVoice = MicrosoftEdgeTtsClient.resolveVoiceForText(
-                            selectedVoice = settings.edgeTtsVoice,
-                            text = ct,
-                            fallbackLanguage = fallbackLang
-                        )
-                        if (candidateVoice != resolvedVoice) return false
-                        if (combined.length + 1 + ct.length > requestLimit) return false
-                        combined.append(' ').append(ct)
-                        return true
-                    }
-
-                    // 1) Immediately merge any chunks already queued while the previous chunk was playing.
-                    while (carryItem == null && combined.length < requestLimit) {
+                    val first = if(carry.isNotEmpty()) carry.removeFirst() else chunkChannel.receiveCatching().getOrNull() ?: break
+                    val batch = StringBuilder(first.text.trim())
+                    // Drain text already available at dispatch; never wait to make a larger request.
+                    while(carry.isEmpty()) {
                         val next = chunkChannel.tryReceive().getOrNull() ?: break
-                        if (!tryMergeCandidate(next)) {
-                            carryItem = next
+                        if(next.messageId != first.messageId) {carry.addLast(next);break}
+                        if(next.text.isNotBlank()) {if(batch.isNotEmpty()) batch.append(' ');batch.append(next.text.trim())}
+                    }
+                    val rawParts = splitIntoChunks(batch.toString(),SpeechBatchPolicy.forSettings(settings).nextChars)
+                    val parts = if(settings.ttsProvider==TtsProviderType.MICROSOFT_EDGE) rawParts.flatMap {part ->
+                        val voice=MicrosoftEdgeTtsClient.resolveVoiceForText(settings.edgeTtsVoice,part,settings.sttLanguage.ifBlank {settings.xttsLanguage})
+                        MicrosoftEdgeTtsClient.splitForRequest(part,voice,liveSpeed.get(),settings.edgeTtsPitchHz)
+                    } else rawParts
+                    if(parts.isEmpty()) continue
+                    parts.drop(1).asReversed().forEach {carry.addFirst(SpeechTextChunk(first.messageId,it))}
+                    val text = parts.first()
+                    if(settings.ttsProvider==TtsProviderType.MICROSOFT_EDGE && !MicrosoftEdgeTtsClient.hasSpeakableContent(text)) continue
+                    val item = SpeechTextChunk(first.messageId,text)
+                    val pipe = SpeechAudioPipe(); allPipes.add(pipe)
+                    val partIndex = index++
+                    audioChannel.send(Prepared(item,pipe,partIndex))
+                    val endpoint = SpeechHttpRequest.endpoint(settings,com.forgemind.app.data.model.SpeechEndpointRole.TTS)
+                        .copy(speed=when {
+                            nativeXtts -> liveSpeed.get().coerceIn(.5f,2f)
+                            settings.ttsProvider==TtsProviderType.MICROSOFT_EDGE -> liveSpeed.get().coerceIn(.6f,2f)
+                            else -> liveSpeed.get().coerceIn(.25f,4f)
+                        })
+                    if(settings.ttsProvider==TtsProviderType.MICROSOFT_EDGE) {
+                        if(edgeUnavailable) {pipe.begin(SpeechAudioFormat(androidFallback=true));pipe.finish();continue}
+                        trace.event(partIndex,"request_start",text.length)
+                        val since=System.currentTimeMillis()-lastEdgeRequestAt
+                        if(lastEdgeRequestAt>0 && since<EDGE_MIN_REQUEST_GAP_MS) delay(EDGE_MIN_REQUEST_GAP_MS-since)
+                        lastEdgeRequestAt=System.currentTimeMillis()
+                        try {
+                            val voice=MicrosoftEdgeTtsClient.resolveVoiceForText(settings.edgeTtsVoice,text,settings.sttLanguage.ifBlank {settings.xttsLanguage})
+                            MicrosoftEdgeTtsClient.synthesizeMp3(client,text,voice,endpoint.speed,settings.edgeTtsPitchHz,
+                                onWebSocketOpened={activeWebSockets.add(it)},onWebSocketClosed={activeWebSockets.remove(it)},
+                                isStillActive={activeSpeakToken.get()==token && isActive},onAudioChunk={bytes ->
+                                    if(!pipe.format.isCompleted) {
+                                        pipe.begin(SpeechAudioFormat(com.forgemind.app.data.model.SpeechSocketAudio.MP3,24000,1,endpoint.speed))
+                                        trace.event(partIndex,"first_byte",text.length)
+                                    }
+                                    val first=pipe.receivedBytes()==0L;pipe.writeAudio(bytes)
+                                    if(first) trace.event(partIndex,"audio_ready",text.length,pipe.receivedBytes(),pipe.bufferedBytes())
+                                })
+                            pipe.finish();trace.event(partIndex,"request_end",text.length,pipe.receivedBytes())
+                        } catch(cancelled:CancellationException) {pipe.close();throw cancelled}
+                        catch(failure:Exception) {
+                            if(!pipe.format.isCompleted && pipe.receivedBytes()==0L && activeSpeakToken.get()==token && isActive) {
+                                edgeUnavailable=true;pipe.begin(SpeechAudioFormat(androidFallback=true));pipe.finish()
+                            } else {pipe.fail(IOException("Speech stream failed after partial audio"));throw failure}
                         }
-                    }
-
-                    // The central batcher owns timed coalescing. This producer only merges queued text.
-                    val sentence = combined.toString().trim()
-                    if (!MicrosoftEdgeTtsClient.hasSpeakableContent(sentence)) continue
-                    currentSentenceChunk = SpeechTextChunk(msgId, sentence)
-
-                    // Gentle pacing prevents rapid back-to-back WebSocket bursts from tripping Edge limits.
-                    val now = System.currentTimeMillis()
-                    val sinceLast = now - lastRequestAtMs
-                    if (lastRequestAtMs > 0L && sinceLast < EDGE_MIN_REQUEST_GAP_MS) {
-                        delay(EDGE_MIN_REQUEST_GAP_MS - sinceLast)
-                    }
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    lastRequestAtMs = System.currentTimeMillis()
-
-                    val reqSpeed = liveSpeed.get().coerceIn(0.6f, 2.0f)
-                    android.util.Log.i("ForgeMindTts", "event=edge_synthesis first=$isFirstSynthesized chars=${sentence.length}")
-                    val mp3Bytes = MicrosoftEdgeTtsClient.synthesizeMp3(
-                        httpClient = client,
-                        text = sentence,
-                        voice = resolvedVoice,
-                        rateMultiplier = reqSpeed,
-                        pitchHz = settings.edgeTtsPitchHz,
-                        onWebSocketOpened = { activeWebSockets.add(it) },
-                        onWebSocketClosed = { activeWebSockets.remove(it) },
-                        isStillActive = { activeSpeakToken.get() == token && isActive }
-                    )
-                    currentSentenceChunk = null
-                    if (mp3Bytes.isNotEmpty() && activeSpeakToken.get() == token && isActive) {
-                        isFirstSynthesized = false
-                        audioChannel.send(PreparedEdgeChunk(msgId, mp3Bytes, reqSpeed))
+                    } else if(nativeXtts) {
+                        val base=settings.activeXttsBaseUrl().trim().trimEnd('/')
+                        val spk=latents ?: getCachedOrFetchSingleSpeaker(base,settings).also {latents=it}
+                        val payload=buildXttsStreamPayload(text,settings.xttsLanguage.ifBlank {Locale.getDefault().language},
+                            spk.speakerEmbedding,spk.gptCondLatent,settings.xttsPitch,settings.xttsKeepTempo,endpoint.speed)
+                        val request=buildXttsRequestBuilder("$base/tts_stream",settings)
+                            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+                        SpeechHttpTransport().stream(endpoint,text,pipe,trace,partIndex,requestOverride=request,nativePcm=true) {call,active ->
+                            if(active) activeCalls.add(call) else activeCalls.remove(call)
+                        }
+                    } else SpeechHttpTransport().stream(endpoint,text,pipe,trace,partIndex) {call,active ->
+                        if(active) activeCalls.add(call) else activeCalls.remove(call)
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                audioChannel.cancel(cancelled)
-                throw cancelled
-            } catch (failure: Exception) {
-                android.util.Log.w("ForgeMindTts", "event=edge_synthesis_failed type=${failure.javaClass.simpleName}: ${failure.message}")
-                synchronized(fallbackLock) {
-                    edgeFailure = failure
-                    currentSentenceChunk?.let { fallbackPending += it }
-                    carryItem?.let { fallbackPending += it }
-                }
-                audioChannel.close()
-            } finally {
-                audioChannel.close()
-            }
+            } finally {audioChannel.close()}
         }
-
-        var playIdx = 0
         try {
-            for (synth in audioChannel) {
-                if (activeSpeakToken.get() != token || !isActive) break
-                if (synth.bytes.isEmpty()) { playIdx++; continue }
-                if (synth.messageId != null && activeSpeakToken.get() == token) {
-                    _speakingMessageId.value = synth.messageId
-                }
-                awaitIfPaused(token)
-                if (activeSpeakToken.get() != token || !isActive) break
-
-                val tempFile = File(context.cacheDir, "edge_tts_${token}_${playIdx++}_${System.currentTimeMillis()}.mp3")
-                var currentMp: MediaPlayer? = null
-                var publishedToActive = false
-                try {
-                    tempFile.writeBytes(synth.bytes)
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val done = CompletableDeferred<Unit>()
-                    // Prepare and start MediaPlayer off the Main thread so codec init & Binder IPC
-                    // never stall UI rendering or live token streaming.
-                    val mp = MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        setDataSource(tempFile.absolutePath)
-                        setOnCompletionListener { done.complete(Unit) }
-                        setOnErrorListener { _, what, extra ->
-                            done.completeExceptionally(
-                                IllegalStateException("MediaPlayer error $what/$extra")
-                            )
-                            true
-                        }
-                        prepare()
-                    }
-                    currentMp = mp
-                    val started = synchronized(playbackLock) {
-                        if (activeSpeakToken.get() != token || !isActive) {
-                            false
-                        } else {
-                            activeMediaPlayer = mp
-                            activeMediaSynthSpeed = synth.synthesizedSpeed
-                            publishedToActive = true
-                            if (!_isPaused.value) {
-                                mp.start()
-                                recordMediaPlaybackStarted(token)
-                                val ratio = (liveSpeed.get() / synth.synthesizedSpeed).coerceIn(0.5f, 2.0f)
-                                if (abs(ratio - 1.0f) > 0.02f) {
-                                    applyLiveSpeedToMediaPlayer(mp)
-                                }
-                            }
-                            true
-                        }
-                    }
-                    if (!started) {
-                        done.cancel()
-                        break
-                    }
-                    awaitMediaPlayerCompletion(mp, done, token)
-                } finally {
-                    val toRelease = synchronized(playbackLock) {
-                        val mp = currentMp
-                        when {
-                            mp == null -> null
-                            activeMediaPlayer === mp -> {
-                                activeMediaPlayer = null
-                                activeMediaSynthSpeed = 1.0f
-                                mp
-                            }
-                            !publishedToActive -> mp
-                            else -> null
-                        }
-                    }
-                    runCatching { toRelease?.stop() }
-                    runCatching { toRelease?.release() }
-                    runCatching { tempFile.delete() }
-                }
-            }
-            producerJob.join()
-
-            // Seamless fallback to built-in Android TTS if Microsoft Edge failed mid-utterance
-            // (offline, blocked, or repeated WebSocket timeout) so remaining sentences are still spoken.
-            val (failure, remainingHead) = synchronized(fallbackLock) {
-                edgeFailure to fallbackPending.toList()
-            }
-            if (failure != null && activeSpeakToken.get() == token && isActive) {
-                val fallbackChannel = Channel<SpeechTextChunk>(Channel.UNLIMITED)
-                val forwardJob = launch(Dispatchers.Default) {
+            for(prepared in audioChannel) {
+                if(activeSpeakToken.get()!=token || !isActive) break
+                _playbackProgress.value=SpeechPlaybackProgress(
+                    phase=if(_isPaused.value) SpeechPlaybackPhase.PAUSED else SpeechPlaybackPhase.REQUESTING,
+                    spokenText=prepared.item.text,operationId=trace.operationId,chunk=prepared.index)
+                val format=prepared.audio.format.await()
+                if(format.androidFallback) {
                     try {
-                        for (item in remainingHead) {
-                            if (activeSpeakToken.get() != token || !isActive) break
-                            fallbackChannel.send(item)
-                        }
-                        for (item in chunkChannel) {
-                            if (activeSpeakToken.get() != token || !isActive) break
-                            fallbackChannel.send(item)
-                        }
-                    } finally {
-                        fallbackChannel.close()
+                        val fallback=Channel<SpeechTextChunk>(Channel.UNLIMITED)
+                        splitIntoChunks(prepared.item.text,4000).forEach {fallback.trySend(SpeechTextChunk(prepared.item.messageId,it))}
+                        fallback.close();playAndroidStream(fallback,settings.xttsLanguage.ifBlank {settings.sttLanguage},token)
+                    } finally {prepared.audio.close();allPipes.remove(prepared.audio)}
+                    continue
+                }
+                val decoder=SpeechStreamingPlayer(context)
+                val registered=synchronized(playbackLock) {
+                    if(activeSpeakToken.get()!=token || !isActive) false else {
+                        activeSpeechPlayer=decoder; activeSpeechSynthSpeed=format.synthesizedSpeed
+                        _playbackProgress.value=SpeechPlaybackProgress(
+                            phase=if(_isPaused.value) SpeechPlaybackPhase.PAUSED else SpeechPlaybackPhase.BUFFERING,
+                            spokenText=prepared.item.text,operationId=trace.operationId,chunk=prepared.index)
+                        if(prepared.item.messageId!=null) _speakingMessageId.value=prepared.item.messageId
+                        true
                     }
                 }
-                val fallbackResult = runCatching {
-                    playAndroidStream(
-                        fallbackChannel,
-                        settings.xttsLanguage.ifBlank { settings.sttLanguage },
-                        token
-                    )
-                }
-                forwardJob.cancel()
-                if (fallbackResult.isFailure) {
-                    throw failure
-                }
-            }
-        } finally {
-            producerJob.cancel()
-            audioChannel.cancel()
-        }
-    }
-
-    private data class PreparedOpenAiChunk(
-        val messageId: String?,
-        val file: File,
-        val synthesizedSpeed: Float
-    )
-
-    private suspend fun playOpenAiStream(
-        chunkChannel: ReceiveChannel<SpeechTextChunk>,
-        settings: VoiceSettings,
-        token: Long
-    ) = coroutineScope {
-        val audioChannel = Channel<PreparedOpenAiChunk>(OPENAI_PREFETCH_CAPACITY)
-
-        val producerJob = launch(Dispatchers.IO) {
-            var idx = 0
-            try {
-                for (item in chunkChannel) {
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val chunk = item.text.trim()
-                    if (chunk.isEmpty()) continue
-                    val baseEndpoint = SpeechHttpRequest.endpoint(settings, com.forgemind.app.data.model.SpeechEndpointRole.TTS)
-                    val reqSpeed = if(SpeechHttpCatalog.isGroq(baseEndpoint)) 1f else liveSpeed.get().coerceIn(0.25f, 4.0f)
-                    val tempFile = File(context.cacheDir, "tts_${token}_${idx++}_${System.currentTimeMillis()}.audio")
-                    try {
-                        val endpoint = SpeechHttpRequest.endpoint(settings, com.forgemind.app.data.model.SpeechEndpointRole.TTS)
-                            .copy(speed = reqSpeed, options = if (settings.ttsProvider == TtsProviderType.OPENAI_TTS)
-                                com.forgemind.app.data.model.SpeechHttpOptions() else settings.ttsHttp)
-                        SpeechHttpTransport().synthesize(endpoint, chunk, tempFile) { call, active ->
-                            if (active) activeCalls.add(call) else activeCalls.remove(call)
-                        }
-                        audioChannel.send(PreparedOpenAiChunk(item.messageId, tempFile, reqSpeed))
-                    } catch (e: Throwable) {
-                        runCatching { tempFile.delete() }
-                        throw e
-                    }
-                }
-            } finally {
-                audioChannel.close()
-            }
-        }
-
-        try {
-            for (prepared in audioChannel) {
-                val tempFile = prepared.file
-                var currentMp: MediaPlayer? = null
-                var publishedToActive = false
+                if(!registered) {prepared.audio.close();break}
                 try {
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    if (prepared.messageId != null && activeSpeakToken.get() == token) {
-                        _speakingMessageId.value = prepared.messageId
-                    }
-                    awaitIfPaused(token)
-                    if (activeSpeakToken.get() != token || !isActive) break
-                    val done = CompletableDeferred<Unit>()
-                    val mp = MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        setDataSource(tempFile.absolutePath)
-                        setOnCompletionListener { done.complete(Unit) }
-                        setOnErrorListener { _, what, extra ->
-                            done.completeExceptionally(IllegalStateException("MediaPlayer error $what/$extra"))
-                            true
-                        }
-                        prepare()
-                    }
-                    currentMp = mp
-                    val started = synchronized(playbackLock) {
-                        if (activeSpeakToken.get() != token || !isActive) {
-                            false
-                        } else {
-                            activeMediaPlayer = mp
-                            activeMediaSynthSpeed = prepared.synthesizedSpeed
-                            publishedToActive = true
-                            if (!_isPaused.value) {
-                                mp.start()
-                                recordMediaPlaybackStarted(token)
-                                val ratio = (liveSpeed.get() / prepared.synthesizedSpeed).coerceIn(0.5f, 2.0f)
-                                if (abs(ratio - 1.0f) > 0.02f) {
-                                    applyLiveSpeedToMediaPlayer(mp)
-                                }
+                    decoder.play(prepared.audio,(liveSpeed.get()/format.synthesizedSpeed).coerceIn(.25f,4f),_isPaused.value,
+                        current={activeSpeakToken.get()==token},
+                        onPlaying={
+                            if(activeSpeakToken.get()==token && !_isPaused.value) _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.PLAYING)
+                            trace.event(prepared.index,"player_playing",prepared.item.text.length)
+                        },
+                        onBuffering={
+                            if(activeSpeakToken.get()==token && !_isPaused.value) _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.BUFFERING)
+                            trace.event(prepared.index,"buffering",prepared.item.text.length,prepared.audio.receivedBytes(),prepared.audio.bufferedBytes())
+                        },onPositionUs={position ->
+                            if(activeSpeakToken.get()==token) {
+                                val word=SpeechTimings.current(prepared.audio.timings,position)
+                                val value=_playbackProgress.value
+                                if(value.word!=word) _playbackProgress.value=value.copy(word=word,
+                                    currentWord=word?.let {prepared.item.text.substring(it.textStart,it.textEnd)}.orEmpty())
                             }
-                            true
-                        }
-                    }
-                    if (!started) {
-                        done.cancel()
-                        break
-                    }
-                    awaitMediaPlayerCompletion(mp, done, token)
+                        },onAudioStarted={recordMediaPlaybackStarted(token);trace.event(prepared.index,"audio_playout_start",prepared.item.text.length)},
+                        onUnderrun={trace.event(prepared.index,"audio_underrun",prepared.item.text.length,bufferedBytes=prepared.audio.bufferedBytes())})
+                    trace.event(prepared.index,"playback_end",prepared.item.text.length,prepared.audio.receivedBytes())
+                    if(activeSpeakToken.get()==token) _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.BUFFERING,currentWord="",word=null)
                 } finally {
-                    val toRelease = synchronized(playbackLock) {
-                        val mp = currentMp
-                        when {
-                            mp == null -> null
-                            activeMediaPlayer === mp -> {
-                                activeMediaPlayer = null
-                                activeMediaSynthSpeed = 1.0f
-                                mp
-                            }
-                            !publishedToActive -> mp
-                            else -> null
-                        }
-                    }
-                    runCatching { toRelease?.stop() }
-                    runCatching { toRelease?.release() }
-                    runCatching { tempFile.delete() }
+                    synchronized(playbackLock) {if(activeSpeechPlayer===decoder) {activeSpeechPlayer=null;activeSpeechSynthSpeed=1f}}
+                    allPipes.remove(prepared.audio)
                 }
             }
             producerJob.join()
         } finally {
             producerJob.cancel()
-            while (true) {
-                val leftover = audioChannel.tryReceive().getOrNull() ?: break
-                runCatching { leftover.file.delete() }
-            }
+            synchronized(allPipes) {allPipes.forEach {it.close()};allPipes.clear()}
             audioChannel.cancel()
         }
     }
@@ -2179,7 +1705,7 @@ class TtsManager(private val context: Context) {
         }
 
         fun splitIntoChunks(text: String, maxLen: Int): List<String> {
-            val limit = maxLen.coerceAtLeast(24)
+            val limit = maxLen.coerceAtLeast(1)
             val normalized = text.replace(SPLIT_WHITESPACE_REGEX, " ").trim()
             if (normalized.isEmpty()) return emptyList()
 

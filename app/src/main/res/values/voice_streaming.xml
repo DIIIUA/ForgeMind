@@ -1,0 +1,22 @@
+<resources>
+    <string name="voice_stream_settings">Audio streaming and timing</string>
+    <string name="voice_stream_url">Stream address (optional, same server)</string>
+    <string name="voice_stream_format">Audio format</string>
+    <string name="voice_stream_auto">Detect container automatically</string>
+    <string name="voice_stream_rate">PCM sample rate (Hz)</string>
+    <string name="voice_stream_channels">PCM channels (1 or 2)</string>
+    <string name="voice_stream_limit">Service input limit (characters; 0 = no app limit)</string>
+    <string name="voice_stream_help">Ready replies are sent together. Live reading sends all available unsent text. Only actual service limits split requests. A stream address is used only when you enter it. JSON/Base64 still waits for a complete response.</string>
+    <string name="voice_stream_extra">Additional JSON request fields (no credentials)</string>
+    <string name="voice_stream_timings">Request text timings</string>
+    <string name="voice_stream_default">Keep service default</string>
+    <string name="voice_stream_timings_on">Request timings</string>
+    <string name="voice_stream_timings_off">Request audio without timings</string>
+    <string name="voice_stream_parameter">Timing parameter name from the service API</string>
+    <string name="voice_stream_query">Send timing parameter in the URL query</string>
+    <string name="voice_stream_timing_path">Response timing field (optional)</string>
+    <string name="voice_phase_preparing">Preparing speech…</string>
+    <string name="voice_phase_requesting">Waiting for the speech service…</string>
+    <string name="voice_phase_receiving">Receiving audio…</string>
+    <string name="voice_phase_buffering">Buffering audio…</string>
+</resources>

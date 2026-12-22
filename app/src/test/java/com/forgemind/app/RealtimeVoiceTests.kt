@@ -132,8 +132,8 @@ class RealtimeVoiceTests {
             val policy = SpeechBatchPolicy.forProvider(provider)
             assertEquals(0L, policy.coalesceWaitMs(true, true))
             assertEquals(0L, policy.coalesceWaitMs(false, false))
-            assertTrue(policy.firstChars <= 128); assertTrue(policy.nextChars >= policy.firstChars)
-            assertTrue(policy.nextChars <= 1200)
+            assertEquals(policy.nextChars, policy.firstChars)
+            assertEquals(0L, policy.coalesceWaitMs(false, true))
         }
     }
     @Test fun `partial speech flushing retains all words and hides split tool markup`() {

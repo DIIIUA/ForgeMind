@@ -612,6 +612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isSpeakingTts = c.ttsManager.isSpeaking
     val isTtsPaused = c.ttsManager.isPaused
     val speakingMessageId = c.ttsManager.speakingMessageId
+    val speechPlaybackProgress = c.ttsManager.playbackProgress
 
     val terminalTabs = c.terminalManager.tabs
     val activeTerminalTabId = c.terminalManager.activeTabId

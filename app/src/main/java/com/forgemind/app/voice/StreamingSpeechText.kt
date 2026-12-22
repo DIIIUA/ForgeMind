@@ -45,6 +45,10 @@ class StreamingSpeechText(
     private var toolBlock = false
     private var emittedSpeech = false
 
+    /** Preserve one model update as one dispatchable packet; the request layer owns API limits. */
+    fun appendReady(delta:String,finish:Boolean=false,flushPartial:Boolean=false):String =
+        append(delta,finish,flushPartial).joinToString(" ")
+
     private fun findUncertainTagStart(): Int? {
         val idx = pending.lastIndexOf("<")
         if (idx < 0 || pending.indexOf(">", idx) >= 0) return null

@@ -46,8 +46,8 @@ android {
         // Opt-in private diagnostic APKs only. The trace accepts enums and numbers, never wire data.
         buildConfigField("boolean", "SPEECH_CATALOG_DIAGNOSTICS",
             providers.gradleProperty("forgemindSpeechDiagnostics").map { it.equals("true", true) }.getOrElse(false).toString())
-        versionCode = 64
-        versionName = if (isDemoBuild) "0.2.60-alpha-demo" else "0.2.60-alpha"
+        versionCode = 65
+        versionName = if (isDemoBuild) "0.2.61-alpha-demo" else "0.2.61-alpha"
 
         testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"
@@ -174,6 +174,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation(project(":local-ai-bridge"))
     implementation(libs.okhttp)
+    implementation(libs.androidx.media3.exoplayer)
     implementation(libs.okhttp.sse)
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {
         exclude(group = "com.github.MuntashirAkon.spake2-java", module = "spake2-android")

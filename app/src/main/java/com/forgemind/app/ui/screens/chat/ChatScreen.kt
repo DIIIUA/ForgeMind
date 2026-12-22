@@ -322,6 +322,7 @@ fun ChatScreen(
     val isSpeakingTts by vm.isSpeakingTts.collectAsState()
     val isTtsPaused by vm.isTtsPaused.collectAsState()
     val speakingMessageId by vm.speakingMessageId.collectAsState()
+    val speechPlaybackProgress by vm.speechPlaybackProgress.collectAsState()
     val voiceSettings by vm.voiceSettings.collectAsState()
     val sparkStates by vm.sparkStates.collectAsState()
     val sparkEditor by vm.sparkEditor.collectAsState()
@@ -1401,7 +1402,14 @@ fun ChatScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = stringResource(if (isTtsPaused) R.string.tts_paused_bar else R.string.tts_speaking_bar),
+                        text = if(isTtsPaused) stringResource(R.string.tts_paused_bar)
+                            else when(speechPlaybackProgress.phase) {
+                                com.forgemind.app.voice.SpeechPlaybackPhase.PREPARING -> stringResource(R.string.voice_phase_preparing)
+                                com.forgemind.app.voice.SpeechPlaybackPhase.REQUESTING -> stringResource(R.string.voice_phase_requesting)
+                                com.forgemind.app.voice.SpeechPlaybackPhase.RECEIVING -> stringResource(R.string.voice_phase_receiving)
+                                com.forgemind.app.voice.SpeechPlaybackPhase.BUFFERING -> stringResource(R.string.voice_phase_buffering)
+                                else -> speechPlaybackProgress.currentWord.ifBlank {stringResource(R.string.tts_speaking_bar)}
+                            },
                         fontSize = ForgeType.Body,
                         color = ForgeColors.TextPrimary,
                         maxLines = 1,

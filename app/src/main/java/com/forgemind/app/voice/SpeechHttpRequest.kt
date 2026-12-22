@@ -47,6 +47,7 @@ object SpeechHttpRequest {
         for (role in roles) {
             val endpoint = endpoint(settings, role)
             generationUrl(endpoint)
+            if(role==SpeechEndpointRole.TTS) validatePlaybackOptions(endpoint)
             SpeechHttpCatalog.urls(endpoint, false)
             if (role == SpeechEndpointRole.TTS) SpeechHttpCatalog.urls(endpoint, true)
         }
@@ -88,6 +89,35 @@ object SpeechHttpRequest {
         return builder.header(header,prefix+key)
     }
     private fun field(name:String)=name.also{require(it.isNotBlank() && it.length<=128 && it.none(Char::isISOControl)){"Invalid request field"}}
+    fun validatePlaybackOptions(e:SpeechHttpEndpoint) {
+        val o=e.options
+        require(o.maxInputChars>=0 && o.pcmSampleRate in 8000..192000 && o.pcmChannels in 1..2) {"Invalid speech input or audio format limit"}
+        if(o.streamingUrl.isNotBlank()) playbackEndpoint(e)
+        if(o.requestExtraJson.isNotBlank()) {
+            require(o.requestExtraJson.length<=8192) {"Speech parameters are too large"}
+            val extras=runCatching {json.parseToJsonElement(o.requestExtraJson) as? JsonObject}.getOrNull()
+                ?: throw IllegalArgumentException("Additional speech parameters must be a JSON object")
+            val reserved=setOf("input","text","model","voice",o.textField,o.modelField,o.voiceField)
+            val credentials=setOf("authorization","api_key","api-key","token","access_token","password","headers","client_secret","secret")
+            fun checkObject(value:JsonElement,depth:Int) {
+                require(depth<=10) {"Speech parameters are too deeply nested"}
+                when(value) {
+                    is JsonObject -> value.forEach {(key,child)->require(key.lowercase() !in credentials) {"Credentials belong in the protected key fields"};checkObject(child,depth+1)}
+                    is JsonArray -> value.forEach {checkObject(it,depth+1)}
+                    else -> Unit
+                }
+            }
+            require(extras.keys.none {it in reserved}) {"Speech parameters cannot replace text, model or voice"}
+            checkObject(extras,0)
+        }
+        if(o.requestTimings!=null) {
+            val name=field(o.timingParameter)
+            require(name !in setOf("input","text","model","voice",o.textField,o.modelField,o.voiceField) &&
+                name.lowercase() !in setOf("key","token","api_key","api-key","secret","client_secret","password","authorization")) {
+                "Timing parameter cannot replace text, model, voice or credentials"
+            }
+        }
+    }
     private fun JsonObjectBuilder.optional(name:String,value:String){if(value.isNotBlank())put(field(name),value)}
     private fun language(endpoint:SpeechHttpEndpoint)=endpoint.language.takeUnless {it.isBlank() || it.equals("auto",true)}
     private fun jsonBody(value:JsonObject)=value.toString().toRequestBody("application/json".toMediaType())
@@ -103,10 +133,28 @@ object SpeechHttpRequest {
         }
         return url
     }
+    fun playbackEndpoint(endpoint: SpeechHttpEndpoint): SpeechHttpEndpoint {
+        val explicit = endpoint.options.streamingUrl.trim()
+        if (explicit.isEmpty()) return endpoint
+        val base = validateAddress(endpoint.url)
+        val resolved = base.resolve(explicit) ?: error("Invalid speech stream address")
+        validateAddress(resolved.toString())
+        require(sameOrigin(base, resolved)) { "Speech stream address must use the saved endpoint origin" }
+        // An explicitly entered stream address returns audio bytes, independently of the saved JSON fallback.
+        return endpoint.copy(url = resolved.toString(), options = endpoint.options.copy(audioResponse = SpeechAudioResponse.BINARY))
+    }
     fun tts(endpoint:SpeechHttpEndpoint,text:String):Request {
         require(endpoint.role==SpeechEndpointRole.TTS && text.isNotBlank())
+        validatePlaybackOptions(endpoint)
         var url=generationUrl(endpoint);val o=endpoint.options
-        val body:RequestBody=when(o.protocol) {
+        if(o.requestTimings!=null) {
+            val name=field(o.timingParameter)
+            require(name !in setOf("input","text","model","voice",o.textField,o.modelField,o.voiceField) &&
+                name.lowercase() !in setOf("key","token","api_key","api-key","secret","client_secret","password","authorization")) {
+                "Timing parameter cannot replace text, model, voice or credentials"
+            }
+        }
+        var body:RequestBody=when(o.protocol) {
             SpeechHttpProtocol.AZURE->{
                 require(endpoint.voice.isNotBlank()){"Choose a voice"}
                 fun xml(t:String)=t.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
@@ -129,6 +177,27 @@ object SpeechHttpRequest {
                 // Each speech service chooses its supported default (Groq Orpheus only accepts WAV).
                 if(!SpeechHttpCatalog.isGroq(endpoint))put("speed",endpoint.speed.coerceIn(.25f,4f))})
             else->jsonBody(buildJsonObject{put(field(o.textField),text);optional(o.modelField,endpoint.model);optional(o.voiceField,endpoint.voice);language(endpoint)?.let{optional(o.languageField,it)}})
+        }
+        if (o.requestExtraJson.isNotBlank() || o.requestTimings != null && !o.timingParameterInQuery) {
+            require(o.protocol != SpeechHttpProtocol.AZURE) { "JSON parameters are not supported for SSML requests" }
+            val original = okio.Buffer().also { body.writeTo(it) }.readUtf8()
+            val originalFields = json.parseToJsonElement(original).jsonObject
+            val extras = if (o.requestExtraJson.isBlank()) buildJsonObject {} else {
+                require(o.requestExtraJson.length <= 8192) { "Speech parameters are too large" }
+                json.parseToJsonElement(o.requestExtraJson).jsonObject
+            }
+            val reserved = setOf("input", "text", "model", "voice", o.textField, o.modelField, o.voiceField)
+            require(extras.keys.none { it in reserved || it.lowercase() in setOf("authorization", "api_key", "token", "password", "headers") }) {
+                "Speech parameters cannot replace text, model, voice or credentials"
+            }
+            body = jsonBody(buildJsonObject {
+                originalFields.forEach { (k,v) -> put(k,v) }; extras.forEach { (k,v) -> put(field(k),v) }
+                if (o.requestTimings != null && !o.timingParameterInQuery) put(field(o.timingParameter), o.requestTimings)
+            })
+        }
+        if (o.requestTimings != null && o.timingParameterInQuery) {
+            require(o.timingParameter.lowercase() !in setOf("key", "token", "api_key", "secret", "password", "authorization"))
+            url = url.newBuilder().setQueryParameter(field(o.timingParameter), o.requestTimings.toString()).build()
         }
         val builder=Request.Builder().url(url).post(body)
         if(o.protocol==SpeechHttpProtocol.AZURE)builder.header("X-Microsoft-OutputFormat","audio-24khz-48kbitrate-mono-mp3")
