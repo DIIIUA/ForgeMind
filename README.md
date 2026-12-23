@@ -1,5 +1,7 @@
 # ForgeMind
 
+**[Buy ForgeMind Full with PayPal for ₪30](https://forgemind-pay.diua-il.workers.dev/)** · One-time payment. The SF1 key unlocks the Demo from GitHub.
+
 **An Android AI workspace: chat, assistants, memory, tools, terminal, files and browser.**
 
 [Русский](README.ru.md) · [Website](https://silentfish.dev/) · [Download Demo](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.60-alpha-demo/ForgeMind-0.2.60-alpha-demo.apk) · [Release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.60-alpha-demo) · [Installation](docs/INSTALL.md) · [Changelog](CHANGELOG.md)
@@ -13,7 +15,7 @@ ForgeMind is a native Kotlin / Jetpack Compose app for Android 10+. Connect your
 
 - **Direct Demo: 0.2.60-alpha-demo, code 64.** The release contains one signed, optimized Demo APK. [Download](https://github.com/DIIIUA/ForgeMind/releases/download/v0.2.60-alpha-demo/ForgeMind-0.2.60-alpha-demo.apk) or read the [release notes](https://github.com/DIIIUA/ForgeMind/releases/tag/v0.2.60-alpha-demo).
 - **Google Play Closed Alpha.** [Opt into testing](https://play.google.com/apps/testing/com.forgemind.app) / [store page](https://play.google.com/store/apps/details?id=com.forgemind.app). This is a separate distribution channel.
-- A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Direct licensing](https://silentfish.dev/buy).
+- A direct **SF1 license unlocks Full capacity in the same Demo installation**. Your chats and settings remain there. A Play purchase or Play redeem code does not activate the direct APK. [Pay once with PayPal](https://forgemind-pay.diua-il.workers.dev/). After payment is confirmed, return to the same browser, copy the key and paste it into ForgeMind’s license settings. Keep a private copy of your key.
 
 ## What you can do
 
