@@ -19,21 +19,24 @@ object VoiceToolGuide {
             if(codeMode) appendLine("For programmatic independent steps use tools.raw.<name>: it always returns {ok,isError,text,data?,code,retryable} and never throws for a tool failure. Check ok before dependent writes. The shorter tools.<name> returns its documented data/text and throws structured ToolError on failure. Read failure.tool/code/retryable/phase; do not retry uncertain actions. mcp.servers() is an array; search({}) returns {tools:[]}; full input_schema is available. Temporary agent prompts belong in _temp, not an invented user file path.")
             appendLine("Ordinary new agent chats: chat_manage(action=model_options), then chat_manage(action=create_session,provider_id=observed ID,model_id=observed text model). Do not copy a Live connection or create another Spark as a task chat.")
         }
-        if(intro.length+180>maxChars) return ""
+        val heading = "Application signatures. The tools.* names are Code Mode references, not additional native Live functions. Permissions still apply.\n"
+        val more = "More commands/schemas: app_tool_catalog({}).\n"
+        val reserved = heading.length + more.length
+        if (intro.length + reserved > maxChars) return ""
         return buildString {
             append(intro)
             // Keep the original bootstrap usable in small windows. Recipes are whole optional
             // paragraphs, never a partial command, and leave room for canonical signatures.
             val signatureReserve = minOf(1400, (maxChars - length) / 3)
             for (recipe in scenarios(available.keys).lineSequence().filter(String::isNotBlank)) {
-                if (length + recipe.length + signatureReserve + 180 <= maxChars) appendLine(recipe)
+                if (length + recipe.length + 1 + signatureReserve + reserved <= maxChars) appendLine(recipe)
             }
-            appendLine("Canonical application signatures. The tools.* names are Code Mode references, not additional native Live functions. Existing permissions and availability checks apply.")
+            append(heading)
             val priority=listOf("schedule_manage","check_environment_status","send_file_to_chat","file_write","file_read","list_files","search_files","chat_manage","mcp_list_servers","mcp_call_tool",CodeModeEngine.TOOL_SEARCH,CodeModeEngine.TOOL_EXECUTE)
             val ordered=priority.mapNotNull(available::get)+available.values.filter {it.name !in priority}.sortedBy {it.name}
             for(spec in ordered) {
                 val signature=CodeModeEngine.toTypeScriptSignature("tools.${spec.name}",spec.parametersSchema)+"\n"
-                if(length+signature.length+120>maxChars) {appendLine("More commands/schemas: app_tool_catalog({}).");break}
+                if (length + signature.length + more.length > maxChars) { append(more); break }
                 append(signature)
             }
         }
