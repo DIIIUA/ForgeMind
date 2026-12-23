@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** One socket, one explicit protocol, no automatic reconnection or replay of tool calls. */
 class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, private val instructions: String) : AutoCloseable {
+    private val diagnostics=VoiceConnectionDiagnostics({android.util.Log.i("ForgeMindLive",it)})
     private val stopped = AtomicBoolean(false)
     private val ready = CompletableDeferred<Unit>()
     private val responseLock = Any()
@@ -21,6 +22,7 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     private val incoming = Channel<VoiceEvent>(256)
     val events = incoming
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false)
         .readTimeout(0, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).also { ProviderProxyPolicy.apply(it, config.proxy.normalized()) }.build()
@@ -33,10 +35,15 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
 
     fun connect() {
         check(socket == null && !stopped.get())
+        diagnostics.mark(VoiceConnectionDiagnostics.Phase.OPENING)
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 socket = webSocket
-                if (stopped.get()) webSocket.cancel() else send(wire.setup(instructions))
+                if (stopped.get()) webSocket.cancel() else {
+                    val setup=wire.setup(instructions)
+                    diagnostics.mark(VoiceConnectionDiagnostics.Phase.SETUP,setup.toString().length)
+                    send(setup)
+                }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (stopped.get()) return
@@ -54,7 +61,8 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
                             }
                             if (event is VoiceEvent.ResponseError) { responseActive = false; responsePending = false }
                         }
-                        if (event is VoiceEvent.Ready) ready.complete(Unit)
+                        if (event is VoiceEvent.Ready) { diagnostics.mark(VoiceConnectionDiagnostics.Phase.READY);ready.complete(Unit) }
+                        if(event is VoiceEvent.Audio || event is VoiceEvent.Transcript) diagnostics.mark(VoiceConnectionDiagnostics.Phase.LIVE)
                         if (event is VoiceEvent.Failure) { fail(event.code); return }
                         if (event is VoiceEvent.ResponseError && !ready.isCompleted) { fail(event.code); return }
                         if (incoming.trySend(event).isFailure) { fail("voice_receive_overflow"); return }
@@ -69,9 +77,10 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
                 fail(response?.let { "http_${it.code}" } ?: "voice_connection_failed")
             }
             override fun onClosing(webSocket:WebSocket,code:Int,reason:String) {
+                diagnostics.closed(code,reason)
                 // A peer close is terminal immediately; waiting for onClosed leaves a half-closed
                 // paused connection falsely active until the handshake eventually times out.
-                fail("voice_connection_closed_$code")
+                fail(VoiceConnectionDiagnostics.closeFailureCode(code, reason))
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!stopped.get()) fail("voice_connection_closed_$code")
@@ -80,6 +89,7 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     }
 
     suspend fun awaitReady() = withTimeout(20_000L) { ready.await() }
+    fun noteInitialHistory(chars:Int)=diagnostics.mark(VoiceConnectionDiagnostics.Phase.HISTORY,chars)
     /** A large history frame must leave the queue before live microphone packets are admitted. */
     suspend fun awaitOutgoingDrained() = withTimeout(30_000L) {
         while (true) {
@@ -122,6 +132,7 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
     }
     private fun fail(code: String) {
         if (!stopped.compareAndSet(false, true)) return
+        diagnostics.failed(code)
         val safe = code.takeIf { it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c in "._-" } } ?: "provider_error"
         if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(safe))
         incoming.close(IllegalStateException(safe))
@@ -130,6 +141,7 @@ class RealtimeVoiceClient(val wire: RealtimeWire, config: ProviderConfig, privat
         client.dispatcher.executorService.shutdown()
     }
     override fun close() {
+        if(!stopped.get()) diagnostics.localStop()
         stopped.set(true)
         if (!ready.isCompleted) ready.cancel()
         socket?.close(1000, "End")

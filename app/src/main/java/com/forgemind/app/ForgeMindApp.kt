@@ -480,7 +480,9 @@ class AppContainer(app: Application) {
             onSessionRunFinished = { sessionId ->
                 rememberSwitcherActivity(sessionId)
             },
-            messageTransaction = { block -> db.withTransaction { block() } }
+            messageTransaction = { block -> db.withTransaction { block() } },
+            sparkTextSender = { sessionId,text,attachments -> realtimeVoice.sendSparkText(sessionId,text,attachments) },
+            sparkPreparedSender = { sessionId,prefix,parent -> realtimeVoice.retrySparkTurn(sessionId,prefix,parent) }
         )
     }
     val agentEngine: AgentEngine get() {

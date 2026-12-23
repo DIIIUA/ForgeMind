@@ -142,6 +142,32 @@ class SparkLiveContinuityTests {
             assertEquals(1,p.server.requestCount)
         }
     }
+    @Test fun scheduledPromptUsesTheExistingGeminiSocketAndNeverCreatesAHumanCaption()=runBlocking {
+        Peer(true).use {p ->
+            p.start();val ws=p.connected.await()
+            p.client.wire.userText("Owner text").forEach(p.client::send)
+            assertNotNull(p.next()!!["realtimeInput"])
+            VoiceScheduledPrompt.frames(p.client.wire,"schedule:one","Continue the saved task").forEach(p.client::send)
+            val scheduled=p.next()!!
+            assertNull(scheduled["realtimeInput"])
+            val delivery=scheduled["clientContent"]!!.jsonObject
+            assertTrue(delivery["turnComplete"]!!.jsonPrimitive.boolean)
+            val delivered=delivery["turns"]!!.jsonArray.single().jsonObject["parts"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content
+            assertTrue(delivered.contains("schedule:one"))
+            ws.send(buildJsonObject {put("serverContent",buildJsonObject {
+                put("inputTranscription",buildJsonObject {put("text",delivered);put("finished",true)})
+                put("outputTranscription",buildJsonObject {put("text","Task continued");put("finished",true)})
+                put("turnComplete",true)
+            })}.toString())
+            val answer=p.event<VoiceEvent.Transcript>()
+            assertFalse(answer.user);assertEquals("Task continued",answer.text)
+            p.event<VoiceEvent.TurnEnded>()
+            val buffer=VoiceTranscriptBuffer("spark","connection","live",ownDialogue=true)
+            buffer.accept(answer);buffer.complete(buffer.endTurn().assistantIds)
+            assertEquals(listOf("ASSISTANT"),buffer.snapshot().map {it.role})
+            assertEquals(1,p.server.requestCount)
+        }
+    }
     @Test fun rejectedCancelledToolResultDoesNotArmAResponseOrReplayAnything()=runBlocking {
         Peer(true).use {p ->
             p.start();val ws=p.connected.await()

@@ -16,6 +16,10 @@ class VoiceCompletionInbox(private val startedAt: Long, private val accepts: (St
     @Synchronized fun delivered(ids: Collection<String>) {
         ids.forEach { id -> pending.remove(id); delivered.add(id) }
     }
+    /** A terminal result already delivered by the tool must not trigger a second model turn. */
+    @Synchronized fun applicationResultRead(jobId: String, status: String?) {
+        if (jobId.isNotBlank() && status in TERMINAL) delivered(listOf("application-$jobId"))
+    }
     @Synchronized fun close() { closed = true; pending.clear() }
     companion object { val TERMINAL = setOf("completed", "failed", "stopped", "cancelled") }
 }

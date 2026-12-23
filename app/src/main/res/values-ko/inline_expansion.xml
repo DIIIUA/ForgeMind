@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">블록 접기</string>
+    <string name="inline_expand_block">블록 펼치기</string>
+</resources>

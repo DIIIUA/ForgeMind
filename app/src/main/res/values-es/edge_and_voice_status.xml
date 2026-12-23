@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">Servidor MCP no disponible</string>
+    <string name="edge_setting_unavailable">Ajuste no disponible</string>
+    <string name="edge_action_unavailable">Edita o elimina este botón no disponible</string>
+    <string name="live_context_waiting">Esperando datos del modelo…</string>
+    <string name="live_context_previous">Conexión anterior · %1$d tokens. Esperando datos…</string>
+    <string name="live_context_saved_usage">Último valor guardado · %1$d tokens</string>
+    <string name="speech_error_voice_required">Selecciona una voz o escribe su ID.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · Límite de peticiones o servicio saturado. Inténtalo más tarde.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Comprueba el saldo, los límites y las solicitudes en curso.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Límite compartido de modelos gratuitos. Espera un poco.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Proveedor saturado. Vuelve a intentarlo más tarde.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Espera a que terminen las solicitudes que reservan el saldo.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · Se alcanzó el límite de gasto de la clave.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Saldo insuficiente.</string>
+    <string name="live_context_ring_reference">Anillo · %1$d tokens. Un aumento brusco requiere otra medición dentro de la ventana del modelo.</string>
+</resources>

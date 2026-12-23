@@ -24,6 +24,14 @@ junit = "4.13.2"
 media3 = "1.9.3"
 
 [libraries]
+work-runtime = "androidx.work:work-runtime-ktx:2.11.2"
+onnx-runtime = "com.microsoft.onnxruntime:onnxruntime-android:1.23.2"
+libadb-android = "com.github.MuntashirAkon:libadb-android:3.1.1"
+conscrypt-android = "org.conscrypt:conscrypt-android:2.5.3"
+bcpkix = "org.bouncycastle:bcpkix-jdk15to18:1.81"
+termux-view = "com.github.termux.termux-app:terminal-view:v0.118.3"
+test-espresso = "androidx.test.espresso:espresso-core:3.7.0"
+instrumentation-runner = "androidx.test:runner:1.7.0"
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }

@@ -107,8 +107,11 @@ class BridgeTmux(private val context: Context) {
         error("Session creation is not confirmed. Reopen to inspect it; do not create it again automatically.")
     }
 
-    @Synchronized fun execute(request: Bundle): Bundle = when (request.getString("action")) {
-        "list" -> Bundle().apply { putParcelableArrayList("sessions", ArrayList(list())) }
+    fun execute(request: Bundle): Bundle = if (request.getString("action") == "list") {
+        Bundle().apply { putParcelableArrayList("sessions", ArrayList(list())) }
+    } else mutate(request)
+
+    @Synchronized private fun mutate(request: Bundle): Bundle = when (request.getString("action")) {
         "create" -> create()
         "agent" -> { ensureAgent(); Bundle().apply { putString("name", agentName) } }
         "keep" -> requireOwned(request).apply {

@@ -1,5 +1,7 @@
 package com.forgemind.app.ui.components
 
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 
@@ -530,7 +532,7 @@ private fun BranchSwitcher(
  * One chat message (redesign).
  * User: right-aligned bubble with visible Copy / Edit / Retry under it.
  * Assistant: no bubble, signed with the model's own name and provider (never "ForgeMind"),
- * thinking row, grouped tool actions, markdown, attachments, then a visible action row.
+ * attachments, thinking row, grouped tool actions, markdown, then a visible action row.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -757,6 +759,17 @@ fun ChatMessageBubble(
                 }
             }
 
+            // Deliverables stay above the growing answer so streamed text remains readable below.
+            if (attachments.isNotEmpty()) {
+                ChatAttachmentStrip(
+                    attachments = attachments,
+                    alignEnd = false,
+                    onOpen = { previewAttachment = it },
+                    onSave = onSaveAttachment,
+                    onShare = { shareAttachmentExternally(context, it, onError) }
+                )
+            }
+
             if (message.thinking.isNotBlank()) {
                 if(searchFocus?.inThinking == true) {
                     Text(stringResource(R.string.chat_msg_thinking_search), color = ForgeColors.AccentAmber)
@@ -805,16 +818,6 @@ fun ChatMessageBubble(
                         onFeedback = onCopyText
                     )
                 }
-            }
-
-            if (attachments.isNotEmpty()) {
-                ChatAttachmentStrip(
-                    attachments = attachments,
-                    alignEnd = false,
-                    onOpen = { previewAttachment = it },
-                    onSave = onSaveAttachment,
-                    onShare = { shareAttachmentExternally(context, it, onError) }
-                )
             }
 
             MessageUsageLabel(usageRecords,onOpenUsage)
@@ -977,48 +980,55 @@ private fun MessageErrorBlock(
     }
 }
 
+/** Same compact title/actions/chevron row for code and model thoughts. */
 @Composable
-private fun ThinkingAccordion(thinkingText: String) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxWidth()) {
+private fun InlineBlockHeader(
+    title: String,
+    icon: ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = { }
+) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 32.dp
+    ) {
         Row(
-            modifier = Modifier
-                .offset(x = (-8).dp)
-                .heightIn(min = 36.dp)
-                .clip(ForgeRadius.ShapeL)
-                .clickable { expanded = !expanded }
-                .padding(start = 8.dp, end = 10.dp),
+            Modifier.fillMaxWidth().background(ForgeColors.SurfaceElevated)
+                .padding(horizontal = 8.dp, vertical = 4.dp).heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(FmIcons.Thinking, contentDescription = null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
-            Text(
-                text = stringResource(R.string.thinking_card_header, thinkingText.length),
-                fontSize = ForgeType.Meta,
-                color = ForgeColors.TextSecondary
-            )
-            Icon(
-                imageVector = if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
-                contentDescription = null,
-                tint = ForgeColors.TextSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        if (expanded) {
-            SelectionContainer {
-                Text(
-                    text = thinkingText.trim(),
-                    fontSize = ForgeType.Meta,
-                    lineHeight = 19.sp,
-                    color = ForgeColors.TextSecondary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                        .clip(ForgeRadius.ShapeS)
-                        .background(ForgeColors.AiBubbleBg)
-                        .padding(12.dp)
-                )
+            Row(Modifier.weight(1f).clickable(onClick = onToggle).padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(icon, null, tint = ForgeColors.TextSecondary, modifier = Modifier.size(16.dp))
+                Text(title, fontSize = ForgeType.Meta, color = ForgeColors.TextSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            actions()
+            IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+                Icon(if (expanded) FmIcons.ChevronUp else FmIcons.ChevronDown,
+                    stringResource(if (expanded) R.string.inline_collapse_block else R.string.inline_expand_block),
+                    tint = ForgeColors.TextSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ThinkingAccordion(thinkingText: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    InlineCollapseOverlay(expanded, onExpandedChange = { expanded = it }, header = { toggle ->
+        InlineBlockHeader(stringResource(R.string.thinking_card_header, thinkingText.length),
+            FmIcons.Thinking, expanded, toggle)
+    }) {
+        SelectionContainer {
+            Text(
+                text = thinkingText.trim(), fontSize = ForgeType.Meta, lineHeight = 19.sp,
+                color = ForgeColors.TextSecondary,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    .clip(ForgeRadius.ShapeS).background(ForgeColors.AiBubbleBg).padding(12.dp)
+            )
         }
     }
 }
@@ -1843,143 +1853,43 @@ private fun MarkdownTableView(
 }
 
 @Composable
-private fun CodeSnippetCard(
-    lang: String,
-    code: String,
-    onCopy: () -> Unit
-) {
+internal fun CodeSnippetCard(lang: String, code: String, onCopy: () -> Unit) {
     val hScroll = rememberScrollState()
     var justCopied by remember(code) { mutableStateOf(false) }
     var showLivePreview by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     val normLang = lang.trim().lowercase()
     val canLivePreview = remember(normLang, code) {
         normLang in setOf("html", "htm", "svg") ||
-            (normLang in setOf("xml", "") && (code.contains("<svg", ignoreCase = true) || code.contains("<!doctype html", ignoreCase = true) || code.contains("<html", ignoreCase = true)))
+            (normLang in setOf("xml", "") && (code.contains("<svg", ignoreCase = true) ||
+                code.contains("<!doctype html", ignoreCase = true) || code.contains("<html", ignoreCase = true)))
     }
-    LaunchedEffect(justCopied) {
-        if (justCopied) {
-            delay(1400L)
-            justCopied = false
-        }
-    }
-    Surface(
-        color = ForgeColors.SurfaceDark,
-        shape = ForgeRadius.ShapeS,
-        border = BorderStroke(1.dp, ForgeColors.Divider),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ForgeColors.SurfaceElevated)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = FmIcons.FileCode,
-                        contentDescription = null,
-                        tint = ForgeColors.AccentBlue,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = lang.ifBlank { "code" },
-                        fontFamily = MonoFont,
-                        fontSize = ForgeType.Caption,
-                        color = ForgeColors.AccentBlue,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    LaunchedEffect(justCopied) { if (justCopied) { delay(1400L); justCopied = false } }
+    Surface(color = ForgeColors.SurfaceDark, shape = ForgeRadius.ShapeS,
+        border = BorderStroke(1.dp, ForgeColors.Divider), modifier = Modifier.fillMaxWidth()) {
+        InlineCollapseOverlay(expanded, onExpandedChange = { expanded = it }, header = { toggle ->
+            InlineBlockHeader(lang.ifBlank { "code" }, FmIcons.FileCode, expanded, toggle) {
+                if (canLivePreview) IconButton(onClick = { showLivePreview = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(FmIcons.Play, stringResource(R.string.action_live_preview),
+                        tint = ForgeColors.AccentEmerald, modifier = Modifier.size(16.dp))
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (canLivePreview) {
-                        Row(
-                            modifier = Modifier
-                                .clip(ForgeRadius.ShapeXS)
-                                .background(ForgeColors.AccentEmerald.copy(alpha = 0.16f))
-                                .border(1.dp, ForgeColors.AccentEmerald.copy(alpha = 0.55f), ForgeRadius.ShapeXS)
-                                .clickable { showLivePreview = true }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = FmIcons.Play,
-                                contentDescription = null,
-                                tint = ForgeColors.AccentEmerald,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = stringResource(R.string.action_live_preview),
-                                fontSize = ForgeType.Caption,
-                                fontWeight = FontWeight.SemiBold,
-                                color = ForgeColors.AccentEmerald,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(ForgeRadius.ShapeXS)
-                            .background(ForgeColors.SurfaceDark)
-                            .border(1.dp, ForgeColors.BorderHighlight.copy(alpha = 0.7f), ForgeRadius.ShapeXS)
-                            .clickable {
-                                onCopy()
-                                justCopied = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (justCopied) FmIcons.Check else FmIcons.Copy,
-                            contentDescription = null,
-                            tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (justCopied) stringResource(R.string.action_copied) else stringResource(R.string.action_copy),
-                            fontSize = ForgeType.Caption,
-                            fontWeight = FontWeight.Medium,
-                            color = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
-                            maxLines = 1
-                        )
-                    }
+                IconButton(onClick = { onCopy(); justCopied = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(if (justCopied) FmIcons.Check else FmIcons.Copy,
+                        stringResource(if (justCopied) R.string.action_copied else R.string.action_copy),
+                        tint = if (justCopied) ForgeColors.AccentEmerald else ForgeColors.TextPrimary,
+                        modifier = Modifier.size(16.dp))
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(hScroll)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = com.forgemind.app.ui.screens.chat.highlightChatText(AnnotatedString(code)),
-                    fontFamily = MonoFont,
-                    fontSize = ForgeType.Caption,
-                    lineHeight = 16.sp,
-                    color = ForgeColors.TextPrimary
-                )
+        }) {
+            Box(Modifier.fillMaxWidth().horizontalScroll(hScroll).padding(10.dp)) {
+                Text(text = com.forgemind.app.ui.screens.chat.highlightChatText(AnnotatedString(code)),
+                    fontFamily = MonoFont, fontSize = ForgeType.Caption, lineHeight = 16.sp,
+                    color = ForgeColors.TextPrimary)
             }
         }
     }
-
-    if (showLivePreview) {
-        HtmlLivePreviewDialog(
-            lang = normLang,
-            code = code,
-            onDismiss = { showLivePreview = false }
-        )
-    }
+    if (showLivePreview) HtmlLivePreviewDialog(lang = normLang, code = code,
+        onDismiss = { showLivePreview = false })
 }
 
 @Suppress("SetJavaScriptEnabled")

@@ -41,8 +41,8 @@ public class Spake2Context implements Destroyable {
     }
 
     @NonNull
-    public byte[] getMyMsg() {
-        return mMyMsg;
+    public synchronized byte[] getMyMsg() {
+        return mMyMsg.clone();
     }
 
     public boolean isDisablePasswordScalarHack() {
@@ -59,12 +59,13 @@ public class Spake2Context implements Destroyable {
      * @return A message of size {@link #MAX_MSG_SIZE}.
      * @throws IllegalStateException If the context was destroyed.
      */
-    public byte[] generateMessage(byte[] password) throws IllegalStateException {
+    public synchronized byte[] generateMessage(byte[] password) throws IllegalStateException {
         if (mIsDestroyed) {
             throw new IllegalStateException("The context was destroyed.");
         }
-        byte[] myMsg = generateMessage(mCtx, password);
+        byte[] myMsg = generateMessage(mCtx, java.util.Objects.requireNonNull(password));
         if (myMsg == null) {
+            destroy();
             throw new IllegalStateException("Generated empty message");
         }
         System.arraycopy(myMsg, 0, this.mMyMsg, 0, MAX_MSG_SIZE);
@@ -76,24 +77,26 @@ public class Spake2Context implements Destroyable {
      * @return Key of size {@link #MAX_KEY_SIZE}.
      * @throws IllegalStateException If the context was destroyed.
      */
-    public byte[] processMessage(byte[] theirMessage) throws IllegalStateException {
+    public synchronized byte[] processMessage(byte[] theirMessage) throws IllegalStateException {
         if (mIsDestroyed) {
             throw new IllegalStateException("The context was destroyed.");
         }
-        byte[] key = processMessage(mCtx, theirMessage);
+        byte[] key = processMessage(mCtx, java.util.Objects.requireNonNull(theirMessage));
         if (key == null) {
+            destroy();
             throw new IllegalStateException("No key was returned");
         }
         return key;
     }
 
     @Override
-    public boolean isDestroyed() {
+    public synchronized boolean isDestroyed() {
         return mIsDestroyed;
     }
 
     @Override
-    public void destroy() {
+    public synchronized void destroy() {
+        if (mIsDestroyed) return;
         mIsDestroyed = true;
         destroy(mCtx);
     }

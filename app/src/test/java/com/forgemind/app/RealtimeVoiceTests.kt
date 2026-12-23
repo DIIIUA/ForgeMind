@@ -16,6 +16,51 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class RealtimeVoiceTests {
+    @Test fun `Gemini startup history echoes are internal while human speech remains a human turn`() {
+        val wire=RealtimeWire(RealtimeVoiceProfile(protocol=RealtimeVoiceProtocol.GEMINI_LIVE))
+        val history="[FORGEMIND_CHAT_CONTEXT: quoted history]\n[role=ASSISTANT] Saved answer."
+        wire.initialHistory(history)
+        fun caption(text:String,final:Boolean)=wire.decode(buildJsonObject {
+            put("serverContent",buildJsonObject {put("inputTranscription",buildJsonObject {
+                put("text",text);put("finished",final)
+            })})
+        }.toString()).filterIsInstance<VoiceEvent.Transcript>()
+        assertTrue(caption(history.take(25),false).isEmpty())
+        assertTrue(caption(history.drop(25),true).isEmpty())
+        val human=caption("Saved answer. I want to discuss it.",true).single()
+        assertTrue(human.user);assertEquals("Saved answer. I want to discuss it.",human.text)
+    }
+
+    @Test fun `Gemini object and JSON string arguments keep the same tool payload`() {
+        val wire=RealtimeWire(RealtimeVoiceProfile(protocol=RealtimeVoiceProtocol.GEMINI_LIVE))
+        val arguments=buildJsonObject {put("name","file_write");put("arguments_json","{\"path\":\"sample.txt\",\"content\":\"sample\"}")}
+        for(raw in listOf(arguments,JsonPrimitive(arguments.toString()))) {
+            val event=wire.decode(buildJsonObject {put("toolCall",buildJsonObject {
+                put("functionCalls",buildJsonArray {add(buildJsonObject {put("id","a");put("name","app_tool_start");put("args",raw)})})
+            })}.toString()).filterIsInstance<VoiceEvent.Tool>().single()
+            assertEquals(arguments,event.arguments);assertFalse(event.invalidArguments)
+        }
+    }
+    @Test fun `Gemini malformed arguments are not silently converted into a valid empty call`() {
+        val wire=RealtimeWire(RealtimeVoiceProfile(protocol=RealtimeVoiceProtocol.GEMINI_LIVE))
+        for(raw in listOf<JsonElement>(JsonPrimitive("{"),JsonPrimitive(12),JsonArray(emptyList()),JsonNull)) {
+            val text=buildJsonObject {put("toolCall",buildJsonObject {put("functionCalls",buildJsonArray {
+                add(buildJsonObject {put("id","bad");put("name","app_tool_start");put("args",raw)})
+            })})}.toString()
+            assertTrue(wire.decode(text).filterIsInstance<VoiceEvent.Tool>().single().invalidArguments)
+        }
+        val valid=wire.decode("""{"toolCall":{"functionCalls":[{"id":"empty","name":"chat_agent_status","args":{}}]}}""")
+            .filterIsInstance<VoiceEvent.Tool>().single()
+        assertFalse(valid.invalidArguments)
+    }
+    @Test fun `Spark context uses its live counter without borrowing another chat or an old estimate`() {
+        val live=RealtimeCallState(active=true,sessionId="spark",contextTokens=19000,contextEstimated=false)
+        assertEquals(19000,VoiceContextPolicy.displayedTokens("spark",128000,live))
+        assertEquals(0,VoiceContextPolicy.displayedTokens("spark",128000,live.copy(contextTokens=0)))
+        assertEquals(7000,VoiceContextPolicy.displayedTokens("other",7000,live))
+        assertEquals(19000,VoiceContextPolicy.displayedTokens("spark",8000,live.copy(active=false)))
+    }
+
     @Test fun `legacy function name can arrive in completed item rather than argument event`() {
         val wire = RealtimeWire(RealtimeVoiceProfile(protocol = RealtimeVoiceProtocol.OPENAI_LEGACY))
         assertTrue(wire.decode("""{"type":"response.function_call_arguments.done","call_id":"legacy1","arguments":"{}"}""").isEmpty())

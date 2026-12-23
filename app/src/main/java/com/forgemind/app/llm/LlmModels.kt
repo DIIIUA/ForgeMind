@@ -24,6 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -184,6 +185,7 @@ object LlmHttpFactory {
     fun baseClientBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
         .dns(smartDns)
         .retryOnConnectionFailure(true)
+        .addNetworkInterceptor(HttpsRedirectPolicy)
         .eventListenerFactory(RequestDiagnostics.listenerFactory)
         .addInterceptor(RequestDiagnostics.bodyInterceptor)
 
@@ -645,11 +647,12 @@ object LlmHttpFactory {
 
     fun extractHostFromRawUrl(raw: String): String {
         val noScheme = raw.trim().removeSuffix("#").trim()
-            .removePrefix("http://").removePrefix("https://")
-            .removePrefix("HTTP://").removePrefix("HTTPS://")
+            .replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
         val authority = noScheme.substringBefore('/').substringBefore('?').substringAfterLast('@')
         return if (authority.startsWith('[')) {
             authority.substringAfter('[').substringBefore(']')
+        } else if (authority.count { it == ':' } > 1) {
+            authority // Bare IPv6 host; a port requires brackets.
         } else {
             authority.substringBefore(':')
         }.trim().lowercase()
@@ -665,15 +668,21 @@ object LlmHttpFactory {
     fun isLocalOrPrivateHost(rawHostOrUrl: String): Boolean {
         val h = extractHostFromRawUrl(rawHostOrUrl)
         if (h.isBlank()) return false
-        if (h == "localhost" || h == "::1" || h == "0.0.0.0" || h.startsWith("127.")) return true
-        if (h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.")) return true
-        if (h.startsWith("172.")) {
-            val second = h.removePrefix("172.").substringBefore('.').toIntOrNull()
-            if (second != null && second in 16..31) return true
+        if (h == "localhost") return true
+        if (h.contains(':')) {
+            // No DNS probe: parse only a literal IPv6 address. Public IPv6 is not a LAN hostname.
+            val literal = "http://[$h]/".toHttpUrlOrNull()?.host ?: return false
+            val first = literal.substringBefore(':').toIntOrNull(16)
+            return literal == "::1" || first != null && (first in 0xfc00..0xfdff || first in 0xfe80..0xfebf)
         }
-        if (h.startsWith("100.")) {
-            val second = h.removePrefix("100.").substringBefore('.').toIntOrNull()
-            if (second != null && second in 64..127 && isIpLiteral(h)) return true // Tailscale / CGNAT
+        val ip = h.split('.').takeIf { parts -> parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.all { it in '0'..'9' } && part.toIntOrNull()?.let { it in 0..255 } == true
+        } }
+            ?.map { it.toInt() }
+        if (ip != null) {
+            return ip == listOf(0, 0, 0, 0) || ip[0] in setOf(10, 127) ||
+                ip[0] == 192 && ip[1] == 168 || ip[0] == 169 && ip[1] == 254 ||
+                ip[0] == 172 && ip[1] in 16..31 || ip[0] == 100 && ip[1] in 64..127
         }
         if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home") ||
             h.endsWith(".internal") || h.endsWith(".home.arpa") || h.endsWith(".localdomain")
@@ -681,7 +690,7 @@ object LlmHttpFactory {
             return true
         }
         // Single-label LAN machine name (e.g. "desktop-pc:11434")
-        if (!h.contains('.')) return true
+        if (!h.contains('.') && h.any { it.isLetter() } && h.all { it.isLetterOrDigit() || it in "-_" }) return true
         return false
     }
 

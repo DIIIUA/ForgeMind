@@ -1,0 +1,52 @@
+name: Signed Demo release build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORGEMIND_UPDATE_DOCS: '0'
+
+jobs:
+  signed-demo:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-disabled: true
+      - name: Validate, build and verify official signed Demo
+        env:
+          FORGEMIND_RELEASE_KEYSTORE_B64: ${{ secrets.FORGEMIND_RELEASE_KEYSTORE_B64 }}
+          FORGEMIND_RELEASE_STORE_PASSWORD: ${{ secrets.FORGEMIND_RELEASE_STORE_PASSWORD }}
+          FORGEMIND_RELEASE_KEY_ALIAS: ${{ secrets.FORGEMIND_RELEASE_KEY_ALIAS }}
+          FORGEMIND_RELEASE_KEY_PASSWORD: ${{ secrets.FORGEMIND_RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          python3 ci/build_signed_release.py
+      - name: Upload verified Demo only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ForgeMind-Demo-release-signed
+          path: |
+            ci/output/signed-release/*.apk
+            ci/output/signed-release/*.sha256
+          if-no-files-found: error
+      - name: Upload redacted build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-demo-build-log
+          path: ci/output/signed-release/build.log
+          if-no-files-found: ignore

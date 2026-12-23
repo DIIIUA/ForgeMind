@@ -6,6 +6,23 @@ import org.junit.Test
 
 class SettingsSearchCatalogTest {
     @Test
+    fun findsExistingSpeechOptionsByTheirVisibleNamesAndTechnicalFormats() {
+        val queries = mapOf(
+            "поток звука" to "voice_audio_stream", "pcm16" to "voice_audio_stream",
+            "частота моно" to "voice_audio_stream", "base64" to "voice_audio_stream",
+            "метки слов" to "voice_word_timings", "word timestamps" to "voice_word_timings",
+            "cloudflare" to "voice_connections", "каталог голоса" to "voice_connections",
+            "без рук" to "voice_hands_free", "live context" to "voice_hands_free"
+        )
+        for (play in listOf(false, true)) for ((query, id) in queries) {
+            val match = SettingsSearchCatalog.search(query, isPlayStoreBuild = play).firstOrNull { it.id == id }
+            assertNotNull(query, match)
+            assertEquals(SettingsSearchActionType.OPEN_TAB, match!!.actionType)
+            assertEquals("VOICE", match.target)
+        }
+    }
+
+    @Test
     fun findsDeepParametersInRussianAndEnglish() {
         val proxyHits = SettingsSearchCatalog.search("прокси", isPlayStoreBuild = false)
         assertTrue(proxyHits.any { it.id == "provider_proxy" })

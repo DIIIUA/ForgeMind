@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP 서버를 사용할 수 없습니다</string>
+    <string name="edge_setting_unavailable">설정을 사용할 수 없습니다</string>
+    <string name="edge_action_unavailable">사용할 수 없는 버튼을 수정하거나 삭제하세요</string>
+    <string name="live_context_waiting">모델의 사용량을 기다리는 중…</string>
+    <string name="live_context_previous">이전 연결 · 토큰 %1$d개. 새 데이터 대기 중…</string>
+    <string name="live_context_saved_usage">마지막 저장 · 토큰 %1$d개</string>
+    <string name="speech_error_voice_required">음성을 선택하거나 ID를 입력하세요.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · 요청 제한 또는 서비스 혼잡입니다. 나중에 다시 시도하세요.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · 잔액과 한도, 진행 중인 요청을 확인하세요.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · 무료 모델의 공용 한도에 도달했습니다. 잠시 기다리세요.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · 제공자가 혼잡합니다. 나중에 다시 시도하세요.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · 잔액을 예약한 요청이 끝날 때까지 기다리세요.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · API 키 지출 한도에 도달했습니다.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · 계정 잔액이 부족합니다.</string>
+    <string name="live_context_ring_reference">표시 링 · 토큰 %1$d개. 급증하면 모델 범위 내의 두 번째 측정을 기다립니다.</string>
+</resources>

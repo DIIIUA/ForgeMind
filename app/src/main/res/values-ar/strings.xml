@@ -2851,4 +2851,8 @@
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">اختر OpenAI Realtime في تفاصيل اتصال OpenRouter.</string>
+    <string name="voice_openrouter_catalog_hint">هذه نماذج المحادثة. اضبط التفريغ في STT والنطق في TTS.</string>
+    <string name="speech_catalog_voices_unpublished">لا توجد قائمة أصوات. أدخل معرّف الصوت عند الحاجة.</string>
+    <string name="speech_ws_inworld_hint">نطق متدفق عبر اتصال واحد. تبقى الردود والميكروفون في المحادثة الحالية.</string>
 </resources>

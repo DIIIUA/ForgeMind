@@ -175,7 +175,8 @@ object SpeechHttpRequest {
             }
             SpeechHttpProtocol.OPENAI->jsonBody(buildJsonObject{optional("model",endpoint.model);put("input",text);optional("voice",endpoint.voice)
                 // Each speech service chooses its supported default (Groq Orpheus only accepts WAV).
-                if(!SpeechHttpCatalog.isGroq(endpoint))put("speed",endpoint.speed.coerceIn(.25f,4f))})
+                if(!SpeechHttpCatalog.isGroq(endpoint) && (!OpenRouterSpeech.isEndpoint(endpoint) || endpoint.speed!=1f))
+                    put("speed",endpoint.speed.coerceIn(.25f,4f))})
             else->jsonBody(buildJsonObject{put(field(o.textField),text);optional(o.modelField,endpoint.model);optional(o.voiceField,endpoint.voice);language(endpoint)?.let{optional(o.languageField,it)}})
         }
         if (o.requestExtraJson.isNotBlank() || o.requestTimings != null && !o.timingParameterInQuery) {

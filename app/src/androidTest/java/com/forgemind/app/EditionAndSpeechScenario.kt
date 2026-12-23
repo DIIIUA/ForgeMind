@@ -148,8 +148,10 @@ class EditionAndSpeechScenario : Instrumentation() {
                         check(edgeVm===vm) { "Classic and Edge must use the same ViewModel" }
                         measure("edge_window_ready_long") { edgeVm.speakMessage("qa-window",longText) }
                         measure("edge_stream_without_punctuation") {
-                            c.ttsManager.startStreaming(settings)
-                            c.ttsManager.updateStreaming("qa-stream","Это начало ответа без точки в конце фразы которое раньше ждало окончания всего предложения")
+                            val sid = checkNotNull(vm.currentSessionId.value)
+                            c.ttsManager.setFocusedSession(sid)
+                            val token = c.ttsManager.startStreaming(settings,c.ttsManager.captureAutoReply(sid))
+                            c.ttsManager.updateStreaming("qa-stream","Это начало ответа без точки в конце фразы которое раньше ждало окончания всего предложения",token)
                         }
                         main { edge.finish() }
                     } finally { main {c.ttsManager.stop()};c.settingsRepo.saveVoiceSettings(oldVoice) }

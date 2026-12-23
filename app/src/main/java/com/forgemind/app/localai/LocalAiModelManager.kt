@@ -81,6 +81,7 @@ class LocalAiModelManager(
     }
 
     private val httpClient = OkHttpClient.Builder()
+        .addNetworkInterceptor(com.forgemind.app.llm.HttpsRedirectPolicy)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)

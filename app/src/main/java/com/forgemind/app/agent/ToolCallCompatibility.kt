@@ -120,7 +120,7 @@ class ToolCallCompatibility(specs: Collection<LlmToolSpec>, private val nativeAl
     companion object {
         private val legacyNames=mapOf("read_file" to "file_read","write_file" to "file_write",
             "append_file" to "file_append","edit_file" to "file_edit","patch_file" to "file_patch",
-            "delete_file" to "file_delete","move_file" to "file_move","list_files" to "file_list",
+            "delete_file" to "file_delete","move_file" to "file_move","file_list" to "list_files",
             "get_file_info" to "file_info","execute_command" to "run_command")
         private val reserved=setOf("tools","functions","mcp","call","search","console","window","globalThis",
             "JSON","Object","Array","Promise","Map","Set","Math","Date","undefined","NaN","Infinity",

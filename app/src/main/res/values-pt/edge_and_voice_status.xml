@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">Servidor MCP indisponível</string>
+    <string name="edge_setting_unavailable">Configuração indisponível</string>
+    <string name="edge_action_unavailable">Edite ou remova este botão indisponível</string>
+    <string name="live_context_waiting">Aguardando dados do modelo…</string>
+    <string name="live_context_previous">Conexão anterior · %1$d tokens. Aguardando dados…</string>
+    <string name="live_context_saved_usage">Última contagem salva · %1$d tokens</string>
+    <string name="speech_error_voice_required">Escolha uma voz ou digite o ID.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · Limite de solicitações ou serviço lotado. Tente mais tarde.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Confira o saldo, os limites e os pedidos em andamento.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Limite compartilhado de modelos gratuitos. Aguarde.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Provedor lotado. Tente mais tarde.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Aguarde o fim das solicitações que reservaram o saldo.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · Limite de gastos da chave atingido.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Saldo insuficiente.</string>
+    <string name="live_context_ring_reference">Anel · %1$d tokens. Um salto exige outra medição dentro da janela do modelo.</string>
+</resources>

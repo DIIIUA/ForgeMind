@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">Serveur MCP indisponible</string>
+    <string name="edge_setting_unavailable">Réglage indisponible</string>
+    <string name="edge_action_unavailable">Modifiez ou supprimez ce bouton indisponible</string>
+    <string name="live_context_waiting">En attente des données du modèle…</string>
+    <string name="live_context_previous">Connexion précédente · %1$d jetons. Actualisation en cours…</string>
+    <string name="live_context_saved_usage">Dernière valeur enregistrée · %1$d jetons</string>
+    <string name="speech_error_voice_required">Choisissez une voix ou saisissez son identifiant.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · Limite de requêtes ou service saturé. Réessayez plus tard.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Vérifiez le solde, le plafond et les demandes en cours.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Limite partagée des modèles gratuits atteinte. Patientez.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Fournisseur saturé. Réessayez plus tard.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Attendez la fin des demandes qui réservent le solde.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · Plafond de la clé API atteint.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Solde insuffisant.</string>
+    <string name="live_context_ring_reference">Anneau · %1$d jetons. Une hausse soudaine nécessite une seconde mesure dans la fenêtre du modèle.</string>
+</resources>

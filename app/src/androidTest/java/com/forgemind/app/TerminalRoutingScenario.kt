@@ -26,6 +26,18 @@ object TerminalRoutingScenario {
                 io.github.muntashirakon.crypto.spake2.Spake2Role.Bob, "bob".toByteArray(), "alice".toByteArray())
             try {
                 val aliceMessage = alice.generateMessage("pairing-fixture".toByteArray())
+                val fresh = io.github.muntashirakon.crypto.spake2.Spake2Context(
+                    io.github.muntashirakon.crypto.spake2.Spake2Role.Alice, "alice".toByteArray(), "bob".toByteArray())
+                try {
+                    check(!aliceMessage.contentEquals(fresh.generateMessage("pairing-fixture".toByteArray())))
+                    check(runCatching { fresh.processMessage(byteArrayOf()) }.exceptionOrNull() is IllegalStateException)
+                    check(fresh.isDestroyed)
+                    check(runCatching { fresh.processMessage(byteArrayOf()) }.exceptionOrNull() is IllegalStateException)
+                } finally {
+                    fresh.destroy()
+                    fresh.destroy()
+                }
+                results += "pairing_freshness_and_idempotent_cleanup=PASS"
                 val bobMessage = bob.generateMessage("pairing-fixture".toByteArray())
                 val aliceKey = alice.processMessage(bobMessage)
                 val bobKey = bob.processMessage(aliceMessage)

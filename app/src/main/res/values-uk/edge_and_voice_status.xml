@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">Сервер MCP недоступний</string>
+    <string name="edge_setting_unavailable">Налаштування недоступне</string>
+    <string name="edge_action_unavailable">Змініть або видаліть недоступну кнопку</string>
+    <string name="live_context_waiting">Очікуємо дані моделі…</string>
+    <string name="live_context_previous">Попереднє підключення · %1$d токенів. Очікуємо нові дані…</string>
+    <string name="live_context_saved_usage">Останнє збережене значення · %1$d токенів</string>
+    <string name="speech_error_voice_required">Виберіть голос або введіть його ID.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · Ліміт запитів або сервіс перевантажено. Спробуйте пізніше.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Перевірте баланс, ліміти та активні запити.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Вичерпано спільний ліміт безкоштовних моделей. Зачекайте.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Надавач перевантажений. Спробуйте пізніше.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Дочекайтеся завершення запитів, що зарезервували кошти.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · Досягнуто ліміту витрат ключа.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Недостатньо коштів.</string>
+    <string name="live_context_ring_reference">На кільці · %1$d токенів. Різке зростання потребує другого виміру в межах вікна моделі.</string>
+</resources>

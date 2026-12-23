@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">Contraer bloque</string>
+    <string name="inline_expand_block">Expandir bloque</string>
+</resources>

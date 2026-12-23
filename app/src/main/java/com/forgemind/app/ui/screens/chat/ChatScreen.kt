@@ -201,6 +201,8 @@ import com.forgemind.app.data.model.AttachmentPickSource
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ContextWindowResolver
 import com.forgemind.app.data.model.effectiveRealtimeProfile
+import com.forgemind.app.voice.realtime.VoiceContextPolicy
+import com.forgemind.app.voice.realtime.SparkUsageSource
 import com.forgemind.app.data.model.FileBrowserFilterEngine
 import com.forgemind.app.data.model.FileListFilterState
 import com.forgemind.app.data.model.LlmRole
@@ -393,6 +395,14 @@ fun ChatScreen(
         return granted
     }
     var showVoiceConversationSettings by remember { mutableStateOf(false) }
+    fun toggleVoiceConversationSettings() {
+        val spark = currentSession?.takeIf { it.chatMode == "spark" }
+        if (spark != null) {
+            val editor = vm.sparkEditor.value
+            if (editor?.sessionId == spark.id && editor.voiceOnly) vm.sparkEditor.value = null
+            else vm.openSparkEditor(spark.id, voiceOnly = true)
+        } else showVoiceConversationSettings = !showVoiceConversationSettings
+    }
     if (showVoiceConversationSettings) com.forgemind.app.ui.components.CompactFeatureDialog(
         stringResource(R.string.voice_handsfree_title), { showVoiceConversationSettings = false }) {
         com.forgemind.app.ui.components.RealtimeVoiceSettingsCard(vm, onOpenCredentials = {
@@ -451,10 +461,13 @@ fun ChatScreen(
     val scannedCtxForSession = scannedModels[activeProvId]
         ?.firstOrNull { it.id == activeSessionModel.trim() }
         ?.contextLength
-    val sparkContextProfile = if(session?.chatMode=="spark") com.forgemind.app.data.model.SparkChatConfig.decode(session.sparkConfigJson)
-        .resolve(voiceSettings,session.modelId)?.effectiveRealtimeProfile() else null
+    val sparkContextProfile = remember(session?.chatMode,session?.sparkConfigJson,session?.modelId,voiceSettings) {
+        if(session?.chatMode=="spark") com.forgemind.app.data.model.SparkChatConfig.decode(session.sparkConfigJson)
+            .resolve(voiceSettings,session.modelId)?.effectiveRealtimeProfile() else null
+    }
+    val sparkUsage = session?.takeIf {it.chatMode=="spark"}?.let {VoiceContextPolicy.sparkUsage(it,sparkStates[it.id])}
     val contextWindow = if(session?.chatMode=="spark") {
-        if(sparkContextProfile?.protocol==com.forgemind.app.data.model.RealtimeVoiceProtocol.GEMINI_LIVE) 128000 else 0
+        VoiceContextPolicy.inputWindow(sparkContextProfile)
     } else activeProvCfg.resolveContextWindowForModel(
         targetModelId = activeSessionModel,
         scannedContextLength = scannedCtxForSession,
@@ -590,7 +603,7 @@ fun ChatScreen(
                 if (handsFreeState.active) vm.stopHandsFreeVoice() else launchHandsFreeVoice()
             com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_PAUSE -> vm.toggleHandsFreePause()
             com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_END -> vm.stopHandsFreeVoice()
-            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_SETTINGS -> { showVoiceConversationSettings = !showVoiceConversationSettings }
+            com.forgemind.app.quickcontrols.QuickChatAction.HANDS_FREE_SETTINGS -> toggleVoiceConversationSettings()
             com.forgemind.app.quickcontrols.QuickChatAction.PAUSE -> vm.requestTaskPause(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.RESUME -> vm.resumeLiveTask(request.sessionId)
             com.forgemind.app.quickcontrols.QuickChatAction.API_JOURNAL ->
@@ -708,14 +721,16 @@ fun ChatScreen(
             val hasActiveContextHistory = !pageReady ||
                 branchView.activeMessages.isNotEmpty() ||
                 !session?.compactedSummary.isNullOrBlank()
-            val displayedContextTokens = if (session != null && hasActiveContextHistory) {
-                session.estimatedContextTokens.coerceAtLeast(0)
-            } else {
-                0
-            }
+            // Loading an empty page of transcript rows says nothing about the Live prompt.
+            val displayedContextTokens = sparkUsage?.tokens ?: if (session != null && hasActiveContextHistory)
+                session.estimatedContextTokens.coerceAtLeast(0) else 0
             val contextRatio = if(contextWindow>0) displayedContextTokens.toFloat() /
                 contextWindow.coerceAtLeast(1024).toFloat() else 0f
             val contextPct = (contextRatio.coerceIn(0f, 1f) * 100f).toInt()
+            LaunchedEffect(session?.id, sparkUsage, contextWindow) {
+                if(sparkUsage!=null) com.forgemind.app.voice.realtime.VoiceConnectionDiagnostics.context(
+                    sparkUsage.connection,sparkUsage.source.diagnostic,sparkUsage.tokens,contextWindow)
+            }
             val openAiWindowsCount = agentBrowserTabs.size
             val localizedDefaultTitle = stringResource(R.string.floating_new_chat)
             val headerTitle = session?.title?.takeIf {
@@ -836,8 +851,14 @@ fun ChatScreen(
                     maxTokens = activeProvCfg.maxTokens,
                     contextWindow = contextWindow
                 )
-                val ringDesc = if(session?.chatMode=="spark" && contextWindow==0) stringResource(R.string.live_context_open_unknown)
-                    else stringResource(R.string.chat_context_ring_desc, contextPct)
+                val waitingForUsage = sparkUsage?.source == SparkUsageSource.WAITING
+                val ringDesc = when {
+                    waitingForUsage -> stringResource(R.string.live_context_waiting)
+                    sparkUsage?.source == SparkUsageSource.PREVIOUS ->
+                        stringResource(R.string.live_context_previous,displayedContextTokens)
+                    session?.chatMode=="spark" && contextWindow==0 -> stringResource(R.string.live_context_open_unknown)
+                    else -> stringResource(R.string.chat_context_ring_desc, contextPct)
+                }
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -847,7 +868,9 @@ fun ChatScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     ContextRing(ratio = if (contextHigh) contextRatio.coerceAtLeast(0.9f) else contextRatio)
-                    if (contextHigh) {
+                    if (waitingForUsage) {
+                        Text("…",fontSize=12.sp,color=ForgeColors.TextSecondary)
+                    } else if (contextHigh) {
                         Text(
                             text = "$contextPct%",
                             fontSize = 9.sp,
@@ -1209,10 +1232,10 @@ fun ChatScreen(
                                 turn.messages.flatMap { usageByMessage[it.id].orEmpty() }
                             }
 
-                            // Reserve space inside the pinned row itself. It does not change when the
-                            // row leaves the viewport, when thoughts grow, or when the request ends.
-                            val pinnedHeight = if (readingSettings.chatPinAnswerStart && reading.pinnedMessageId == msg.id)
-                                reading.pinnedMinHeightPx else 0
+                            val pinnedHeight = ChatScrollPolicy.pinnedMinimumHeight(
+                                readingSettings.chatPinAnswerStart, reading.pinnedMessageId == msg.id,
+                                idx == displayTurns.lastIndex, turn.messages.any { it.isStreaming },
+                                reading.pinnedMinHeightPx, listState.layoutInfo.viewportSize.height)
                             Column(Modifier.fillMaxWidth().heightIn(min = with(LocalDensity.current) { pinnedHeight.toDp() })) {
                             CompositionLocalProvider(LocalChatSearchQuery provides (if(showChatSearch) chatQuery else ""),
                                 LocalChatSearchFocus provides (if(showChatSearch && turn.containsMessageId(chatTarget?.messageId)) chatTarget else null)) {
@@ -1456,7 +1479,7 @@ fun ChatScreen(
                     onAction = vm::onHandsFreeOrbTap,
                     onPause = vm::toggleHandsFreePause,
                     onEnd = vm::stopHandsFreeVoice,
-                    onSettings = { showVoiceConversationSettings = true },
+                    onSettings = { toggleVoiceConversationSettings() },
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
@@ -1470,9 +1493,8 @@ fun ChatScreen(
                 )
             }
             if (slashMatches.isNotEmpty() && !commandMode) {
-                val isRu = remember(context) {
-                    context.resources.configuration.locales[0]?.language?.equals("ru", ignoreCase = true) == true
-                }
+                val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+                val isRu = configuration.locales[0]?.language?.equals("ru", ignoreCase = true) == true
                 SlashCommandPaletteBar(
                     commands = slashMatches,
                     onSelect = { cmd ->
@@ -1772,7 +1794,7 @@ fun ChatScreen(
                     com.forgemind.app.ui.components.ChatHandsFreeButton(
                         active = handsFreeState.active,
                         enabled = handsFreeState.active || !isRecording && !dictationTranscribing,
-                        onClick = { if (handsFreeState.active) vm.onHandsFreeOrbTap() else launchHandsFreeVoice() })
+                        onStart = { launchHandsFreeVoice() }, onStop = vm::stopHandsFreeVoice)
                 }
             }
         }
@@ -1972,8 +1994,8 @@ fun ChatScreen(
     if (showAssistants) AssistantProfilesDialog(vm) { showAssistants = false }
     if (showMemory) MemoryManagerDialog(vm) { showMemory = false }
 
-    if (showCompactConfirmDialog && session?.chatMode=="spark") {
-        SparkContextDialog(vm,session,voiceSettings,sparkStates[session.id]) {showCompactConfirmDialog=false}
+    if (showCompactConfirmDialog && session?.chatMode=="spark" && sparkUsage!=null) {
+        SparkContextDialog(vm,session,voiceSettings,sparkStates[session.id],sparkUsage) {showCompactConfirmDialog=false}
     }
     if (showCompactConfirmDialog && session != null && session.chatMode!="spark") {
         val inheritedLimit = com.forgemind.app.data.memory.AssistantPolicy.historyLimit(-1,

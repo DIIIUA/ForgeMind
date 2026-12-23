@@ -1,0 +1,273 @@
+{
+  "source": "https://openrouter.ai/api/v1/audio/speech/models",
+  "data": [
+    {
+      "id": "fish-audio/s3-pro:free",
+      "name": "Fish Audio: S3 Pro (free)",
+      "description": "S3 Pro is Fish Audio's flagship text-to-speech model for low-latency voice agents, with improved naturalness, accuracy and multilingual support over S2.1 Pro.",
+      "created": 1796082674,
+      "input_modalities": [
+        {
+          "type": "text",
+          "turns": "optional"
+        },
+        {
+          "type": "audio",
+          "supported_inputs": {
+            "references": {
+              "type": "integer",
+              "min": 1,
+              "max": 1
+            }
+          }
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "speech",
+          "supported_parameters": {
+            "voice": {
+              "type": "unknown"
+            },
+            "response_format": {
+              "type": "enum",
+              "values": [
+                "mp3",
+                "pcm"
+              ]
+            },
+            "speed": {
+              "type": "range",
+              "min": 0.5,
+              "max": 2
+            },
+            "instructions": {
+              "type": "unknown"
+            },
+            "timestamp_granularities": {
+              "type": "enum",
+              "values": [
+                "word"
+              ]
+            },
+            "stream_format": {
+              "type": "enum",
+              "values": [
+                "audio"
+              ]
+            }
+          }
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "Fish Audio",
+          "provider_slug": "fish-audio",
+          "input_modalities": [
+            {
+              "type": "text",
+              "turns": "optional"
+            },
+            {
+              "type": "audio",
+              "supported_inputs": {
+                "references": {
+                  "type": "integer",
+                  "min": 1,
+                  "max": 1
+                }
+              }
+            }
+          ],
+          "output_modalities": [
+            {
+              "type": "speech",
+              "supported_parameters": {
+                "voice": {
+                  "type": "unknown"
+                },
+                "response_format": {
+                  "type": "enum",
+                  "values": [
+                    "mp3",
+                    "pcm"
+                  ]
+                },
+                "speed": {
+                  "type": "range",
+                  "min": 0.5,
+                  "max": 2
+                },
+                "instructions": {
+                  "type": "unknown"
+                },
+                "timestamp_granularities": {
+                  "type": "enum",
+                  "values": [
+                    "word"
+                  ]
+                },
+                "stream_format": {
+                  "type": "enum",
+                  "values": [
+                    "audio"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "heygen/heygen-voice-1-turbo:free",
+      "name": "HeyGen: HeyGen Voice Turbo (free)",
+      "description": "HeyGen Voice Turbo is a lower-latency version of HeyGen Voice, HeyGen's text-to-speech model. It has the same 10 default voices, or bring your own HeyGen key to use voice clones...",
+      "created": 1793030422,
+      "input_modalities": [
+        {
+          "type": "text",
+          "max_characters": 10000
+        },
+        {
+          "type": "audio",
+          "supported_inputs": {
+            "references": {
+              "type": "integer",
+              "min": 1,
+              "max": 1
+            }
+          }
+        },
+        {
+          "type": "image",
+          "supported_inputs": {
+            "references": {
+              "type": "integer",
+              "min": 1,
+              "max": 1
+            },
+            "audio": "required"
+          }
+        }
+      ],
+      "output_modalities": [
+        {
+          "type": "speech",
+          "supported_parameters": {
+            "voice": {
+              "type": "enum",
+              "values": [
+                "nadine",
+                "tabitha",
+                "bram",
+                "gareth",
+                "noelle",
+                "meredith",
+                "sabrina",
+                "lucian",
+                "weston",
+                "vincent"
+              ],
+              "references": "excluded"
+            },
+            "response_format": {
+              "type": "enum",
+              "values": [
+                "pcm"
+              ]
+            },
+            "timestamp_granularities": {
+              "type": "enum",
+              "values": [
+                "word",
+                "character"
+              ]
+            },
+            "stream_format": {
+              "type": "enum",
+              "values": [
+                "audio"
+              ]
+            }
+          }
+        }
+      ],
+      "endpoints": [
+        {
+          "provider_name": "HeyGen",
+          "provider_slug": "heygen",
+          "input_modalities": [
+            {
+              "type": "text",
+              "max_characters": 10000
+            },
+            {
+              "type": "audio",
+              "supported_inputs": {
+                "references": {
+                  "type": "integer",
+                  "min": 1,
+                  "max": 1
+                }
+              }
+            },
+            {
+              "type": "image",
+              "supported_inputs": {
+                "references": {
+                  "type": "integer",
+                  "min": 1,
+                  "max": 1
+                },
+                "audio": "required"
+              }
+            }
+          ],
+          "output_modalities": [
+            {
+              "type": "speech",
+              "supported_parameters": {
+                "voice": {
+                  "type": "enum",
+                  "values": [
+                    "nadine",
+                    "tabitha",
+                    "bram",
+                    "gareth",
+                    "noelle",
+                    "meredith",
+                    "sabrina",
+                    "lucian",
+                    "weston",
+                    "vincent"
+                  ],
+                  "references": "excluded"
+                },
+                "response_format": {
+                  "type": "enum",
+                  "values": [
+                    "pcm"
+                  ]
+                },
+                "timestamp_granularities": {
+                  "type": "enum",
+                  "values": [
+                    "word",
+                    "character"
+                  ]
+                },
+                "stream_format": {
+                  "type": "enum",
+                  "values": [
+                    "audio"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

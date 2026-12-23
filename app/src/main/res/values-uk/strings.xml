@@ -2851,4 +2851,8 @@
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">Виберіть OpenAI Realtime у параметрах підключення OpenRouter.</string>
+    <string name="voice_openrouter_catalog_hint">Тут моделі для розмов. Розпізнавання налаштовується в STT, синтез у TTS.</string>
+    <string name="speech_catalog_voices_unpublished">Переліку голосів немає. За потреби введіть ID голосу.</string>
+    <string name="speech_ws_inworld_hint">Потоковий синтез через одне з’єднання. Відповіді та мікрофон залишаються в чаті.</string>
 </resources>

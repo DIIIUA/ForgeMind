@@ -824,7 +824,7 @@ class WorkspaceManager(
             when (env) {
                 WorkspaceEnvType.INTERNAL -> {
                     val root = getInternalProjectDir(internalProject)
-                    val target = resolveSafeInternal(root, path)
+                    val target = resolveInternalReadFile(root, path)
                     if (!target.exists() || !target.isFile) error("File not found: $path")
                     target.inputStream().use { read(it) }
                 }
@@ -874,6 +874,7 @@ class WorkspaceManager(
         expectedSha256: String? = null
     ): Result<WriteOrEditResult> = withContext(Dispatchers.IO) {
         runCatching {
+            if (env == WorkspaceEnvType.INTERNAL) resolveSafeInternal(getInternalProjectDir(internalProject), path)
             val prevBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
             val existed = prevBytes != null
             verifyExpectedSha256(path, prevBytes, expectedSha256, operation = "writing")
@@ -934,6 +935,7 @@ class WorkspaceManager(
         expectedSha256: String? = null
     ): Result<WriteOrEditResult> = withContext(Dispatchers.IO) {
         runCatching {
+            if (env == WorkspaceEnvType.INTERNAL) resolveSafeInternal(getInternalProjectDir(internalProject), path)
             val currentBytes = readRawBytes(env, path, internalProject, sshServer).getOrThrow()
             val currentSha = sha256Hex(currentBytes)
             if (!expectedSha256.isNullOrBlank() && !expectedSha256.trim().equals(currentSha, ignoreCase = true)) {
@@ -1029,6 +1031,7 @@ class WorkspaceManager(
         sshServer: String? = null
     ): Result<WriteOrEditResult> = withContext(Dispatchers.IO) {
         runCatching {
+            if (env == WorkspaceEnvType.INTERNAL) resolveSafeInternal(getInternalProjectDir(internalProject), path)
             val currentBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
                 ?: error("'$path' does not exist. To create a new file use file_write.")
             if (looksBinaryBytes(currentBytes)) error("'$path' looks binary; file_patch works on text files only.")
@@ -1092,6 +1095,7 @@ class WorkspaceManager(
         expectedSha256: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            if (env == WorkspaceEnvType.INTERNAL) resolveSafeInternal(getInternalProjectDir(internalProject), path)
             val prevBytes = readRawBytes(env, path, internalProject, sshServer).getOrNull()
             val existed = prevBytes != null
             verifyExpectedSha256(path, prevBytes, expectedSha256, operation = "appending")
@@ -2771,7 +2775,25 @@ class WorkspaceManager(
         return formatted to prov
     }
 
+    // Attachment metadata exposes an absolute localPath outside the project directory.
+    // Only reads use this bridge; writes/deletes keep the existing project boundary.
+    private fun chatAttachmentFile(path: String): File? {
+        val candidate = File(path.trim())
+        if (candidate.isAbsolute) {
+            val file = candidate.canonicalFile
+            val attachments = chatFilesDir.canonicalFile
+            if (file == attachments || file.path.startsWith(attachments.path + File.separator)) return file
+        }
+        return null
+    }
+
+    private fun resolveInternalReadFile(root: File, path: String): File =
+        chatAttachmentFile(path) ?: resolveSafeInternal(root, path)
+
     private fun resolveSafeInternal(root: File, relPath: String): File {
+        require(chatAttachmentFile(relPath) == null) {
+            "Chat attachments are read-only here. Copy the file into the workspace before editing."
+        }
         val clean = relPath.trim().trimStart('/')
         val target = if (clean.isEmpty() || clean == ".") root else File(root, clean)
         val rootCanon = root.canonicalPath

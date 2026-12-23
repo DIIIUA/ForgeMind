@@ -2,18 +2,27 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORGEMIND_UPDATE_DOCS: '0'
+  GRADLE_FLAGS: --no-daemon --max-workers=2 -Dorg.gradle.parallel=false -Pkotlin.compiler.execution.strategy=in-process
+
 jobs:
-  build:
-    name: Tests (${{ matrix.edition }})
+  unit:
+    name: JVM, lint and coverage (${{ matrix.edition }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,37 +31,154 @@ jobs:
             demo: 'true'
           - edition: full-source
             demo: 'false'
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 21 (LiteRT-LM dependency)
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          distribution: 'temurin'
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
           java-version: '21'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest -PforgemindDemo=${{ matrix.demo }} --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.parallel=false -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: CI helper contracts
+        run: python3 -m unittest discover -s ci/tests -v
+      - name: Unit tests, coverage and lint
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :termux-bridge:testDebugUnitTest :app:ciUnitCoverageReport :termux-bridge:ciUnitCoverageReport :app:lintDebug --init-script ci/coverage.init.gradle -PforgemindDemo=${{ matrix.demo }} $GRADLE_FLAGS '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
       - name: Assemble Demo QA APK
         if: matrix.edition == 'demo'
-        run: ./gradlew :app:assembleDebug -PforgemindDemo=true --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.parallel=false -Pkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-
-      - name: Rename APK artifact
+        run: ./gradlew :app:assembleDebug -PforgemindDemo=true $GRADLE_FLAGS '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+      - name: Upload test, coverage and lint reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: checks-${{ matrix.edition }}
+          path: |
+            app/build/test-results/
+            app/build/reports/tests/
+            app/build/reports/coverage/
+            app/build/reports/lint-results-debug.*
+            termux-bridge/build/test-results/
+            termux-bridge/build/reports/coverage/
+          if-no-files-found: error
+      - name: Upload Demo Debug QA artifact
         if: matrix.edition == 'demo'
-        run: |
-          VERSION_NAME="${GITHUB_SHA:0:12}"
-          cp app/build/outputs/apk/debug/app-debug.apk "ForgeMind-Demo-${VERSION_NAME}.apk"
-
-      - name: Upload APK build artifact
-        if: matrix.edition == 'demo'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ForgeMind-Demo-CI-debug-not-for-release
-          path: ForgeMind-Demo-*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  bridge-opt-in:
+    name: Bridge opt-in (JVM and client compilation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Compile opt-in runner and separate client; test bridge contracts
+        run: |
+          chmod +x gradlew
+          ./gradlew :termux-bridge:testDebugUnitTest :termux-bridge-test-client:compileDebugJavaWithJavac :app:compileDebugAndroidTestKotlin -PbridgeTests=true -PforgemindDemo=false $GRADLE_FLAGS '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+      - name: Upload bridge JVM results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bridge-opt-in-results
+          path: termux-bridge/build/test-results/
+          if-no-files-found: error
+
+  android-scenarios:
+    name: Android scenario (${{ matrix.scenario }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: browser
+            package: com.forgemind.app.screenshotqa
+            runner: com.forgemind.app.BrowserScreenshotTests
+          - scenario: voice
+            package: com.forgemind.app.voiceqa
+            runner: com.forgemind.app.VoiceStreamingDeviceTests
+          - scenario: inline
+            package: com.forgemind.app.inlineqa
+            runner: androidx.test.runner.AndroidJUnitRunner
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Build isolated APKs before starting the emulator
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PforgemindDemo=false -PappIdOverride=${{ matrix.package }} '-PappNameOverride=ForgeMind CI' -PforgemindTestRunner=${{ matrix.runner }} $GRADLE_FLAGS '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run actual Instrumentation scenario
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 2048M
+          disk-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 ci/run_android_scenario.py --scenario ${{ matrix.scenario }}
+      - name: Upload synthetic scenario results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-${{ matrix.scenario }}
+          path: ci/output/android/
+          if-no-files-found: error
+
+  dependency-review:
+    name: Review dependency vulnerabilities
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime,development,unknown
+          comment-summary-in-pr: never
+
+  dependency-graph:
+    name: Submit resolved dependency graph
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/dependency-submission@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          dependency-graph: generate-and-submit
+          additional-arguments: --no-daemon --max-workers=2 -Dorg.gradle.parallel=false

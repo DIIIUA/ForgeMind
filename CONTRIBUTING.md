@@ -10,11 +10,13 @@ Use JDK 21+ and Android SDK 36 (minimum device API 29). LiteRT-LM 0.19.1 contain
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The v0.2.15-alpha JVM suites contain 439 app tests and 33 bridge tests, checked for both Demo and Full source configurations. Android instrumentation and native semantic inference are separate checks; when reporting results, identify the package/build variant and actual device coverage. On memory-constrained hosts, run Gradle and the emulator sequentially and limit workers/heap.
+Read the JUnit XML under each module’s `build/test-results` for the selected variant. Report tests executed, failures, errors and skipped tests. For the optional IPC client add `-PbridgeTests=true :termux-bridge-test-client:compileDebugJavaWithJavac`. See [CI and signing](docs/SECURITY_AND_CI.md). Android instrumentation and native semantic inference are separate checks; when reporting results, identify the package/build variant and actual device coverage. On memory-constrained hosts, run Gradle and the emulator sequentially and limit workers/heap.
 
-Building the optional Termux bridge APK requires the public GitHub Termux test keystore outside the repository. Pass its path as `-PtermuxBridgeKeystore=/path/to/app_dev_keystore.jks` to `:termux-bridge:assembleRelease`. The signing task verifies the certificate fingerprint. Debug bridge clients require an explicit SHA-256 certificate property, `-PbridgeDebugCertificate=<64-hex-digits>`; release bridges never enable this debug allowance. The synthetic bridge test client is included only with `-PbridgeTests=true` and must only be used on an emulator, never included in release assets. The main app's ordinary build and bridge JVM tests do not need this keystore.
+Building the optional Termux bridge APK requires the public GitHub Termux test keystore outside the repository. Supply the fixture password via `TERMUX_TEST_SIGNING_PASSWORD` or a private Gradle user property `termuxTestSigningPassword`. Pass its path as `-PtermuxBridgeKeystore=/path/to/app_dev_keystore.jks` to `:termux-bridge:assembleRelease`. The signing task verifies the certificate fingerprint. Debug bridge clients require an explicit SHA-256 certificate property, `-PbridgeDebugCertificate=<64-hex-digits>`; release bridges never enable this debug allowance. The synthetic bridge test client is included only with `-PbridgeTests=true` and must only be used on an emulator, never included in release assets. The main app's ordinary build and bridge JVM tests do not need this keystore.
 
 ## Source map
+
+Keep the [English](docs/FEATURES.md) and [Russian](docs/FEATURES.ru.md) feature guides in sync. Record public milestones and intermediate builds separately in the [timeline](docs/VERSION_HISTORY.md).
 
 - [Tool list](docs/TOOLS.md), [installation/signing](docs/INSTALL.md).
 - `llm/`: OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Ollama clients and discovery.
@@ -35,6 +37,4 @@ Before publishing, scan the complete public source and APK contents for private 
 
 Keep changes focused. Add meaningful regression coverage for parser/state/ownership changes and migration checks for schema changes. Preserve explicit memory approval, scope filtering and inert code examples. Describe verified behavior and remaining device/provider limitations.
 
-Contributions follow the [GPL-3.0 license](LICENSE) and the existing [contributor license grant](README.md#license--commercial-rights).
-
-
+Contributions follow the [GPL-3.0 license](LICENSE). See [License and contributions](README.md#license-and-contributions) for third-party notices and reporting guidelines.

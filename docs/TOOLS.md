@@ -56,3 +56,7 @@ Demo and Full/Play have different Android application IDs. Edition limits are wo
 `browser_agent_batch` accepts zero-based `index`, `element_index` or `tag`; `tap` maps to `click`. Conflicting aliases are rejected before any step executes. `wait_command_tasks` requires 1–8 explicit IDs; an empty list is a validation error, not a request to wait for other chats.
 
 Media endpoint readiness means configuration is present. Network reachability and a successful model switch are separate facts that depend on the server.
+
+## Spark and voice tools
+
+Use `app_tool_catalog` to discover tools allowed in the current session. Inspect a task through `chat_agent_status` or read original messages through `chat_read_session`. A voice handoff can target a different chat only within the applicable scope. Speech events and tool acknowledgements keep their own origins. Scheduled prompts in Spark use the Live transport. See [conversation behavior](conversation-features.md) and the [feature guide](FEATURES.md).

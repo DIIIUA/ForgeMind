@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">Collapse block</string>
+    <string name="inline_expand_block">Expand block</string>
+</resources>

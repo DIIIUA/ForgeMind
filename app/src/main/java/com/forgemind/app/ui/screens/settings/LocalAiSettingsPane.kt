@@ -144,8 +144,9 @@ internal fun LocalAiSettingsPane(vm: MainViewModel) {
         )
     }
 
-    val isRussian = remember(context) {
-        val lang = context.resources.configuration.locales[0]?.language ?: Locale.getDefault().language
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val lang = configuration.locales[0]?.language ?: Locale.getDefault().language
         lang.equals("ru", ignoreCase = true) || lang.equals("uk", ignoreCase = true)
     }
 

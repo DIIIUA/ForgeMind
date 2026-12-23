@@ -50,6 +50,8 @@ class VoiceTranscriptBuffer(private val sessionId: String, private val providerI
     private var userKey = newId()
     private var assistantKey = newId()
     private var lastCreatedAt = 0L
+    private var nextAssistantParent: String? = null
+    @Synchronized fun expectAssistantReplyTo(parent: String) { nextAssistantParent = parent }
     @Synchronized fun snapshot(): List<ChatMessageEntity> = messages.values.toList()
     @Synchronized fun attach(messageId: String, attachmentsJson: String): ChatMessageEntity? {
         val entry=messages.entries.firstOrNull { it.value.id==messageId } ?: return null
@@ -60,6 +62,7 @@ class VoiceTranscriptBuffer(private val sessionId: String, private val providerI
     data class End(val users: List<ChatMessageEntity>, val assistantIds: List<String>)
 
     @Synchronized fun accept(event: VoiceEvent.Transcript): ChatMessageEntity? {
+        if (event.user) nextAssistantParent = null
         val remote = event.id.ifBlank { if (event.user) userKey else assistantKey }
         val key = (if (event.user) "u:" else "a:") + remote
         val previous = messages[key]
@@ -70,7 +73,8 @@ class VoiceTranscriptBuffer(private val sessionId: String, private val providerI
             lastCreatedAt = maxOf(now(), lastCreatedAt + 1)
             ChatMessageEntity(id = (if(ownDialogue) "voice-spark-" else "voice-") + newId(), sessionId = sessionId, orderIndex = 0,
                 role = if (event.user) "USER" else "ASSISTANT", providerId = providerId, modelId = modelId,
-                isStreaming = true, createdAt = lastCreatedAt)
+                isStreaming = true, createdAt = lastCreatedAt,
+                parentMessageId = if (event.user) null else nextAssistantParent.also { nextAssistantParent = null })
         }
         return initial.copy(content = text, isStreaming = if (event.user && event.final) false else initial.isStreaming)
             .also { messages[key] = it }

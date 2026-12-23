@@ -8,6 +8,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SemanticAssistantTests {
+    @Test fun corruptVocabularyFailsWithAnActionableMessage() {
+        val failure = runCatching { WordPieceTokenizer(listOf("[UNK]")) }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException && failure.message.orEmpty().contains("vocabulary"))
+    }
     private fun tokenizer() = WordPieceTokenizer(javaClass.classLoader!!.getResourceAsStream("semantic-vocab.txt")!!.bufferedReader().readLines())
     @Test fun tokenizerMatchesPinnedHuggingFaceReferenceIncludingRussianAndSpecialTokens() {
         val cases=Json.parseToJsonElement(javaClass.classLoader!!.getResourceAsStream("semantic-tokenizer-cases.json")!!.bufferedReader().readText()).jsonArray

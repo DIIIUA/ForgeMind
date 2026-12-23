@@ -19,6 +19,8 @@
 #include <spake2/spake2.h>
 
 #include "ed25519.h"
+#include <errno.h>
+#include <sys/random.h>
 
 
 // Low-level intrinsic operations
@@ -935,8 +937,12 @@ int SPAKE2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out, size_t *out_len
   }
 
   uint8_t private_tmp[64];
-  for (int i = 0; i < 64; ++i) {
-      private_tmp[i] = rand();
+  // Android API 28+. Fail closed if the OS cannot supply a complete buffer.
+  for (size_t filled = 0; filled < sizeof(private_tmp);) {
+    ssize_t n = getrandom(private_tmp + filled, sizeof(private_tmp) - filled, 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return 0;
+    filled += (size_t)n;
   }
 
   x25519_sc_reduce(private_tmp);

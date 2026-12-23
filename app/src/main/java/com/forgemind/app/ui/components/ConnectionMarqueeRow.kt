@@ -42,6 +42,9 @@ internal object ConnectionMarqueePolicy {
 }
 
 /** Uses real scrolling so the hit targets of Turbo/Ticker move together with their visible labels. */
+// MainActivity can initialize Compose from onResume. This coroutine belongs to LaunchedEffect,
+// not to the onResume callback; disposal cancels it and prevents duplicate lifecycle observers.
+@android.annotation.SuppressLint("RepeatOnLifecycleWrongUsage")
 @Composable
 fun ConnectionMarqueeRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scroll = rememberScrollState()

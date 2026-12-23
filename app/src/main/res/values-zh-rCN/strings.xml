@@ -2851,4 +2851,8 @@
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">请在 OpenRouter 连接详情中选择 OpenAI Realtime。</string>
+    <string name="voice_openrouter_catalog_hint">这里只列出对话模型。请在 STT 中设置转写，在 TTS 中设置语音合成。</string>
+    <string name="speech_catalog_voices_unpublished">此模型未提供音色列表。如有需要，请手动输入音色 ID。</string>
+    <string name="speech_ws_inworld_hint">通过单一连接流式合成语音。当前聊天仍负责回复和麦克风输入。</string>
 </resources>

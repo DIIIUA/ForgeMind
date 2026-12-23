@@ -117,8 +117,9 @@ internal fun SpeechEndpointEditor(settings: VoiceSettings, role: SpeechEndpointR
     val catalogModels = if(target == loadedTarget) models else VoiceCatalogList()
     val catalogVoices = if(target == loadedTarget) voices else VoiceCatalogList()
     LaunchedEffect(target) {
-        if((SpeechHttpCatalog.isVenice(endpoint) || SpeechHttpCatalog.isGroq(endpoint) || SpeechHttpCatalog.isNativeOpenAi(endpoint)) && !stt && endpoint.model.isNotBlank()) {
+        if((SpeechHttpCatalog.isVenice(endpoint) || SpeechHttpCatalog.isGroq(endpoint) || SpeechHttpCatalog.isNativeOpenAi(endpoint) || SpeechHttpCatalog.isOpenRouter(endpoint)) && !stt && endpoint.model.isNotBlank()) {
             delay(400)
+            if(loadedTarget!=target) {models=VoiceCatalogList();voices=VoiceCatalogList()}
             loadedTarget = target; loading = true
             try { coroutineScope {
                 val m = async { SpeechHttpCatalog().load(endpoint,false) }
@@ -137,12 +138,12 @@ internal fun SpeechEndpointEditor(settings: VoiceSettings, role: SpeechEndpointR
         xtts -> settings.copy(xttsExternalUrl = value)
         else -> settings.copy(openAiTtsUrl = value)
     }) }
-    if(!stt) {
-        VoiceChoice(stringResource(R.string.speech_transport), options.transport.name,
-            SpeechTransport.entries.map { it.name to if(it == SpeechTransport.HTTP) "HTTP" else "WebSocket" }) {
+    VoiceChoice(stringResource(R.string.speech_transport), options.transport.name,
+            SpeechTransport.entries.map { it.name to if(it == SpeechTransport.HTTP) "HTTP" else if(stt) "WebSocket · Inworld STT" else "WebSocket" }) {
             options(options.copy(transport = SpeechTransport.valueOf(it)))
         }
-        if(options.transport == SpeechTransport.WEBSOCKET) SpeechSocketEditor(options, allowPublicPresets = !xtts) { options(it) }
+    if(!stt) {
+        if(options.transport == SpeechTransport.WEBSOCKET) SpeechSocketEditor(options, allowPublicPresets = !xtts, openRouter = SpeechHttpCatalog.isOpenRouter(endpoint)) { options(it) }
         SettingsDisclosure(stringResource(R.string.voice_stream_settings)) {
             Text(stringResource(R.string.voice_stream_help), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
             var limitDraft by remember(options.maxInputChars) {mutableStateOf(options.maxInputChars.takeIf {it!=0}?.toString().orEmpty())}
@@ -226,7 +227,14 @@ internal fun SpeechEndpointEditor(settings: VoiceSettings, role: SpeechEndpointR
         if(catalogModels.issue != null && !loading) Text(voiceCatalogIssueText(catalogModels.issue), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
     } else VoiceCatalogField(stringResource(R.string.voice_model), endpoint.model, catalogModels, loading,
         pinId = pinPrefix?.plus("model"), pinTitle = stringResource(R.string.voice_model)) {
-            update(if(stt) settings.copy(sttModel = it) else settings.copy(openAiTtsModel = it))
+            val next = if(stt) settings.copy(sttProvider = SttProviderType.CUSTOM_HTTP, sttModel = it,
+                sttHttp = options.copy(transport = catalogModels.options.firstOrNull { model -> model.id == it }?.sttTransport ?: options.transport))
+                else if(SpeechHttpCatalog.isOpenRouter(endpoint)) OpenRouterSpeech.selectModel(settings,
+                    catalogModels.options.firstOrNull {model->model.id==it} ?: VoiceCatalogOption(it))
+                else settings.copy(openAiTtsModel = it)
+            // Selecting a catalog entry may change its transport, not the catalog or credentials.
+            if(stt) loadedTarget = SpeechHttpCatalog.target(SpeechHttpRequest.endpoint(next, role))
+            update(next)
         }
     if(!stt) VoiceCatalogField(stringResource(R.string.voice_voice), endpoint.voice, catalogVoices, loading, voices = true,
         pinId = pinPrefix?.plus("voice"),
@@ -293,16 +301,34 @@ internal fun SpeechEndpointEditor(settings: VoiceSettings, role: SpeechEndpointR
 }
 
 @Composable
-private fun SpeechSocketEditor(options: SpeechHttpOptions, allowPublicPresets: Boolean, update: (SpeechHttpOptions) -> Unit) {
+private fun SpeechSocketEditor(options: SpeechHttpOptions, allowPublicPresets: Boolean, openRouter:Boolean, update: (SpeechHttpOptions) -> Unit) {
     val wire = options.webSocket
     fun change(value: SpeechWebSocketOptions) = update(options.copy(webSocket = value.copy(profile = "custom")))
     VoiceChoice(stringResource(R.string.speech_server_format), wire.profile,
-        listOf("custom" to stringResource(R.string.speech_ws_custom)) + if(allowPublicPresets) listOf("elevenlabs" to "ElevenLabs") else emptyList()) { selected ->
+        listOf("custom" to stringResource(R.string.speech_ws_custom)) + if(allowPublicPresets) listOf("elevenlabs" to "ElevenLabs", "inworld_tts" to "Inworld Realtime TTS") else emptyList()) { selected ->
         if(selected == "elevenlabs") update(options.copy(protocol = SpeechHttpProtocol.ELEVENLABS,
             modelsPath = "/v1/models", voicesPath = "/v2/voices", catalogDialect = SpeechCatalogDialect.AUTO,
             webSocketPath = "/v1/text-to-speech/{voice}/stream-input?model_id={model}&output_format=mp3_44100_128",
             webSocket = SpeechWebSocketOptions.elevenLabs()))
-        else update(options.copy(webSocket = wire.copy(profile = "custom")))
+        else if(selected=="inworld_tts") update(options.copy(protocol=SpeechHttpProtocol.OPENAI,
+            webSocketPath=if(openRouter) "/api/alpha/realtime?model={model}" else "/tts/v1/voice:streamBidirectional",
+            webSocket=SpeechWebSocketOptions.inworldTts()))
+        else update(options.copy(webSocket = wire.copy(profile = "custom",wireProtocol=SpeechSocketProtocol.GENERIC)))
+    }
+    if(wire.wireProtocol==SpeechSocketProtocol.INWORLD_TTS) {
+        Text(stringResource(R.string.speech_ws_inworld_hint),color=ForgeColors.TextSecondary,fontSize=ForgeType.Caption)
+        SpeechField(stringResource(R.string.speech_websocket_path),options.webSocketPath) {update(options.copy(webSocketPath=it))}
+        VoiceChoice(stringResource(R.string.speech_ws_audio_format),wire.audioFormat.name,
+            listOf(SpeechSocketAudio.PCM16,SpeechSocketAudio.MP3).map {it.name to it.name}) {
+                update(options.copy(webSocket=wire.copy(audioFormat=SpeechSocketAudio.valueOf(it))))
+            }
+        SpeechNumberField(stringResource(R.string.speech_ws_rate),wire.sampleRate.toLong(),8000..192000) {
+            update(options.copy(webSocket=wire.copy(sampleRate=it.toInt())))
+        }
+        SpeechNumberField(stringResource(R.string.speech_ws_timeout),wire.timeoutMs/1000,0..86400) {
+            update(options.copy(webSocket=wire.copy(timeoutMs=it*1000)))
+        }
+        return
     }
     Text(stringResource(R.string.speech_ws_help), color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
     SettingsDisclosure(stringResource(R.string.speech_ws_send)) {

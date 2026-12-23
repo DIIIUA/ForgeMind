@@ -10,7 +10,7 @@ plugins {
 
 // Release signing comes from a file outside the repository, created by the owner:
 //   ~/.forgemind/release-signing.properties  (storeFile, storePassword, keyAlias, keyPassword)
-// or another path with -PforgemindReleaseSigning=<file>. Without it a release build stays unsigned.
+// or another path with -PforgemindReleaseSigning=<file>. Release packaging fails without it.
 val releaseSigningProps = Properties().also { props ->
     val path = providers.gradleProperty("forgemindReleaseSigning")
         .orElse(System.getProperty("user.home") + "/.forgemind/release-signing.properties").get()
@@ -18,11 +18,33 @@ val releaseSigningProps = Properties().also { props ->
     if (source.isFile) source.inputStream().use { stream -> props.load(stream) }
 }
 
+val verifyOwnerReleaseSigning = tasks.register("verifyOwnerReleaseSigning") {
+    group = "verification"
+    description = "Rejects release packaging without complete owner signing configuration."
+    doLast {
+        val required = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        val missing = required.filter { releaseSigningProps.getProperty(it).isNullOrBlank() }
+        check(missing.isEmpty()) {
+            "Release signing is required. Configure forgemindReleaseSigning; missing property names: " + missing.joinToString()
+        }
+        val store = file(releaseSigningProps.getProperty("storeFile"))
+        check(store.isFile && store.length() > 0L) {
+            "Release signing keystore is missing or empty. Check storeFile; no unsigned release will be packaged."
+        }
+    }
+}
+tasks.matching { it.name in setOf("packageRelease", "packageReleaseBundle", "signReleaseBundle", "bundleRelease", "assembleRelease") }
+    .configureEach { dependsOn(verifyOwnerReleaseSigning) }
+
 val isDemoBuild = providers.gradleProperty("forgemindDemo")
     .map { it.equals("true", ignoreCase = true) }.getOrElse(false)
 
 android {
     namespace = "com.forgemind.app"
+    lint {
+        // Exact existing translation debt; keep all new lint errors blocking CI.
+        baseline = file("lint-baseline.xml")
+    }
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
@@ -46,8 +68,8 @@ android {
         // Opt-in private diagnostic APKs only. The trace accepts enums and numbers, never wire data.
         buildConfigField("boolean", "SPEECH_CATALOG_DIAGNOSTICS",
             providers.gradleProperty("forgemindSpeechDiagnostics").map { it.equals("true", true) }.getOrElse(false).toString())
-        versionCode = 65
-        versionName = if (isDemoBuild) "0.2.61-alpha-demo" else "0.2.61-alpha"
+        versionCode = 76
+        versionName = if (isDemoBuild) "0.2.72-alpha-demo" else "0.2.72-alpha"
 
         testInstrumentationRunner = providers.gradleProperty("forgemindTestRunner").orNull ?: if (providers.gradleProperty("bridgeTests").orNull == "true")
             "com.forgemind.app.BridgeClientScenario" else "androidx.test.runner.AndroidJUnitRunner"
@@ -150,7 +172,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.service)
-    implementation("androidx.work:work-runtime-ktx:2.11.2")
+    implementation(libs.work.runtime)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.datastore.preferences)
@@ -171,17 +193,17 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation(libs.onnx.runtime)
     implementation(project(":local-ai-bridge"))
     implementation(libs.okhttp)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.okhttp.sse)
-    implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {
+    implementation(libs.libadb.android) {
         exclude(group = "com.github.MuntashirAkon.spake2-java", module = "spake2-android")
     }
     implementation(project(":spake2-android"))
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
+    implementation(libs.conscrypt.android)
+    implementation(libs.bcpkix)
     implementation(libs.jsoup)
     implementation(libs.mwiede.jsch)
     implementation(libs.pdfbox.android)
@@ -190,7 +212,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(project(":termux-bridge-api"))
     implementation(project(":terminal-emulator-remote"))
-    implementation("com.github.termux.termux-app:terminal-view:v0.118.3") {
+    implementation(libs.termux.view) {
         exclude(group = "com.github.termux.termux-app", module = "terminal-emulator")
     }
 
@@ -198,4 +220,11 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.okhttp.tls)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    // API 37 removed the reflective InputManager.getInstance used by older Espresso.
+    // Pin only the test stack; the production Compose dependencies stay on the existing BOM.
+    androidTestImplementation(libs.test.espresso)
+    androidTestImplementation(libs.instrumentation.runner)
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

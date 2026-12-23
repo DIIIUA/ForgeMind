@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">خادم MCP غير متاح</string>
+    <string name="edge_setting_unavailable">الإعداد غير متاح</string>
+    <string name="edge_action_unavailable">عدّل الزر غير المتاح أو احذفه</string>
+    <string name="live_context_waiting">بانتظار بيانات السياق من النموذج…</string>
+    <string name="live_context_previous">الاتصال السابق · %1$d رمزًا. بانتظار التحديث…</string>
+    <string name="live_context_saved_usage">آخر قيمة محفوظة · %1$d رمزًا</string>
+    <string name="speech_error_voice_required">اختر صوتًا أو أدخل معرّفه.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · حد الطلبات أو ضغط على الخدمة. حاول لاحقًا.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · تحقق من الرصيد والحدود والطلبات الجارية.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · بلغت الحد المشترك للنماذج المجانية. انتظر قليلًا.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · الخدمة مشغولة. حاول لاحقًا.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · انتظر انتهاء الطلبات التي حجزت الرصيد.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · بلغت حد الإنفاق لمفتاح الواجهة.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · الرصيد غير كافٍ.</string>
+    <string name="live_context_ring_reference">المؤشر · %1$d رمزًا. تتطلب الزيادة الكبيرة قراءة ثانية ضمن نافذة النموذج.</string>
+</resources>

@@ -27,10 +27,16 @@ class TermuxBridgeService : Service() {
     companion object {
         const val HOME = "/data/data/com.termux/files/home"
         const val PREFIX = "/data/data/com.termux/files/usr"
-        const val TERMUX_CERT = "b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1"
+        const val TERMUX_CERT = BuildConfig.TERMUX_CERTIFICATE
+    }
+    private val synchronousSlots = java.util.concurrent.Semaphore(2)
+    private val notifications by lazy {
+        getSystemService(NotificationManager::class.java).also {
+            it.createNotificationChannel(NotificationChannel("terminal", "Termux terminal", NotificationManager.IMPORTANCE_LOW))
+        }
     }
 
-    private fun signed(uid: Int, hex: String): Boolean = hex.length == 64 &&
+    private fun signed(uid: Int, hex: String): Boolean = hex.matches(Regex("[0-9a-fA-F]{64}")) &&
         packageManager.hasSigningCertificate(uid, hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), PackageManager.CERT_INPUT_SHA256)
 
     private fun <T> authorized(body: (Int) -> T): T {
@@ -46,6 +52,17 @@ class TermuxBridgeService : Service() {
         catch (failure: java.io.IOException) {
             // AIDL can marshal runtime exceptions, but not arbitrary checked IO exceptions.
             throw IllegalStateException(failure.message ?: "Bridge IO failed", failure)
+        } catch (failure: RuntimeException) {
+            when (failure) {
+                is SecurityException, is IllegalArgumentException, is IllegalStateException,
+                is UnsupportedOperationException -> throw failure
+                else -> throw IllegalStateException("Bridge operation failed (${failure.javaClass.simpleName})", failure)
+            }
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("Bridge operation interrupted", failure)
+        } catch (failure: Exception) {
+            throw IllegalStateException("Bridge operation failed (${failure.javaClass.simpleName})", failure)
         } finally { Binder.restoreCallingIdentity(identity) }
     }
 
@@ -100,23 +117,29 @@ class TermuxBridgeService : Service() {
 
         override fun exec(request: Bundle): Bundle = authorized { owner ->
             requireTermux()
-            val id = request.getString("id") ?: java.util.UUID.randomUUID().toString()
-            val timeout = request.getLong("timeoutMs", 10_000).coerceIn(1, 600_000)
-            val dispatch = Bundle(request).apply { putString("id", id) }
-            tasks.start(owner, dispatch)
-            val deadline = System.currentTimeMillis() + timeout
-            var result = tasks.snapshot(owner, id)
-            while (result.getString("state") == "RUNNING" && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100)
-                result = tasks.snapshot(owner, id)
-            }
-            val timedOut = result.getString("state") == "RUNNING"
-            if (timedOut) result = tasks.cancel(owner, id)
-            result.apply {
-                putBoolean("timedOut", timedOut)
-                if (timedOut) putInt("exitCode", 124)
-                else if (!containsKey("exitCode")) putInt("exitCode", -1)
-            }
+            check(synchronousSlots.tryAcquire()) { "Synchronous command limit reached. Use tasks for long commands." }
+            try {
+                val id = request.getString("id") ?: java.util.UUID.randomUUID().toString()
+                val timeout = request.getLong("timeoutMs", 10_000).coerceIn(1, 600_000)
+                val dispatch = Bundle(request).apply { putString("id", id) }
+                tasks.start(owner, dispatch)
+                val deadline = android.os.SystemClock.elapsedRealtime() + timeout
+                var result = tasks.snapshot(owner, id)
+                while (result.getString("state") == "RUNNING") {
+                    val left = deadline - android.os.SystemClock.elapsedRealtime()
+                    if (left <= 0) break
+                    Thread.sleep(minOf(100L,left))
+                    result = tasks.snapshot(owner, id)
+                }
+                val timedOut = result.getString("state") == "RUNNING"
+                if (timedOut) result = tasks.cancel(owner, id)
+                result.apply {
+                    putBoolean("timedOut", timedOut)
+                    if (timedOut) putInt("exitCode", 124)
+                    putBoolean("exitCodeKnown", !timedOut && containsKey("exitCode"))
+                    if (!containsKey("exitCode")) putInt("exitCode", -1) // legacy clients
+                }
+            } finally { synchronousSlots.release() }
         }
         override fun startService(request: Bundle): Bundle = authorized {
             requireTermux()
@@ -141,8 +164,7 @@ class TermuxBridgeService : Service() {
     private fun updateForeground() {
         if (destroying) return
         if (ptys.activeCount == 0) { stopForeground(STOP_FOREGROUND_REMOVE); return }
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(NotificationChannel("terminal", "Termux terminal", NotificationManager.IMPORTANCE_LOW))
+        notifications // initialize the channel once per service instance
         startForeground(1, Notification.Builder(this, "terminal")
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("ForgeMind ↔ Termux")
             .setContentText("Terminal sessions: ${ptys.activeCount}").setOngoing(true).build())

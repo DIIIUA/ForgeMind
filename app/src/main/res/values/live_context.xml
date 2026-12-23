@@ -1,10 +1,13 @@
 <resources>
+    <string name="live_context_waiting">Waiting for the model to report context usage…</string>
+    <string name="live_context_previous">Previous connection · %1$d tokens. Waiting for the current count…</string>
+    <string name="live_context_saved_usage">Last saved count · %1$d tokens</string>
     <string name="live_context_title">Live context</string>
     <string name="live_context_expanded">Expanded Gemini Live context</string>
     <string name="live_context_open_unknown">Open Live context. Model window size is not reported.</string>
     <string name="live_context_history">Load this chat history when connecting</string>
     <string name="live_context_budget">Startup context budget, tokens</string>
-    <string name="live_context_budget_hint">Empty or 0: estimated startup budget of 128,000 for Gemini Live, 32,768 for other protocols. You can enter a different budget. Instructions, tools and reply headroom are reserved first. This does not increase the model API limit.</string>
+    <string name="live_context_budget_hint">Empty or 0: estimated startup budget of 128,000 for Gemini Live, 32,768 for other protocols. Instructions, tools and reply headroom are reserved first. This controls the first request, not the model window or the API tokens-per-minute limit. A smaller budget keeps the original history available for reading later.</string>
     <string name="live_context_auto_value">Automatic</string>
     <string name="live_context_auto">Manage the provider context automatically</string>
     <string name="live_context_auto_hint">The provider may remove old turns from its active window. Originals remain in this chat and can be read with history tools. With this off, the API may reject a conversation when its window fills.</string>
@@ -17,7 +20,7 @@
     <string name="live_context_usage_actual">Last response input reported by provider: %1$d tokens</string>
     <string name="live_context_usage_estimate">Estimated loaded context: %1$d tokens</string>
     <string name="live_context_history_stats">Loaded original messages: %1$d. Outside the startup window: %2$d.</string>
-    <string name="live_context_safe">This is the active chat context. It does not merge chats or change global user memory. All saved originals stay available.</string>
+    <string name="live_context_safe">The budget applies at startup. The ring tracks Live request sizes, which can change with history, audio and tool use. Original messages remain available.</string>
     <string name="live_context_apply_hint">Saved settings apply on the next connection. Reloading context reconnects an idle conversation without replaying tasks. Busy conversations are kept running.</string>
     <string name="live_context_reload">Save and reload context</string>
     <string name="live_context_save">Save for next connection</string>

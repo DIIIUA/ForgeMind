@@ -170,7 +170,8 @@ class ScheduledPromptWorker(context: Context, params: WorkerParameters) : Corout
                     runId = occurrence,
                     sessionId = task.sessionId,
                     text = task.prompt,
-                    manageForegroundService = false
+                    manageForegroundService = false,
+                    liveSparkTurn = { c.realtimeVoice.runScheduledSparkTurn(task.sessionId, occurrence, task.prompt) }
                 ) { completion.complete(it) }
                 if (!started) {
                     // Race: another turn began between isRunning check and lock acquisition -> put back into FIFO queue!

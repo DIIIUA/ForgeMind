@@ -16,7 +16,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Configurable JSON/binary WebSocket speech wire. No provider/model names in transport logic. */
+/** Shared bounded player transport for declarative wires and the native Inworld protocol. */
 class SpeechWebSocketTransport {
     suspend fun synthesize(endpoint: SpeechHttpEndpoint, text: String, file: File) = receive(endpoint,text,file,null,null,0)
     suspend fun stream(endpoint: SpeechHttpEndpoint, text: String, pipe: SpeechAudioPipe,
@@ -30,10 +30,11 @@ class SpeechWebSocketTransport {
         val spokenText = text
         val variables = variables(endpoint, text, requestId)
         // Validate all templates before opening a socket; errors never quote payloads or keys.
-        val init = render(config.initJson, variables)
-        val requestJson = render(config.requestJson, variables) ?: error("Speech request JSON is empty")
-        val finish = render(config.finishJson, variables)
-        val cancel = render(config.cancelJson, variables)
+        val native = if(config.wireProtocol==SpeechSocketProtocol.INWORLD_TTS) InworldTtsWire(endpoint,requestId) else null
+        val init = native?.create() ?: render(config.initJson, variables)
+        val requests = native?.textFrames(text) ?: listOf(render(config.requestJson, variables) ?: error("Speech request JSON is empty"))
+        val finish = native?.finish() ?: render(config.finishJson, variables)
+        val cancel = native?.cancel() ?: render(config.cancelJson, variables)
         val url = url(endpoint)
         val handshake = if (config.sendKeyInHeader) endpoint else endpoint.copy(options = endpoint.options.copy(auth = SpeechHttpAuth.NONE))
         val request = SpeechHttpRequest.auth(Request.Builder().url(url), handshake, url).build()
@@ -41,6 +42,10 @@ class SpeechWebSocketTransport {
             .readTimeout(0, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
         val completed = CompletableDeferred<Pair<Int, ByteArray>>()
+        val closed = CompletableDeferred<Unit>()
+        val stopping = AtomicBoolean(false)
+        val producer = currentCoroutineContext()[Job]
+        var finished = false
         val sent = AtomicBoolean(false)
         val pcm = ByteArrayOutputStream()
         var audioBytes = 0L
@@ -48,6 +53,13 @@ class SpeechWebSocketTransport {
         var rate = config.sampleRate
         var socket: WebSocket? = null
         fun fail() { completed.completeExceptionally(IOException("Speech WebSocket protocol or connection failed")) }
+        fun callbackFailed(webSocket:WebSocket, failure:Exception) {
+            if(native!=null && (stopping.get() || producer?.isActive==false || failure.message=="Speech stream cancelled")) {
+                stopping.set(true);producer?.cancel()
+                return // Producer sends cancelContext before closing; do not abort its control frame.
+            }
+            fail();webSocket.cancel()
+        }
         fun complete() {
             require(sent.get() && audioBytes > 0)
             if (config.audioFormat == SpeechSocketAudio.PCM16) require(audioBytes % (2 * config.channels) == 0L)
@@ -61,7 +73,7 @@ class SpeechWebSocketTransport {
             } else {
                 if (!pipeStarted) {
                     pipe.begin(SpeechAudioFormat(config.audioFormat,rate,config.channels,
-                        if(config.requestJson.contains("{{speed}}")) endpoint.speed else 1f))
+                        native?.appliedSpeed ?: if(config.requestJson.contains("{{speed}}")) endpoint.speed else 1f))
                     pipeStarted = true
                     trace?.event(chunk,"first_byte",text.length)
                 }
@@ -72,7 +84,7 @@ class SpeechWebSocketTransport {
         }
         fun sendText(webSocket: WebSocket) {
             if (sent.compareAndSet(false, true)) {
-                require(webSocket.send(requestJson))
+                requests.forEach {require(webSocket.send(it))}
                 if (finish != null) require(webSocket.send(finish))
             }
         }
@@ -81,14 +93,20 @@ class SpeechWebSocketTransport {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     try {
                         if (init != null) require(webSocket.send(init))
-                        if (config.readyValue.isBlank()) sendText(webSocket)
-                    } catch (_: Exception) { fail(); webSocket.cancel() }
+                        if (native!=null || config.readyValue.isBlank()) sendText(webSocket)
+                    } catch (failure: Exception) { callbackFailed(webSocket,failure) }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (completed.isCompleted) return
                     try {
                         require(text.length <= MAX_AUDIO_BYTES * 4 / 3 + 65536)
                         val event = Json.parseToJsonElement(text)
+                        if(native!=null) {
+                            val packet=native.decode(event)
+                            packet.audio?.let(::append)
+                            if(packet.done) complete()
+                            return
+                        }
                         if (pipe != null) {
                             val marks = SpeechTimings.parse(event, spokenText, endpoint.options.responseTimingsPath)
                             if (marks.isNotEmpty()) pipe.timings = (pipe.timings + marks).distinct().sortedBy { it.startUs }
@@ -112,13 +130,18 @@ class SpeechWebSocketTransport {
                             }
                         }
                         if (matches(event, config.donePath, config.doneValue)) complete()
-                    } catch (_: Exception) { fail(); webSocket.cancel() }
+                    } catch (failure: Exception) { callbackFailed(webSocket,failure) }
                 }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (!completed.isCompleted) try { append(bytes.toByteArray()) } catch (_: Exception) { fail(); webSocket.cancel() }
+                    if (!completed.isCompleted) try {
+                        require(native==null);append(bytes.toByteArray())
+                    } catch (failure: Exception) { callbackFailed(webSocket,failure) }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    completed.completeExceptionally(IOException(response?.code?.let { "Speech HTTP $it" } ?: "Speech WebSocket connection failed"))
+                    completed.completeExceptionally(IOException(response?.let {
+                        SpeechFailure.http("TTS",it,OpenRouterSpeech.isOrigin(endpoint),webSocket=true)
+                    } ?: "Speech WebSocket connection failed"))
+                    closed.complete(Unit)
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     if (!completed.isCompleted) try {
@@ -126,9 +149,10 @@ class SpeechWebSocketTransport {
                     } catch (_: Exception) { fail() }
                     webSocket.close(1000, null)
                 }
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (!completed.isCompleted) fail() }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (!completed.isCompleted) fail();closed.complete(Unit) }
             })
             val (sampleRate, data) = if (config.timeoutMs == 0L) completed.await() else withTimeout(config.timeoutMs) { completed.await() }
+            finished = true
             currentCoroutineContext().ensureActive()
             file?.outputStream()?.use { output ->
                 if (config.audioFormat == SpeechSocketAudio.PCM16) output.write(wavHeader(data.size, sampleRate, config.channels))
@@ -136,11 +160,16 @@ class SpeechWebSocketTransport {
             }
             pipe?.finish(); trace?.event(chunk,"request_end",text.length,audioBytes)
         } catch (failure: Throwable) {
+            stopping.set(true)
             file?.delete(); pipe?.fail(IOException("Speech WebSocket stream failed")); throw failure
         }
         finally {
-            if (!completed.isCompleted && cancel != null) socket?.send(cancel)
-            socket?.cancel()
+            stopping.set(true)
+            if ((native!=null && !finished || !completed.isCompleted) && cancel != null) socket?.send(cancel)
+            if(native!=null && socket!=null) withContext(NonCancellable) {
+                socket?.close(1000,null)
+                if(withTimeoutOrNull(1000) {closed.await();true}!=true) socket?.cancel()
+            } else socket?.cancel()
             client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown()
         }
     }

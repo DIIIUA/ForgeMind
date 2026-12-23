@@ -2460,17 +2460,17 @@ class EdgeWorkspaceService : Service() {
                 mcp != null -> serviceScope.launch {
                     try { app.container.quickSettings.setMcpServer(mcp) }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { showShortToast("Сервер MCP недоступен") }
+                    catch (_: Exception) { showShortToast(getString(R.string.edge_mcp_unavailable)) }
                 }
                 setting?.kind == com.forgemind.app.quickcontrols.QuickSettingKind.BOOLEAN -> serviceScope.launch {
                     try { app.container.quickSettings.store.toggle(binding) }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { showShortToast("Настройка недоступна") }
+                    catch (_: Exception) { showShortToast(getString(R.string.edge_setting_unavailable)) }
                 }
                 com.forgemind.app.quickcontrols.QuickChatAction.fromId(binding.id) != null -> EdgeWorkspaceBridge.requestControl(this, binding)
                 com.forgemind.app.quickcontrols.SpeechQuickField.parse(binding.id) != null -> EdgeWorkspaceBridge.toggleTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
                 setting != null -> EdgeWorkspaceBridge.toggleTriggerWindow(this, trig.id, currentConfig.allowMultiWindow)
-                else -> showShortToast("Измените или удалите недоступную кнопку")
+                else -> showShortToast(getString(R.string.edge_action_unavailable))
             }
             return
         }

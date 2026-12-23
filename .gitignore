@@ -30,3 +30,5 @@ __pycache__/
 /docs/graphify/
 /docs/rebuild_catalogs.py
 /docs/graph_coverage.py
+
+ci/output/

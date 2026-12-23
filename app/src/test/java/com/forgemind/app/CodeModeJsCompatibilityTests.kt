@@ -69,7 +69,14 @@ class CodeModeJsCompatibilityTests {
               r=await run('return await search({query:"file"});');assert.equal(r.calls[0].args.format,'json');
               r=await run('return await mcp.srv.structured({});');assert.equal(r.result.value.answer,42);
               r=await run('return await tools.other_metadata({});');assert.equal(r.result.value,'visible original output');
-              process.stdout.write('V8 bridge cases PASS: 18');
+              r=await run('const tools = await mcp.tools("srv");return tools;');
+              assert.equal(r.result.ok,false);assert.equal(r.calls.length,0);assert.equal(r.result.error_details.code,'RESERVED_BINDING');assert.match(r.result.error,/serverTools/);
+              r=await run('const mcp = {};return mcp;');
+              assert.equal(r.result.error_details.code,'RESERVED_BINDING');assert.equal(r.calls.length,0);
+              r=await run('const serverTools = await mcp.tools("srv");return serverTools;');assert.equal(r.result.ok,true);
+              r=await run('await tools.file_write({path:"x",content:"one"});throw new SyntaxError("Identifier \'tools\' has already been declared");');
+              assert.equal(r.result.error_details.code,'JAVASCRIPT_ERROR');assert.equal(r.calls.length,1);assert.equal(r.result.partial_results.length,1);assert.doesNotMatch(r.result.error,/No tool call was dispatched/);
+              process.stdout.write('V8 bridge cases PASS: 22');
             })().catch(e=>{process.stderr.write(String(e.stack));process.exitCode=1});
         """.trimIndent()
         val folder=Files.createTempDirectory("fm-js-adapters").toFile()
@@ -81,7 +88,7 @@ class CodeModeJsCompatibilityTests {
             if(!done) child.destroyForcibly()
             assertTrue("V8 QA timed out",done)
             assertEquals(output.readText(),0,child.exitValue())
-            assertTrue(output.readText().contains("cases PASS: 18"))
+            assertTrue(output.readText().contains("cases PASS: 22"))
         } finally {folder.deleteRecursively()}
     }
 }

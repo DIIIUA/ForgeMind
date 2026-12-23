@@ -1,0 +1,10 @@
+<resources>
+    <string name="speech_error_voice_required">Select a voice for this speech model. If the server does not publish a list, enter its voice ID in the voice field.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s: the service is limiting requests or has no available capacity. Wait before retrying; switching models may share the same limit.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s: the service rejected the request under its credit or spending limits. Check the account, key limit and requests still in progress.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s: the shared free-model request limit was reached. Wait before retrying.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s: the model provider has no available capacity. Retry later.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s: the service has reserved the available budget for requests in progress. Wait for them to finish before retrying.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s: the service rejected the request under this API key’s spending limit.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s: the service rejected the request because of the account credit balance.</string>
+</resources>

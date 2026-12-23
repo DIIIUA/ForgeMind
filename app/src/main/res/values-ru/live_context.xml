@@ -1,10 +1,13 @@
 <resources>
+    <string name="live_context_waiting">Ждём данные о контексте от модели…</string>
+    <string name="live_context_previous">Прошлое подключение · %1$d токенов. Ждём новые данные от модели…</string>
+    <string name="live_context_saved_usage">Последнее сохранённое значение · %1$d токенов</string>
     <string name="live_context_title">Контекст Live</string>
     <string name="live_context_expanded">Расширенный контекст Gemini Live</string>
     <string name="live_context_open_unknown">Открыть контекст Live. Размер окна модели не сообщён.</string>
     <string name="live_context_history">Загружать историю этого чата при подключении</string>
     <string name="live_context_budget">Бюджет начального контекста, токены</string>
-    <string name="live_context_budget_hint">Пусто или 0: ориентировочно 128 000 для Gemini Live, 32 768 для остальных протоколов. Можно задать другой бюджет. Сначала резервируется место для инструкций, инструментов и ответа. Предел API модели от этого не увеличивается.</string>
+    <string name="live_context_budget_hint">Пусто или 0: ориентировочно 128 000 для Gemini Live, 32 768 для остальных протоколов. Сначала резервируется место для инструкций, инструментов и ответа. Это объём первого запроса, а не окно модели или лимит токенов API в минуту. При меньшем бюджете исходная история сохраняется для последующего чтения.</string>
     <string name="live_context_auto_value">Автоматически</string>
     <string name="live_context_auto">Автоматически управлять окном провайдера</string>
     <string name="live_context_auto_hint">Провайдер может убирать старые ходы из своего рабочего окна. Оригиналы остаются в этом чате и доступны через инструменты истории. При выключении API может отклонить запрос после заполнения окна.</string>
@@ -17,7 +20,7 @@
     <string name="live_context_usage_actual">Вход последнего ответа по данным провайдера: %1$d токенов</string>
     <string name="live_context_usage_estimate">Оценка загруженного контекста: %1$d токенов</string>
     <string name="live_context_history_stats">Загружено оригинальных сообщений: %1$d. Вне начального окна: %2$d.</string>
-    <string name="live_context_safe">Это рабочий контекст активного чата. Он не объединяет чаты и не меняет общую память о пользователе. Все сохранённые оригиналы остаются доступны.</string>
+    <string name="live_context_safe">Бюджет действует при подключении. Кольцо ориентируется на размер входа запросов Live. История, звук и вызовы инструментов могут менять его по ходу разговора. Оригиналы сообщений сохраняются.</string>
     <string name="live_context_apply_hint">Сохранённые настройки применятся при следующем подключении. Перечитывание переподключает свободный разговор без повторного исполнения задач. Работающий разговор не прерывается.</string>
     <string name="live_context_reload">Сохранить и перечитать контекст</string>
     <string name="live_context_save">Сохранить для следующего подключения</string>

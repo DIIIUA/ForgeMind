@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
             ensureMainUiInitialized(intent)
         }
         com.forgemind.app.edge.EdgeWorkspaceBridge.setClassicForeground(true)
+        vm.onChatSurfaceResumed()
     }
 
     override fun onPause() {

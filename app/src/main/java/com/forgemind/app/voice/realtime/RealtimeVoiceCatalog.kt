@@ -11,7 +11,8 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class VoiceCatalogOption(val id: String, val name: String = id, val description: String = "",
-    val gender: String = "", val pitch: String = "") {
+    val gender: String = "", val pitch: String = "", val sttTransport: SpeechTransport? = null,
+    val ttsInfo: com.forgemind.app.voice.OpenRouterTtsInfo? = null) {
     fun matches(query: String): Boolean = query.trim().split(Regex("\\s+")).all { term ->
         listOf(id, name, description, gender, pitch).any { it.contains(term, ignoreCase = true) }
     }
@@ -45,7 +46,9 @@ class RealtimeVoiceCatalog {
 
     private suspend fun fetch(client: OkHttpClient, profile: RealtimeVoiceProfile, config: ProviderConfig,
         voices: Boolean): VoiceCatalogList {
-        val fallback = if (voices) builtinVoices(profile.protocol) else VoiceCatalogList()
+        val fallback = if (voices) initialVoices(profile) else VoiceCatalogList()
+        if (isOpenRouter(profile) && profile.protocol != RealtimeVoiceProtocol.OPENAI_REALTIME)
+            return VoiceCatalogList(issue = "openrouter_protocol")
         var collected = linkedMapOf<String, VoiceCatalogOption>()
         try {
             val urls = catalogUrls(profile, config, voices)
@@ -61,7 +64,8 @@ class RealtimeVoiceCatalog {
                 val seen = mutableSetOf(currentUrl)
                 var body = first ?: throw CatalogFailure("empty")
                 repeat(100) {
-                    val page = parsePage(body, profile.protocol, voices)
+                    val page = if (isOpenRouter(profile) && (if (voices) profile.voicesCatalogUrl else profile.modelsCatalogUrl).isBlank())
+                        parseOpenRouter(body, voices, profile.model) else parsePage(body, profile.protocol, voices)
                     page.forEach { collected[it.id] = it }
                     if (collected.size > 100_000) throw CatalogFailure("partial")
                     val next = nextUrl(body, currentUrl, profile.protocol, voices)
@@ -107,7 +111,7 @@ class RealtimeVoiceCatalog {
         fun target(profile: RealtimeVoiceProfile, config: ProviderConfig?): String {
             val source = listOf(profile.protocol.name, profile.endpoint, profile.connectionId, profile.auth.name,
                 profile.authHeader, profile.modelsCatalogUrl, profile.voicesCatalogUrl,
-                if (profile.protocol == RealtimeVoiceProtocol.GEMINI_LIVE) extendedGemini(profile.model).toString() else "",
+                if (isOpenRouter(profile)) profile.model else if (profile.protocol == RealtimeVoiceProtocol.GEMINI_LIVE) extendedGemini(profile.model).toString() else "",
                 config?.apiKeysRaw.orEmpty(), config?.customHeadersJson.orEmpty(), config?.modelsEndpointUrl.orEmpty(),
                 config?.proxy.toString()).joinToString("\u0000")
             return MessageDigest.getInstance("SHA-256").digest(source.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -115,6 +119,9 @@ class RealtimeVoiceCatalog {
 
         fun extendedGemini(model: String): Boolean = Regex("gemini-(\\d+)", RegexOption.IGNORE_CASE)
             .find(model)?.groupValues?.get(1)?.toIntOrNull()?.let { it >= 4 } == true
+
+        fun initialVoices(profile: RealtimeVoiceProfile): VoiceCatalogList =
+            if (isOpenRouter(profile)) VoiceCatalogList() else builtinVoices(profile.protocol)
 
         fun builtinVoices(protocol: RealtimeVoiceProtocol): VoiceCatalogList {
             val ids = when (protocol) {
@@ -133,6 +140,15 @@ class RealtimeVoiceCatalog {
             val explicit = if (voices) profile.voicesCatalogUrl else profile.modelsCatalogUrl
             if (explicit.isNotBlank()) return listOf(safeHttp(explicit).toString())
             val socket = safeHttp(profile.endpoint.replaceFirst(Regex("^wss:"), "https:").replaceFirst(Regex("^ws:"), "http:"))
+            if (isOpenRouter(profile)) {
+                val url = socket.newBuilder().encodedPath("/api/alpha/realtime/models").query(null)
+                if (voices) {
+                    val parts = profile.model.split('/')
+                    if (parts.size != 2 || parts.any { it.isBlank() || it in setOf(".", "..") || it.any(Char::isISOControl) }) return emptyList()
+                    parts.forEach { url.addPathSegment(it) }
+                }
+                return listOf(url.build().toString())
+            }
             val basePath = when {
                 profile.protocol == RealtimeVoiceProtocol.GEMINI_LIVE && socket.encodedPath.contains("/ws/") -> {
                     val version = Regex("generativelanguage\\.(v\\d+(?:beta|alpha)?)").find(socket.encodedPath)?.groupValues?.get(1) ?: "v1beta"
@@ -162,6 +178,60 @@ class RealtimeVoiceCatalog {
                 else -> if (socket.host == "api.openai.com") emptyList()
                     else listOf(path("/audio/voices").toString(), path("/voices").toString())
             }
+        }
+
+        /** OpenRouter's realtime catalog is separate from its HTTP chat/speech catalogs. */
+        fun isOpenRouter(profile: RealtimeVoiceProfile): Boolean = runCatching {
+            java.net.URI(profile.endpoint.trim()).host?.lowercase(java.util.Locale.ROOT) in setOf("openrouter.ai", "api.openrouter.ai")
+        }.getOrDefault(false)
+
+        fun parseOpenRouter(root: JsonElement, voices: Boolean, selectedModel: String = ""): List<VoiceCatalogOption> {
+            val data = (root as? JsonObject)?.get("data") ?: root
+            val models = when (data) {
+                is JsonArray -> data.filterIsInstance<JsonObject>()
+                is JsonObject -> listOf(data)
+                else -> throw CatalogFailure("format")
+            }
+            fun modality(model: JsonObject, key: String) = (model[key] as? JsonArray).orEmpty().mapNotNull {
+                (it as? JsonObject)?.text("type") ?: (it as? JsonPrimitive)?.contentOrNull
+            }
+            fun compatible(model: JsonObject) = "audio" in modality(model,"input_modalities") &&
+                "audio" in modality(model,"output_modalities") && (model["endpoints"] as? JsonArray).orEmpty().any {
+                    (it as? JsonObject)?.text("event_schema") == "openai_realtime"
+                }
+            if (!voices) return models.filter(::compatible).mapNotNull { model ->
+                val id = model.text("id")
+                if (id.isBlank() || id.length > 512 || id.any(Char::isISOControl)) null else
+                    VoiceCatalogOption(id, model.text("name", "display_name").ifBlank { id }.take(180), model.text("description").take(400))
+            }.distinctBy { it.id }
+            val model = models.firstOrNull { it.text("id") == selectedModel && compatible(it) } ?: return emptyList()
+            val found = linkedSetOf<String>()
+            fun values(value: JsonElement?) {
+                val list = when(value) {
+                    is JsonArray -> value
+                    is JsonObject -> (value["enum"] ?: value["values"]) as? JsonArray
+                    else -> null
+                }
+                list.orEmpty().forEach { item -> (item as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    ?.takeIf { it.isNotBlank() && it.length <= 512 && !it.any(Char::isISOControl) }?.let(found::add) }
+            }
+            fun scan(value: JsonElement?, depth: Int = 0) {
+                if(depth > 8) return
+                if(value is JsonObject) value.forEach { (key, child) ->
+                    if(key in setOf("voice","voices","voice_id","voiceId")) values(child)
+                    else if(key in setOf("properties","audio","output","supported_parameters")) scan(child,depth+1)
+                }
+            }
+            val modalities = buildList {
+                addAll((model["output_modalities"] as? JsonArray).orEmpty())
+                (model["endpoints"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+                    .filter { it.text("event_schema") == "openai_realtime" }.forEach {
+                        addAll((it["output_modalities"] as? JsonArray).orEmpty())
+                    }
+            }
+            modalities.filterIsInstance<JsonObject>().filter { it.text("type") == "audio" }
+                .forEach { scan(it["supported_parameters"]) }
+            return found.map { VoiceCatalogOption(it) }
         }
 
         private fun safeHttp(raw: String): HttpUrl {

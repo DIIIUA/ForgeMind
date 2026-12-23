@@ -63,6 +63,13 @@ import java.io.File
 import java.util.UUID
 
 class FloatingChatService : Service() {
+    private var lastWindowWarningMs = -10_000L
+    private fun reportWindowFailure(failure: RuntimeException) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastWindowWarningMs < 10_000L) return
+        lastWindowWarningMs = now
+        android.util.Log.w("ForgeMindFloating", "Window update failed: ${failure.javaClass.simpleName}")
+    }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var messagesJob: Job? = null
@@ -84,6 +91,12 @@ class FloatingChatService : Service() {
         get() = overlayMode == OverlayMode.CARD
         set(value) { overlayMode = if (value) OverlayMode.CARD else OverlayMode.BUBBLE }
     private var activeSessionId: String? = null
+        set(value) {
+            field = value
+            if (overlayMode != OverlayMode.BUBBLE) {
+                (application as? ForgeMindApp)?.container?.agentEngine?.setFocusedSession(value, mainSurface = false)
+            }
+        }
     private var currentModelName: String = "ForgeMind AI"
 
     private lateinit var messagesContainer: LinearLayout
@@ -159,6 +172,7 @@ class FloatingChatService : Service() {
             this,
             android.Manifest.permission.RECORD_AUDIO
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        var lastStartFailure = "UNKNOWN"
         val inForeground = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val primaryType = if (hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -167,25 +181,26 @@ class FloatingChatService : Service() {
             }
             runCatching {
                 ServiceCompat.startForeground(this, notifId, buildNotification(), primaryType)
-            }.isSuccess || (hasMic && runCatching {
+            }.onFailure { lastStartFailure = it.javaClass.simpleName.take(64) }.isSuccess || (hasMic && runCatching {
                 ServiceCompat.startForeground(
                     this,
                     notifId,
                     buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
-            }.isSuccess)
+            }.onFailure { lastStartFailure = it.javaClass.simpleName.take(64) }.isSuccess)
         } else {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else 0
             runCatching {
                 ServiceCompat.startForeground(this, notifId, buildNotification(), fgsType)
-            }.isSuccess || (fgsType != 0 && runCatching {
+            }.onFailure { lastStartFailure = it.javaClass.simpleName.take(64) }.isSuccess || (fgsType != 0 && runCatching {
                 ServiceCompat.startForeground(this, notifId, buildNotification(), 0)
-            }.isSuccess)
+            }.onFailure { lastStartFailure = it.javaClass.simpleName.take(64) }.isSuccess)
         }
         if (!inForeground) {
+            android.util.Log.w("ForgeMindFloating", "FOREGROUND_START_FAILED kind=$lastStartFailure")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -207,6 +222,7 @@ class FloatingChatService : Service() {
     private var isServiceDestroyed = false
 
     override fun onDestroy() {
+        restoreVisibleMainChatFocus()
         isServiceDestroyed = true
         val stillActive = com.forgemind.app.notifications.UnifiedStatusNotification.updateFloating(
             context = this,
@@ -397,7 +413,7 @@ class FloatingChatService : Service() {
         bubbleView?.let {
             try {
                 wm.addView(it, bubbleParams)
-            } catch (_: Throwable) {}
+            } catch (failure: RuntimeException) { reportWindowFailure(failure) }
         }
         return true
     }
@@ -477,7 +493,7 @@ class FloatingChatService : Service() {
                     )
                     try {
                         wm.updateViewLayout(frame, bp)
-                    } catch (_: Throwable) {}
+                    } catch (failure: RuntimeException) { reportWindowFailure(failure) }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -504,7 +520,7 @@ class FloatingChatService : Service() {
                                 bp.x = anim.animatedValue as Int
                                 try {
                                     wm.updateViewLayout(frame, bp)
-                                } catch (_: Throwable) {}
+                                } catch (failure: RuntimeException) { reportWindowFailure(failure) }
                             }
                             start()
                         }
@@ -661,7 +677,7 @@ class FloatingChatService : Service() {
                     cp.y = (hInitialY + dy).coerceIn(-maxOffsetY, maxOffsetY)
                     try {
                         wm.updateViewLayout(rootFrame, cp)
-                    } catch (_: Throwable) {}
+                    } catch (failure: RuntimeException) { reportWindowFailure(failure) }
                     true
                 }
                 else -> false
@@ -852,7 +868,7 @@ class FloatingChatService : Service() {
                     cp.y = next.centerY
                     try {
                         wm.updateViewLayout(rootFrame, cp)
-                    } catch (_: Throwable) {}
+                    } catch (failure: RuntimeException) { reportWindowFailure(failure) }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1469,6 +1485,7 @@ class FloatingChatService : Service() {
         if (overlayMode == OverlayMode.CARD) return
         val prevMode = overlayMode
         overlayMode = OverlayMode.CARD
+        (application as? ForgeMindApp)?.container?.agentEngine?.setFocusedSession(activeSessionId, mainSurface = false)
         isCardInputFocusable = false
         cardParams?.let { cp ->
             cp.flags = cp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -1488,7 +1505,7 @@ class FloatingChatService : Service() {
 
         try {
             wm.addView(card, cardParams)
-        } catch (_: Throwable) {}
+        } catch (failure: RuntimeException) { reportWindowFailure(failure) }
 
         card.animate()
             .alpha(1f)
@@ -1510,6 +1527,7 @@ class FloatingChatService : Service() {
         if (overlayMode == OverlayMode.TICKER) return
         val prevMode = overlayMode
         overlayMode = OverlayMode.TICKER
+        (application as? ForgeMindApp)?.container?.agentEngine?.setFocusedSession(activeSessionId, mainSurface = false)
         drawerScrim.visibility = View.GONE
         drawerLayout.visibility = View.GONE
         drawerLayout.translationX = -drawerWidthPx.toFloat()
@@ -1545,12 +1563,20 @@ class FloatingChatService : Service() {
         expandToCard()
     }
 
+    private fun restoreVisibleMainChatFocus() {
+        if (com.forgemind.app.edge.EdgeWorkspaceBridge.isClassicForeground ||
+            com.forgemind.app.edge.EdgeWorkspaceBridge.isStageVisible.value) {
+            (application as? ForgeMindApp)?.container?.agentEngine?.restoreMainSurfaceFocus()
+        }
+    }
+
     private fun collapseTickerToBubble() {
         val wm = windowManager ?: return
         val ticker = tickerView ?: return
         val bubble = bubbleView ?: return
         if (overlayMode != OverlayMode.TICKER) return
         overlayMode = OverlayMode.BUBBLE
+        restoreVisibleMainChatFocus()
         tickerScrollAnimator?.cancel()
 
         ticker.animate().cancel()
@@ -1589,6 +1615,7 @@ class FloatingChatService : Service() {
         if (overlayMode != OverlayMode.CARD) return
         releaseCardInputFocus()
         overlayMode = OverlayMode.BUBBLE
+        restoreVisibleMainChatFocus()
         drawerScrim.visibility = View.GONE
         drawerLayout.visibility = View.GONE
         drawerLayout.translationX = -drawerWidthPx.toFloat()

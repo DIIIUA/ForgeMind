@@ -10,5 +10,7 @@ This module rebuilds the existing libadb SPAKE2 dependency with NDK r28c and
 - Licenses are preserved in `LICENSE` and `src/main/cpp/spake2-c/LICENSE`,
   and bundled with the app's license assets.
 
-Local changes: Android Gradle build configuration and linker page alignment only.
-The original C, C++ and Java source files are preserved byte for byte.
+Local changes include the Android Gradle build, linker page alignment and the
+Android system random source for pairing. Java owns the native handle. Its
+synchronized destroy operation is safe to repeat, including after an error.
+The emulator pairing scenario is in app/src/androidTest under TerminalRoutingScenario.

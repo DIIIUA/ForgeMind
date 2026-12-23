@@ -93,6 +93,10 @@ import com.forgemind.app.data.model.AttachmentPickSource
 import com.forgemind.app.data.model.AutoSpeakMode
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ContextWindowResolver
+import com.forgemind.app.data.model.SparkChatConfig
+import com.forgemind.app.data.model.effectiveRealtimeProfile
+import com.forgemind.app.voice.realtime.VoiceContextPolicy
+import com.forgemind.app.voice.realtime.SparkUsageSource
 import com.forgemind.app.data.model.EdgeModuleType
 import com.forgemind.app.data.model.EdgeQuickAction
 import com.forgemind.app.data.model.EdgeTriggerConfig
@@ -447,7 +451,18 @@ private fun EdgeModelsInfoPane(
     val scannedCtxForActive = scannedModels[currentProvId]
         ?.firstOrNull { it.id == activeModelId.trim() }
         ?.contextLength
-    val ctxWindow = currentCfg?.resolveContextWindowForModel(
+    val spark = session?.takeIf { it.chatMode == "spark" }
+    val sparkUsage = if (spark != null) {
+        val states by vm.sparkStates.collectAsState()
+        VoiceContextPolicy.sparkUsage(spark,states[spark.id])
+    } else null
+    val ctxWindow = if (spark != null) {
+        val voice by vm.voiceSettings.collectAsState()
+        val profile = remember(voice, spark.sparkConfigJson, spark.modelId) {
+            SparkChatConfig.decode(spark.sparkConfigJson).resolve(voice,spark.modelId)?.effectiveRealtimeProfile()
+        }
+        VoiceContextPolicy.inputWindow(profile)
+    } else currentCfg?.resolveContextWindowForModel(
         targetModelId = activeModelId,
         scannedContextLength = scannedCtxForActive,
         preferStoredCurrent = (currentCfg.effectiveCategory() == ProviderCategory.LOCAL_LAN ||
@@ -459,15 +474,15 @@ private fun EdgeModelsInfoPane(
             historyPage.branch.activeMessages.isNotEmpty() ||
             activeSession.compactedSummary.isNotBlank()
         )
-    val usedTokens = if (hasActiveHistory) (activeSession?.estimatedContextTokens ?: 0).coerceAtLeast(0) else 0
+    val usedTokens = sparkUsage?.tokens ?: if (hasActiveHistory) (activeSession?.estimatedContextTokens ?: 0).coerceAtLeast(0) else 0
     val ctxRatio = if (ctxWindow > 0) (usedTokens.toFloat() / ctxWindow.toFloat()).coerceIn(0f, 1f) else 0f
-    val ctxNearLimit = ContextWindowResolver.isNearContextLimit(
+    val ctxNearLimit = if (spark != null) ctxRatio >= .9f else ContextWindowResolver.isNearContextLimit(
         usedTokens = usedTokens,
         maxTokens = currentCfg?.maxTokens ?: 0,
         contextWindow = ctxWindow
     )
-    LaunchedEffect(currentProvId, activeModelId) {
-        vm.ensureModelContextResolved(currentProvId, activeModelId)
+    LaunchedEffect(currentProvId, activeModelId, spark != null) {
+        if (spark == null) vm.ensureModelContextResolved(currentProvId, activeModelId)
     }
 
     val modelsForProvider = remember(selectedProvId, selectedCfg, scannedModels, favoriteModels, search) {
@@ -551,8 +566,11 @@ private fun EdgeModelsInfoPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val count = if (sparkUsage?.source == SparkUsageSource.WAITING) "…"
+                        else ContextWindowResolver.formatTokensShort(usedTokens)
+                    val limit = if (ctxWindow > 0) ContextWindowResolver.formatTokensShort(ctxWindow) else "—"
                     Text(
-                        text = "${ContextWindowResolver.formatTokensShort(usedTokens)} / ${ContextWindowResolver.formatTokensShort(ctxWindow)}",
+                        text = "$count / $limit",
                         fontFamily = MonoFont,
                         fontSize = ForgeType.Caption,
                         color = ForgeColors.TextSecondary

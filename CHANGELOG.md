@@ -1,5 +1,19 @@
 # Changelog
 
+This page highlights selected milestones. The [build timeline](docs/VERSION_HISTORY.md) covers the intervening builds, including the changes between 0.2.37 and 0.2.59. Use [GitHub Releases](https://github.com/DIIIUA/ForgeMind/releases) to check which versions have downloadable APKs.
+
+## 0.2.72-alpha / 0.2.72-alpha-demo (76)
+
+Changes since the public 0.2.60 demo include the following.
+
+- **Spark and voice.** Send text, dictated messages, scheduled prompts and retries through the selected Live connection. A scheduled request can open Live without turning on the microphone. Spark exposes the scheduling tool and an index of available app commands. A retry preserves the earlier response branch.
+- **Chat isolation.** Leaving a chat cancels its automatic read-aloud, including audio still being prepared. Voice task updates and playback acknowledgements stay separate from user messages. The context indicator keeps its last Gemini reading through reconnection and identifies a pending first measurement. The detailed view keeps the raw request count while the ring confirms sudden increases.
+- **Speech connections.** Stream supported speech responses, batch text to the configured or known service limit, and use verified word timings when available. Discover transcription, synthesis and conversational models separately. OpenRouter supports dedicated Inworld speech adapters, model-specific voices and manual voice IDs. Speech errors distinguish billing, rate limits and missing voice selection.
+- **Reading and tools.** Read new text below attachments and collapse long code or reasoning from the pinned row. Read supported chat files without a shell copy. Code Mode recognises the `file_list` alias and explains conflicts with the built-in `tools` name.
+- **Android integration.** Improve local ADB pairing and Termux session handling. Update translations and add a feature guide in [English](docs/FEATURES.md) and [Russian](docs/FEATURES.ru.md).
+
+See the [0.2.61–0.2.71 timeline](docs/VERSION_HISTORY.md#speech-and-spark) for the individual changes. Model availability, voice options and usage limits depend on the connected service.
+
 ## 0.2.60-alpha / 0.2.60-alpha-demo (64) — 2026-12-21
 
 - Capture the live agent-browser viewport in foreground and background tabs instead of returning a gray placeholder. Preserve the scrolled viewport, bound capture size and waiting, restore the original WebView parent, release private-display resources and mask protected input fields. Failed capture returns a specific error.
@@ -167,8 +181,6 @@
 - Terminal creation/replacement reserves capacity before remote side effects; CI uploads only Demo QA binaries.
 
 That release distributed only the Demo APK. Full source was available; the Play channel at that time was 0.2.14-alpha/16.
-
-All notable changes to **ForgeMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 

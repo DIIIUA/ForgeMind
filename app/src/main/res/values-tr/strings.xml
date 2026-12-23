@@ -2851,4 +2851,8 @@ Telefonunuzda açmak için sistem Dosyalar / Dosya Yöneticisi uygulamasını ba
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">OpenRouter bağlantı ayrıntılarında OpenAI Realtime seçin.</string>
+    <string name="voice_openrouter_catalog_hint">Burada konuşma modelleri listelenir. Yazıya dönüştürmeyi STT, seslendirmeyi TTS bölümünde ayarlayın.</string>
+    <string name="speech_catalog_voices_unpublished">Ses listesi yok. Gerekirse ses kimliğini girin.</string>
+    <string name="speech_ws_inworld_hint">Tek bağlantıda ses akışı. Yanıtlar ve mikrofon sohbette kalır.</string>
 </resources>

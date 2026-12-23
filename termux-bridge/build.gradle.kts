@@ -15,15 +15,18 @@ android {
         targetSdk = 28
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "TERMUX_CERTIFICATE", "\"b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1\"")
         buildConfigField("String", "FORGEMIND_CERTIFICATE", "\"7ced078e33f7bf877763312f4992608dc183f82df3dfc3c09f288032eeb18ba8\"")
     }
     signingConfigs {
         create("termuxGithub") {
             // Public upstream test key, supplied explicitly from outside the repository.
             providers.gradleProperty("termuxBridgeKeystore").orNull?.let { storeFile = file(it) }
-            storePassword = "xrj45yWGLbsO7W0v"
+            storePassword = providers.gradleProperty("termuxTestSigningPassword")
+                .orElse(providers.environmentVariable("TERMUX_TEST_SIGNING_PASSWORD")).orNull
             keyAlias = "alias"
-            keyPassword = "xrj45yWGLbsO7W0v"
+            keyPassword = providers.gradleProperty("termuxTestSigningPassword")
+                .orElse(providers.environmentVariable("TERMUX_TEST_SIGNING_PASSWORD")).orNull
         }
     }
     buildTypes {

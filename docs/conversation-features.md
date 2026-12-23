@@ -1,4 +1,4 @@
-# Conversation features in 0.2.60-alpha
+# Conversation features in 0.2.72-alpha
 
 Spark conversations support realtime voice and typed input with their own provider/model, context settings and saved history. A voice assistant can discover application tools, create an ordinary task chat with a text-model selection, and inspect task status. A queued clarification is delivered on the next available agent step; it is not an immediate interruption. Task cancellation is explicit.
 
@@ -44,7 +44,7 @@ The direct Demo and SF1-unlocked edition share these chat controls; workspace ca
 
 Room schema 9 adds `assistant_profiles.generationConfigJson`, default `{}`; existing profiles inherit provider settings. A source-code rollback does not downgrade an already migrated database. Export data before installing an older application version.
 
-New feature dialogs currently use Russian labels. This change does not claim completion of the application's full translation backlog or device-specific audio acceptance.
+See the [feature guide](FEATURES.md) for navigation and [localization notes](SECURITY_AND_CI.md) for remaining translation work.
 
 ## Edge quick buttons
 
@@ -54,7 +54,9 @@ Reconnect stack uses the existing connection runner. In normal mode, attached bu
 
 ## Hands-free and realtime voice
 
-Hands-free controls live inside Classic and Edge chat. Standard speech remains available. Realtime uses a separately selected voice model and its existing protected provider connection. The voice frontend delegates substantial work to the chat agent; it does not bypass the chat's permissions or execute external tools itself.
+In a regular chat, choose standard speech or a Live connection. Spark always uses Live. A Spark text turn can open a connection with the microphone off. Retries and scheduled requests use the same chat’s Live profile. Voice models can read permitted history and use the app tool catalog directly. Delegated work keeps the target chat’s permissions. A new work chat uses the selected text model or its configured default.
+
+Open the context ring to inspect the last Live request. The startup budget controls how much history is sent at connection time. During a conversation, the model can process further audio, messages and tool results. [Gemini Live metadata](https://ai.google.dev/api/live#LiveUsageMetadata) describes request usage. For Gemini, the ring waits for a second similar in-range reading when usage rises by more than one eighth of the nominal window. Out-of-range samples remain visible in the details. A decrease takes effect immediately. The ring never triggers compression. The separate [sliding window setting](https://ai.google.dev/gemini-api/docs/live-session#context-window-compression) delegates that to the provider. Saved originals remain available.
 
 Human audio transcription is USER content. Voice output and task handoffs are ASSISTANT content attributed to the voice model. Final transcripts are imported after the provider ends the turn and queued audio drains; incomplete text is retained on interruption/disconnection. When the primary chat is busy, an atomic local journal retains transcripts until it can import them without changing the running task's branch. A voice transcript is kept separate from the primary assistant's response bubble. Audio packet timing is provider-dependent; interrupted transcripts can contain generated text that was not heard in full.
 

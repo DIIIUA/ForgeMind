@@ -47,7 +47,8 @@ class LocalSemanticSearch(context: Context) : SemanticEmbedder {
         }
     }
     private var cachedRuntime: LoadedRuntime? = null
-    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().addNetworkInterceptor(com.forgemind.app.llm.HttpsRedirectPolicy)
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private fun filesPresent() = MODEL_FILES.all { File(modelDirectory, it.name).length() == it.bytes }
     private fun closeCachedRuntimeLocked() {
         idleUnloadJob?.cancel()

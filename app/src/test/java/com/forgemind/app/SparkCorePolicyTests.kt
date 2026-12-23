@@ -46,6 +46,7 @@ class SparkCorePolicyTests {
     }
     @Test fun sparkChatModeAndConfigurationSurviveEntitySerialization() {
         val a = ChatSessionEntity("a", "Spark A", modelId = "model-a", chatMode = ChatDialogueMode.SPARK.id,
+            createdAt = 100L, updatedAt = 110L,
             sparkConfigJson = SparkChatConfig("live-shared", "voice-a").encode())
         val b = a.copy(id = "b", title = "Spark B", modelId = "model-b")
         assertTrue(a.isSparkDialogue()); assertEquals(a, Json.decodeFromString<ChatSessionEntity>(Json.encodeToString(a)))
@@ -85,6 +86,28 @@ class SparkCorePolicyTests {
         val inbox = VoiceCompletionInbox(100) { true }
         inbox.offer(run("r1", "completed")); inbox.close()
         assertTrue(inbox.peek().isEmpty()); assertFalse(inbox.offer(run("r2", "completed")))
+    }
+    @Test fun terminalApplicationResultReadSuppressesAnAlreadyQueuedAndFutureDuplicate() {
+        val inbox=VoiceCompletionInbox(100) {true}
+        assertTrue(inbox.offer(run("application-job1","completed")))
+        inbox.applicationResultRead("job1","completed")
+        assertTrue(inbox.peek().isEmpty())
+        assertFalse(inbox.offer(run("application-job1","completed",120)))
+        inbox.applicationResultRead("job2","failed")
+        assertFalse(inbox.offer(run("application-job2","failed",120)))
+    }
+    @Test fun pollingARunningApplicationJobDoesNotLoseItsLaterCompletion() {
+        val inbox=VoiceCompletionInbox(100) {true}
+        inbox.applicationResultRead("job1","running")
+        assertTrue(inbox.offer(run("application-job1","completed",120)))
+    }
+    @Test fun rejectedResultReadsCannotAcknowledgeAnotherJob() {
+        val inbox=VoiceCompletionInbox(100) {true}
+        for(status in listOf("different_conversation","unknown_job","tools_disabled_or_voice_closed",null))
+            inbox.applicationResultRead("job1",status)
+        inbox.applicationResultRead("","completed")
+        assertTrue(inbox.offer(run("application-job1","completed",120)))
+        assertEquals(1,inbox.peek().size)
     }
     @Test fun subscriptionsAndBatchLimitsAreRespected() {
         val inbox = VoiceCompletionInbox(100) { it == "a" }

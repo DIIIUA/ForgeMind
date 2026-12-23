@@ -90,6 +90,7 @@ internal class AndroidSpeechAudioSource private constructor(
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        @androidx.annotation.RequiresApi(30)
         @SuppressLint("MissingPermission")
         fun open(onFrame: (Float) -> Unit, onFailure: (Throwable) -> Unit): AndroidSpeechAudioSource {
             val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)

@@ -385,6 +385,7 @@ class AgentToolRegistry(
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .addNetworkInterceptor(com.forgemind.app.llm.HttpsRedirectPolicy)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(20, TimeUnit.SECONDS)

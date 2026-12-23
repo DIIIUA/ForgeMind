@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP サーバーを利用できません</string>
+    <string name="edge_setting_unavailable">設定を利用できません</string>
+    <string name="edge_action_unavailable">利用できないボタンを編集または削除してください</string>
+    <string name="live_context_waiting">モデルの使用量を待っています…</string>
+    <string name="live_context_previous">前回の接続 · %1$d トークン。更新待ち…</string>
+    <string name="live_context_saved_usage">前回保存時 · %1$d トークン</string>
+    <string name="speech_error_voice_required">音声を選ぶか ID を入力してください。</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · リクエスト制限または混雑。後でもう一度お試しください。</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · 残高、上限、処理中のリクエストを確認してください。</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · 無料モデルの共通上限です。お待ちください。</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · 提供元が混雑しています。後でお試しください。</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · 残高を確保している処理の完了をお待ちください。</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · API キーの利用上限です。</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · 残高が不足しています。</string>
+    <string name="live_context_ring_reference">リング · %1$d トークン。急増時はモデルの上限内で再測定を待ちます。</string>
+</resources>

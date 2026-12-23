@@ -97,11 +97,11 @@ fun ChatDictationMic(mode: DictationMode, chatId: String?, recording: Boolean, e
 }
 
 @Composable
-fun ChatHandsFreeButton(active: Boolean, onClick: () -> Unit, enabled: Boolean) {
+fun ChatHandsFreeButton(active: Boolean, onStart: () -> Unit, onStop: () -> Unit, enabled: Boolean) {
     val label = stringResource(R.string.voice_handsfree_btn)
     Surface(shape = ForgeRadius.ShapeM, color = if (active) ForgeColors.AccentEmerald.copy(alpha = .14f) else ForgeColors.SurfaceDark,
         modifier = Modifier.width(52.dp).height(48.dp).clip(ForgeRadius.ShapeM)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)) {
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = if (active) onStop else onStart)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Icon(Icons.Rounded.GraphicEq, contentDescription = label, modifier = Modifier.size(21.dp),
                 tint = if (!enabled) ForgeColors.TextDisabled else if (active) ForgeColors.AccentEmerald else ForgeColors.TextPrimary)

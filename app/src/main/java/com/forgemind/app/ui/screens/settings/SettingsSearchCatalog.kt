@@ -363,11 +363,51 @@ object SettingsSearchCatalog {
         ),
         SettingsSearchEntry(
             id = "voice_tts_stt",
-            titleEn = "Voice: Microsoft Edge TTS, Android/Whisper STT",
-            titleRu = "Голос: озвучка Edge TTS и распознавание речи STT",
+            titleEn = "Voice: speech playback and dictation",
+            titleRu = "Голос: озвучка и диктовка",
             pathEn = "Voice",
             pathRu = "Голос",
             keywords = "voice tts stt edge microsoft whisper xtts speech microphone barge-in голос озвучка микрофон",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "VOICE"
+        ),
+        SettingsSearchEntry(
+            id = "voice_connections",
+            titleEn = "Saved speech connections, models and voices",
+            titleRu = "Подключения голоса, модели и голоса",
+            pathEn = "Voice → Speech connections → Edit",
+            pathRu = "Голос → Подключения озвучки → Редактировать",
+            keywords = "tts stt speech provider custom local server saved catalog models voices bearer cloudflare access authorization подключения сервис провайдер свой локальный сервер сохранить каталог модели голоса авторизация ключ",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "VOICE"
+        ),
+        SettingsSearchEntry(
+            id = "voice_audio_stream",
+            titleEn = "Speech audio streaming, format and service limits",
+            titleRu = "Поток озвучки, формат звука и лимиты сервиса",
+            pathEn = "Voice → Speech connections → Edit → Audio streaming and timing",
+            pathRu = "Голос → Подключения озвучки → Редактировать → Поток звука и синхронизация",
+            keywords = "tts stream streaming http websocket pcm pcm16 wav mp3 sample rate channels mono stereo base64 json input limit audio поток потоковая озвучка формат звук частота гц каналы моно стерео адрес лимит символы задержка буферизация",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "VOICE"
+        ),
+        SettingsSearchEntry(
+            id = "voice_word_timings",
+            titleEn = "Speech word timestamps and text synchronization",
+            titleRu = "Метки слов и синхронизация озвучки с текстом",
+            pathEn = "Voice → Speech connections → Edit → Audio streaming and timing",
+            pathRu = "Голос → Подключения озвучки → Редактировать → Поток звука и синхронизация",
+            keywords = "tts timestamps timing alignment words labels query body response speech метки слова время подсветка синхронизация озвучка текст параметр запрос ответ",
+            actionType = SettingsSearchActionType.OPEN_TAB,
+            target = "VOICE"
+        ),
+        SettingsSearchEntry(
+            id = "voice_hands_free",
+            titleEn = "Hands-free: Live model, connection and context",
+            titleRu = "Без рук: Live-модель, подключение и контекст",
+            pathEn = "Voice → Hands-free",
+            pathRu = "Голос → Без рук",
+            keywords = "hands-free realtime live gemini openai grok spark voice model context pause resume без рук голосовой разговор спарк модель контекст пауза продолжить",
             actionType = SettingsSearchActionType.OPEN_TAB,
             target = "VOICE"
         ),

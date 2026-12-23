@@ -34,6 +34,15 @@ public final class LiteRtLmBridge {
 
     private LiteRtLmBridge() {}
 
+    // Best-effort cleanup must not replace the original failure. Never log prompts, paths or exception messages.
+    private static void noteCleanupFailure(Throwable failure) {
+        try {
+            android.util.Log.d("ForgeMindLocalAI", "CLEANUP_FAILED kind=" + failure.getClass().getSimpleName());
+        } catch (Throwable loggingUnavailable) {
+            // Diagnostics must not mask the original cleanup/init failure, including an OOM.
+        }
+    }
+
     public static final class ConversationHandle implements AutoCloseable {
         private final Conversation conversation;
         private final AtomicReference<Conversation> activeRef;
@@ -70,12 +79,14 @@ public final class LiteRtLmBridge {
         public void close() {
             try {
                 conversation.cancelProcess();
-            } catch (Throwable ignored) {
+            } catch (Throwable failure) {
+                noteCleanupFailure(failure);
             }
             activeRef.compareAndSet(conversation, null);
             try {
                 conversation.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable failure) {
+                noteCleanupFailure(failure);
             }
         }
     }
@@ -105,8 +116,9 @@ public final class LiteRtLmBridge {
             if (conv != null) {
                 try {
                     conv.cancelProcess();
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable failure) {
+                noteCleanupFailure(failure);
+            }
             }
         }
 
@@ -159,7 +171,8 @@ public final class LiteRtLmBridge {
             cancelActive();
             try {
                 engine.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable failure) {
+                noteCleanupFailure(failure);
             }
         }
     }
@@ -245,7 +258,8 @@ public final class LiteRtLmBridge {
         } catch (Throwable cpuErr) {
             try {
                 cpuEngine.close();
-            } catch (Throwable ignored) {
+            } catch (Throwable failure) {
+                noteCleanupFailure(failure);
             }
             if (isOomOrCacheCorruption(cpuErr)) {
                 clearCacheFiles(cacheDir);
@@ -282,8 +296,9 @@ public final class LiteRtLmBridge {
             } catch (Throwable initErr) {
                 try {
                     engine.close();
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable failure) {
+                noteCleanupFailure(failure);
+            }
                 if (isOom(initErr)) {
                     oomFlag.set(true);
                 }
@@ -352,8 +367,9 @@ public final class LiteRtLmBridge {
                     f.delete();
                 }
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable failure) {
+                noteCleanupFailure(failure);
+            }
     }
 
     private static String extractReplyText(Message reply) {

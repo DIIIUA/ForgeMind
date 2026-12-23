@@ -428,6 +428,7 @@ object CodeModeSandboxJs {
         scopeNames.push(alias);scopeValues.push((...args) => toolsProxy[canonical](...args));
       }
     } catch (_) {}
+    let userCodeStarted = false;
     try {
       const userCode = b64ToUtf8(codeB64).trim();
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -449,12 +450,14 @@ object CodeModeSandboxJs {
         if (typeof candidate === "function") {
           invokedAsFn = true;
           // Runtime failures propagate; never reinterpret/re-run a function after it started tools.
+          userCodeStarted = true;
           result = await candidate();
         }
       }
 
       if (!invokedAsFn) {
         const bodyFn = new AsyncFunction(...scopeNames, userCode);
+        userCodeStarted = true;
         result = await bodyFn(...scopeValues);
       }
 
@@ -485,11 +488,17 @@ object CodeModeSandboxJs {
       }, safeReplacer);
       window.__fmHost.finish(String(runId), true, utf8ToB64(payload));
     } catch (err) {
-      const msg = (err && err.stack) ? String(err.stack) : String(err);
+      let msg = (err && err.stack) ? String(err.stack) : String(err);
+      const conflict = err && err.name === "SyntaxError" &&
+        /Identifier ['"]([^'"]+)['"] has already been declared/.exec(String(err.message));
+      const reservedBinding = !userCodeStarted && conflict && scopeNames.includes(conflict[1]);
+      if (reservedBinding) {
+        msg = "Code Mode already provides '" + conflict[1] + "'. Choose another local variable name (for example serverTools). No tool call was dispatched by this script.\n" + msg;
+      }
       const payload = JSON.stringify({
         ok: false,
         error: msg,
-        error_details:{tool:err && err.tool || null,code:err && err.code || "JAVASCRIPT_ERROR",retryable:!!(err&&err.retryable),phase:err&&err.phase||"script",call_index:err&&err.call_index||null},
+        error_details:{tool:err && err.tool || null,code:reservedBinding ? "RESERVED_BINDING" : err && err.code || "JAVASCRIPT_ERROR",retryable:!!(err&&err.retryable),phase:err&&err.phase||"script",call_index:err&&err.call_index||null},
         partial_results:partialResults,
         logs: logs
       });

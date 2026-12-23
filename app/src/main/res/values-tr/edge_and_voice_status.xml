@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP sunucusu kullanılamıyor</string>
+    <string name="edge_setting_unavailable">Ayar kullanılamıyor</string>
+    <string name="edge_action_unavailable">Kullanılamayan düğmeyi düzenleyin veya kaldırın</string>
+    <string name="live_context_waiting">Modelden bağlam verisi bekleniyor…</string>
+    <string name="live_context_previous">Önceki bağlantı · %1$d belirteç. Yeni veri bekleniyor…</string>
+    <string name="live_context_saved_usage">Son kayıt · %1$d belirteç</string>
+    <string name="speech_error_voice_required">Ses seçin veya ses kimliği girin.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · İstek sınırı veya yoğunluk. Daha sonra tekrar deneyin.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Bakiyeyi, limitleri ve devam eden istekleri kontrol edin.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Ücretsiz modellerin ortak sınırına ulaşıldı. Bekleyin.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Sağlayıcı yoğun. Daha sonra deneyin.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Bakiyeyi ayıran isteklerin bitmesini bekleyin.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · API anahtarı harcama sınırına ulaştı.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Bakiye yetersiz.</string>
+    <string name="live_context_ring_reference">Halka · %1$d belirteç. Ani artış için model penceresinde ikinci ölçüm gerekir.</string>
+</resources>

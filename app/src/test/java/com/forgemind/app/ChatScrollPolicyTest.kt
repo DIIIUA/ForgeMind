@@ -6,6 +6,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ChatScrollPolicyTest {
+    @Test fun `pinned answer never leaves a viewport sized gap after completion or before another row`() {
+        assertEquals(776,ChatScrollPolicy.pinnedMinimumHeight(true,true,true,true,900,800))
+        assertEquals(0,ChatScrollPolicy.pinnedMinimumHeight(true,true,true,false,900,800))
+        assertEquals(0,ChatScrollPolicy.pinnedMinimumHeight(true,true,false,true,900,800))
+        assertEquals(0,ChatScrollPolicy.pinnedMinimumHeight(true,false,true,true,900,800))
+    }
+    @Test fun `resizing the floating viewport cannot keep an obsolete larger reserve`() {
+        assertEquals(276,ChatScrollPolicy.pinnedMinimumHeight(true,true,true,true,900,300))
+        assertEquals(0,ChatScrollPolicy.pinnedMinimumHeight(true,true,true,true,900,0))
+        assertEquals(0,ChatScrollPolicy.pinnedMinimumHeight(false,true,true,true,900,800))
+    }
+
     private fun arrival(role: String = "ASSISTANT", interacting: Boolean = false,
         follow: Boolean = true, pin: Boolean = true, initialized: Boolean = true,
         latest: Boolean = true, search: Boolean = false, running: Boolean = true,

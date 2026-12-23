@@ -2165,7 +2165,14 @@ internal class AppLeverTools(
                         ToolRunOutput(
                             "TTS status: speaking=${tts.isSpeaking.value}, engine=${v.ttsProvider.label}, " +
                                 "speed=${v.ttsSpeed}x, autoSpeak=${v.autoSpeakReplies}, " +
-                                "STT=${v.sttProvider.label} (autoFallback=${v.sttAutoFallback})"
+                                "STT=${v.sttProvider.label} (autoFallback=${v.sttAutoFallback})",
+                            structuredData=buildJsonObject {
+                                put("app_package",com.forgemind.app.BuildConfig.APPLICATION_ID)
+                                put("app_version_code",com.forgemind.app.BuildConfig.VERSION_CODE)
+                                put("live_diagnostics",buildJsonArray {
+                                    com.forgemind.app.voice.realtime.VoiceConnectionDiagnostics.snapshot().forEach {add(JsonPrimitive(it))}
+                                })
+                            }
                         )
                     }
                     else -> ToolRunOutput("Unknown voice action. Use speak, stop or status.", isError = true)

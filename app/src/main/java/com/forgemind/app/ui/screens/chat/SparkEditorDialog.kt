@@ -22,7 +22,7 @@ import com.forgemind.app.ui.components.sparkAccentColor
 internal fun SparkEditorDialog(vm: MainViewModel, request: MainViewModel.SparkEditorRequest,
     current: ChatSessionEntity?, onConnections: () -> Unit) {
     val settings by vm.voiceSettings.collectAsState()
-    val catalog by vm.realtimeVoiceCatalog.collectAsState()
+    val loadedCatalog by vm.realtimeVoiceCatalog.collectAsState()
     val original=current?.takeIf { it.id==request.sessionId }
     val initial=remember(request) { original?.let { SparkChatConfig.decode(it.sparkConfigJson) } ?: SparkChatConfig() }
     val connections=settings.speechConnections.filter { it.kind==SpeechConnectionKind.REALTIME }
@@ -34,23 +34,40 @@ internal fun SparkEditorDialog(vm: MainViewModel, request: MainViewModel.SparkEd
     var voice by remember(request) { mutableStateOf(initial.voice.ifBlank { connections.firstOrNull { it.id==selected }?.realtime?.voice.orEmpty() }) }
     var context by remember(request) {mutableStateOf(initial.context ?: connections.firstOrNull {it.id==selected}?.realtime?.context ?: RealtimeContextSettings())}
     val projection=SparkChatConfig(selected,voice,context).resolve(settings,model)
-    // Changing a choice in this editor never changes the global hands-free connection.
-    LaunchedEffect(selected) { projection?.let { vm.loadRealtimeVoiceCatalog(it) } }
+    val target = projection?.let { projected ->
+        com.forgemind.app.voice.realtime.RealtimeVoiceCatalog.target(projected.effectiveRealtimeProfile(), vm.realtimeConfig(projected))
+    }
+    val catalog = loadedCatalog.takeIf { it.target == target }
+        ?: com.forgemind.app.voice.realtime.RealtimeCatalogState()
+    // The per-Spark profile is always realtime; do not write the global hands-free backend.
+    LaunchedEffect(target) {
+        kotlinx.coroutines.delay(400)
+        projection?.let { vm.loadRealtimeVoiceCatalog(it) }
+    }
     AlertDialog(
         onDismissRequest={ vm.sparkEditor.value=null }, containerColor=ForgeColors.SurfaceCard,
         title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             Icon(FmIcons.AiSpark,null,tint=sparkAccentColor(),modifier=Modifier.size(24.dp))
-            Text(stringResource(if(request.sessionId==null) R.string.spark_new else R.string.spark_profile))
+            Text(stringResource(if(request.voiceOnly) R.string.voice_handsfree_title else if(request.sessionId==null) R.string.spark_new else R.string.spark_profile))
         } },
         text={ Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(R.string.spark_about),color=ForgeColors.TextSecondary,style=MaterialTheme.typography.bodySmall)
-            OutlinedTextField(title,{title=it},label={Text(stringResource(R.string.spark_title))},singleLine=true,modifier=Modifier.fillMaxWidth())
+            if(request.voiceOnly) {
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected=false, enabled=false, onClick={}, label={Text(stringResource(R.string.voice_standard))})
+                    FilterChip(selected=true, onClick={}, label={Text(stringResource(R.string.voice_realtime))})
+                }
+            } else {
+                Text(stringResource(R.string.spark_about),color=ForgeColors.TextSecondary,style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(title,{title=it},label={Text(stringResource(R.string.spark_title))},singleLine=true,modifier=Modifier.fillMaxWidth())
+            }
             if(connections.isEmpty()) Text(stringResource(R.string.spark_connection_required),color=ForgeColors.TextSecondary)
             SparkChoiceField(stringResource(R.string.spark_connection),connections.firstOrNull { it.id==selected }?.name.orEmpty(),
                 connections.map { it.id to it.name },editable=false,onValue={ id ->
+                    if(selected!=id) connections.firstOrNull { it.id==id }?.realtime?.let { profile ->
+                        model=profile.model;voice=profile.voice;context=profile.context
+                    }
                     selected=id
-                    connections.firstOrNull { it.id==id }?.realtime?.let { profile -> model=profile.model;voice=profile.voice }
                 })
             SparkChoiceField(stringResource(R.string.spark_model),model,catalog.models.options.map { it.id to it.name },onValue={model=it})
             SparkChoiceField(stringResource(R.string.spark_voice),voice,catalog.voices.options.map { it.id to it.name },onValue={voice=it})
@@ -59,7 +76,7 @@ internal fun SparkEditorDialog(vm: MainViewModel, request: MainViewModel.SparkEd
             }
             if(catalog.models.issue!=null || catalog.voices.issue!=null)
                 Text(stringResource(R.string.spark_catalog_hint),style=MaterialTheme.typography.bodySmall,color=ForgeColors.TextSecondary)
-            com.forgemind.app.ui.components.SettingsDisclosure(stringResource(R.string.live_context_title)) {
+            if(!request.voiceOnly) com.forgemind.app.ui.components.SettingsDisclosure(stringResource(R.string.live_context_title)) {
                 com.forgemind.app.ui.components.RealtimeContextEditor(context,
                     connections.firstOrNull {it.id==selected}?.realtime ?: RealtimeVoiceProfile()) {context=it}
             }

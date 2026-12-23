@@ -1,0 +1,6 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP server unavailable</string>
+    <string name="edge_setting_unavailable">Setting unavailable</string>
+    <string name="edge_action_unavailable">Edit or remove this unavailable button</string>
+    <string name="live_context_ring_reference">Ring reference · %1$d tokens. A large increase needs a second reading within the model window.</string>
+</resources>

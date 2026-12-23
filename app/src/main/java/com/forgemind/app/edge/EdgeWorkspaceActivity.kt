@@ -592,6 +592,11 @@ class EdgeWorkspaceActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isFinishing) vm.onChatSurfaceResumed()
+    }
+
     override fun onStart() {
         super.onStart()
         if (isFinishing) return

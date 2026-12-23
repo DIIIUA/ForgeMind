@@ -7,8 +7,65 @@ import kotlin.math.ceil
 
 data class VoiceContextSeed(val text: String, val included: Int, val omitted: Int, val estimatedTokens: Int)
 
+enum class SparkUsageSource(val diagnostic: Int) {
+    ESTIMATE(2), PROVIDER(3), SAVED(4), WAITING(5), PREVIOUS(6)
+}
+
+data class SparkUsage(val tokens: Int, val source: SparkUsageSource, val connection: Long = 0)
+
 /** A request-only projection of this chat. Never cuts a message in half or edits an original. */
 object VoiceContextPolicy {
+    /** The startup estimate sizes a request. Gemini counts the effective prompt differently,
+     * so only an actual usage event may replace the previous sample in memory or Room. */
+    internal suspend fun startupUsage(protocol: RealtimeVoiceProtocol, ownDialogue: Boolean, sessionId: String,
+        seed: VoiceContextSeed, write: suspend (String,Int) -> Unit): Int? {
+        if (protocol == RealtimeVoiceProtocol.GEMINI_LIVE) return null
+        persistChatEstimate(ownDialogue,sessionId,seed.estimatedTokens,write)
+        return seed.estimatedTokens
+    }
+
+    fun sparkUsage(chat: ChatSessionEntity, live: RealtimeCallState?): SparkUsage {
+        val state = live?.takeIf { it.sessionId == chat.id && it.ownDialogue &&
+            (chat.modelId.isBlank() || it.model == chat.modelId) }
+        val tokens = displayedTokens(chat.id, chat.estimatedContextTokens, state)
+        val source = when {
+            state == null || !state.active && !hasUsage(state) -> SparkUsageSource.SAVED
+            !hasUsage(state) -> if (tokens > 0) SparkUsageSource.PREVIOUS else SparkUsageSource.WAITING
+            state.active && state.contextConnectionOrder != state.connectionOrder -> SparkUsageSource.PREVIOUS
+            state.contextEstimated -> SparkUsageSource.ESTIMATE
+            else -> SparkUsageSource.PROVIDER
+        }
+        return SparkUsage(tokens,source,state?.connectionOrder ?: 0)
+    }
+
+    /** Keep the last Live sample even after disconnect. A generic history estimate is not the
+     * provider's working window and must not replace it every time a socket changes state. */
+    fun displayedTokens(sessionId: String, storedTokens: Int, live: RealtimeCallState?): Int =
+        (if(live?.sessionId == sessionId && hasUsage(live)) live.contextTokens else storedTokens).coerceAtLeast(0)
+
+    private fun hasUsage(state: RealtimeCallState) = state.contextInitialized ||
+        state.contextTokens > 0 || !state.contextEstimated
+
+    /** Root microphone and text-only child share a chat, but not a socket. Collection order
+     * must never let an inactive root shadow the current text connection. */
+    fun sparkStates(candidates: List<RealtimeCallState>, previous: Map<String,RealtimeCallState> = emptyMap()): Map<String,RealtimeCallState> =
+        candidates.filter {it.ownDialogue && it.sessionId.isNotBlank()}.groupBy {it.sessionId}.mapValues { (id,states) ->
+            val selected=states.maxWith(compareBy<RealtimeCallState> {it.active}.thenBy {it.connectionOrder})
+            val prior=(states + listOfNotNull(previous[id])).filter {
+                it.sessionId==id && it.model==selected.model && it.ownDialogue && hasUsage(it)
+            }
+                .maxByOrNull {it.contextConnectionOrder}
+            if(hasUsage(selected) || prior==null) selected else selected.copy(
+                contextTokens=prior.contextTokens,contextEstimated=prior.contextEstimated,contextInitialized=true,
+                contextConnectionOrder=prior.contextConnectionOrder)
+        }
+
+    fun inputWindow(profile: RealtimeVoiceProfile?): Int = when {
+        profile?.protocol != RealtimeVoiceProtocol.GEMINI_LIVE -> 0
+        profile.model.removePrefix("models/") == "gemini-4-live" -> 131072
+        else -> 128000 // Existing conservative fallback; startupBudget is never a model window.
+    }
+
     /** A bound voice mini-chat has its own context; it must never overwrite the task model counter. */
     internal suspend fun persistChatEstimate(ownDialogue: Boolean, sessionId: String, tokens: Int,
         write: suspend (String,Int) -> Unit) {

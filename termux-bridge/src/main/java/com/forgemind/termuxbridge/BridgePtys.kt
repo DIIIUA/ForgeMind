@@ -20,6 +20,7 @@ class BridgePtys(private val activityChanged: () -> Unit) {
         lateinit var death: IBinder.DeathRecipient
     }
     private val sessions = ConcurrentHashMap<String, Pty>()
+    private val finished = PtyExitHistory()
     val activeCount: Int get() = sessions.values.count { it.exit == null }
 
     private fun process(pid: Int) = PtyProcessIdentity.parse(File("/proc/$pid/stat").readText())
@@ -28,7 +29,9 @@ class BridgePtys(private val activityChanged: () -> Unit) {
         ?: throw IllegalArgumentException("PTY handle is unavailable")
 
     @Synchronized fun open(owner: Int, request: Bundle): Bundle {
-        require(sessions.values.count { it.owner == owner } < 16) { "Close an existing terminal first" }
+        require(PtyExitHistory.hasRoom(sessions.values.count { it.owner == owner && it.exit == null })) {
+            "Close an existing terminal first"
+        }
         val argv = request.getStringArray("argv") ?: arrayOf("${TermuxBridgeService.PREFIX}/bin/bash", "-l")
         require(argv.isNotEmpty() && argv.size <= 128 && argv.sumOf { it.length } <= 64_000 && argv.none { '\u0000' in it })
         val cwd = BridgeWorkingDirectory.resolve(request.getString("cwd"))
@@ -54,7 +57,19 @@ class BridgePtys(private val activityChanged: () -> Unit) {
         sessions[handle] = pty
         Thread({
             try { pty.exit = PtyNative.waitFor(pty.pid) }
-            finally { pty.completed.countDown(); activityChanged() }
+            finally {
+                if (pty.exit == null) pty.exit = -1
+                pty.completed.countDown()
+                // Do not close the master until open() has duplicated it for the caller.
+                synchronized(this@BridgePtys) {
+                    if (sessions.remove(handle, pty)) {
+                        finished.put(owner, handle, checkNotNull(pty.exit))
+                        runCatching { lease.unlinkToDeath(pty.death, 0) }
+                        synchronized(pty) { runCatching { master.close() } }
+                    }
+                }
+                activityChanged()
+            }
         }, "bridge-pty-waiter").apply { isDaemon = true }.start()
         try {
             lease.linkToDeath(pty.death, 0)
@@ -83,11 +98,24 @@ class BridgePtys(private val activityChanged: () -> Unit) {
         }
     }
     fun await(owner: Int, id: String, timeout: Long): Bundle {
-        val pty = owned(owner, id)
-        pty.completed.await(timeout.coerceIn(0, 10_000), TimeUnit.MILLISECONDS)
-        return Bundle().apply { putBoolean("running", pty.exit == null); pty.exit?.let { putInt("exitCode", it) } }
+        val pty = synchronized(this) {
+            finished.get(owner,id)?.let { code ->
+                return Bundle().apply { putBoolean("running",false); putInt("exitCode",code); putLong("waitMs",0L) }
+            }
+            owned(owner,id)
+        }
+        val bounded = timeout.coerceIn(0, 10_000)
+        pty.completed.await(bounded, TimeUnit.MILLISECONDS)
+        val code = pty.exit
+        return Bundle().apply {
+            putBoolean("running", code == null)
+            code?.let { putInt("exitCode", it) }
+            putLong("waitMs",bounded)
+            putBoolean("waitClamped",bounded != timeout)
+        }
     }
-    fun close(owner: Int, id: String) {
+    @Synchronized fun close(owner: Int, id: String) {
+        finished.remove(owner,id)
         val pty = sessions[id] ?: return
         require(pty.owner == owner) { "PTY belongs to another client" }
         if (!sessions.remove(id, pty)) return

@@ -2881,4 +2881,8 @@
     <string name="speech_play_sample">Озвучить пример</string>
     <string name="speech_fetch_models">Загрузить модели</string>
     <string name="speech_model_by_service">Модель определяется голосом или адресом сервиса. Для собственного развёртывания укажите его адрес.</string>
+    <string name="voice_openrouter_protocol">Для этого подключения OpenRouter выберите OpenAI Realtime в параметрах подключения.</string>
+    <string name="voice_openrouter_catalog_hint">Здесь — модели для голосового разговора. Распознавание и озвучка настраиваются отдельно в STT и TTS.</string>
+    <string name="speech_catalog_voices_unpublished">Эта модель не публикует список голосов. Если провайдер требует голос, укажите его ID вручную.</string>
+    <string name="speech_ws_inworld_hint">Потоковая озвучка текста. Модель читает ваш текст; ответы и микрофон остаются в текущем чате. Звук поступает по одному соединению.</string>
 </resources>

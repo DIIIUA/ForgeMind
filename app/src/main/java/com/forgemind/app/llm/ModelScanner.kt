@@ -611,7 +611,7 @@ class ModelScanner(
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) { }
+        } catch (failed: Exception) { android.util.Log.d("ForgeMindCatalog", "Optional metadata 1 unavailable: ${failed.javaClass.simpleName}") }
         // 2) llama.cpp `/props` (reports default_generation_settings.n_ctx)
         if (map.isEmpty()) {
             try {
@@ -625,7 +625,7 @@ class ModelScanner(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) { }
+            } catch (failed: Exception) { android.util.Log.d("ForgeMindCatalog", "Optional metadata 2 unavailable: ${failed.javaClass.simpleName}") }
         }
         // 3) KoboldCpp / Quintessentia `/api/extra/true_max_context_length`
         if (map.isEmpty()) {
@@ -639,7 +639,7 @@ class ModelScanner(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) { }
+            } catch (failed: Exception) { android.util.Log.d("ForgeMindCatalog", "Optional metadata 3 unavailable: ${failed.javaClass.simpleName}") }
         }
         return map
     }
@@ -660,7 +660,7 @@ class ModelScanner(
             if (modelName != null) return listOf(ModelInfo(id = modelName, name = modelName, pricingHint = "KoboldCpp"))
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) { }
+        } catch (failed: Exception) { android.util.Log.d("ForgeMindCatalog", "Optional metadata 4 unavailable: ${failed.javaClass.simpleName}") }
         // Try Ollama `/api/tags`
         try {
             val body = executeAuthedGet(httpClient, "$root/api/tags", config, firstKey, ProviderAuthMode.BEARER)
@@ -676,7 +676,7 @@ class ModelScanner(
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) { }
+        } catch (failed: Exception) { android.util.Log.d("ForgeMindCatalog", "Optional metadata 5 unavailable: ${failed.javaClass.simpleName}") }
         return null
     }
 

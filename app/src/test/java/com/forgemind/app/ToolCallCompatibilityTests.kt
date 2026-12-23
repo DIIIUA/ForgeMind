@@ -15,6 +15,14 @@ class ToolCallCompatibilityTests {
         for(name in listOf("file_write","fileWrite","FileWrite","FILE_WRITE","write_file","writeFile","tools.writeFile","functions.file_write"))
             assertEquals("file_write",adapter.normalize(name,"""{"filePath":"a.txt","text":"unchanged"}""").name)
     }
+    @Test fun `file list alias points to the existing list files dispatcher only`() {
+        val a = ToolCallCompatibility(listOf(spec("list_files")))
+        for (name in listOf("file_list", "fileList", "tools.file_list", "list_files"))
+            assertEquals("list_files", a.resolveName(name))
+        assertEquals("list_files", a.javascriptBindings()["fileList"])
+        assertNull(ToolCallCompatibility(listOf(spec("list_files")), nativeAliases = false).resolveName("file_list"))
+        assertEquals("file_list", ToolCallCompatibility(listOf(spec("list_files"), spec("file_list"))).resolveName("file_list"))
+    }
     @Test fun `file aliases and values normalize without changing text or path`() {
         val call=adapter.normalize("write_file","""{"filePath":"../x","text":"Hi\nthere","expectedSha256":"absent"}""")
         val obj=Json.parseToJsonElement(call.arguments).jsonObject

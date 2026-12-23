@@ -161,6 +161,25 @@ final class ProbeSuite {
                 require(!exit.getBoolean("running") && exit.getInt("exitCode",-1)==9,"PTY exit");
                 record("pty_wait",true);
             } finally { master.close(); in.close(); bridge.closePty(handle); }
+            // Wait first, defer explicit close until all 17 have exited.
+            java.util.ArrayList<String> ended = new java.util.ArrayList<>();
+            try {
+                for (int round = 0; round < 17; round++) {
+                    Bundle req = new Bundle(pty);
+                    req.putStringArray("argv", new String[]{"/system/bin/sh", "-c", "sleep 0.1; exit 7"});
+                    Bundle finishedPty = bridge.openPty(req);
+                    String completedId = finishedPty.getString("id");
+                    ended.add(completedId);
+                    try (ParcelFileDescriptor fd = finishedPty.getParcelable("descriptor")) {
+                        Bundle done = bridge.waitForPty(completedId, 5000);
+                        require(!done.getBoolean("running") && done.getInt("exitCode") == 7, "PTY exit");
+                    }
+                }
+                require(bridge.waitForPty(ended.get(0),0).getInt("exitCode") == 7,"PTY history");
+                record("pty_recovers_slots_after_exit",true);
+            } finally {
+                for (String completedId : ended) bridge.closePty(completedId);
+            }
             record("complete",true);
             return checks;
         } finally {

@@ -1,0 +1,6 @@
+<resources>
+    <string name="edge_mcp_unavailable">Сервер MCP недоступен</string>
+    <string name="edge_setting_unavailable">Настройка недоступна</string>
+    <string name="edge_action_unavailable">Измените или удалите недоступную кнопку</string>
+    <string name="live_context_ring_reference">На кольце · %1$d токенов. Резкий рост ждёт второго замера в пределах окна модели.</string>
+</resources>

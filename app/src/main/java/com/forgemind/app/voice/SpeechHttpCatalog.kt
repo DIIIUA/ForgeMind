@@ -60,6 +60,35 @@ class SpeechHttpCatalog(
                 } finally { hook.dispose() }
             }
             withTimeout(60_000) {
+                if (!voices && (automaticOpenRouterStt(endpoint) || automaticOpenRouterTts(endpoint))) {
+                    // HTTP and realtime catalogs are distinct, not fallback alternatives. Free variants
+                    // may also be absent from the shorter HTTP-specific catalog: merge the supported APIs.
+                    var issue: String? = null
+                    for (url in urls) {
+                        val realtime = url.encodedPath.trimEnd('/') == "/api/alpha/realtime/models"
+                        val page = try { fetch(url, !realtime) } catch (failure: HttpFailure) {
+                            issue = "catalog_http_${failure.status}"; continue
+                        } ?: continue
+                        val stt = endpoint.role == SpeechEndpointRole.STT
+                        val parsed = if (realtime) {
+                            if(stt) parseRealtimeStt(page) else OpenRouterSpeech.modelOptions(page,true)
+                        } else parseEndpoint(page,endpoint,false).map {if(stt) it.copy(sttTransport=SpeechTransport.HTTP) else it}
+                        attempt.emit(CatalogStage.PARSE, url, root = SpeechCatalogTrace.root(page), count = parsed.size)
+                        parsed.forEach { if(endpoint.role==SpeechEndpointRole.STT || collected[it.id]?.ttsInfo==null || it.ttsInfo!=null) collected[it.id]=it }
+                    }
+                    return@withTimeout result(issue ?: if(collected.isEmpty()) "catalog_empty" else null, issue == null)
+                }
+                if(voices && isOpenRouter(endpoint) && endpoint.options.voicesPath.isBlank()) {
+                    val page=fetch(urls.first(),false) ?: throw PartialFailure()
+                    val realtime=OpenRouterSpeech.realtimeTts(endpoint)
+                    val parsed=OpenRouterSpeech.voices(page,endpoint.model,realtime)
+                    parsed.forEach {collected[it.id]=it}
+                    attempt.emit(CatalogStage.PARSE,urls.first(),root=SpeechCatalogTrace.root(page),count=parsed.size)
+                    val info=OpenRouterSpeech.rows(page).firstOrNull {(it["id"] as? JsonPrimitive)?.contentOrNull==endpoint.model}
+                        ?.let {OpenRouterSpeech.modelInfo(it,realtime)}
+                    return@withTimeout result(if(parsed.isNotEmpty()) null else if(info?.voicesPublished==false)
+                        "catalog_voices_unpublished" else "catalog_empty")
+                }
                 var body: JsonElement? = null
                 var current: HttpUrl? = null
                 for(url in urls) {
@@ -70,7 +99,9 @@ class SpeechHttpCatalog(
                 val seen = mutableSetOf<String>()
                 repeat(100) {
                     val page = body!!
-                    val parsed = parseEndpoint(page,endpoint,voices)
+                    val parsed = if (!voices && isOpenRouter(endpoint) && endpoint.role == SpeechEndpointRole.STT &&
+                        current!!.encodedPath.trimEnd('/') == "/api/alpha/realtime/models") parseRealtimeStt(page)
+                        else parseEndpoint(page,endpoint,voices)
                     attempt.emit(CatalogStage.PARSE, current, root = SpeechCatalogTrace.root(page), count = parsed.size,
                         unfiltered = if(attempt.enabled) parse(page,endpoint.options,voices).size else null)
                     parsed.forEach { collected[it.id] = it }
@@ -119,7 +150,7 @@ class SpeechHttpCatalog(
     companion object {
         // A custom wire format must not inherit a previous preset's hidden vendor filter.
         // Interpret the saved dialect only for its compatible OpenAI protocol; never rewrite stored settings.
-        fun isNativeOpenAi(endpoint:SpeechHttpEndpoint) = endpoint.options.protocol == SpeechHttpProtocol.OPENAI &&
+        fun isNativeOpenAi(endpoint:SpeechHttpEndpoint) = endpoint.options.protocol == SpeechHttpProtocol.OPENAI && !isOpenRouter(endpoint) &&
             (endpoint.options.catalogDialect==SpeechCatalogDialect.OPENAI ||
             runCatching {SpeechHttpRequest.validateAddress(endpoint.url).host=="api.openai.com"}.getOrDefault(false))
         /** Model-specific built-ins from official Speech API docs, not a fabricated /voices API response. */
@@ -146,8 +177,35 @@ class SpeechHttpCatalog(
         fun isVenice(endpoint: SpeechHttpEndpoint) = endpoint.options.protocol == SpeechHttpProtocol.OPENAI &&
             (endpoint.options.catalogDialect == SpeechCatalogDialect.VENICE ||
             runCatching { SpeechHttpRequest.validateAddress(endpoint.url).host == "api.venice.ai" }.getOrDefault(false))
-        private fun voicesNeedModel(endpoint: SpeechHttpEndpoint) = (isVenice(endpoint) || isGroq(endpoint) || isNativeOpenAi(endpoint)) && endpoint.role==SpeechEndpointRole.TTS
+        fun isOpenRouter(endpoint: SpeechHttpEndpoint) = endpoint.options.protocol == SpeechHttpProtocol.OPENAI &&
+            runCatching { SpeechHttpRequest.validateAddress(endpoint.url).host == "openrouter.ai" }.getOrDefault(false)
+        internal fun automaticOpenRouterStt(endpoint: SpeechHttpEndpoint) = isOpenRouter(endpoint) &&
+            endpoint.role == SpeechEndpointRole.STT && endpoint.options.modelsPath.trim() in setOf(
+                "", "/models", "/v1/models", "/api/v1/models", "/api/v1/audio/transcriptions/models")
+        internal fun parseRealtimeStt(body: JsonElement): List<VoiceCatalogOption> {
+            val rows = (body as? JsonObject)?.get("data") as? JsonArray ?: return emptyList()
+            return rows.filterIsInstance<JsonObject>().filter { model ->
+                (model["endpoints"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().any {
+                    (it["event_schema"] as? JsonPrimitive)?.contentOrNull == "inworld_stt"
+                }
+            }.mapNotNull { model ->
+                val id = (model["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                VoiceCatalogOption(id, (model["name"] as? JsonPrimitive)?.contentOrNull ?: id,
+                    (model["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(), sttTransport = SpeechTransport.WEBSOCKET)
+            }
+        }
+        internal fun automaticOpenRouterTts(endpoint:SpeechHttpEndpoint) = isOpenRouter(endpoint) &&
+            endpoint.role==SpeechEndpointRole.TTS && endpoint.options.modelsPath.trim() in setOf(
+                "","/models","/v1/models","/api/v1/models","/api/v1/audio/speech/models")
+        private fun voicesNeedModel(endpoint: SpeechHttpEndpoint) = (isVenice(endpoint) || isGroq(endpoint) || isNativeOpenAi(endpoint) || isOpenRouter(endpoint)) && endpoint.role==SpeechEndpointRole.TTS
         fun parseEndpoint(body: JsonElement, endpoint: SpeechHttpEndpoint, voices: Boolean): List<VoiceCatalogOption> {
+            if(isOpenRouter(endpoint) && endpoint.role==SpeechEndpointRole.TTS) {
+                if(voices && endpoint.options.voicesPath.isBlank()) return OpenRouterSpeech.voices(body,endpoint.model,OpenRouterSpeech.realtimeTts(endpoint))
+                if(!voices) {
+                    val typed=OpenRouterSpeech.modelOptions(body,false)
+                    if(typed.isNotEmpty()) return typed
+                }
+            }
             if(isNativeOpenAi(endpoint) && !voices) return parse(body,endpoint.options,false).filter {
                 val id=it.id.lowercase(java.util.Locale.ROOT)
                 if(endpoint.role==SpeechEndpointRole.TTS) id.startsWith("tts-") || "-tts" in id else "whisper" in id || "transcribe" in id
@@ -184,7 +242,17 @@ class SpeechHttpCatalog(
         fun urls(endpoint:SpeechHttpEndpoint,voices:Boolean):List<HttpUrl> {
             val base=SpeechHttpRequest.validateAddress(endpoint.url);val o=endpoint.options
             val explicit=if(voices)o.voicesPath else o.modelsPath
-            val paths=if(explicit.isNotBlank())listOf(explicit)
+            val paths=if(!voices && automaticOpenRouterStt(endpoint)) listOf("/api/v1/audio/transcriptions/models",
+                    "/api/v1/models?output_modalities=transcription", "/api/alpha/realtime/models")
+                else if(!voices && automaticOpenRouterTts(endpoint)) listOf("/api/v1/audio/speech/models",
+                    "/api/v1/models?output_modalities=speech","/api/alpha/realtime/models")
+                else if(explicit.isNotBlank())listOf(explicit)
+                else if(isOpenRouter(endpoint) && voices) listOfNotNull(OpenRouterSpeech.detailUrl(endpoint)?.toString())
+                else if(isOpenRouter(endpoint) && !voices) {
+                    val task=if(endpoint.role==SpeechEndpointRole.STT) "transcriptions" else "speech"
+                    val modality=if(endpoint.role==SpeechEndpointRole.STT) "transcription" else "speech"
+                    listOf("/api/v1/audio/$task/models", "/api/v1/models?output_modalities=$modality")
+                }
                 else when(o.protocol) {
                 SpeechHttpProtocol.OPENAI->if(voices)listOf("/v1/voices","/voices") else {
                     val prefix=base.encodedPath.substringBefore("/audio/").trimEnd('/')
@@ -203,7 +271,10 @@ class SpeechHttpCatalog(
             return resolvedPaths.map {path->
                 val url=if(path.startsWith("http://") || path.startsWith("https://"))SpeechHttpRequest.validateAddress(path) else base.resolve(path)?:error("Invalid catalog path")
                 require(SpeechHttpRequest.sameOrigin(base,url)){"Catalog address must use endpoint origin"}
-                if(isVenice(endpoint)) url.newBuilder().setQueryParameter("type",if(endpoint.role==SpeechEndpointRole.STT) "asr" else "tts").build() else url
+                if(isVenice(endpoint)) url.newBuilder().setQueryParameter("type",if(endpoint.role==SpeechEndpointRole.STT) "asr" else "tts").build()
+                else if(isOpenRouter(endpoint) && !voices && url.encodedPath.trimEnd('/')=="/api/v1/models" && url.queryParameter("output_modalities")==null)
+                    url.newBuilder().setQueryParameter("output_modalities",if(endpoint.role==SpeechEndpointRole.STT) "transcription" else "speech").build()
+                else url
             }.distinct()
         }
         fun parse(body:JsonElement,options:SpeechHttpOptions,voices:Boolean):List<VoiceCatalogOption> {

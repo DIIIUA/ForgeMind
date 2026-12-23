@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP सर्वर उपलब्ध नहीं है</string>
+    <string name="edge_setting_unavailable">सेटिंग उपलब्ध नहीं है</string>
+    <string name="edge_action_unavailable">इस अनुपलब्ध बटन को बदलें या हटाएँ</string>
+    <string name="live_context_waiting">मॉडल से संदर्भ की जानकारी की प्रतीक्षा है…</string>
+    <string name="live_context_previous">पिछला कनेक्शन · %1$d टोकन। नई गिनती की प्रतीक्षा है…</string>
+    <string name="live_context_saved_usage">अंतिम सहेजी गई गिनती · %1$d टोकन</string>
+    <string name="speech_error_voice_required">आवाज़ चुनें या उसका आईडी लिखें।</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · अनुरोध सीमा या सेवा व्यस्त है। बाद में कोशिश करें।</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · शेष राशि, खर्च सीमा और जारी अनुरोध जाँचें।</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · मुफ़्त मॉडल की साझा सीमा पूरी हो गई। कृपया प्रतीक्षा करें।</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · प्रदाता व्यस्त है। बाद में कोशिश करें।</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · राशि आरक्षित करने वाले अनुरोध पूरे होने दें।</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · API कुंजी की खर्च सीमा पूरी हो गई।</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · खाते में पर्याप्त राशि नहीं है।</string>
+    <string name="live_context_ring_reference">रिंग · %1$d टोकन। बड़ी बढ़त के लिए मॉडल की सीमा में दूसरा माप ज़रूरी है।</string>
+</resources>

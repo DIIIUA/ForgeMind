@@ -108,6 +108,7 @@ class TtsManager(private val context: Context) {
     private var speechStartedNanos = 0L
 
     private fun beginLatencyMeasurement(token: Long) = synchronized(playbackLock) {
+        if (activeSpeakToken.get() != token) return@synchronized
         timedSpeechToken = token
         speechStartedNanos = System.nanoTime()
         _firstAudioLatencyMs.value = null
@@ -200,6 +201,29 @@ class TtsManager(private val context: Context) {
     private val micSuppressionCount = AtomicInteger(0)
     private val ownedMicrophones = ConcurrentHashMap.newKeySet<String>()
     private val voiceInputActive: Boolean get() = micSuppressionCount.get() > 0 || ownedMicrophones.isNotEmpty()
+    private val autoSpeechPolicy = AutoReplySpeechPolicy()
+    private val autoReplyOwner = ThreadLocal<AutoReplySpeechPolicy.Ticket?>()
+    @Volatile private var activeAutoReply: Pair<Long, AutoReplySpeechPolicy.Ticket>? = null
+
+    fun setFocusedSession(sessionId: String?) {
+        val staleToken = synchronized(playbackLock) {
+            autoSpeechPolicy.select(sessionId)
+            activeAutoReply?.takeUnless { autoSpeechPolicy.allows(it.second) }?.first
+        }
+        staleToken?.let(::stopIfToken)
+    }
+
+    fun captureAutoReply(sessionId: String): AutoReplySpeechPolicy.Ticket? = autoSpeechPolicy.capture(sessionId)
+
+    /** Synchronous completion callbacks keep their request owner, never the current UI selection. */
+    fun <T> withAutoReplyOwner(owner: AutoReplySpeechPolicy.Ticket?, block: () -> T): T {
+        val previous = autoReplyOwner.get()
+        autoReplyOwner.set(owner)
+        try { return block() } finally { autoReplyOwner.set(previous) }
+    }
+
+    private fun isPlaybackCurrent(token: Long): Boolean = activeSpeakToken.get() == token &&
+        (activeAutoReply?.takeIf { it.first == token }?.let { autoSpeechPolicy.allows(it.second) && !voiceInputActive } != false)
 
     /**
      * Barge-in: immediately silences any active TTS (regular or streaming) when the user taps the mic
@@ -207,6 +231,7 @@ class TtsManager(private val context: Context) {
      */
     fun onUserMicStarted(owner: String? = null) {
         if (owner == null) micSuppressionCount.incrementAndGet() else ownedMicrophones.add(owner)
+        autoSpeechPolicy.invalidate()
         stop()
     }
 
@@ -218,10 +243,12 @@ class TtsManager(private val context: Context) {
     fun isVoiceInputSuppressingAutoSpeak(): Boolean = voiceInputActive
 
     fun speakAutoReply(messageId: String?, rawText: String, settings: VoiceSettings) {
+        val owner = autoReplyOwner.get() ?: return
+        if (!autoSpeechPolicy.allows(owner)) return
         if (voiceInputActive || !settings.autoSpeakReplies || settings.streamSpeakReplies || rawText.isBlank()) return
         // Avoid double-speaking if the user switched STREAMING -> AFTER_REPLY mid-run.
         if (System.currentTimeMillis() - lastStreamedFinishedAtMs < 3_000L) return
-        speak(messageId, rawText, settings)
+        speakWithOwner(messageId, rawText, settings, owner)
     }
 
     fun stopIfToken(token: Long) {
@@ -231,7 +258,8 @@ class TtsManager(private val context: Context) {
         }
     }
 
-    fun startStreaming(settings: VoiceSettings): Long {
+    fun startStreaming(settings: VoiceSettings, owner: AutoReplySpeechPolicy.Ticket?): Long {
+        if (owner == null || !autoSpeechPolicy.allows(owner) || voiceInputActive) return 0L
         stop()
         if (voiceInputActive) return 0L
         val wake = Channel<Unit>(Channel.CONFLATED)
@@ -243,7 +271,10 @@ class TtsManager(private val context: Context) {
             streamWake = wake
         }
 
-        val token = cancelPlayback(resetState = false)
+        val token = synchronized(playbackLock) {
+            if (!autoSpeechPolicy.allows(owner) || voiceInputActive) return 0L
+            cancelPlayback(resetState = false).also { activeAutoReply = it to owner }
+        }
         activeStreamingToken.set(token)
         beginLatencyMeasurement(token)
         liveSpeed.set(clampTtsSpeed(settings.ttsSpeed))
@@ -456,7 +487,7 @@ class TtsManager(private val context: Context) {
             }
         }
         synchronized(playbackLock) {
-            streamJob = launched
+            if (isPlaybackCurrent(token)) streamJob = launched else launched.cancel()
         }
         return token
     }
@@ -497,9 +528,10 @@ class TtsManager(private val context: Context) {
         }
     }
 
-    fun updateStreaming(messageId: String, visibleText: String) {
+    fun updateStreaming(messageId: String, visibleText: String, token: Long) {
         val wake: Channel<Unit>
         synchronized(streamInputLock) {
+            if (token <= 0L || activeStreamingToken.get() != token || !isPlaybackCurrent(token)) return
             val ch = streamWake ?: return
             if (streamClosed) return
             val prevId = streamCurrentMessageId
@@ -515,9 +547,10 @@ class TtsManager(private val context: Context) {
         wake.trySend(Unit)
     }
 
-    fun finishStreaming() {
+    fun finishStreaming(token: Long) {
         val wake: Channel<Unit>
         synchronized(streamInputLock) {
+            if (token <= 0L || activeStreamingToken.get() != token || !isPlaybackCurrent(token)) return
             val ch = streamWake ?: return
             streamClosed = true
             wake = ch
@@ -528,13 +561,22 @@ class TtsManager(private val context: Context) {
     }
 
     fun speak(messageId: String?, rawText: String, settings: VoiceSettings) {
+        speakWithOwner(messageId, rawText, settings, null)
+    }
+
+    private fun speakWithOwner(messageId: String?, rawText: String, settings: VoiceSettings,
+        owner: AutoReplySpeechPolicy.Ticket?) {
+        if (owner != null && (!autoSpeechPolicy.allows(owner) || voiceInputActive)) return
         clearStreamSession()
         val clean = sanitizeForSpeech(rawText, settings.skipCodeInTts)
         if (clean.isBlank()) {
             stop()
             return
         }
-        val token = cancelPlayback(resetState = false)
+        val token = synchronized(playbackLock) {
+            if (owner != null && (!autoSpeechPolicy.allows(owner) || voiceInputActive)) return
+            cancelPlayback(resetState = false).also { activeAutoReply = owner?.let { ticket -> it to ticket } }
+        }
         beginLatencyMeasurement(token)
         liveSpeed.set(clampTtsSpeed(settings.ttsSpeed))
 
@@ -548,9 +590,12 @@ class TtsManager(private val context: Context) {
             return
         }
 
-        _isSpeaking.value = true
-        _speakingMessageId.value = messageId
-        _lastError.value = null
+        synchronized(playbackLock) {
+            if (!isPlaybackCurrent(token)) return
+            _isSpeaking.value = true
+            _speakingMessageId.value = messageId
+            _lastError.value = null
+        }
 
         val chunkChannel = Channel<SpeechTextChunk>(chunks.size.coerceAtLeast(1))
         for (chunk in chunks) {
@@ -577,7 +622,7 @@ class TtsManager(private val context: Context) {
             }
         }
         synchronized(playbackLock) {
-            speakJob = launched
+            if (isPlaybackCurrent(token)) speakJob = launched else launched.cancel()
         }
     }
 
@@ -586,6 +631,7 @@ class TtsManager(private val context: Context) {
         settings: VoiceSettings,
         token: Long
     ) {
+        if (!isPlaybackCurrent(token)) return
         focusController.requestPlaybackFocus(
             onTransientLoss = { pause() },
             onPermanentLoss = { stop() },
@@ -643,6 +689,7 @@ class TtsManager(private val context: Context) {
         val oldSpeakJob: Job?
         val oldAndroidTts: TextToSpeech?
         synchronized(playbackLock) {
+            activeAutoReply = null
             activeSpeechPlayer?.stop(); activeSpeechPlayer = null; activeSpeechSynthSpeed = 1f
             oldSpeakJob = speakJob
             speakJob = null
@@ -676,6 +723,7 @@ class TtsManager(private val context: Context) {
     }
 
     private fun formatTtsError(t: Throwable, settings: VoiceSettings? = null): String {
+        SpeechFailure.localized(context,t.message)?.let {return it}
         val cls = t::class.java.simpleName
         val rawMsg = t.message?.trim().orEmpty()
         val msg = VoiceTempFileCleaner.redactSecrets(rawMsg, voiceSecrets(settings))
@@ -852,7 +900,7 @@ class TtsManager(private val context: Context) {
         }
         try {
             for(prepared in audioChannel) {
-                if(activeSpeakToken.get()!=token || !isActive) break
+                if(!isPlaybackCurrent(token) || !isActive) break
                 _playbackProgress.value=SpeechPlaybackProgress(
                     phase=if(_isPaused.value) SpeechPlaybackPhase.PAUSED else SpeechPlaybackPhase.REQUESTING,
                     spokenText=prepared.item.text,operationId=trace.operationId,chunk=prepared.index)
@@ -867,7 +915,7 @@ class TtsManager(private val context: Context) {
                 }
                 val decoder=SpeechStreamingPlayer(context)
                 val registered=synchronized(playbackLock) {
-                    if(activeSpeakToken.get()!=token || !isActive) false else {
+                    if(!isPlaybackCurrent(token) || !isActive) false else {
                         activeSpeechPlayer=decoder; activeSpeechSynthSpeed=format.synthesizedSpeed
                         _playbackProgress.value=SpeechPlaybackProgress(
                             phase=if(_isPaused.value) SpeechPlaybackPhase.PAUSED else SpeechPlaybackPhase.BUFFERING,
@@ -879,7 +927,7 @@ class TtsManager(private val context: Context) {
                 if(!registered) {prepared.audio.close();break}
                 try {
                     decoder.play(prepared.audio,(liveSpeed.get()/format.synthesizedSpeed).coerceIn(.25f,4f),_isPaused.value,
-                        current={activeSpeakToken.get()==token},
+                        current={isPlaybackCurrent(token)},
                         onPlaying={
                             if(activeSpeakToken.get()==token && !_isPaused.value) _playbackProgress.value=_playbackProgress.value.copy(phase=SpeechPlaybackPhase.PLAYING)
                             trace.event(prepared.index,"player_playing",prepared.item.text.length)
@@ -920,7 +968,7 @@ class TtsManager(private val context: Context) {
         var idx = 0
 
         for (item in chunkChannel) {
-            if (activeSpeakToken.get() != token || !currentCoroutineContext().isActive) break
+            if (!isPlaybackCurrent(token) || !currentCoroutineContext().isActive) break
             val chunk = item.text.trim()
             if (chunk.isEmpty()) continue
 
@@ -1020,7 +1068,13 @@ class TtsManager(private val context: Context) {
                 val uttId = "fm_${token}_${idx}_${System.nanoTime()}"
                 val waiter = CompletableDeferred<Unit>()
                 utteranceWaiters[uttId] = waiter
-                val res = tts.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, uttId)
+                val res = synchronized(playbackLock) {
+                    if (!isPlaybackCurrent(token)) {
+                        utteranceWaiters.remove(uttId)
+                        return
+                    }
+                    tts.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, uttId)
+                }
                 if (res != TextToSpeech.SUCCESS) {
                     utteranceWaiters.remove(uttId)
                     error("Android TTS failed to enqueue utterance (code $res)")
@@ -1254,18 +1308,22 @@ class TtsManager(private val context: Context) {
             }
         }
 
+        private fun malformedSpeakerCatalog(code: String): Nothing =
+            throw IOException("Invalid XTTS speaker catalog ($code)")
+
         private fun readJsonString(cur: JsonCharCursor): String {
             cur.skipWhitespace()
-            if (cur.next() != '"'.code) error("Expected JSON string")
+            if (cur.next() != '"'.code) malformedSpeakerCatalog("EXPECTED_STRING")
             val sb = StringBuilder(32)
             while (true) {
                 val c = cur.next()
-                if (c < 0) error("Unexpected end of JSON string")
+                if (c < 0) malformedSpeakerCatalog("UNEXPECTED_EOF")
+                if (c < 0x20) malformedSpeakerCatalog("UNESCAPED_CONTROL_CHARACTER")
                 when (c) {
                     '"'.code -> return sb.toString()
                     '\\'.code -> {
                         val esc = cur.next()
-                        if (esc < 0) error("Unterminated escape sequence in JSON")
+                        if (esc < 0) malformedSpeakerCatalog("UNTERMINATED_ESCAPE")
                         when (esc) {
                             '"'.code -> sb.append('"')
                             '\\'.code -> sb.append('\\')
@@ -1276,14 +1334,22 @@ class TtsManager(private val context: Context) {
                             'r'.code -> sb.append('\r')
                             't'.code -> sb.append('\t')
                             'u'.code -> {
-                                val hex = CharArray(4) {
+                                var value = 0
+                                repeat(4) {
                                     val h = cur.next()
-                                    if (h < 0) error("Unterminated \\uXXXX")
-                                    h.toChar()
+                                    if (h < 0) malformedSpeakerCatalog("UNTERMINATED_UNICODE_ESCAPE")
+                                    val digit = when (h) {
+                                        in '0'.code..'9'.code -> h - '0'.code
+                                        in 'a'.code..'f'.code -> h - 'a'.code + 10
+                                        in 'A'.code..'F'.code -> h - 'A'.code + 10
+                                        else -> -1
+                                    }
+                                    if (digit < 0) malformedSpeakerCatalog("INVALID_UNICODE_ESCAPE")
+                                    value = value * 16 + digit
                                 }
-                                sb.append(String(hex).toInt(16).toChar())
+                                sb.append(value.toChar())
                             }
-                            else -> sb.append(esc.toChar())
+                            else -> malformedSpeakerCatalog("INVALID_ESCAPE")
                         }
                     }
                     else -> sb.append(c.toChar())
@@ -1294,16 +1360,17 @@ class TtsManager(private val context: Context) {
         private fun consumeJsonValue(cur: JsonCharCursor, out: StringBuilder? = null) {
             cur.skipWhitespace()
             val first = cur.peek()
-            if (first < 0) error("Unexpected end of JSON value")
+            if (first < 0) malformedSpeakerCatalog("UNEXPECTED_EOF")
+            if (first == ','.code || first == '}'.code || first == ']'.code) malformedSpeakerCatalog("EXPECTED_VALUE")
             if (first == '{'.code || first == '['.code) {
                 var depth = 0
                 var inString = false
                 var escaped = false
                 while (true) {
                     val c = cur.next()
-                    if (c < 0) break
+                    if (c < 0) malformedSpeakerCatalog("UNEXPECTED_EOF")
                     if (out != null) {
-                        if (out.length >= 8 * 1024 * 1024) error("Speaker object exceeds 8 MB")
+                        if (out.length >= 8 * 1024 * 1024) malformedSpeakerCatalog("SPEAKER_OBJECT_TOO_LARGE")
                         out.append(c.toChar())
                     }
                     if (inString) {
@@ -1331,7 +1398,7 @@ class TtsManager(private val context: Context) {
                 var escaped = false
                 while (true) {
                     val c = cur.next()
-                    if (c < 0) break
+                    if (c < 0) malformedSpeakerCatalog("UNEXPECTED_EOF")
                     out?.append(c.toChar())
                     if (escaped) {
                         escaped = false
@@ -1362,7 +1429,7 @@ class TtsManager(private val context: Context) {
         fun extractSpeakerNamesFromStream(reader: Reader): List<String> {
             val cur = JsonCharCursor(reader)
             cur.skipWhitespace()
-            if (cur.next() != '{'.code) return emptyList()
+            if (cur.next() != '{'.code) malformedSpeakerCatalog("EXPECTED_OBJECT")
             val names = mutableListOf<String>()
             cur.skipWhitespace()
             if (cur.peek() == '}'.code) {
@@ -1372,14 +1439,14 @@ class TtsManager(private val context: Context) {
             while (true) {
                 val key = readJsonString(cur)
                 cur.skipWhitespace()
-                if (cur.next() != ':'.code) error("Expected ':' after speaker name")
+                if (cur.next() != ':'.code) malformedSpeakerCatalog("EXPECTED_COLON")
                 names += key
                 consumeJsonValue(cur, out = null)
                 cur.skipWhitespace()
                 val sep = cur.next()
                 if (sep == ','.code) continue
-                if (sep == '}'.code || sep < 0) break
-                error("Expected ',' or '}' in /studio_speakers")
+                if (sep == '}'.code) break
+                malformedSpeakerCatalog(if (sep < 0) "UNEXPECTED_EOF" else "EXPECTED_SEPARATOR")
             }
             return names
         }
@@ -1394,7 +1461,7 @@ class TtsManager(private val context: Context) {
         ): Pair<String, String>? {
             val cur = JsonCharCursor(reader)
             cur.skipWhitespace()
-            if (cur.next() != '{'.code) return null
+            if (cur.next() != '{'.code) malformedSpeakerCatalog("EXPECTED_OBJECT")
             cur.skipWhitespace()
             if (cur.peek() == '}'.code) {
                 cur.next()
@@ -1405,7 +1472,7 @@ class TtsManager(private val context: Context) {
             while (true) {
                 val key = readJsonString(cur)
                 cur.skipWhitespace()
-                if (cur.next() != ':'.code) error("Expected ':' after speaker name")
+                if (cur.next() != ':'.code) malformedSpeakerCatalog("EXPECTED_COLON")
                 val allowed = sanitizeVoiceName(key) != null
                 val exactMatch = allowed && cleanTarget != null && key.equals(cleanTarget, ignoreCase = true)
                 val takeAsFallback = allowed && fallbackMatch == null
@@ -1423,8 +1490,8 @@ class TtsManager(private val context: Context) {
                 cur.skipWhitespace()
                 val sep = cur.next()
                 if (sep == ','.code) continue
-                if (sep == '}'.code || sep < 0) break
-                error("Expected ',' or '}' in /studio_speakers")
+                if (sep == '}'.code) break
+                malformedSpeakerCatalog(if (sep < 0) "UNEXPECTED_EOF" else "EXPECTED_SEPARATOR")
             }
             return fallbackMatch
         }
@@ -1619,7 +1686,12 @@ class TtsManager(private val context: Context) {
                     }
                     lastErr = e
                     if (attempt >= maxAttempts) throw e
-                    Thread.sleep(250L)
+                    // Poll cancellation even during the retry delay. Default policy retries once.
+                    val steps = 5 shl (attempt - 1).coerceIn(0, 3)
+                    repeat(steps) {
+                        if (call.isCanceled() || !isStillActive()) throw CancellationException("TTS request cancelled")
+                        Thread.sleep(50L)
+                    }
                 } finally {
                     onCallEnded(call)
                 }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">Block einklappen</string>
+    <string name="inline_expand_block">Block ausklappen</string>
+</resources>

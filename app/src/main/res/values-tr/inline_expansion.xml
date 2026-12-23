@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">Bloğu daralt</string>
+    <string name="inline_expand_block">Bloğu genişlet</string>
+</resources>

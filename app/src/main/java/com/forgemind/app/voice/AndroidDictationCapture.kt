@@ -35,14 +35,23 @@ class AndroidDictationCapture(private val context: Context, private val settings
             return parts.joinToString(" ")
         }
         val file = File(context.cacheDir, "voice_in_${ticket.state.id}.wav")
+        val trace = DictationTrace.android(ticket.state.chatKind)
         try {
             recorder.startRecording(file).getOrThrow()
             ticket.awaitStop()
             currentCoroutineContext().ensureActive()
             val recorded = recorder.stopRecording() ?: return ""
+            trace.event(DictationTraceStage.AUDIO_READY, bytes = recorded.length(), silent = recorder.lastCaptureWasSilent.value)
             transcribing()
             // A finished recording must not silently open the microphone again as a fallback.
-            return SttHallucinationFilter.clean(stt.transcribeAudioFile(recorded, voice).getOrThrow())
+            val text = SttHallucinationFilter.clean(stt.transcribeAudioFile(recorded, voice).getOrThrow())
+            trace.event(DictationTraceStage.RESULT, chars = text.length)
+            return text
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            trace.event(DictationTraceStage.FAILED, failure = if (failure.message == "STT_NO_SPEECH")
+                DictationTraceFailure.NO_SPEECH else DictationTraceFailure.OTHER)
+            throw failure
         } finally { recorder.cancelRecording(); file.delete() }
     }
     override fun requestStop() { stt.stopAndroidSpeech() }

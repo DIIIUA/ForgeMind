@@ -200,7 +200,7 @@ class SttManager(
             throw cancelled
         } catch (t: Throwable) {
             val safeMsg = VoiceTempFileCleaner.redactSecrets(
-                t.message ?: t::class.java.simpleName,
+                SpeechFailure.localized(context,t.message) ?: t.message ?: t::class.java.simpleName,
                 secretsToRedact
             )
             Result.failure(IllegalStateException(safeMsg, t))

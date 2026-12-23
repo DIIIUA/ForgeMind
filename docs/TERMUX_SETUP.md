@@ -39,3 +39,11 @@ The helper script is bundled in the main APK. Only missing Python/tmux packages 
 On Android 11+, connect to Wi-Fi and enable Developer options → Wireless debugging. Start notification pairing from the guide, leave Android's pairing-code dialog open, and enter the code in the ForgeMind notification. After the app verifies a local shell connection, select permissions and apply them. Manual pairing/connection ports are available as a fallback; they are separate ports. OEM restrictions can require additional manual confirmation. MediaProjection retains its system consent dialog.
 
 After reboot, wireless debugging or the helper may need to be restarted/reconnected. Pairing keys and helper credentials are device-local and excluded from settings exports. Do not erase existing helper state during recovery without checking its running tasks.
+
+## Release 0.2.72
+
+В демо используется отдельный помощник Termux. Дополнительный APK моста нужен только для соответствующего варианта подключения Full. Обновление основного приложения не устанавливает APK моста. В новой версии моста завершение терминала освобождает место, а код выхода можно получить и после этого. Для долгих команд используйте фоновые задачи. Если результат команды неизвестен, проверьте состояние перед повтором.
+
+The optional APK bridge and the Termux helper use distinct transports. Installing ForgeMind does not install a companion bridge. In the updated bridge, up to 16 active terminals per owner are allowed. Completed terminals release their slots. Recent exit codes remain available until closed or evicted. Synchronous commands have a concurrency limit of two. Inspect the task state before retrying an operation with an unknown outcome.
+
+The relative links in the [upstream notice](../terminal-emulator-remote/UPSTREAM_LICENSE.md) refer to the pinned Termux tree. Open [terminal-view](https://github.com/termux/termux-app/tree/5b657c6adf4304e5198951ce815fe0205dcac29c/terminal-view), [terminal-emulator](https://github.com/termux/termux-app/tree/5b657c6adf4304e5198951ce815fe0205dcac29c/terminal-emulator) or the [termux-shared license](https://github.com/termux/termux-app/blob/5b657c6adf4304e5198951ce815fe0205dcac29c/termux-shared/LICENSE.md) there.

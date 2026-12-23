@@ -80,3 +80,12 @@ fun VoiceSettings.preserveRealtimeFrom(current: VoiceSettings): VoiceSettings = 
     handsFreeBackend = current.handsFreeBackend, realtimeProvider = current.realtimeProvider,
     realtimeOpenAi = current.realtimeOpenAi, realtimeGemini = current.realtimeGemini,
     realtimeGrok = current.realtimeGrok, realtimeCustom = current.realtimeCustom)
+
+/** Compare the settings projected for this conversation, not another chat's global backend.
+ * Preserves the existing stale-form guard before resolving any protected credentials. */
+fun VoiceSettings.requireRealtimeSessionUnchanged(expected: VoiceSettings) {
+    check(handsFreeBackend == expected.handsFreeBackend && realtimeProvider == expected.realtimeProvider &&
+        realtimeProfile() == expected.realtimeProfile() && activeRealtimeConnectionId == expected.activeRealtimeConnectionId) {
+        "voice_settings_changed"
+    }
+}

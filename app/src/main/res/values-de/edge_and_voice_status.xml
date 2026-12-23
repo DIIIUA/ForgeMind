@@ -1,0 +1,17 @@
+<resources>
+    <string name="edge_mcp_unavailable">MCP-Server nicht verfügbar</string>
+    <string name="edge_setting_unavailable">Einstellung nicht verfügbar</string>
+    <string name="edge_action_unavailable">Diese nicht verfügbare Taste ändern oder entfernen</string>
+    <string name="live_context_waiting">Warte auf Kontextdaten…</string>
+    <string name="live_context_previous">Vorherige Verbindung · %1$d Token. Warte auf neue Daten…</string>
+    <string name="live_context_saved_usage">Zuletzt gespeichert · %1$d Token</string>
+    <string name="speech_error_voice_required">Stimme wählen oder ID eingeben.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s · Anfragelimit oder Überlastung. Bitte später erneut versuchen.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s · Guthaben, Ausgabenlimit und laufende Anfragen prüfen.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s · Gemeinsames Limit kostenloser Modelle erreicht. Bitte warten.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s · Anbieter ausgelastet. Bitte später versuchen.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s · Warte, bis laufende Anfragen das Guthaben freigeben.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s · Ausgabenlimit des API-Schlüssels erreicht.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s · Guthaben reicht nicht aus.</string>
+    <string name="live_context_ring_reference">Ring · %1$d Token. Ein starker Anstieg erfordert einen zweiten Messwert im Modellfenster.</string>
+</resources>

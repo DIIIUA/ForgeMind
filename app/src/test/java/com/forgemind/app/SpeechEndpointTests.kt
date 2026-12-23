@@ -18,6 +18,40 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 class SpeechEndpointTests {
+    @Test fun openRouterSpeechCatalogsUseTheTaskEndpointsAndRespectExplicitPaths() {
+        val stt=endpoint(SpeechHttpProtocol.OPENAI,SpeechEndpointRole.STT,"https://openrouter.ai/api/v1/audio/transcriptions")
+        val sttUrls=SpeechHttpCatalog.urls(stt,false)
+        assertEquals("/api/v1/audio/transcriptions/models",sttUrls.first().encodedPath)
+        assertEquals("transcription",sttUrls[1].queryParameter("output_modalities"))
+        assertEquals("/api/alpha/realtime/models",sttUrls.last().encodedPath)
+        val tts=stt.copy(role=SpeechEndpointRole.TTS,url="https://openrouter.ai/api/v1/audio/speech")
+        val ttsUrls=SpeechHttpCatalog.urls(tts,false)
+        assertEquals("/api/v1/audio/speech/models",ttsUrls.first().encodedPath)
+        assertEquals("speech",ttsUrls[1].queryParameter("output_modalities"))
+        assertEquals("/api/alpha/realtime/models",ttsUrls.last().encodedPath)
+        val explicit=stt.copy(options=stt.options.copy(modelsPath="/my/catalog"))
+        assertEquals(listOf("/my/catalog"),SpeechHttpCatalog.urls(explicit,false).map {it.encodedPath})
+        val compatible=stt.copy(url="https://openrouter.ai.example.org/api/v1/audio/transcriptions")
+        assertEquals(listOf("/api/v1/models"),SpeechHttpCatalog.urls(compatible,false).map {it.encodedPath})
+        assertTrue(SpeechHttpCatalog.urls(stt,false).all {it.host=="openrouter.ai"})
+        val oldGeneric=stt.copy(options=stt.options.copy(modelsPath="/api/v1/models",catalogDialect=SpeechCatalogDialect.OPENAI))
+        assertEquals(sttUrls,SpeechHttpCatalog.urls(oldGeneric,false))
+        assertFalse(SpeechHttpCatalog.isNativeOpenAi(oldGeneric))
+        val body=Json.parseToJsonElement("""{"data":[{"id":"nvidia/parakeet-tdt-0.6b-v3","name":"Parakeet"}]}""")
+        assertEquals("nvidia/parakeet-tdt-0.6b-v3",SpeechHttpCatalog.parseEndpoint(body,oldGeneric,false).single().id)
+    }
+    @Test fun openRouterVoiceListUsesOnlyTheSelectedModelsPublishedVoices() {
+        val tts=endpoint(SpeechHttpProtocol.OPENAI,url="https://openrouter.ai/api/v1/audio/speech")
+            .copy(model="test/speech-model",options=SpeechHttpOptions(protocol=SpeechHttpProtocol.OPENAI,catalogDialect=SpeechCatalogDialect.OPENAI))
+        val body=Json.parseToJsonElement("""{"data":[
+            {"id":"other/model","output_modalities":[{"type":"speech","supported_parameters":{"voice":{"type":"enum","values":["not-this-voice"]}}}]},
+            {"id":"test/speech-model","output_modalities":[{"type":"speech","supported_parameters":{"voice":{"type":"enum","values":["voice-a","voice-b"]}}}],"endpoints":[{"output_modalities":[{"type":"speech","supported_parameters":{"voice":{"type":"enum","values":["voice-b","voice-c"]}}}]}]}
+        ]}""")
+        assertEquals(listOf("voice-a","voice-b","voice-c"),SpeechHttpCatalog.parseEndpoint(body,tts,true).map {it.id})
+        assertEquals("/api/v1/audio/speech/models/test/speech-model",SpeechHttpCatalog.urls(tts,true).single().encodedPath)
+        assertEquals(emptyList<VoiceCatalogOption>(),SpeechHttpCatalog.parseEndpoint(body,tts.copy(model="missing"),true))
+    }
+
     private fun endpoint(protocol: SpeechHttpProtocol, role: SpeechEndpointRole = SpeechEndpointRole.TTS,
         url: String = "https://speech.example/v1/audio/speech") = SpeechHttpEndpoint(role, url,
         "chosen-model", "chosen-voice", "ru-RU", "PRIVATE_TEST_KEY", SpeechHttpOptions(protocol = protocol))

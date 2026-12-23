@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.forgemind.app.accessibility.ForgeAccessibilityService
 import com.forgemind.app.data.model.preserveRealtimeFrom
+import com.forgemind.app.data.model.requireRealtimeSessionUnchanged
 import com.forgemind.app.data.model.realtimeProfile
 import com.forgemind.app.data.model.SpeechConnections
 import com.forgemind.app.data.model.SpeechConnection
@@ -138,11 +139,11 @@ class SettingsRepository(private val context: Context,
     fun resolveRealtimeConfig(voice: VoiceSettings, independentKey: String? = null): ProviderConfig? =
         resolveRealtimeConnection(voice, _providerConfigs.value, independentKey ?: if (voice.activeRealtimeConnectionId.isNotBlank()) speechCredentials(voice.activeRealtimeConnectionId).key else realtimeOwnKey(voice.realtimeProvider))
 
-    suspend fun resolveRealtimeSession(expected: VoiceSettings): ProviderConfig? = configurationGate.write {
+    suspend fun resolveRealtimeSession(expected: VoiceSettings,
+        projection: suspend (VoiceSettings) -> VoiceSettings? = { it }): ProviderConfig? = configurationGate.write {
         voiceSettingsMutex.withLock {
-            val current = _voiceSettings.value
-            check(current.handsFreeBackend == expected.handsFreeBackend && current.realtimeProvider == expected.realtimeProvider &&
-                current.realtimeProfile() == expected.realtimeProfile() && current.activeRealtimeConnectionId == expected.activeRealtimeConnectionId) { "voice_settings_changed" }
+            val current = projection(_voiceSettings.value) ?: error("voice_settings_changed")
+            current.requireRealtimeSessionUnchanged(expected)
             resolveRealtimeConfig(current)
         }
     }

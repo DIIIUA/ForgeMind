@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">ブロックを折りたたむ</string>
+    <string name="inline_expand_block">ブロックを展開する</string>
+</resources>

@@ -2851,4 +2851,8 @@ Para abrirla en tu teléfono: abre la aplicación del sistema Archivos / Gestor 
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">Elige OpenAI Realtime en los detalles de OpenRouter.</string>
+    <string name="voice_openrouter_catalog_hint">Aquí aparecen los modelos de conversación. Configura la transcripción en STT y la síntesis en TTS.</string>
+    <string name="speech_catalog_voices_unpublished">Este modelo no publica voces. Si hace falta, introduce el ID manualmente.</string>
+    <string name="speech_ws_inworld_hint">Síntesis en directo por una conexión. El chat sigue gestionando las respuestas y el micrófono.</string>
 </resources>

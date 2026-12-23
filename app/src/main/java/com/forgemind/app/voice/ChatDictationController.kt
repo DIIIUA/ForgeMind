@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 enum class DictationDelivery { SEND, DRAFT }
 data class ChatDictationState(val id: String, val sessionId: String, val mode: DictationMode,
     val windowed: Boolean, val transcribing: Boolean = false, val delivery: DictationDelivery = DictationDelivery.SEND,
-    val origin: VoiceInputOrigin = VoiceInputOrigin.chat(windowed))
+    val origin: VoiceInputOrigin = VoiceInputOrigin.chat(windowed), val chatKind: DictationChatKind = DictationChatKind.UNKNOWN)
 
 class DictationTicket(val state: ChatDictationState) {
     private val stop = CompletableDeferred<Unit>()
@@ -46,9 +46,9 @@ class ChatDictationController(private val coordinator: VoiceCaptureCoordinator, 
 
     @Synchronized fun start(sessionId: String, mode: DictationMode, windowed: Boolean,
         onText: suspend (ChatDictationState, String) -> Unit, onError: (String) -> Unit,
-        origin: VoiceInputOrigin = VoiceInputOrigin.chat(windowed)): String? {
+        origin: VoiceInputOrigin = VoiceInputOrigin.chat(windowed), chatKind: DictationChatKind = DictationChatKind.UNKNOWN): String? {
         if (sessionId.isBlank() || job?.isCompleted == false || !coordinator.captureBusy.compareAndSet(false, true)) return null
-        val owned = DictationTicket(ChatDictationState(UUID.randomUUID().toString(), sessionId, mode, windowed, origin = origin))
+        val owned = DictationTicket(ChatDictationState(UUID.randomUUID().toString(), sessionId, mode, windowed, origin = origin, chatKind = chatKind))
         ticket = owned; _state.value = owned.state
         val microphoneStarted = AtomicBoolean(false)
         val microphoneFinished = AtomicBoolean(false)

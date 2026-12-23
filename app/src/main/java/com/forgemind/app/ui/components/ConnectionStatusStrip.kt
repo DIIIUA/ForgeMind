@@ -120,6 +120,9 @@ internal fun buildConnectionStatusColors(
     }
 }
 
+// produceState owns and cancels the observer. The onResume entry in lint's call graph is
+// Compose initialization, not repeat registration from an Activity lifecycle callback.
+@android.annotation.SuppressLint("RepeatOnLifecycleWrongUsage")
 @Composable
 fun ConnectionStatusStrip(
     mcpServers: List<McpServerEntity>,

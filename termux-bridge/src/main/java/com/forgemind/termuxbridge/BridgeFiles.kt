@@ -76,14 +76,15 @@ class BridgeFiles(context: Context) {
                 policy.mutable(path)
                 val file = policy.lexical(path)
                 // No following directory symlinks during traversal. Revalidate each affected path.
-                fun remove(item: File) {
+                fun remove(item: File, depth: Int) {
+                    require(depth <= 128) { "Directory nesting exceeds the deletion limit" }
                     policy.mutable(item.path)
                     if (Files.isDirectory(item.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                        for (child in item.listFiles() ?: error("Cannot list directory")) remove(child)
+                        for (child in item.listFiles() ?: error("Cannot list directory")) remove(child, depth + 1)
                     }
                     Files.deleteIfExists(item.toPath())
                 }
-                remove(file)
+                remove(file, 0)
                 Bundle().apply { putBoolean("deleted", true) }
             }
             else -> error("Unsupported file operation")

@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">Replier le bloc</string>
+    <string name="inline_expand_block">Déplier le bloc</string>
+</resources>

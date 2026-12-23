@@ -39,6 +39,7 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
     @Volatile private var track: AudioTrack? = null
     @Volatile private var muted = false
     private val captureReads = VoiceCaptureReadGate()
+    private val playbackEcho = VoicePlaybackEchoGuard(inputRate)
     @Volatile private var outputFocusLost = false
     @Volatile private var closed = false
     private var echo: AcousticEchoCanceler? = null
@@ -75,10 +76,11 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
                     if (!captureReads.accepts(captureTicket) || muted || closed) continue
                     if (count < 0) error("voice_capture_failed")
                     if (count == 0 || muted) { _amplitude.value = 0f; continue }
+                    val isPlaybackEcho = playbackEcho.isPlaybackEcho(samples,count)
                     var squares = 0.0
                     val pcm = ByteArray(count * 2)
                     for (i in 0 until count) {
-                        val value = samples[i].toInt()
+                        val value = if(isPlaybackEcho) 0 else samples[i].toInt()
                         pcm[i * 2] = value.toByte(); pcm[i * 2 + 1] = (value shr 8).toByte()
                         squares += value.toDouble() * value
                     }
@@ -109,7 +111,10 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
                                 if (playingItem?.id != itemId || playingItem?.contentIndex != contentIndex)
                                     playingItem = PlayingItem(itemId, contentIndex, writtenFrames.get())
                                 player.write(pcm, offset, minOf(1920, pcm.size - offset), AudioTrack.WRITE_BLOCKING).also {
-                                    if (it > 0) writtenFrames.addAndGet(it.toLong() / 2)
+                                    if (it > 0) {
+                                        writtenFrames.addAndGet(it.toLong() / 2)
+                                        playbackEcho.wrotePlayback(pcm,offset,it)
+                                    }
                                 }
                             }
                         }
@@ -153,6 +158,10 @@ class RealtimeAudio(context: Context, private val scope: CoroutineScope, private
         val player = track ?: return false
         val head = runCatching { player.playbackHeadPosition.toLong().and(0xffffffffL) }.getOrDefault(writtenFrames.get())
         return head < writtenFrames.get()
+    }
+    fun hasPendingOutput(): Boolean {
+        val version = epoch.get()
+        return _speaking.value || pendingPackets.values.any { it == version } || hardwarePending()
     }
     suspend fun awaitOutputDrained() {
         val version = epoch.get()

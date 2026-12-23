@@ -20,6 +20,7 @@ import com.forgemind.app.data.model.AgentSettings
 import com.forgemind.app.data.model.AttachmentKind
 import com.forgemind.app.data.model.ChatAttachment
 import com.forgemind.app.data.model.ConversationBranching
+import com.forgemind.app.data.model.isSparkDialogue
 import com.forgemind.app.data.model.LlmRole
 import com.forgemind.app.data.model.PendingApproval
 import com.forgemind.app.data.model.ProviderConfig
@@ -100,7 +101,9 @@ class AgentEngine(
     private val onRunBecameIdle: (() -> Unit)? = null,
     private val onSessionRunFinished: ((String) -> Unit)? = null,
     private val messageTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
-    private val ownerApprovalWaitMs: Long = PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS
+    private val ownerApprovalWaitMs: Long = PendingApproval.DEFAULT_MAX_APPROVAL_WAIT_MS,
+    private val sparkTextSender: (suspend (String,String,List<ChatAttachment>)->Unit)? = null,
+    private val sparkPreparedSender: (suspend (String,List<ChatMessageEntity>,String)->Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val voiceApplicationJobs by lazy { com.forgemind.app.voice.realtime.VoiceApplicationJobs(scope,
@@ -127,12 +130,17 @@ class AgentEngine(
         toolRegistry.permissionToolSpecs(),settingsRepo.agentSettings.value.enableTools,
         settingsRepo.agentSettings.value.codeModeTools,maxChars)
 
+    fun voiceDirectToolSpecs(): List<LlmToolSpec> =
+        toolRegistry.permissionToolSpecs().filter { it.name == "schedule_manage" }
+
     fun recoverVoiceApplicationHistory() { voiceHistoryMirror.start() }
 
     fun voiceApplicationCatalog(source: com.forgemind.app.voice.realtime.VoiceParticipant,
         names: Set<String> = emptySet()): kotlinx.serialization.json.JsonObject = buildJsonObject {
         if(!voiceToolsEnabled(source)) { put("status","tools_disabled_or_voice_closed"); return@buildJsonObject }
         put("status","available")
+        put("total_tools",toolRegistry.permissionToolSpecs().size)
+        put("complete_catalogue",names.isEmpty())
         val compatibility=ToolCallCompatibility(toolRegistry.permissionToolSpecs())
         val canonical=names.mapNotNull {runCatching {compatibility.resolveName(it)}.getOrNull()}.toSet()
         put("tools", buildJsonArray { toolRegistry.permissionToolSpecs().filter { names.isEmpty() || it.name in canonical }.forEach { spec ->
@@ -141,7 +149,7 @@ class AgentEngine(
                 if(names.isNotEmpty()) put("parameters",spec.parametersSchema)
             })
         } })
-        put("usage","All application tools are addressable through app_tool_start. Request schemas by names before calling. Permissions are shared with the target chat. Long work returns a job ID immediately; read paged results. Code Mode and MCP keep their normal inner-tool permission checks.")
+        put("usage","This is the registered application catalogue, not only the native chat functions. schedule_manage is the application scheduler. All listed commands are addressable through app_tool_start; schedule_manage is also a direct Live function. Request schemas by names before calling. Normal availability, target-chat permissions and fresh owner approvals for schedule mutations apply. Long work returns a job ID immediately; read paged results. Code Mode and MCP keep their normal inner-tool permission checks.")
     }
 
     suspend fun startVoiceApplicationTool(source: com.forgemind.app.voice.realtime.VoiceParticipant,
@@ -375,7 +383,9 @@ class AgentEngine(
         @Volatile var job: Job? = null,
         @Volatile var toolBatchTarget: Pair<String, String>? = null,
         @Volatile var streamToken: Long = 0L,
-        @Volatile var scheduledRunId: String? = null
+        @Volatile var scheduledRunId: String? = null,
+        @Volatile var sparkLive: Boolean = false,
+        @Volatile var forwardedToLive: Boolean = false
     )
 
     private val voiceTranscriptWrites = HashSet<String>()
@@ -398,15 +408,25 @@ class AgentEngine(
     private val startupCleanupDone = java.util.concurrent.atomic.AtomicBoolean(false)
     private var stopEpoch = 0L
 
-    fun setFocusedSession(sessionId: String?) {
+    @Volatile private var mainSurfaceSessionId: String? = null
+
+    fun setFocusedSession(sessionId: String?, mainSurface: Boolean = true) {
+        if (mainSurface) mainSurfaceSessionId = sessionId
+        streamingSpeech?.setFocusedSession(sessionId)
         synchronized(runStateLock) {
             focusedSessionId = sessionId
             syncLegacyRunFlowsLocked()
         }
     }
 
+    fun restoreMainSurfaceFocus() = setFocusedSession(mainSurfaceSessionId)
+
     fun isSessionRunning(sessionId: String): Boolean = synchronized(runStateLock) {
         activeRuns.containsKey(sessionId)
+    }
+
+    private fun speechToken(sessionId: String): Long = synchronized(runStateLock) {
+        activeRuns[sessionId]?.streamToken ?: 0L
     }
 
     fun activeVoiceRunId(sessionId: String): String? = synchronized(runStateLock) { activeRuns[sessionId]?.runToken }
@@ -754,23 +774,32 @@ class AgentEngine(
         }
     }
 
-    fun tryScheduledTurn(
+    suspend fun tryScheduledTurn(
         runId: String,
         sessionId: String,
         text: String,
         manageForegroundService: Boolean = false,
+        liveSparkTurn: (suspend () -> String)? = null,
         onFinished: (Boolean) -> Unit
-    ): Boolean = synchronized(runStateLock) {
+    ): Boolean {
+        val chat = sessionDao.getById(sessionId) ?: error("chat_missing")
+        val spark = chat.isSparkDialogue()
+        check(!spark || liveSparkTurn != null) { "spark_schedule_live_route_missing" }
+        return synchronized(runStateLock) {
         if (!canStartSlotLocked(sessionId)) return@synchronized false
         launchAgentJob(sessionId, null, scheduledRunId = runId, onFinished = { success ->
             onFinished(success)
-        }) {
+        }, sparkLive = spark, speechMode = if (spark) VoiceTurnSpeech.MUTED else VoiceTurnSpeech.DEFAULT,
+            runTokenOverride = if (spark) runId else null) {
             val session = sessionDao.getById(sessionId) ?: error("Чат удалён")
+            check(session.isSparkDialogue() == spark) { "scheduled_chat_mode_changed" }
+            if (spark) return@launchAgentJob liveSparkTurn!!.invoke()
             val view = ConversationBranching.resolve(messageDao.getForSession(sessionId), session.branchSelectionsJson)
             val parent = insertUserMessage(sessionId, view.activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY, text, emptyList())
             runAgentLoop(session, parent, manageForegroundService = manageForegroundService)
         }
         true
+        }
     }
 
     fun cancelScheduledTurn(runId: String) {
@@ -1036,7 +1065,7 @@ class AgentEngine(
             AgentForegroundService.startAndAwait(context, "")
             val speech = run.speechSettings ?: settingsRepo.voiceSettings.value
             if (run.streamingSpeech && speech.autoSpeakReplies && speech.streamSpeakReplies) {
-                val tok = streamingSpeech?.startStreaming(speech) ?: 0L
+                val tok = streamingSpeech?.startStreaming(speech, streamingSpeech.captureAutoReply(sessionId)) ?: 0L
                 synchronized(runStateLock) { activeRuns[sessionId]?.streamToken = tok }
                 run.onSpeechStarted?.invoke(tok)
             }
@@ -1233,46 +1262,54 @@ class AgentEngine(
         speechMode: VoiceTurnSpeech, onSpeechStarted: ((Long) -> Unit)?, onReplyComplete: ((String) -> Unit)?): Boolean {
         return launchAgentJob(sessionId, onReplyComplete, speechMode = speechMode, onSpeechStarted = onSpeechStarted) {
             val session = sessionDao.getById(sessionId) ?: return@launchAgentJob ""
-            val allMsgs = messageGraph(sessionId)
-            val resolved = ConversationBranching.resolve(allMsgs, session.branchSelectionsJson)
-            val parentKey = resolved.activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
-            val nextOrder = messageDao.getMaxOrderIndex(sessionId) + 1
-            val userMsg = ChatMessageEntity(
-                id = UUID.randomUUID().toString(),
-                sessionId = sessionId,
-                orderIndex = nextOrder,
-                role = LlmRole.USER.name,
-                content = userText,
-                attachmentsJson = LlmHttpFactory.json.encodeToString(attachments),
-                parentMessageId = parentKey
-            )
-            messageDao.upsert(userMsg)
-            val updatedSelections = ConversationBranching.withSelection(
-                session.branchSelectionsJson,
-                parentKey,
-                userMsg.id
-            )
-            if (updatedSelections != session.branchSelectionsJson) {
-                sessionDao.updateBranchSelections(session.id, updatedSelections)
-            }
+            com.forgemind.app.ui.ChatInteractionRouter.dispatch(sessionId,{session},spark={
+                val sender=sparkTextSender ?: error("spark_live_route_unavailable")
+                // Live owns the human row too; do not pre-seed and then re-send a duplicate turn.
+                sender(sessionId,userText,attachments)
+                synchronized(runStateLock) {activeRuns[sessionId]?.forwardedToLive=true}
+                ""
+            },ordinary={
+                val allMsgs = messageGraph(sessionId)
+                val resolved = ConversationBranching.resolve(allMsgs, session.branchSelectionsJson)
+                val parentKey = resolved.activeMessages.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
+                val nextOrder = messageDao.getMaxOrderIndex(sessionId) + 1
+                val userMsg = ChatMessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    orderIndex = nextOrder,
+                    role = LlmRole.USER.name,
+                    content = userText,
+                    attachmentsJson = LlmHttpFactory.json.encodeToString(attachments),
+                    parentMessageId = parentKey
+                )
+                messageDao.upsert(userMsg)
+                val updatedSelections = ConversationBranching.withSelection(
+                    session.branchSelectionsJson,
+                    parentKey,
+                    userMsg.id
+                )
+                if (updatedSelections != session.branchSelectionsJson) {
+                    sessionDao.updateBranchSelections(session.id, updatedSelections)
+                }
 
-            val isDefaultTitle = com.forgemind.app.data.model.DefaultChatTitles.isDefault(
-                session.title,
-                runCatching { context.getString(com.forgemind.app.R.string.floating_new_chat) }.getOrNull()
-            )
-            val autoTitle = if (isDefaultTitle && userText.isNotBlank()) {
-                userText.replace('\n', ' ').trim().take(42)
-            } else session.title
-            if (autoTitle != session.title) {
-                sessionDao.updateTitle(session.id, autoTitle)
-            } else {
-                sessionDao.touchUpdatedAt(session.id)
-            }
+                val isDefaultTitle = com.forgemind.app.data.model.DefaultChatTitles.isDefault(
+                    session.title,
+                    runCatching { context.getString(com.forgemind.app.R.string.floating_new_chat) }.getOrNull()
+                )
+                val autoTitle = if (isDefaultTitle && userText.isNotBlank()) {
+                    userText.replace('\n', ' ').trim().take(42)
+                } else session.title
+                if (autoTitle != session.title) {
+                    sessionDao.updateTitle(session.id, autoTitle)
+                } else {
+                    sessionDao.touchUpdatedAt(session.id)
+                }
 
-            runAgentLoop(
-                initialSession = session.copy(title = autoTitle, branchSelectionsJson = updatedSelections),
-                initialParentOverride = userMsg.id
-            )
+                runAgentLoop(
+                    initialSession = session.copy(title = autoTitle, branchSelectionsJson = updatedSelections),
+                    initialParentOverride = userMsg.id
+                )
+            })
         }
     }
 
@@ -1284,7 +1321,9 @@ class AgentEngine(
         val sessionId = messages.first().sessionId
         require(messages.all { it.sessionId == sessionId && it.id.startsWith("voice-") && it.role in setOf("USER", "ASSISTANT", "TOOL") && !it.isStreaming })
         val reserved = synchronized(runStateLock) {
-            if (maintenance || immediateHandoff || sessionId in activeRuns || sessionId in voiceTranscriptWrites) false
+            // A scheduled Spark turn reserves the run slot but its writer is the same Live
+            // conversation. Blocking its captions would deadlock completion on persistence.
+            if (maintenance || immediateHandoff || activeRuns[sessionId]?.sparkLive == false || sessionId in voiceTranscriptWrites) false
             else { voiceTranscriptWrites.add(sessionId); true }
         }
         if (!reserved) return false
@@ -1312,6 +1351,12 @@ class AgentEngine(
                 messageDao.upsert(existing.copy(content = message.content, role = message.role,
                     providerId = message.providerId, modelId = message.modelId, isStreaming = false))
                 continue
+            }
+            message.parentMessageId?.takeIf { message.role == LlmRole.ASSISTANT.name }?.let { anchor ->
+                check(anchor == ConversationBranching.ROOT_KEY || messageDao.getMessage(sessionId, anchor) != null) {
+                    "voice_retry_anchor_missing"
+                }
+                parent = anchor
             }
             messageDao.upsert(message.copy(orderIndex = ++order, parentMessageId = parent, isStreaming = false))
             selections = ConversationBranching.withSelection(selections, parent, message.id)
@@ -1515,6 +1560,7 @@ class AgentEngine(
         speechMode: VoiceTurnSpeech = VoiceTurnSpeech.DEFAULT,
         runTokenOverride: String? = null,
         onSpeechStarted: ((Long) -> Unit)? = null,
+        sparkLive: Boolean = false,
         block: suspend () -> String
     ): Boolean {
         val started = synchronized(runStateLock) {
@@ -1530,7 +1576,8 @@ class AgentEngine(
                 sessionId = sessionId,
                 runToken = runToken,
                 pauseGate = pauseGate,
-                scheduledRunId = scheduledRunId
+                scheduledRunId = scheduledRunId,
+                sparkLive = sparkLive
             )
             activeRuns[sessionId] = slot
             publishVoiceRun(com.forgemind.app.voice.realtime.VoiceChatRun(sessionId, runToken, "running"))
@@ -1542,7 +1589,7 @@ class AgentEngine(
             val prevCancelling = cancellingJobsBySession[sessionId]
             val pendingCancel = prevCancelling?.first
             val pendingToolTarget = prevCancelling?.second
-            val allowStreamingSpeech = (focusedSessionId == null || focusedSessionId == sessionId || activeRuns.size == 1)
+            val autoSpeechOwner = streamingSpeech?.captureAutoReply(sessionId)
             lateinit var launched: Job
             launched = scope.launch {
                 awaitCancellingJobBounded(pendingCancel, pendingToolTarget, sessionId)
@@ -1554,14 +1601,17 @@ class AgentEngine(
                 val speechSettings = settingsRepo.voiceSettings.value.let {
                     if (speechMode == VoiceTurnSpeech.STREAMING) it.withAutoSpeakMode(com.forgemind.app.data.model.AutoSpeakMode.STREAMING) else it
                 }
-                val streaming = speechMode != VoiceTurnSpeech.MUTED &&
-                    (speechMode == VoiceTurnSpeech.STREAMING || allowStreamingSpeech) && speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
+                var streaming = false
                 var streamToken = 0L
                 try {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if(sessionDao.getById(sessionId)?.isSparkDialogue()==true) slot.sparkLive=true
+                    streaming = !slot.sparkLive && speechMode != VoiceTurnSpeech.MUTED &&
+                        autoSpeechOwner != null && speechSettings.autoSpeakReplies && speechSettings.streamSpeakReplies
                     voiceInitialOrder = messageDao.getMaxOrderIndex(sessionId)
                     if (streaming) {
-                        streamToken = streamingSpeech?.startStreaming(speechSettings) ?: 0L
+                        streamToken = streamingSpeech?.startStreaming(speechSettings, autoSpeechOwner) ?: 0L
+                        streaming = streamToken > 0L
                         slot.streamToken = streamToken
                         onSpeechStarted?.invoke(streamToken)
                     }
@@ -1571,10 +1621,12 @@ class AgentEngine(
                     val latestAssistant = latestSession?.let { ConversationBranching.resolve(messageGraph(sessionId), it.branchSelectionsJson).activeMessages.lastOrNull { msg -> msg.role == LlmRole.ASSISTANT.name } }
                     taskResult = if (latestAssistant?.isError == true) TaskRunStatus.FAILED else TaskRunStatus.COMPLETED
                     voiceResultMessageId = latestAssistant?.takeIf { it.orderIndex > (voiceInitialOrder ?: Int.MAX_VALUE) &&
-                        !com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(it) }?.id
+                        (slot.sparkLive || !com.forgemind.app.voice.realtime.VoiceMessagePolicy.isVoice(it)) }?.id
                     finishedNormally = true
                     if (finalAssistantText.isNotBlank()) {
-                        onReplyComplete?.invoke(finalAssistantText)
+                        val speech = streamingSpeech
+                        if (speech == null) onReplyComplete?.invoke(finalAssistantText)
+                        else speech.withAutoReplyOwner(autoSpeechOwner) { onReplyComplete?.invoke(finalAssistantText) }
                     }
                 } catch (_: CancellationException) {
                     // Already finalized in stream catch
@@ -1596,7 +1648,8 @@ class AgentEngine(
                             sessionId = sessionId,
                             orderIndex = nextOrder,
                             role = LlmRole.ASSISTANT.name,
-                            content = uiStr(
+                            content = if (t.message in setOf("voice_quota_exceeded", "http_429"))
+                                uiStr(R.string.voice_error_limit, fallback = "Live API limit reached") else uiStr(
                                 R.string.agent_unexpected_error_fmt,
                                 t.message ?: t::class.java.simpleName,
                                 fallback = "Unexpected agent error: ${t.message ?: t::class.java.simpleName}"
@@ -1607,7 +1660,7 @@ class AgentEngine(
                         )
                     )
                 } finally {
-                    kotlinx.coroutines.withContext(NonCancellable) { runCatching { taskPlans?.finish(sessionId, runToken, taskResult) } }
+                    if(!slot.forwardedToLive) kotlinx.coroutines.withContext(NonCancellable) { runCatching { taskPlans?.finish(sessionId, runToken, taskResult) } }
                     closingVoiceRuns.add(runToken)
                     val undelivered = takeQueued(sessionId) { it.voiceSource != null && it.voiceRunId == runToken }
                     kotlinx.coroutines.withContext(NonCancellable) {
@@ -1622,7 +1675,7 @@ class AgentEngine(
                         }
                     }
                     publishVoiceRun(com.forgemind.app.voice.realtime.VoiceChatRun(sessionId, runToken,
-                        taskResult.name.lowercase(java.util.Locale.ROOT), voiceResultMessageId,
+                        if(slot.forwardedToLive) "forwarded_to_live" else taskResult.name.lowercase(java.util.Locale.ROOT), voiceResultMessageId,
                         undeliveredMessages = undelivered.map { "voice-task-${it.id}" }))
                     val (isCurrent, allIdleNow) = synchronized(runStateLock) {
                         val curSlot = activeRuns[sessionId]
@@ -1641,7 +1694,7 @@ class AgentEngine(
                         runCatching { onSessionRunFinished?.invoke(sessionId) }
                         if (streaming) {
                             if (finishedNormally && taskResult == TaskRunStatus.COMPLETED) {
-                                if (streamingSpeech?.isTokenCurrent(slot.streamToken) == true) streamingSpeech.finishStreaming()
+                                streamingSpeech?.finishStreaming(slot.streamToken)
                             } else {
                                 streamingSpeech?.stopIfToken(slot.streamToken)
                             }
@@ -2065,7 +2118,7 @@ class AgentEngine(
             (voiceDirective?.let { "\nTask delegated by the voice participant in this chat (not new human speech):\n$it" } ?: "")
         val result=controller.runGroupRound(state,invocation.id,taskContext=voiceContext,onPublished={ participant,text ->
             if(run.streamingSpeech) runCatching { streamingSpeech?.updateStreaming(
-                GroupConversationPolicy.replyId(run.gate.runId,participant.childSessionId),text) }
+                GroupConversationPolicy.replyId(run.gate.runId,participant.childSessionId),text,speechToken(session.id)) }
         }) { participant ->
             taskBoundary(session.id,TaskPhase.READY,invocation.id)
             taskCheckpoint(session.id,TaskPhase.MODEL,invocation.id)
@@ -2283,6 +2336,14 @@ class AgentEngine(
         manageForegroundService: Boolean = true,
         voiceDirective: String? = null
     ): String {
+        if (initialSession.isSparkDialogue()) {
+            val sender = sparkPreparedSender ?: error("spark_live_route_unavailable")
+            val active = ConversationBranching.resolve(messageDao.getForSession(initialSession.id), initialSession.branchSelectionsJson).activeMessages
+            val parent = initialParentOverride ?: active.lastOrNull()?.id ?: ConversationBranching.ROOT_KEY
+            sender(initialSession.id, com.forgemind.app.voice.realtime.SparkRetryPolicy.prefix(active, parent), parent)
+            synchronized(runStateLock) { activeRuns[initialSession.id]?.forwardedToLive = true }
+            return ""
+        }
         // Persist the user input before task metadata can fail (full disk/corrupt/newer plan).
         kotlinx.coroutines.currentCoroutineContext()[TaskRunContext]?.let { taskPlans?.beginRun(initialSession.id, it.gate.runId) }
         // Every entry point has persisted its user input/branch before waiting for Android.
@@ -3003,7 +3064,7 @@ class AgentEngine(
                                     append(liveThink)
                                 }
                             }
-                            if (!isReflectionStep && allowStreamSpeechForTurn) streamingSpeech?.updateStreaming(assistantMsg.id, liveText)
+                            if (!isReflectionStep && allowStreamSpeechForTurn) streamingSpeech?.updateStreaming(assistantMsg.id, liveText, speechToken(session.id))
                             assistantMsg = assistantMsg.copy(content = liveText, thinking = mergedThink)
                             updateSessionLiveMessage(session.id, assistantMsg)
                             if (now - lastDbCheckpointMs >= dbCheckpointIntervalMs) {
@@ -3096,7 +3157,7 @@ class AgentEngine(
                     is LlmStreamEvent.Done -> {
                         if (!isReflectionStep && allowStreamSpeechForTurn) {
                             val (_, text) = splitLiveEmbeddedThink(textBuf.toString())
-                            streamingSpeech?.updateStreaming(assistantMsg.id, stripLiveDsmlPreview(text))
+                            streamingSpeech?.updateStreaming(assistantMsg.id, stripLiveDsmlPreview(text), speechToken(session.id))
                         }
                     }
                 }

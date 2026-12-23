@@ -1,0 +1,4 @@
+<resources>
+    <string name="inline_collapse_block">折叠内容块</string>
+    <string name="inline_expand_block">展开内容块</string>
+</resources>

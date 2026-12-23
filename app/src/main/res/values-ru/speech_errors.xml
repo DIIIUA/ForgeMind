@@ -1,0 +1,10 @@
+<resources>
+    <string name="speech_error_voice_required">Выберите голос для этой модели озвучки. Если сервер не публикует список, введите ID голоса в поле выбора голоса.</string>
+    <string name="speech_error_rate">%1$s HTTP %2$s: сервис ограничивает запросы или свободных ресурсов нет. Подождите перед повтором; у разных моделей лимит может быть общим.</string>
+    <string name="speech_error_budget">%1$s HTTP %2$s: сервис отклонил запрос по лимиту средств или расходов. Проверьте баланс, лимит ключа и ещё выполняющиеся запросы.</string>
+    <string name="speech_error_free_rate">%1$s HTTP %2$s: достигнут общий лимит запросов к бесплатным моделям. Подождите перед повтором.</string>
+    <string name="speech_error_upstream_capacity">%1$s HTTP %2$s: у поставщика модели сейчас нет свободных ресурсов. Повторите позже.</string>
+    <string name="speech_error_inflight_budget">%1$s HTTP %2$s: доступный бюджет зарезервирован под выполняющиеся запросы. Дождитесь их завершения перед повтором.</string>
+    <string name="speech_error_key_limit">%1$s HTTP %2$s: сервис отклонил запрос по лимиту расходов этого API-ключа.</string>
+    <string name="speech_error_credits">%1$s HTTP %2$s: сервис отклонил запрос из-за баланса средств на аккаунте.</string>
+</resources>

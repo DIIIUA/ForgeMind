@@ -1,0 +1,40 @@
+import org.gradle.testing.jacoco.plugins.JacocoPluginExtension
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
+// CI-only opt-in: ordinary local unit tests do not load a coverage agent.
+gradle.projectsEvaluated {
+    [':app', ':termux-bridge'].each { path ->
+        def target = rootProject.project(path)
+        target.pluginManager.apply('jacoco')
+        target.extensions.getByType(JacocoPluginExtension).toolVersion = '0.8.14'
+        def unit = target.tasks.named('testDebugUnitTest')
+        unit.configure {
+            extensions.getByType(JacocoTaskExtension).includes = ['com.forgemind.*']
+        }
+        target.tasks.register('ciUnitCoverageReport', JacocoReport) {
+            dependsOn(unit)
+            executionData.from(unit.map { it.extensions.getByType(JacocoTaskExtension).destinationFile })
+            sourceDirectories.from(target.file('src/main/java'), target.file('src/main/kotlin'))
+            classDirectories.from(
+                target.fileTree(target.layout.buildDirectory.dir('tmp/kotlin-classes/debug')) {
+                    exclude('**/R.class', '**/R$*.class', '**/BuildConfig.class')
+                },
+                target.fileTree(target.layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes')) {
+                    exclude('**/R.class', '**/R$*.class', '**/BuildConfig.class')
+                }
+            )
+            reports {
+                xml.required.set(true)
+                xml.outputLocation.set(target.layout.buildDirectory.file('reports/coverage/debug/report.xml'))
+                html.required.set(true)
+                html.outputLocation.set(target.layout.buildDirectory.dir('reports/coverage/debug/html'))
+            }
+            doFirst {
+                if (!executionData.files.any { it.isFile() }) {
+                    throw new GradleException('Coverage execution data is missing; run the unit task with this init script.')
+                }
+            }
+        }
+    }
+}

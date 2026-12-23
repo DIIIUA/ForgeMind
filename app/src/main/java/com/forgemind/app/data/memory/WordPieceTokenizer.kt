@@ -3,6 +3,11 @@ package com.forgemind.app.data.memory
 /** Cased BERT basic tokenization + greedy WordPiece, matching the pinned model's tokenizer.json. */
 class WordPieceTokenizer(vocabulary: List<String>) {
     private val vocab = vocabulary.withIndex().associate { it.value to it.index.toLong() }
+    init {
+        require(listOf("[UNK]", "[CLS]", "[SEP]").all { it in vocab }) {
+            "Invalid WordPiece vocabulary. Required special tokens are missing."
+        }
+    }
     private val unknown = vocab.getValue("[UNK]")
     private val cls = vocab.getValue("[CLS]")
     private val sep = vocab.getValue("[SEP]")

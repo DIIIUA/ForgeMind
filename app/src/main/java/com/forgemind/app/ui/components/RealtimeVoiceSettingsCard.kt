@@ -40,7 +40,7 @@ fun RealtimeVoiceSettingsCard(vm: MainViewModel, onOpenCredentials: (() -> Unit)
     val independent = profile.credentialSource == RealtimeCredentialSource.INDEPENDENT
     val catalogTarget = RealtimeVoiceCatalog.target(profile, vm.realtimeConfig(draft, ownKey))
     val catalog = loadedCatalog.takeIf { it.target == catalogTarget }
-        ?: RealtimeCatalogState(voices = RealtimeVoiceCatalog.builtinVoices(profile.protocol))
+        ?: RealtimeCatalogState(voices = RealtimeVoiceCatalog.initialVoices(profile))
     LaunchedEffect(draft.handsFreeBackend, catalogTarget) {
         if (draft.handsFreeBackend == HandsFreeBackend.REALTIME && profile.endpoint.isNotBlank()) {
             delay(400) // Do not issue a request on every keystroke while editing a server address.
@@ -56,6 +56,8 @@ fun RealtimeVoiceSettingsCard(vm: MainViewModel, onOpenCredentials: (() -> Unit)
                     color = ForgeColors.TextPrimary, fontSize = ForgeType.Body, fontWeight = FontWeight.SemiBold)
                 QuickControlPinButton("chat:hands_free", stringResource(R.string.voice_handsfree_title))
             }
+            if (RealtimeVoiceCatalog.isOpenRouter(profile)) Text(stringResource(R.string.voice_openrouter_catalog_hint),
+                color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
             Text(stringResource(if (draft.handsFreeBackend == HandsFreeBackend.STANDARD) R.string.voice_standard_hint else R.string.voice_realtime_hint),
                 color = ForgeColors.TextSecondary, fontSize = ForgeType.Caption)
             if (draft.handsFreeBackend == HandsFreeBackend.REALTIME) {
@@ -190,6 +192,7 @@ internal fun voiceCatalogIssueText(issue: String): String {
     return stringResource(when(issue) {
         "key_missing", "connection_missing" -> R.string.voice_catalog_key_needed
         "ephemeral" -> R.string.voice_catalog_ephemeral
+        "openrouter_protocol" -> R.string.voice_openrouter_protocol
         "catalog_dns" -> R.string.speech_catalog_dns
         "catalog_connect", "catalog_network_io" -> R.string.speech_catalog_network
         "timeout", "catalog_timeout" -> R.string.speech_catalog_timeout
@@ -197,6 +200,7 @@ internal fun voiceCatalogIssueText(issue: String): String {
         "catalog_invalid_json" -> R.string.speech_catalog_json
         "catalog_invalid_config" -> R.string.speech_catalog_config
         "catalog_empty" -> R.string.speech_catalog_empty
+        "catalog_voices_unpublished" -> R.string.speech_catalog_voices_unpublished
         "catalog_partial" -> R.string.speech_catalog_partial
         "catalog_not_available" -> R.string.speech_catalog_no_route
         else -> R.string.voice_catalog_failed

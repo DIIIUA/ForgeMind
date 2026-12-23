@@ -2851,4 +2851,8 @@ So öffnen Sie ihn auf dem Telefon: Starten Sie die System-App „Dateien“ / d
     <string name="speech_play_sample">Play sample</string>
     <string name="speech_fetch_models">Load models</string>
     <string name="speech_model_by_service">The service selects the model by voice or endpoint. For a custom deployment, enter its endpoint.</string>
+    <string name="voice_openrouter_protocol">Wähle OpenAI Realtime in den OpenRouter-Verbindungsdetails.</string>
+    <string name="voice_openrouter_catalog_hint">Hier stehen Gesprächsmodelle. Richte Transkription unter STT und Sprachausgabe unter TTS ein.</string>
+    <string name="speech_catalog_voices_unpublished">Keine Stimmenliste. Gib bei Bedarf die Stimmen-ID ein.</string>
+    <string name="speech_ws_inworld_hint">Sprachausgabe über eine Verbindung. Antworten und Mikrofon bleiben im Chat.</string>
 </resources>
